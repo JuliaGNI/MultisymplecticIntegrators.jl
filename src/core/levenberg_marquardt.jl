@@ -170,7 +170,7 @@ The GeometricSolvers method of both Levenberg–Marquardt solves of the family, 
 `T` of the iterate: Newton's method, damped by Levenberg–Marquardt on the uncut singular value
 decomposition of the Jacobian. `μ` starts at `μ₀`, is divided by 3 after an accepted step down to
 `μ_min`, and multiplied by 4 after a rejected one; a step whose `μ` passes [`LM_MU_MAX`](@ref)
-stalls.
+stalls. GeometricSolvers requires `0 < μ_min ≤ μ₀ ≤ 1e12`.
 """
 function lm_method(::Type{T}; μ₀ = LM_MU_START, μ_min = LM_MU_MIN) where {T}
     globalization = GeometricSolvers.LevenbergMarquardt(T; μ₀, μ_min, μ_max = LM_MU_MAX,
@@ -185,7 +185,8 @@ end
 The GeometricSolvers problem, method and options of [`least_squares!`](@ref), as
 `(; problem, method, options)`: a least-squares problem of the `n` residuals of `f!`, solved by
 [`lm_method`](@ref) with every stopping tolerance zero, so that the solve runs to `iterations`
-steps or to the first step that stalls.
+steps or to the first step that stalls. `iterations` is clamped to `0:typemax(Int32)`, as in
+[`lm_setup`](@ref).
 
 GeometricSolvers' least-squares problem requires at least as many residuals as unknowns. A fit
 with fewer residuals than unknowns is given `max(n, length(x))` rows, the rows past `n` zero in the
@@ -197,7 +198,8 @@ function least_squares_setup(x::AbstractVector{T}, f!, n::Integer;
     F!, J! = lm_functions(f!, n, N)
     options = GeometricSolvers.Options(T; f_abstol = zero(T), f_reltol = zero(T),
         x_abstol = zero(T), x_reltol = zero(T), g_tol = zero(T),
-        max_iterations = iterations, max_stalls = 1, rate_test = false)
+        max_iterations = clamp(iterations, 0, typemax(Int32)), max_stalls = 1,
+        rate_test = false)
     return (; problem = GeometricSolvers.LeastSquaresProblem(F!, J!, N),
         method = lm_method(T; μ₀, μ_min), options)
 end
@@ -232,7 +234,9 @@ a decomposition cut at [`LM_TRUNCATION`](@ref), run to GeometricSolvers' round-o
 [`LM_INNER_ITERATIONS`](@ref) steps. The method is [`lm_method`](@ref). The options stop a solve
 on GeometricSolvers' residual test with `f_abstol` and `f_reltol`, at `max_iterations` steps, or
 at the first step that stalls; every other test is off. A negative `max_iterations` caps at no
-step, and one past `typemax(Int32)`, GeometricSolvers' count, at `typemax(Int32)`.
+step, and one past `typemax(Int32)`, GeometricSolvers' count, at `typemax(Int32)`. Where
+`f_abstol` or `f_reltol` is NaN or negative, both go to GeometricSolvers as zero, so that only the
+cap or a stalled step ends the solve.
 """
 function lm_setup(x::AbstractVector{T}, f!, n::Integer;
         max_iterations::Integer = LM_MAX_ITERATIONS, μ₀ = LM_MU_START,
@@ -252,9 +256,13 @@ function lm_setup(x::AbstractVector{T}, f!, n::Integer;
     # GeometricSolvers counts steps in an `Int32` and refuses a negative cap; a cap below zero
     # takes no step, and a cap past `typemax(Int32)` is one that no solve reaches
     cap = clamp(max_iterations, 0, typemax(Int32))
-    options = GeometricSolvers.Options(T; f_abstol, f_reltol, x_abstol = zero(T),
-        x_reltol = zero(T), g_tol = zero(T), max_iterations = cap, max_stalls = 1,
-        rate_test = false)
+    # GeometricSolvers refuses a NaN or negative tolerance; with one, neither tolerance stops the
+    # solve, and `lm_solve!`'s verdict reads the caller's values
+    usable = f_abstol ≥ 0 && f_reltol ≥ 0
+    abstol, reltol = usable ? (f_abstol, f_reltol) : (zero(T), zero(T))
+    options = GeometricSolvers.Options(T; f_abstol = abstol, f_reltol = reltol,
+        x_abstol = zero(T), x_reltol = zero(T), g_tol = zero(T), max_iterations = cap,
+        max_stalls = 1, rate_test = false)
     return (; problem, method = lm_method(T; μ₀), options)
 end
 
@@ -266,7 +274,8 @@ Solve `f(x) = 0` for the `n`-residual `f!` by Levenberg–Marquardt, from `x` an
 [`lm_setup`](@ref) builds.
 
 `iterations` is the number of steps. `residual` and `initial_residual` are `‖F‖` of the whole
-system, also for the projected variant, and `converged` is [`step_converged`](@ref) on them. A guess
+system, also for the projected variant, and `converged` is [`step_converged`](@ref) on them with the
+caller's `f_abstol` and `f_reltol`. A guess
 whose residual is not finite returns at once, after one evaluation of `f!`, with no step. The
 system is square: `n` other than `length(x)` raises a `DimensionMismatch`.
 """
@@ -288,7 +297,7 @@ function lm_solve!(x::AbstractVector{T}, f!, n::Integer;
     f!(r, x)
     residual = norm(r)
     return (; iterations = Int(status.iterations), residual, initial_residual = r₀,
-        converged = step_converged(residual, r₀, options))
+        converged = step_converged(residual, r₀, (; f_abstol, f_reltol)))
 end
 
 """

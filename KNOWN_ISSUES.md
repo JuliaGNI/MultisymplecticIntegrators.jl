@@ -299,7 +299,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 - location: `scripts/experiments.jl` (the `BigFloat` plateau entry); GeometricSolvers 0.1.0's
   `SVDFactorization`, which factorises only LAPACK element types, called from
-  `src/core/levenberg_marquardt.jl:219` (`least_squares!`), reached from
+  `src/core/levenberg_marquardt.jl:221` (`least_squares!`), reached from
   `src/couplings/fixed_boundary.jl:632` (`first_datum!`)
 - evidence: `integrate` of a `BigFloat` `Wave` with
   `FixedBoundaryNetwork(Sx = 4, St = 4, ncells = 3, nq = (6, 4))`, `solver =

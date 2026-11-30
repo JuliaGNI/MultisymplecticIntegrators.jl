@@ -464,6 +464,21 @@ end
     huge = M.lm_solve!(above, f!, 2; max_iterations = typemax(Int), f_abstol = 0.0,
         f_reltol = 1e-12)
     @test huge.converged && norm(above) ≤ 1e-8
+    # the fit's cap is clamped the same way
+    @test M.least_squares_setup([0.0, 0.0], plane!, 1;
+        iterations = typemax(Int)).options.max_iterations == typemax(Int32)
+
+    # a NaN or negative tolerance of the caller gives GeometricSolvers both tolerances zero, so
+    # only the cap or a stalled step ends the solve; the verdict reads the caller's values
+    for (fa, fr) in ((NaN, 1e-8), (1e-9, NaN), (-1.0, 1e-8), (1e-9, -1.0), (-1e-10, 1e-6))
+        ot = M.lm_setup([2.0, -3.0], f!, 2; f_abstol = fa, f_reltol = fr).options
+        @test (ot.f_abstol, ot.f_reltol) == (0.0, 0.0)
+    end
+    capped = M.lm_solve!([2.0, -3.0], f!, 2; max_iterations = 1, f_abstol = -1e-3,
+        f_reltol = 1.0)
+    @test capped.iterations == 1 && capped.converged
+    unset = M.lm_solve!([2.0, -3.0], f!, 2; max_iterations = 3, f_abstol = NaN)
+    @test unset.iterations == 3 && !unset.converged
 end
 
 # ---- FB8 -----------------------------------------------------------------------------
