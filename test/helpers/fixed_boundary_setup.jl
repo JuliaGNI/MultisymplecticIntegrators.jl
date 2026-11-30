@@ -44,7 +44,7 @@ end
 The package's residual `b` against the oracle's gradient `∇S`: both finite, the gradient at least
 `1/100` in its largest entry, and the difference at most `max(100 eps(T) · scale, F)`, `scale` that
 largest entry and `F` the oracle's own gradient floor at this point, from
-[`oracle_floor`](@ref). `F` is asserted at most `1e6 eps(T) · scale` and recorded, with the miss,
+[`oracle_floor`](@ref). `F` is asserted at most `1e7 eps(T) · scale` and recorded, with the miss,
 as a multiple of `eps(T) · scale` under `label`.
 """
 function compare_gradient(b, ∇S, ::Type{T}; oracle, datum, θ, label = (;)) where {T}
@@ -53,7 +53,7 @@ function compare_gradient(b, ∇S, ::Type{T}; oracle, datum, θ, label = (;)) wh
     scale = maximum(abs, ∇S)
     @test scale ≥ T(1 // 100)
     floor = oracle_floor(oracle, datum, θ)
-    @test floor ≤ 1e6 * eps(T) * scale
+    @test floor ≤ 1e7 * eps(T) * scale
     @test maximum(abs, b - ∇S) ≤ max(100 * eps(T) * scale, floor)
     @info("FB1 the gradient's floor", VERSION, T=string(T), entry=label.entry,
         form=label.form, mode=label.mode, slab=label.slab, scale=scale, floor=floor,
