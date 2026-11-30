@@ -166,6 +166,11 @@ keeping.
     at 1e-12, up to 50 steps) runs to the round-off floor of `GeometricSolvers`. The recorded
     residual is still ‖F‖ of the whole system, and a solve is converged by the package's
     `step_converged` rule as before.
+    It costs far more per step: `LevenbergMarquardt(variable_projection = true)` evaluates the
+    `ForwardDiff` Jacobian of the whole slab at every inner Newton step and every outer trial. On
+    `Wave` with `h = 0.05`, two steps, cap 20, from `Continuation()`, the solve takes 369.9 s where
+    it took 5.1 s under `:abg`, and 250.8 s where it took 1.1 s under `:tsr`. The joint solve is not
+    affected in the same way. K95 in `KNOWN_ISSUES.md` records it.
   - A fit with fewer residuals than unknowns is padded with zero rows, because the least-squares
     problem of `GeometricSolvers` requires at least as many residuals as unknowns. Zero rows leave
     every step unchanged.

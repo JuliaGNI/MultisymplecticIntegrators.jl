@@ -11,9 +11,10 @@ The step is damped by a shift on the singular values of the Jacobian,
 ```
 
 from the uncut singular value decomposition of the Jacobian, with the identity as the damping
-matrix. `μ` starts at `1e-6`, is divided by 3 after an accepted step down to `1e-15`, and
-multiplied by 4 after a rejected one. A trial point whose residual is not finite is rejected, and a
-guess whose residual is not finite ends the step at once with no iteration. The solve stops on
+matrix. `μ` starts at `1e-6`, is divided by 3 after an accepted step down to `1e-15` (to
+`4 eps(Float32)` in `Float32`, GeometricSolvers' floor), and multiplied by 4 after a rejected
+one. A trial point whose residual is not finite is rejected, and a guess whose residual is not
+finite ends the step at once with no iteration. The solve stops on
 GeometricSolvers' residual test with the integrator's `f_abstol` and `f_reltol`, at
 `max_iterations` (300 by default), or at the first step whose `μ` passes `1e12`; its verdict is the
 rule of `step_converged`. Its iteration count is the number of steps, and its residual is `‖F‖` of
@@ -230,7 +231,8 @@ that system with the block of `projected` eliminated on its own equations, by Ne
 a decomposition cut at [`LM_TRUNCATION`](@ref), run to GeometricSolvers' round-off floor or
 [`LM_INNER_ITERATIONS`](@ref) steps. The method is [`lm_method`](@ref). The options stop a solve
 on GeometricSolvers' residual test with `f_abstol` and `f_reltol`, at `max_iterations` steps, or
-at the first step that stalls; every other test is off.
+at the first step that stalls; every other test is off. A negative `max_iterations` caps at no
+step, and one past `typemax(Int32)`, GeometricSolvers' count, at `typemax(Int32)`.
 """
 function lm_setup(x::AbstractVector{T}, f!, n::Integer;
         max_iterations::Integer = LM_MAX_ITERATIONS, μ₀ = LM_MU_START,
@@ -247,8 +249,12 @@ function lm_setup(x::AbstractVector{T}, f!, n::Integer;
         GeometricSolvers.BlockEliminated(joint, projected; inner_eqs = projected,
             inner_method, inner_options)
     end
+    # GeometricSolvers counts steps in an `Int32` and refuses a negative cap; a cap below zero
+    # takes no step, and a cap past `typemax(Int32)` is one that no solve reaches
+    cap = clamp(max_iterations, 0, typemax(Int32))
     options = GeometricSolvers.Options(T; f_abstol, f_reltol, x_abstol = zero(T),
-        x_reltol = zero(T), g_tol = zero(T), max_iterations, max_stalls = 1, rate_test = false)
+        x_reltol = zero(T), g_tol = zero(T), max_iterations = cap, max_stalls = 1,
+        rate_test = false)
     return (; problem, method = lm_method(T; μ₀), options)
 end
 
@@ -261,12 +267,15 @@ Solve `f(x) = 0` for the `n`-residual `f!` by Levenberg–Marquardt, from `x` an
 
 `iterations` is the number of steps. `residual` and `initial_residual` are `‖F‖` of the whole
 system, also for the projected variant, and `converged` is [`step_converged`](@ref) on them. A guess
-whose residual is not finite returns at once, after one evaluation of `f!`, with no step.
+whose residual is not finite returns at once, after one evaluation of `f!`, with no step. The
+system is square: `n` other than `length(x)` raises a `DimensionMismatch`.
 """
 function lm_solve!(x::AbstractVector{T}, f!, n::Integer;
         max_iterations::Integer = LM_MAX_ITERATIONS, μ₀ = LM_MU_START,
         f_abstol = zero(T), f_reltol = sqrt(eps(T)),
         projected::Union{Nothing, Vector{Int}} = nothing) where {T}
+    n == length(x) || throw(DimensionMismatch(
+        "lm_solve! solves a square system, got $n residuals in $(length(x)) unknowns"))
     r = zeros(T, n)
     f!(r, x)
     r₀ = norm(r)

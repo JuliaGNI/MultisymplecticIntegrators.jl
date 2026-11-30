@@ -436,6 +436,34 @@ end
     Ju = under.problem.J(fill(NaN, 2, 2), [0.0, 0.0], nothing)
     @test Ju[1, :] == [1.0, 2.0] && Ju[2, :] == [0.0, 0.0]
     @test norm(M.least_squares!([0.0, 0.0], plane!, 1) - [0.2, 0.4]) ≤ 1e-12
+
+    # the projected variant records `‖F‖` of the whole system at its result: the eliminated
+    # equation `1 + x₂² = 0` has no root, so its row keeps the whole residual at least 1 while
+    # the reduced residual leaves that row out
+    off!(b, x) = (b[1] = atan(x[1]) + x[2]; b[2] = 1 + x[2]^2; b)
+    xo = [2.0, -3.0]
+    off = M.lm_solve!(xo, off!, 2; max_iterations = 1, projected = [2])
+    @test off.residual == norm(off!(zeros(2), xo))
+    @test off.residual ≥ 1
+    @test off.initial_residual == norm(off!(zeros(2), [2.0, -3.0]))
+
+    # the system is square: a residual count other than the length of `x` is refused
+    tall!(b, x) = (b[1] = atan(x[1]); b[2] = atan(x[2]); b[3] = x[1] - x[2]; b)
+    wide!(b, x) = (b[1] = atan(x[1]); b)
+    square = "^DimensionMismatch: lm_solve! solves a square system, got"
+    @test_throws Regex("$square 3 residuals in 2 unknowns\$") M.lm_solve!(
+        [2.0, -3.0], tall!, 3)
+    @test_throws Regex("$square 1 residuals in 2 unknowns\$") M.lm_solve!(
+        [2.0, -3.0], wide!, 1)
+
+    # a cap below zero takes no step, and a cap past GeometricSolvers' `Int32` count runs
+    below = [2.0, -3.0]
+    none = M.lm_solve!(below, f!, 2; max_iterations = -1)
+    @test none.iterations == 0 && !none.converged && below == [2.0, -3.0]
+    above = [2.0, -3.0]
+    huge = M.lm_solve!(above, f!, 2; max_iterations = typemax(Int), f_abstol = 0.0,
+        f_reltol = 1e-12)
+    @test huge.converged && norm(above) ≤ 1e-8
 end
 
 # ---- FB8 -----------------------------------------------------------------------------

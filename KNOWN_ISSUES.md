@@ -299,7 +299,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 - location: `scripts/experiments.jl` (the `BigFloat` plateau entry); GeometricSolvers 0.1.0's
   `SVDFactorization`, which factorises only LAPACK element types, called from
-  `src/core/levenberg_marquardt.jl:218` (`least_squares!`), reached from
+  `src/core/levenberg_marquardt.jl:219` (`least_squares!`), reached from
   `src/couplings/fixed_boundary.jl:632` (`first_datum!`)
 - evidence: `integrate` of a `BigFloat` `Wave` with
   `FixedBoundaryNetwork(Sx = 4, St = 4, ncells = 3, nq = (6, 4))`, `solver =
@@ -586,7 +586,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   whole slab residual into a dense matrix, which `factorize!(lsolver, jacobianmatrix(s))` factorises
   (`src/core/slab_integrator.jl:690-691`) under `linear_solver = true`. The fixed-boundary
   network's `LevenbergMarquardt` takes `ForwardDiff`'s `jacobian` of the residual as well
-  (`jacobian_of`, `src/core/levenberg_marquardt.jl:138`). Under a B-spline ansatz with a
+  (`jacobian_of`, `src/core/levenberg_marquardt.jl:139`). Under a B-spline ansatz with a
   coupling that adds no lifting, a coefficient reaches only the residual rows of its own support,
   so the matrix is sparse there and is stored and factorised dense. Under `HardConstraintLifting`,
   `transform_field!` subtracts `(1 - t̂)` times the coefficient-dependent bottom correction from
@@ -687,3 +687,21 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   it, names `LevenbergMarquardt()`.
 - kind: defect
 - found: #91
+
+### K95 · The projected Levenberg–Marquardt solve evaluates the Jacobian of the whole slab at every inner Newton step.
+
+- location: `src/core/levenberg_marquardt.jl` (`lm_setup`, the `BlockEliminated` problem);
+  GeometricSolvers 0.1.0's `BlockEliminated`, which calls the problem's `J` for the whole system
+- evidence: `LevenbergMarquardt(variable_projection = true)` eliminates the bubble's output block
+  by `BlockEliminated` on the square problem whose `J` is `jacobian_of`, the `ForwardDiff`
+  Jacobian of the whole slab residual. Its inner Newton solve, up to 50 steps to the round-off
+  floor, and each outer trial evaluate that Jacobian, so a projected step computes it far more
+  often than a joint step. Measured in review: on `Wave`, `:tsr`, `Continuation()`, a cap of 3
+  over two steps, a counter in `jacobian_of` gave 1006 calls in 5.6 s for the joint solve and 2232
+  calls in 74.3 s for the projected one. The two `k52` projected cases of the part's parity run
+  (`Wave`, `h = 0.05`, two steps, cap 20) took 5.1 s → 369.9 s (`:abg`) and 1.1 s → 250.8 s
+  (`:tsr`) from the hand-written solve to this one. A Jacobian of the eliminated block alone
+  needs `BlockEliminated` to take one.
+- kind: defect
+- found: 2026-11-30, a limit of the form that the port's spec decides: the projected variant is
+  `BlockEliminated(NonlinearProblem(f!, J), projected; …)` with the package's Jacobian as `J`
