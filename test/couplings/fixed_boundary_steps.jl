@@ -421,7 +421,9 @@ end
         fo.max_stalls) == (0.0, 0.0, 0.0, 0.0, 0.0, 400, 1)
     # the fit of `(x − 1, x − 3, 2x)` ends at its least-squares minimum `2/3`
     line!(b, x) = (b[1] = x[1] - 1; b[2] = x[1] - 3; b[3] = 2x[1]; b)
-    @test isapprox(M.least_squares!([0.0], line!, 3)[1], 2 / 3; atol = 1e-10)
+    xl = [0.0]
+    @test M.least_squares!(xl, line!, 3) === xl
+    @test isapprox(xl[1], 2 / 3; atol = 1e-10)
     @test M.least_squares_setup([0.0], line!, 3).problem.output_length == 3
     # an underdetermined fit, one residual in two unknowns, is padded with a zero row: the
     # problem has two rows, the second of the residual and of the Jacobian zero, and the fit
