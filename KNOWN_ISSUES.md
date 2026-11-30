@@ -295,25 +295,27 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-11-10
 
-### K53 · The plateau probe's extended-precision entry cannot run, because the fit of the first datum takes an SVD that `LinearAlgebra` does not provide at `BigFloat`.
+### K53 · The plateau probe's extended-precision entry cannot run, because the fit of the first datum takes an SVD that GeometricSolvers does not provide at `BigFloat`.
 
-- location: `scripts/experiments.jl` (the `BigFloat` plateau entry);
-  `src/core/levenberg_marquardt.jl:182` (`least_squares!`), reached from
+- location: `scripts/experiments.jl` (the `BigFloat` plateau entry); GeometricSolvers 0.1.0's
+  `SVDFactorization`, which factorises only LAPACK element types, called from
+  `src/core/levenberg_marquardt.jl:218` (`least_squares!`), reached from
   `src/couplings/fixed_boundary.jl:632` (`first_datum!`)
 - evidence: `integrate` of a `BigFloat` `Wave` with
   `FixedBoundaryNetwork(Sx = 4, St = 4, ncells = 3, nq = (6, 4))`, `solver =
   LevenbergMarquardt()` and `f_reltol = big"1e-30"` raises `MethodError: no method matching
-  svd!(::Matrix{BigFloat}; full::Bool, alg::LinearAlgebra.DivideAndConquer, atol::Int64,
-  rtol::Int64)` in `least_squares!`, which `first_datum!` calls from `slab_bottom!` before the
-  first slab is solved (Julia 1.13.4, GeometricSolutions 0.7.2, the package's own environment).
+  factorize!!(::GeometricSolvers.DenseSVD{Matrix{BigFloat}, …},
+  ::GeometricSolvers.SVDFactorization{Nothing, BigFloat}, ::Matrix{BigFloat})` in
+  `least_squares!`, which `first_datum!` calls from `slab_bottom!` before the first slab is solved
+  (Julia 1.13.4, GeometricSolvers 0.1.0, the package's own test environment).
   `GeometricSolution(problem)` builds at `BigFloat`. The entry names its own `f_reltol =
   big"1e-8"`, because the family measures no tolerance at `BigFloat` and refuses a caller there
   that names none, and `fixed_boundary_solver_keywords` hands the entry's value to the solver, so
   an integrator that names `LevenbergMarquardt()` builds, as "FB18" builds it; under the default
   `Newton()` the build stops earlier, at SimpleSolvers' refusal of `LapackPivotedQR` at `BigFloat`
   (FB8). The entry stays in the registry and in the build-only testset "FB18", which builds it and
-  never runs it. No environment of the package loads a generic `svd!` for `BigFloat`; whether
-  `GenericLinearAlgebra` supplies one with these keywords is not measured.
+  never runs it. GeometricSolvers 0.1.0 defines the dense SVD's `factorize!!` for a
+  `StridedMatrix{<:BlasFloat}` only (`src/linear/dense.jl:330`).
 - kind: defect
 - found: 2026-11-10
 
@@ -584,7 +586,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   whole slab residual into a dense matrix, which `factorize!(lsolver, jacobianmatrix(s))` factorises
   (`src/core/slab_integrator.jl:690-691`) under `linear_solver = true`. The fixed-boundary
   network's `LevenbergMarquardt` takes `ForwardDiff`'s `jacobian` of the residual as well
-  (`jacobian_of`, `src/core/levenberg_marquardt.jl:159`). Under a B-spline ansatz with a
+  (`jacobian_of`, `src/core/levenberg_marquardt.jl:138`). Under a B-spline ansatz with a
   coupling that adds no lifting, a coefficient reaches only the residual rows of its own support,
   so the matrix is sparse there and is stored and factorised dense. Under `HardConstraintLifting`,
   `transform_field!` subtracts `(1 - t̂)` times the coefficient-dependent bottom correction from

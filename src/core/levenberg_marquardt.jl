@@ -1,7 +1,8 @@
 """
     LevenbergMarquardt(; variable_projection = false) <: NonlinearSolverMethod
 
-The Levenberg–Marquardt nonlinear solver of a fixed-boundary network slab.
+The Levenberg–Marquardt nonlinear solver of a fixed-boundary network slab, solved by the
+`LevenbergMarquardt` globalization of GeometricSolvers' Newton method.
 
 The step is damped by a shift on the singular values of the Jacobian,
 
@@ -9,18 +10,19 @@ The step is damped by a shift on the singular values of the Jacobian,
 \\delta(\\mu) = -V \\operatorname{diag}\\bigl(\\sigma_i / (\\sigma_i^2 + \\mu)\\bigr) U^\\top r,
 ```
 
-from one decomposition of the Jacobian per accepted iterate, with the identity as the damping
+from the uncut singular value decomposition of the Jacobian, with the identity as the damping
 matrix. `μ` starts at `1e-6`, is divided by 3 after an accepted step down to `1e-15`, and
 multiplied by 4 after a rejected one. A trial point whose residual is not finite is rejected, and a
-guess whose residual is not finite ends the step at once with no iteration. The solve stops on the
-rule of `step_converged` with the integrator's own options, at `max_iterations` (300 by default),
-or once `μ` reaches `1e12`. Its iteration count is the number of trial steps, accepted or rejected,
-and its residual is `‖F‖` of the whole system, so the slab's record path is the one every family
-uses.
+guess whose residual is not finite ends the step at once with no iteration. The solve stops on
+GeometricSolvers' residual test with the integrator's `f_abstol` and `f_reltol`, at
+`max_iterations` (300 by default), or at the first step whose `μ` passes `1e12`; its verdict is the
+rule of `step_converged`. Its iteration count is the number of steps, and its residual is `‖F‖` of
+the whole system, so the slab's record path is the one every family uses.
 
-With `variable_projection = true` the bubble's output weights are eliminated: an inner Newton solve
-brings their own residuals to the floor by the minimum-norm step of a truncated decomposition, and
-the outer solve is Levenberg–Marquardt on the Schur complement `J_oo − J_oa J_aa⁺ J_ao`. The
+With `variable_projection = true` the bubble's output weights are eliminated by GeometricSolvers'
+`BlockEliminated`: an inner Newton solve brings their own residuals to the round-off floor by the
+minimum-norm step of a decomposition truncated at `1e-12`, and the outer solve is
+Levenberg–Marquardt on the Schur complement `J_oo − J_oa J_aa⁺ J_ao`. The
 residuals the cache records stay those of the whole system, so that a joint row and a projected row
 of the benchmark matrix compare one quantity.
 
@@ -47,7 +49,10 @@ const LM_MU_START = 1e-6
 """The smallest damping an accepted step divides down to."""
 const LM_MU_MIN = 1e-15
 
-"""The damping at which a solve gives up: every singular value is damped away there."""
+"""
+The damping past which a step stalls and the solve gives up: every singular value is damped away
+there.
+"""
 const LM_MU_MAX = 1e12
 
 """
@@ -105,7 +110,7 @@ initial_residual(state::LevenbergMarquardtState) = state.r₀
 """
     LevenbergMarquardtStatus{ST}
 
-The outcome of one Levenberg–Marquardt solve: its number of trial steps, its final residual, its
+The outcome of one Levenberg–Marquardt solve: its number of steps, its final residual, its
 initial residual, and whether it converged.
 """
 struct LevenbergMarquardtStatus{ST}
