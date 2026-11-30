@@ -125,32 +125,6 @@ function Base.show(io::IO, status::LevenbergMarquardtStatus)
 end
 
 """
-    lm_step!(δ, F, r, μ, truncation = 0)
-
-Write `δ(μ) = −V diag(σᵢ/(σᵢ² + μ)) Uᵀ r` into `δ`, from the decomposition `F` of a Jacobian.
-
-A singular value at or below `truncation` times the largest one contributes nothing, which is the
-minimum-norm step of a rank-deficient system; with `μ > 0` every singular value is damped, so the
-damping alone already removes the null directions.
-"""
-function lm_step!(δ::AbstractVector{T}, F, r::AbstractVector{T},
-        μ, truncation = zero(T)) where {T}
-    σ = F.S
-    cut = truncation * (isempty(σ) ? zero(T) : first(σ))
-    fill!(δ, zero(T))
-    for k in eachindex(σ)
-        σk = σ[k]
-        σk ≤ cut && continue
-        scale = σk / (σk^2 + μ)
-        c = scale * dot(view(F.U, :, k), r)
-        for i in eachindex(δ)
-            δ[i] -= F.V[i, k] * c
-        end
-    end
-    return δ
-end
-
-"""
     jacobian_of(f!, x, n)
 
 The Jacobian, at `x`, of the `n`-residual `f!(b, x)`. The residual buffer is the routine's own, so
@@ -162,169 +136,145 @@ function jacobian_of(f!, x::AbstractVector{T}, n::Integer) where {T}
 end
 
 """
+    lm_functions(f!, n, N = n)
+
+The residual `F!(r, x, p)` and the Jacobian `J!(Jm, x, p)` of the `n`-residual `f!(b, x)`, in the
+form that GeometricSolvers calls them, with `N ≥ n` rows. The first `n` rows are those of `f!` and
+of [`jacobian_of`](@ref), and the rows `n + 1:N` are zero. `p` is unused, and `J!` is
+[`jacobian_of`](@ref), so that GeometricSolvers never differentiates the residual.
+"""
+function lm_functions(f!, n::Integer, N::Integer = n)
+    function F!(r, x, _)
+        f!(view(r, 1:n), x)
+        fill!(view(r, (n + 1):N), zero(eltype(r)))
+        return r
+    end
+    function J!(Jm, x, _)
+        copyto!(view(Jm, 1:n, :), jacobian_of(f!, x, n))
+        fill!(view(Jm, (n + 1):N, :), zero(eltype(Jm)))
+        return Jm
+    end
+    return F!, J!
+end
+
+"""
+    lm_method(T; μ₀, μ_min)
+
+The GeometricSolvers method of both Levenberg–Marquardt solves of the family, in the element type
+`T` of the iterate: Newton's method, damped by Levenberg–Marquardt on the uncut singular value
+decomposition of the Jacobian. `μ` starts at `μ₀`, is divided by 3 after an accepted step down to
+`μ_min`, and multiplied by 4 after a rejected one; a step whose `μ` passes [`LM_MU_MAX`](@ref)
+stalls.
+"""
+function lm_method(::Type{T}; μ₀ = LM_MU_START, μ_min = LM_MU_MIN) where {T}
+    globalization = GeometricSolvers.LevenbergMarquardt(T; μ₀, μ_min, μ_max = LM_MU_MAX,
+        μ_decrease = 1 / 3, μ_increase = 4)
+    return GeometricSolvers.Newton(;
+        globalization, linsolve = GeometricSolvers.SVDFactorization(; rtol = zero(T)))
+end
+
+"""
+    least_squares_setup(x, f!, n; iterations, μ₀, μ_min)
+
+The GeometricSolvers problem, method and options of [`least_squares!`](@ref), as
+`(; problem, method, options)`: a least-squares problem of the `n` residuals of `f!`, solved by
+[`lm_method`](@ref) with every stopping tolerance zero, so that the solve runs to `iterations`
+steps or to the first step that stalls.
+
+GeometricSolvers' least-squares problem requires at least as many residuals as unknowns. A fit
+with fewer residuals than unknowns is given `max(n, length(x))` rows, the rows past `n` zero in the
+residual and in the Jacobian; zero rows leave `JᵀJ` and `Jᵀr`, and so every step, unchanged.
+"""
+function least_squares_setup(x::AbstractVector{T}, f!, n::Integer;
+        iterations::Integer = 400, μ₀ = LM_MU_START, μ_min = 1e-12) where {T}
+    N = max(n, length(x))
+    F!, J! = lm_functions(f!, n, N)
+    options = GeometricSolvers.Options(T; f_abstol = zero(T), f_reltol = zero(T),
+        x_abstol = zero(T), x_reltol = zero(T), g_tol = zero(T),
+        max_iterations = iterations, max_stalls = 1, rate_test = false)
+    return (; problem = GeometricSolvers.LeastSquaresProblem(F!, J!, N),
+        method = lm_method(T; μ₀, μ_min), options)
+end
+
+"""
     least_squares!(x, f!, n; iterations, μ₀, μ_min)
 
 Bring `x` to a least-squares minimum of `‖f(x)‖` — `f!` writes the `n` residuals of `x` — by
-Levenberg–Marquardt with the step of [`lm_step!`](@ref), and return `x`.
+Levenberg–Marquardt, and return `x`. The solve is the one that
+[`least_squares_setup`](@ref) builds; a fit with fewer residuals than unknowns is padded there with
+zero rows.
 
 One routine serves both fits of the family, the datum's and the level's, so that one damping
 schedule and one acceptance rule hold for both; the slab's solve is [`lm_solve!`](@ref).
 """
-function least_squares!(x::AbstractVector{T}, f!, n::Integer;
-        iterations::Integer = 400, μ₀ = LM_MU_START, μ_min = 1e-12) where {T}
-    r = zeros(T, n)
-    r̂ = zeros(T, n)
-    x̂ = similar(x)
-    δ = similar(x)
-    f!(r, x)
-    μ = T(μ₀)
-    for _ in 1:iterations
-        lm_step!(δ, svd(jacobian_of(f!, x, n)), r, μ)
-        x̂ .= x .+ δ
-        f!(r̂, x̂)
-        if all(isfinite, r̂) && norm(r̂) < norm(r)
-            copyto!(x, x̂)
-            copyto!(r, r̂)
-            μ = max(μ / 3, T(μ_min))
-        else
-            μ *= 4
-        end
+function least_squares!(x::AbstractVector, f!, n::Integer;
+        iterations::Integer = 400, μ₀ = LM_MU_START, μ_min = 1e-12)
+    (; problem, method, options) = least_squares_setup(x, f!, n; iterations, μ₀, μ_min)
+    x̂, _ = GeometricSolvers.solve(problem, x, method; options)
+    return copyto!(x, x̂)
+end
+
+"""
+    lm_setup(x, f!, n; max_iterations, μ₀, f_abstol, f_reltol, projected)
+
+The GeometricSolvers problem, method and options of [`lm_solve!`](@ref), as
+`(; problem, method, options)`.
+
+The problem is the square system of the `n` residuals of `f!`. With a non-empty `projected` it is
+that system with the block of `projected` eliminated on its own equations, by Newton's method on
+a decomposition cut at [`LM_TRUNCATION`](@ref), run to GeometricSolvers' round-off floor or
+[`LM_INNER_ITERATIONS`](@ref) steps. The method is [`lm_method`](@ref). The options stop a solve
+on GeometricSolvers' residual test with `f_abstol` and `f_reltol`, at `max_iterations` steps, or
+at the first step that stalls; every other test is off.
+"""
+function lm_setup(x::AbstractVector{T}, f!, n::Integer;
+        max_iterations::Integer = LM_MAX_ITERATIONS, μ₀ = LM_MU_START,
+        f_abstol = zero(T), f_reltol = sqrt(eps(T)),
+        projected::Union{Nothing, Vector{Int}} = nothing) where {T}
+    joint = GeometricSolvers.NonlinearProblem(lm_functions(f!, n)...)
+    problem = if projected === nothing || isempty(projected)
+        joint
+    else
+        inner_method = GeometricSolvers.Newton(;
+            linsolve = GeometricSolvers.SVDFactorization(; rtol = T(LM_TRUNCATION)))
+        inner_options = GeometricSolvers.Options(T; f_abstol = zero(T), f_reltol = zero(T),
+            max_iterations = LM_INNER_ITERATIONS)
+        GeometricSolvers.BlockEliminated(joint, projected; inner_eqs = projected,
+            inner_method, inner_options)
     end
-    return x
+    options = GeometricSolvers.Options(T; f_abstol, f_reltol, x_abstol = zero(T),
+        x_reltol = zero(T), g_tol = zero(T), max_iterations, max_stalls = 1, rate_test = false)
+    return (; problem, method = lm_method(T; μ₀), options)
 end
 
 """
     lm_solve!(x, f!, n; max_iterations, μ₀, f_abstol, f_reltol, projected)
 
 Solve `f(x) = 0` for the `n`-residual `f!` by Levenberg–Marquardt, from `x` and in place, and return
-`(; iterations, residual, initial_residual, converged)`.
+`(; iterations, residual, initial_residual, converged)`. The solve is the one that
+[`lm_setup`](@ref) builds.
 
-`projected`, where given, holds the positions of the unknowns that the projected variant eliminates
-by an inner Newton solve; the outer step is then taken on the Schur complement of that block.
+`iterations` is the number of steps. `residual` and `initial_residual` are `‖F‖` of the whole
+system, also for the projected variant, and `converged` is [`step_converged`](@ref) on them. A guess
+whose residual is not finite returns at once, after one evaluation of `f!`, with no step.
 """
 function lm_solve!(x::AbstractVector{T}, f!, n::Integer;
         max_iterations::Integer = LM_MAX_ITERATIONS, μ₀ = LM_MU_START,
         f_abstol = zero(T), f_reltol = sqrt(eps(T)),
         projected::Union{Nothing, Vector{Int}} = nothing) where {T}
-    options = (f_abstol = f_abstol, f_reltol = f_reltol)
     r = zeros(T, n)
-    r̂ = zeros(T, n)
-    x̂ = similar(x)
-    δ = similar(x)
-    δo = similar(x, projected === nothing ? 0 : n - length(projected))
     f!(r, x)
     r₀ = norm(r)
-    iterations = 0
     all(isfinite, r) ||
-        return (; iterations, residual = r₀, initial_residual = r₀, converged = false)
-    converged = step_converged(r₀, r₀, options)
-    μ = T(μ₀)
-    while !converged && iterations < max_iterations && μ < T(LM_MU_MAX)
-        J = jacobian_of(f!, x, n)
-        if projected === nothing || isempty(projected)
-            F = svd(J)
-            reduced, reduced_residual = nothing, r
-        else
-            F = nothing
-            reduced, reduced_residual = project!(x, f!, r, J, projected)
-        end
-        accepted = false
-        while !accepted && iterations < max_iterations && μ < T(LM_MU_MAX)
-            iterations += 1
-            if F === nothing
-                lm_step!(δo, svd(reduced), reduced_residual, μ)
-                lm_widen!(x̂, x, δo, projected)
-            else
-                lm_step!(δ, F, r, μ)
-                x̂ .= x .+ δ
-            end
-            f!(r̂, x̂)
-            if all(isfinite, r̂) && norm(r̂) < norm(r)
-                copyto!(x, x̂)
-                copyto!(r, r̂)
-                μ = max(μ / 3, T(LM_MU_MIN))
-                accepted = true
-            else
-                μ *= 4
-            end
-            converged = step_converged(norm(r), r₀, options)
-        end
-    end
-    return (; iterations, residual = norm(r), initial_residual = r₀, converged)
-end
-
-"""
-    lm_widen!(x̂, x, δ, projected)
-
-Write the outer step `δ` of the solved block onto the iterate `x` into `x̂`; the eliminated block
-stays where the inner solve put it.
-"""
-function lm_widen!(x̂::AbstractVector, x::AbstractVector, δ::AbstractVector,
-        projected::Vector{Int})
-    copyto!(x̂, x)
-    k = 0
-    for i in eachindex(x)
-        i in projected && continue
-        k += 1
-        x̂[i] += δ[k]
-    end
-    return x̂
-end
-
-"""The positions `1:n` without the eliminated block."""
-function lm_solved_indices(n::Integer, projected::Vector{Int})
-    return [i for i in 1:n if !(i in projected)]
-end
-
-"""
-    project!(x, f!, r, J, projected)
-
-Bring the eliminated block of `x` to a root of its own equations by Newton's method with the
-minimum-norm step of a truncated decomposition, and return the Schur complement
-`J_oo − J_oa J_aa⁺ J_ao` and the residual of the solved block.
-
-`J` stays the one the outer iterate was given for the whole loop, so the inner step is Newton's
-method of a frozen Jacobian; it is recomputed once, after the loop, for the Schur complement.
-
-The inner solve stops when a step no longer lowers the eliminated block's residual, when it starts
-there, or after [`LM_INNER_ITERATIONS`](@ref) steps.
-"""
-function project!(x::AbstractVector{T}, f!, r::AbstractVector{T}, J::AbstractMatrix{T},
-        projected::Vector{Int}) where {T}
-    solved = lm_solved_indices(length(x), projected)
-    δa = zeros(T, length(projected))
-    r̂ = similar(r)
-    x̂ = similar(x)
-    m = norm(view(r, projected))
-    for _ in 1:LM_INNER_ITERATIONS
-        Jaa = J[projected, projected]
-        lm_step!(δa, svd(Jaa), view(r, projected), zero(T), T(LM_TRUNCATION))
-        copyto!(x̂, x)
-        for (k, i) in enumerate(projected)
-            x̂[i] += δa[k]
-        end
-        f!(r̂, x̂)
-        all(isfinite, r̂) || break
-        m̂ = norm(view(r̂, projected))
-        m̂ < m || break
-        copyto!(x, x̂)
-        copyto!(r, r̂)
-        m = m̂
-        iszero(m) && break
-    end
-    J = jacobian_of(f!, x, length(r))
-    Jaa = J[projected, projected]
-    A = svd(Jaa)
-    cut = T(LM_TRUNCATION) * (isempty(A.S) ? zero(T) : first(A.S))
-    keep = [k for k in eachindex(A.S) if A.S[k] > cut]
-    Jao = J[projected, solved]
-    JoaV = J[solved, projected] * view(A.V, :, keep)
-    reduced = J[solved, solved]
-    UtJoa = transpose(view(A.U, :, keep)) * Jao
-    for k in eachindex(keep), j in eachindex(solved), i in eachindex(solved)
-        reduced[i, j] -= JoaV[i, k] * UtJoa[k, j] / A.S[keep[k]]
-    end
-    return reduced, view(r, solved)
+        return (; iterations = 0, residual = r₀, initial_residual = r₀, converged = false)
+    (; problem, method, options) = lm_setup(x, f!, n;
+        max_iterations, μ₀, f_abstol, f_reltol, projected)
+    x̂, status = GeometricSolvers.solve(problem, x, method; options)
+    copyto!(x, x̂)
+    f!(r, x)
+    residual = norm(r)
+    return (; iterations = Int(status.iterations), residual, initial_residual = r₀,
+        converged = step_converged(residual, r₀, options))
 end
 
 """
