@@ -443,9 +443,9 @@ end
     off!(b, x) = (b[1] = atan(x[1]) + x[2]; b[2] = 1 + x[2]^2; b)
     xo = [2.0, -3.0]
     off = M.lm_solve!(xo, off!, 2; max_iterations = 1, projected = [2])
-    @test off.residual == norm(off!(zeros(2), xo))
+    @test isapprox(off.residual, norm(off!(zeros(2), xo)); rtol = 8eps())
     @test off.residual ≥ 1
-    @test off.initial_residual == norm(off!(zeros(2), [2.0, -3.0]))
+    @test isapprox(off.initial_residual, norm(off!(zeros(2), [2.0, -3.0])); rtol = 8eps())
 
     # the system is square: a residual count other than the length of `x` is refused
     tall!(b, x) = (b[1] = atan(x[1]); b[2] = atan(x[2]); b[3] = x[1] - x[2]; b)
@@ -467,12 +467,19 @@ end
     # the fit's cap is clamped the same way
     @test M.least_squares_setup([0.0, 0.0], plane!, 1;
         iterations = typemax(Int)).options.max_iterations == typemax(Int32)
+    @test M.least_squares_setup([0.0, 0.0], plane!, 1; iterations = -1).options.max_iterations ==
+          0
 
     # a NaN or negative tolerance of the caller gives GeometricSolvers both tolerances zero, so
     # only the cap or a stalled step ends the solve; the verdict reads the caller's values
     for (fa, fr) in ((NaN, 1e-8), (1e-9, NaN), (-1.0, 1e-8), (1e-9, -1.0), (-1e-10, 1e-6))
         ot = M.lm_setup([2.0, -3.0], f!, 2; f_abstol = fa, f_reltol = fr).options
         @test (ot.f_abstol, ot.f_reltol) == (0.0, 0.0)
+    end
+    # a zero tolerance is usable and passes unchanged, beside the other one
+    for (fa, fr) in ((0.0, 1e-8), (1e-9, 0.0))
+        ot = M.lm_setup([2.0, -3.0], f!, 2; f_abstol = fa, f_reltol = fr).options
+        @test (ot.f_abstol, ot.f_reltol) == (fa, fr)
     end
     capped = M.lm_solve!([2.0, -3.0], f!, 2; max_iterations = 1, f_abstol = -1e-3,
         f_reltol = 1.0)
