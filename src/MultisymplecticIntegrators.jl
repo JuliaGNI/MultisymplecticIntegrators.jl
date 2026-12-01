@@ -5,9 +5,10 @@ using GeometricEquations
 using GeometricIntegratorsBase
 using GeometricSolutions
 using LinearAlgebra: Diagonal, I, UpperTriangular, axpy!, dot, ldiv!,
-                     mul!, norm, rdiv!, svd
+                     mul!, norm, rdiv!
 using SimpleSplines
 using SimpleSolvers
+import GeometricSolvers
 import ForwardDiff: gradient, jacobian, value
 using SparseArrays
 using Random: AbstractRNG, Xoshiro

@@ -295,25 +295,27 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-11-10
 
-### K53 · The plateau probe's extended-precision entry cannot run, because the fit of the first datum takes an SVD that `LinearAlgebra` does not provide at `BigFloat`.
+### K53 · The plateau probe's extended-precision entry cannot run, because the fit of the first datum takes an SVD that GeometricSolvers does not provide at `BigFloat`.
 
-- location: `scripts/experiments.jl` (the `BigFloat` plateau entry);
-  `src/core/levenberg_marquardt.jl:182` (`least_squares!`), reached from
+- location: `scripts/experiments.jl` (the `BigFloat` plateau entry); GeometricSolvers 0.1.0's
+  `SVDFactorization`, which factorises only LAPACK element types, called from
+  `src/core/levenberg_marquardt.jl:221` (`least_squares!`), reached from
   `src/couplings/fixed_boundary.jl:632` (`first_datum!`)
 - evidence: `integrate` of a `BigFloat` `Wave` with
   `FixedBoundaryNetwork(Sx = 4, St = 4, ncells = 3, nq = (6, 4))`, `solver =
   LevenbergMarquardt()` and `f_reltol = big"1e-30"` raises `MethodError: no method matching
-  svd!(::Matrix{BigFloat}; full::Bool, alg::LinearAlgebra.DivideAndConquer, atol::Int64,
-  rtol::Int64)` in `least_squares!`, which `first_datum!` calls from `slab_bottom!` before the
-  first slab is solved (Julia 1.13.4, GeometricSolutions 0.7.2, the package's own environment).
+  factorize!!(::GeometricSolvers.DenseSVD{Matrix{BigFloat}, …},
+  ::GeometricSolvers.SVDFactorization{Nothing, BigFloat}, ::Matrix{BigFloat})` in
+  `least_squares!`, which `first_datum!` calls from `slab_bottom!` before the first slab is solved
+  (Julia 1.13.4, GeometricSolvers 0.1.0, the package's own test environment).
   `GeometricSolution(problem)` builds at `BigFloat`. The entry names its own `f_reltol =
   big"1e-8"`, because the family measures no tolerance at `BigFloat` and refuses a caller there
   that names none, and `fixed_boundary_solver_keywords` hands the entry's value to the solver, so
   an integrator that names `LevenbergMarquardt()` builds, as "FB18" builds it; under the default
   `Newton()` the build stops earlier, at SimpleSolvers' refusal of `LapackPivotedQR` at `BigFloat`
   (FB8). The entry stays in the registry and in the build-only testset "FB18", which builds it and
-  never runs it. No environment of the package loads a generic `svd!` for `BigFloat`; whether
-  `GenericLinearAlgebra` supplies one with these keywords is not measured.
+  never runs it. GeometricSolvers 0.1.0 defines the dense SVD's `factorize!!` for a
+  `StridedMatrix{<:BlasFloat}` only (`src/linear/dense.jl:330`).
 - kind: defect
 - found: 2026-11-10
 
@@ -584,7 +586,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   whole slab residual into a dense matrix, which `factorize!(lsolver, jacobianmatrix(s))` factorises
   (`src/core/slab_integrator.jl:690-691`) under `linear_solver = true`. The fixed-boundary
   network's `LevenbergMarquardt` takes `ForwardDiff`'s `jacobian` of the residual as well
-  (`jacobian_of`, `src/core/levenberg_marquardt.jl:159`). Under a B-spline ansatz with a
+  (`jacobian_of`, `src/core/levenberg_marquardt.jl:139`). Under a B-spline ansatz with a
   coupling that adds no lifting, a coefficient reaches only the residual rows of its own support,
   so the matrix is sparse there and is stored and factorised dense. Under `HardConstraintLifting`,
   `transform_field!` subtracts `(1 - t̂)` times the coefficient-dependent bottom correction from
@@ -685,3 +687,50 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   it, names `LevenbergMarquardt()`.
 - kind: defect
 - found: #91
+
+### K95 · The projected Levenberg–Marquardt solve evaluates the Jacobian of the whole slab at every inner Newton step.
+
+- location: `src/core/levenberg_marquardt.jl` (`lm_setup`, the `BlockEliminated` problem);
+  GeometricSolvers 0.1.0's `BlockEliminated`, which calls the problem's `J` for the whole system
+- evidence: `LevenbergMarquardt(variable_projection = true)` eliminates the bubble's output block
+  by `BlockEliminated` on the square problem whose `J` is `jacobian_of`, the `ForwardDiff`
+  Jacobian of the whole slab residual. `BlockEliminated` solves the block again at every outer
+  trial and evaluates that Jacobian at every inner Newton step. Its inner stop is the larger of
+  `10 eps ‖F_y⁰‖` and `‖F_o‖² / 2` of the outer residual. Late in a solve the second falls below
+  the first, which a slab residual does not reach, and the inner loop then runs to its cap of 50
+  steps: GeometricSolvers 0.1.0 takes a step that does not lower the inner residual and goes on.
+  Under the profiler, 88 % of a projected run (`Wave`, `:tsr`, `Continuation()`, cap 3, two steps)
+  is in `jacobian_of`, 85 % from the inner Newton loop. The two projected runs from
+  `Continuation()`, the guess of K52 (`Wave`, `h = 0.05`, two steps, cap 20; Julia 1.13.4, aarch64
+  macOS, one run each), take 7.2 s (`:abg`) and 108.3 s (`:tsr`), where the hand-written solve
+  took 3.0 s and 0.5 s. A copy of the inner loop that stops at the first step that does not lower
+  the inner residual takes 5.4 s and 15.0 s, with the same residuals and solution errors to three
+  digits. The inner `Newton` here truncates its SVD on a rank-deficient block and projects at
+  almost every step, so the stop must apply also after a projection.
+  JuliaGNI/GeometricSolvers.jl#164, released in 0.1.1, starts such a step from the residual at the
+  projected iterate and stops at every step: at its head 23c81f7, the two runs make 1268 and 2176
+  slab Jacobians, against 1323 and 4715 on 0.1.0, in 5.8 s and 32.0 s (load average 6 to 9). The `:tsr`
+  solution errors agree to four digits; the `:abg` step-2 error is 1.82e-4, against 2.40e-4. The
+  compat bound `"0.1"` admits both releases. A Jacobian of
+  the eliminated block alone needs `BlockEliminated` to take one.
+- kind: upstream
+- found: 2026-11-30; a limit of the chosen form: the projected variant is
+  `BlockEliminated(NonlinearProblem(f!, J), projected; …)` with the package's Jacobian as `J`
+
+### K96 · `least_squares!` infers `Any`, and `lm_solve!` infers `iterations::Any`, because two GeometricSolvers constructors infer a non-concrete type.
+
+- location: `src/core/levenberg_marquardt.jl:176` (`lm_method`), `:253` (`lm_setup`);
+  GeometricSolvers 0.1.0's `LevenbergMarquardt(R; …)` and `BlockEliminated(…)`
+- evidence: `LevenbergMarquardt(T; μ₀, …)` with a runtime `μ₀` infers
+  `LevenbergMarquardt{T, Val{_A}}`, because it returns `Val(scaling)` from a runtime `Symbol`, and
+  `BlockEliminated(…)` leaves its `linear_inner` type parameter as `_A`. In a fresh process,
+  `Base.return_types(least_squares!, (Vector{Float64}, typeof(fit!), Int))` gives `Any`, and the
+  same for `lm_solve!` gives a `NamedTuple` with `iterations::Any`. On concrete inputs
+  `GeometricSolvers.solve` infers `iterations::Int32`, and every value is right. The cost is one
+  dynamic dispatch per solve: on a 3×1 fit at a cap of 50 (Julia 1.13.4), 3.4 µs and 4048 B with
+  a typed method against 5.0 µs and 4896 B. The fix is in the two constructors; the change that
+  takes it adds `@inferred` tests on `least_squares!` and `lm_solve!`.
+- kind: upstream
+- found: 2026-12-01; a limit of the chosen form: the change that brings in GeometricSolvers
+  builds `LevenbergMarquardt(T; μ₀, …)` and `BlockEliminated(…)` from the caller's values and
+  leaves GeometricSolvers unchanged

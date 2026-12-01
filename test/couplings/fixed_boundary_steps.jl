@@ -5,6 +5,7 @@
 using GeometricBase: parameters, timestep, timespan
 using GeometricIntegratorsBase
 using GeometricSolutions
+import GeometricSolvers
 using LinearAlgebra: BLAS, ColumnNorm, diag, norm, qr
 using MultisymplecticIntegrators
 using Random
@@ -238,7 +239,6 @@ end
         @test M.variable_projection_indices(slab.method) ==
               collect((M.nfree(ansatz) - slot + 1):M.nfree(ansatz))
         projected = M.variable_projection_indices(slab.method)
-        n = length(c.x)
         oracle = ActionOracle(problem, slab.method; block = c.ansatz)
         datum = fixed_datum(c)
         M.initial_guess!(current(slab.solstep), nothing, p, int)
@@ -247,66 +247,32 @@ end
         # it writes the same vector; that is what lets the two applications a step makes agree.
         M.initial_guess!(current(slab.solstep), nothing, p, int)
         @test c.x == θ₀
-        f! = (b, z) -> (M.residual!(b, z, nothing, p, int); b)
-        # 1. the inner solve: after it, the eliminated block is at a root of its own equations, and
-        # the block was not already there — both at the oracle's gradient
+        # the guess is not at a root of the eliminated block's equations: the scale of the
+        # oracle's gradient at the projected rows
         g₀ = oracle_residual(oracle, datum, θ₀)
         scale = maximum(abs, view(g₀, projected))
         @test scale ≥ sqrt(eps(Float64))
-        x = copy(θ₀)
-        r = slab_residual(int, x, p)
-        reduced, _ = M.project!(x, f!, r, M.jacobian_of(f!, x, n), projected)
-        floor = maximum(abs, view(oracle_residual(oracle, datum, x), projected))
-        # the same rule as FB1's, at the rows FB5 measures: the inner solve's residual is compared
-        # with the larger of the old bound and the round-off floor of the oracle's own gradient at
-        # this point, read at the projected rows
-        noise = oracle_floor(oracle, datum, x; rows = projected)
-        @test noise ≤ 1e6 * eps(Float64) * scale
-        @test floor ≤ max(100 * eps(Float64) * scale, noise)
-        @info("FB5 the inner solve",
-            VERSION, T="Float64", name=name, form=form, scale=scale,
-            floor=floor, noise=noise, machine=Sys.MACHINE, cpu=Sys.CPU_NAME,
-            blas_threads=BLAS.get_num_threads(), check_bounds=Base.JLOptions().check_bounds)
-        @info("FB5 the inner solve's floor", VERSION, T="Float64", name=name, form=form,
-            ratio=Float64(noise/(eps(Float64)*scale)),
-            machine=Sys.MACHINE, cpu=Sys.CPU_NAME,
-            blas_threads=BLAS.get_num_threads(),
-            check_bounds=Base.JLOptions().check_bounds)
-        # 2. the Schur complement against central differences of z ↦ F_o(z, a*(z)), each inner solve
-        # warm-started at the solved `a`
-        solved = M.lm_solved_indices(n, projected)
-        function reduced_residual(z)
-            rp = slab_residual(int, z, p)
-            M.project!(copy(z), f!, rp, M.jacobian_of(f!, z, n), projected)
-            return view(rp, solved)
-        end
-        z = copy(x)
-        worst = zero(Float64)
-        for (k, j) in enumerate(solved)
-            δ = cbrt(eps(Float64)) / 10 * max(1, abs(x[j]))
-            up = copy(z)
-            up[j] += δ
-            down = copy(z)
-            down[j] -= δ
-            difference = (reduced_residual(up) .- reduced_residual(down)) ./ (2δ)
-            ratio = maximum(abs, difference - view(reduced, :, k)) /
-                    (sqrt(eps(Float64)) * maximum(abs, reduced))
-            worst = max(worst, ratio)
-            @test ratio ≤ 1
-        end
-        @info("FB5 the reduced Jacobian against differences",
-            VERSION, T="Float64", name=name, form=form,
-            worst=worst, machine=Sys.MACHINE, cpu=Sys.CPU_NAME,
-            blas_threads=BLAS.get_num_threads(), check_bounds=Base.JLOptions().check_bounds)
-        # 3. one projected step: its recorded residual is the test's own full-system `‖F‖`
-        guess = c.x
-        r₀ = norm(slab_residual(int, guess, p))
+        # one projected step: its recorded residual is the test's own full-system `‖F‖`
+        r₀ = norm(slab_residual(int, θ₀, p))
         integrate!(slab.solstep, int)
         x₁ = copy(c.x)
+        @test x₁ != θ₀
         @test c.iterations[end] ≤ 5
         @test abs(c.residuals[end] - norm(slab_residual(int, x₁, p))) ≤
               8 * eps(Float64) * max(1, c.residuals[end])
         @test abs(c.initial_residuals[end] - r₀) ≤ 8 * eps(Float64) * max(1, r₀)
+        # after the step, the eliminated block is at a root of its own equations: the oracle's
+        # gradient at the projected rows is compared with the larger of `100 eps · scale` and the
+        # round-off floor of the oracle's own gradient at the result, read at the projected rows
+        floor = maximum(abs, view(oracle_residual(oracle, datum, x₁), projected))
+        noise = oracle_floor(oracle, datum, x₁; rows = projected)
+        @test noise ≤ 1e6 * eps(Float64) * scale
+        @test floor ≤ max(100 * eps(Float64) * scale, noise)
+        @info("FB5 the eliminated block after one projected step",
+            VERSION, T="Float64", name=name, form=form, scale=scale,
+            floor=floor, noise=noise, ratio=Float64(noise/(eps(Float64)*scale)),
+            machine=Sys.MACHINE, cpu=Sys.CPU_NAME,
+            blas_threads=BLAS.get_num_threads(), check_bounds=Base.JLOptions().check_bounds)
     end
 end
 
@@ -374,10 +340,153 @@ end
     @test norm(x) ≤ 1e-8
     @test result.residual == norm(atan.(x))
     @test result.initial_residual > 1
+    # a guess whose residual is not finite returns at once, with `f!` evaluated once
+    calls = Ref(0)
+    counted!(b, x) = (calls[] += 1; b .= atan.(x))
     y = [NaN, 0.0]
-    nan = M.lm_solve!(y, f!, 2; max_iterations = 300, f_abstol = 0.0, f_reltol = 1e-8)
+    nan = M.lm_solve!(y, counted!, 2; max_iterations = 300, f_abstol = 0.0, f_reltol = 1e-8)
     @test nan.iterations == 0
     @test !nan.converged
+    @test calls[] == 1
+    @test isequal(y, [NaN, 0.0])
+    @test isnan(nan.residual) && isnan(nan.initial_residual)
+
+    # the schedule and the cuts of the solve that `lm_solve!` hands to GeometricSolvers
+    joint = M.lm_setup([2.0, -3.0], f!, 2)
+    @test joint.problem isa GeometricSolvers.NonlinearProblem
+    @test joint.problem.J !== nothing
+    @test joint.method isa GeometricSolvers.Newton
+    lm = joint.method.globalization
+    @test lm isa GeometricSolvers.LevenbergMarquardt{Float64}
+    @test (lm.μ₀, lm.μ_min, lm.μ_max, lm.μ_decrease, lm.μ_increase) ==
+          (1e-6, 1e-15, 1e12, 1 / 3, 4.0)
+    @test joint.method.linsolve isa GeometricSolvers.SVDFactorization
+    @test joint.method.linsolve.rtol == 0
+    @test M.lm_setup([2.0, -3.0], f!, 2; μ₀ = 1e-3).method.globalization.μ₀ == 1e-3
+    projected = M.lm_setup([2.0, -3.0], f!, 2; projected = [2])
+    @test projected.problem isa GeometricSolvers.BlockEliminated
+    @test collect(projected.problem.inner) == [2]
+    @test collect(projected.problem.inner_eqs) == [2]
+    @test projected.problem.prob.J !== nothing
+    @test projected.problem.inner_method isa GeometricSolvers.Newton
+    @test projected.problem.inner_method.linsolve.rtol == 1e-12
+    # GeometricSolvers' default inner stop, tied to the outer residual: zero inner tolerances
+    # chase a round-off floor that a slab residual does not reach, at one Jacobian of the whole
+    # slab per inner step (K95)
+    @test projected.problem.inner_options === nothing
+    @test projected.method.globalization === lm
+    @test projected.method.linsolve.rtol == 0
+    # an empty projected block is solved as the joint system
+    @test M.lm_setup([2.0, -3.0], f!, 2; projected = Int[]).problem isa
+          GeometricSolvers.NonlinearProblem
+
+    # the stops: only the residual test, the cap and `μ > μ_max` end a solve
+    o = M.lm_setup([2.0, -3.0], f!, 2; max_iterations = 7, f_abstol = 1e-9,
+        f_reltol = 1e-8).options
+    @test o isa GeometricSolvers.Options{Float64}
+    @test (o.f_abstol, o.f_reltol, o.x_abstol, o.x_reltol, o.g_tol, o.max_iterations,
+        o.max_stalls, o.rate_test) == (1e-9, 1e-8, 0.0, 0.0, 0.0, 7, 1, false)
+
+    # the verdict is the package's rule, `‖F‖ ≤ f_abstol + f_reltol ‖F₀‖`, not the code of the
+    # status: GeometricSolvers' test is `max(f_abstol, f_reltol ‖F₀‖) = 0.6 r < r`, the sum is 1.2 r
+    F₀ = norm(atan.([2.0, -3.0]))
+    strict = M.lm_solve!([2.0, -3.0], f!, 2; max_iterations = 2, f_abstol = 0.0,
+        f_reltol = 1e-12)
+    @test !strict.converged
+    r = strict.residual
+    second = M.lm_solve!([2.0, -3.0], f!, 2; max_iterations = 2, f_abstol = 0.6r,
+        f_reltol = 0.6r / F₀)
+    @test second.iterations == strict.iterations == 2
+    @test isapprox(second.residual, r; rtol = 8 * eps(Float64))
+    @test second.converged
+
+    # steps are counted: the undamped first trial from `x = 2` overshoots, so a count of trials
+    # would be at least 2 after one step
+    @test abs(atan(2.0 - 5 * atan(2.0))) > abs(atan(2.0))
+    z = [2.0, -3.0]
+    one_step = M.lm_solve!(z, f!, 2; max_iterations = 1)
+    @test one_step.iterations == 1
+    @test norm(atan.(z)) < F₀
+
+    # the fits: a least-squares problem run to the cap of steps, every stopping tolerance zero
+    fit = M.least_squares_setup([2.0, -3.0], f!, 2; iterations = 400, μ₀ = 1e-3)
+    @test fit.problem isa GeometricSolvers.LeastSquaresProblem
+    @test fit.problem.J !== nothing
+    @test fit.problem.output_length == 2
+    @test fit.method isa GeometricSolvers.Newton
+    @test fit.method.globalization.μ₀ == 1e-3
+    @test fit.method.globalization.μ_min == 1e-12
+    @test fit.method.linsolve.rtol == 0
+    fo = fit.options
+    @test (fo.f_abstol, fo.f_reltol, fo.x_abstol, fo.x_reltol, fo.g_tol, fo.max_iterations,
+        fo.max_stalls) == (0.0, 0.0, 0.0, 0.0, 0.0, 400, 1)
+    # the fit of `(x − 1, x − 3, 2x)` ends at its least-squares minimum `2/3`
+    line!(b, x) = (b[1] = x[1] - 1; b[2] = x[1] - 3; b[3] = 2x[1]; b)
+    xl = [0.0]
+    @test M.least_squares!(xl, line!, 3) === xl
+    @test isapprox(xl[1], 2 / 3; atol = 1e-10)
+    @test M.least_squares_setup([0.0], line!, 3).problem.output_length == 3
+    # an underdetermined fit, one residual in two unknowns, is padded with a zero row: the
+    # problem has two rows, the second of the residual and of the Jacobian zero, and the fit
+    # ends at the minimum-norm solution `[0.2, 0.4]` of `x₁ + 2x₂ = 1`
+    plane!(b, x) = (b[1] = x[1] + 2x[2] - 1; b)
+    under = M.least_squares_setup([0.0, 0.0], plane!, 1)
+    @test under.problem.output_length == 2
+    ru = under.problem.F(fill(NaN, 2), [0.0, 0.0], nothing)
+    @test ru[1] == -1 && ru[2] == 0
+    Ju = under.problem.J(fill(NaN, 2, 2), [0.0, 0.0], nothing)
+    @test Ju[1, :] == [1.0, 2.0] && Ju[2, :] == [0.0, 0.0]
+    @test norm(M.least_squares!([0.0, 0.0], plane!, 1) - [0.2, 0.4]) ≤ 1e-12
+
+    # the projected variant records `‖F‖` of the whole system at its result: the eliminated
+    # equation `1 + x₂² = 0` has no root, so its row keeps the whole residual at least 1 while
+    # the reduced residual leaves that row out
+    off!(b, x) = (b[1] = atan(x[1]) + x[2]; b[2] = 1 + x[2]^2; b)
+    xo = [2.0, -3.0]
+    off = M.lm_solve!(xo, off!, 2; max_iterations = 1, projected = [2])
+    @test isapprox(off.residual, norm(off!(zeros(2), xo)); rtol = 8eps())
+    @test off.residual ≥ 1
+    @test isapprox(off.initial_residual, norm(off!(zeros(2), [2.0, -3.0])); rtol = 8eps())
+
+    # the system is square: a residual count other than the length of `x` is refused
+    tall!(b, x) = (b[1] = atan(x[1]); b[2] = atan(x[2]); b[3] = x[1] - x[2]; b)
+    wide!(b, x) = (b[1] = atan(x[1]); b)
+    square = "^DimensionMismatch: lm_solve! solves a square system, got"
+    @test_throws Regex("$square 3 residuals in 2 unknowns\$") M.lm_solve!(
+        [2.0, -3.0], tall!, 3)
+    @test_throws Regex("$square 1 residuals in 2 unknowns\$") M.lm_solve!(
+        [2.0, -3.0], wide!, 1)
+
+    # a cap below zero takes no step, and a cap past GeometricSolvers' `Int32` count runs
+    below = [2.0, -3.0]
+    none = M.lm_solve!(below, f!, 2; max_iterations = -1)
+    @test none.iterations == 0 && !none.converged && below == [2.0, -3.0]
+    above = [2.0, -3.0]
+    huge = M.lm_solve!(above, f!, 2; max_iterations = typemax(Int), f_abstol = 0.0,
+        f_reltol = 1e-12)
+    @test huge.converged && norm(above) ≤ 1e-8
+    # the fit's cap is clamped the same way
+    @test M.least_squares_setup([0.0, 0.0], plane!, 1;
+        iterations = typemax(Int)).options.max_iterations == typemax(Int32)
+    @test M.least_squares_setup([0.0, 0.0], plane!, 1; iterations = -1).options.max_iterations ==
+          0
+
+    # a NaN or negative tolerance of the caller gives GeometricSolvers both tolerances zero, so
+    # only the cap or a stalled step ends the solve; the verdict reads the caller's values
+    for (fa, fr) in ((NaN, 1e-8), (1e-9, NaN), (-1.0, 1e-8), (1e-9, -1.0), (-1e-10, 1e-6))
+        ot = M.lm_setup([2.0, -3.0], f!, 2; f_abstol = fa, f_reltol = fr).options
+        @test (ot.f_abstol, ot.f_reltol) == (0.0, 0.0)
+    end
+    # a zero tolerance is usable and passes unchanged, beside the other one
+    for (fa, fr) in ((0.0, 1e-8), (1e-9, 0.0))
+        ot = M.lm_setup([2.0, -3.0], f!, 2; f_abstol = fa, f_reltol = fr).options
+        @test (ot.f_abstol, ot.f_reltol) == (fa, fr)
+    end
+    capped = M.lm_solve!([2.0, -3.0], f!, 2; max_iterations = 1, f_abstol = -1e-3,
+        f_reltol = 1.0)
+    @test capped.iterations == 1 && capped.converged
+    unset = M.lm_solve!([2.0, -3.0], f!, 2; max_iterations = 3, f_abstol = NaN)
+    @test unset.iterations == 3 && !unset.converged
 end
 
 # ---- FB8 -----------------------------------------------------------------------------

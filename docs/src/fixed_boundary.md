@@ -17,7 +17,9 @@ LAPACK's, which refuses an element type LAPACK does not provide, such as `BigFlo
 integrator at such a type names its solver as well as its tolerance. A caller may name
 [`LevenbergMarquardt`](@ref) instead, which damps the step by a shift on the singular values of the
 Jacobian; `LevenbergMarquardt(variable_projection = true)` eliminates the bubble's output weights in
-an inner solve.
+an inner solve. Both variants solve by GeometricSolvers' Newton method with its
+Levenberg–Marquardt globalization, the projected one on GeometricSolvers' `BlockEliminated`, and
+the least-squares fits of the datum and of the level solve the same way.
 
 The default guess, [`Continuation`](@ref), starts the solved level at the previous level's
 parameters and the bubble at the previous slab's, and at the first slab at the datum and at
