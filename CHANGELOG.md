@@ -146,31 +146,33 @@ keeping.
   such a type names its solver, `solver = LevenbergMarquardt()`, as well as its tolerance.
 - **Levenberg–Marquardt solves with `GeometricSolvers`, and the Julia floor rises to
   `julia = "1.13"`.** `GeometricSolvers = "0.1"` is a new dependency, and `GeometricSolvers` needs
-  Julia 1.13, so the floor moves from 1.12 to `julia = "1.13"`, which supersedes the 1.12 floor named
-  above. The `ForwardDiff` bound is `ForwardDiff = "1.4"` (it was `"0.10.36, 1"`). `SimpleSolvers`
-  stays, because the Newton paths still use it.
+  Julia 1.13, so the floor moves from 1.12 to `julia = "1.13"`, which supersedes the 1.12 floor
+  named above. The `ForwardDiff` bound is `ForwardDiff = "1.4"` (it was `"0.10.36, 1"`).
+  `SimpleSolvers` stays, because the Newton paths still use it.
   The `LevenbergMarquardt()` solver of the fixed-boundary family, with its
   `variable_projection = true` variant, and the two least-squares fits of the datum and the level
   (`least_squares!`) solve with `GeometricSolvers`' `Newton` method and its `LevenbergMarquardt`
   globalization on an uncut SVD, `SVDFactorization(; rtol = 0)`. The damping schedule is the one
-  the package had: μ starts at 1e-6, is divided by 3 on an accepted step down to 1e-15 (1e-12 for
-  the fits) and multiplied by 4 on a rejected one, and a step stalls, which stops the solve, past
-  μ = 1e12. The hand-written SVD step and Schur complement (`lm_step!`, `lm_widen!`,
-  `lm_solved_indices` and `project!` of `levenberg_marquardt.jl`) are removed; none was exported.
+  the package had: μ starts at 1e-6 (1e-3 for the fit of the datum), is divided by 3 on an accepted
+  step down to 1e-15 (1e-12 for the fits) and multiplied by 4 on a rejected one, and a step stalls,
+  which stops the solve, past μ = 1e12. The hand-written SVD step and Schur complement
+  (`lm_step!`, `lm_widen!`, `lm_solved_indices` and `project!` of `levenberg_marquardt.jl`) are
+  removed; none was exported.
   What a caller sees:
   - A solve's iteration count is the number of steps, not the number of trial steps, accepted or
     rejected, and `max_iterations` caps steps.
-  - The fits run to their cap of steps (400, 1000, or the `iterations` of the method) or to the first
-    stalled step, where they ran a fixed number of trials.
+  - The fits run to their cap of steps (1000 for the datum, the `iterations` of the method for the
+    level) or to the first stalled step, where they ran a fixed number of trials.
   - The projected variant is `GeometricSolvers`' `BlockEliminated`. Its inner Newton solve (SVD cut
     at 1e-12, up to 50 steps) runs to the round-off floor of `GeometricSolvers`. The recorded
     residual is still ‖F‖ of the whole system, and a solve is converged by the package's
     `step_converged` rule as before.
     It costs far more per step: `LevenbergMarquardt(variable_projection = true)` evaluates the
     `ForwardDiff` Jacobian of the whole slab at every inner Newton step and every outer trial. On
-    `Wave` with `h = 0.05`, two steps, cap 20, from `Continuation()`, the solve takes 369.9 s where
-    it took 5.1 s under `:abg`, and 250.8 s where it took 1.1 s under `:tsr`. The joint solve is not
-    affected in the same way. K95 in `KNOWN_ISSUES.md` records it.
+    `Wave` with `h = 0.05`, two steps, cap 20, from `Continuation()`, one run on an aarch64 Mac with
+    Julia 1.13.4 took 216.5 s where it took 3.0 s under `:abg`, and 139.1 s where it took 0.5 s
+    under `:tsr`. The joint solve is not affected in the same way. K95 in `KNOWN_ISSUES.md` records
+    it.
   - A fit with fewer residuals than unknowns is padded with zero rows, because the least-squares
     problem of `GeometricSolvers` requires at least as many residuals as unknowns. Zero rows leave
     every step unchanged.
@@ -180,9 +182,9 @@ keeping.
     `GeometricSolvers`, which takes only LAPACK types.
 
   In the tests, testset FB5 checks the outcome of one projected step (the eliminated block at a root
-  of its own equations, and the residuals of the record) in place of the checks of the inner solve and
-  the central-difference check of the Schur complement. FB7 asserts the method, the options and the
-  stops that the solve hands to `GeometricSolvers`.
+  of its own equations, and the residuals of the record) in place of the checks of the inner solve
+  and the central-difference check of the Schur complement. FB7 asserts the method, the options and
+  the stops that the solve hands to `GeometricSolvers`.
 
 ### New Features
 
