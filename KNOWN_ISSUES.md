@@ -706,3 +706,21 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-11-30; a limit of the chosen form: the projected variant is
   `BlockEliminated(NonlinearProblem(f!, J), projected; …)` with the package's Jacobian as `J`
+
+### K96 · `least_squares!` infers `Any`, and `lm_solve!` infers `iterations::Any`, because two GeometricSolvers constructors infer a non-concrete type.
+
+- location: `src/core/levenberg_marquardt.jl:176` (`lm_method`), `:253` (`lm_setup`);
+  GeometricSolvers 0.1.0's `LevenbergMarquardt(R; …)` and `BlockEliminated(…)`
+- evidence: `LevenbergMarquardt(T; μ₀, …)` with a runtime `μ₀` infers
+  `LevenbergMarquardt{T, Val{_A}}`, because it returns `Val(scaling)` from a runtime `Symbol`, and
+  `BlockEliminated(…)` leaves its `linear_inner` type parameter as `_A`. In a fresh process,
+  `Base.return_types(least_squares!, (Vector{Float64}, typeof(fit!), Int))` gives `Any`, and the
+  same for `lm_solve!` gives a `NamedTuple` with `iterations::Any`. On concrete inputs
+  `GeometricSolvers.solve` infers `iterations::Int32`, and every value is right. The cost is one
+  dynamic dispatch per solve: on a 3×1 fit at a cap of 50 (Julia 1.13.4), 3.4 µs and 4048 B with
+  a typed method against 5.0 µs and 4896 B. The fix is in the two constructors; the change that
+  takes it adds `@inferred` tests on `least_squares!` and `lm_solve!`.
+- kind: upstream
+- found: 2026-12-01; a limit of the chosen form: the port's spec prescribes
+  `LevenbergMarquardt(T; μ₀, …)` and `BlockEliminated(…)` built from the caller's values, and
+  puts a defect found in GeometricSolvers out of the port's diff
