@@ -721,6 +721,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   a typed method against 5.0 µs and 4896 B. The fix is in the two constructors; the change that
   takes it adds `@inferred` tests on `least_squares!` and `lm_solve!`.
 - kind: upstream
-- found: 2026-12-01; a limit of the chosen form: the port's spec prescribes
-  `LevenbergMarquardt(T; μ₀, …)` and `BlockEliminated(…)` built from the caller's values, and
-  puts a defect found in GeometricSolvers out of the port's diff
+- found: 2026-12-01; a limit of the chosen form: the change that brings in GeometricSolvers
+  builds `LevenbergMarquardt(T; μ₀, …)` and `BlockEliminated(…)` from the caller's values and
+  leaves GeometricSolvers unchanged
