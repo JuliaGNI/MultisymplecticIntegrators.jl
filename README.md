@@ -7,7 +7,7 @@ implementation of multi-symplectic schemes in julia
 
 Every integrator family of the old stack at `294f023` is on the current GeometricBase stack; the
 manual has a page with a running example for each, and a map from every old feature to its test
-and its page. `julia = "1.12"` is the floor, and every dependency has a `[compat]` entry.
+and its page. `julia = "1.13"` is the floor, and every dependency has a `[compat]` entry.
 
 ### Git hooks
 

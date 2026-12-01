@@ -698,11 +698,11 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   floor, and each outer trial evaluate that Jacobian, so a projected step computes it far more
   often than a joint step. On `Wave`, `:tsr`, `Continuation()`, a cap of 3 over two steps, a
   counter in `jacobian_of` gave 1006 calls in 0.2 s for the joint solve and 2232 calls in 33.0 s
-  for the projected one (Julia 1.13.4, aarch64 macOS, compiled, one run). The two `k52` projected
-  cases of the part's parity run (`Wave`, `h = 0.05`, two steps, cap 20; Julia 1.13.4, aarch64
-  macOS, one run each) took 3.0 s → 216.5 s (`:abg`) and 0.5 s → 139.1 s (`:tsr`) from the
+  for the projected one (Julia 1.13.4, aarch64 macOS, compiled, one run). Two projected runs from
+  `Continuation()`, the guess of K52 (`Wave`, `h = 0.05`, two steps, cap 20; Julia 1.13.4, aarch64
+  macOS, one run each), took 3.0 s → 216.5 s (`:abg`) and 0.5 s → 139.1 s (`:tsr`) from the
   hand-written solve to this one. A Jacobian of the eliminated block alone needs
   `BlockEliminated` to take one.
 - kind: defect
-- found: 2026-11-30, a limit of the form that the port's spec decides: the projected variant is
+- found: 2026-11-30; a limit of the chosen form: the projected variant is
   `BlockEliminated(NonlinearProblem(f!, J), projected; …)` with the package's Jacobian as `J`
