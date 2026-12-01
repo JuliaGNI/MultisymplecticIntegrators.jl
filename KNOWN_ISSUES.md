@@ -707,10 +707,11 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   the inner residual takes 5.4 s and 15.0 s, with the same residuals and solution errors to three
   digits. The inner `Newton` here truncates its SVD on a rank-deficient block and projects at
   almost every step, so the stop must apply also after a projection.
-  JuliaGNI/GeometricSolvers.jl#164 at 23c81f7 starts such a step from the residual at the
-  projected iterate and stops at every step: the two runs make 1268 and 2176 slab Jacobians,
-  against 1323 and 4715 on 0.1.0, in 5.8 s and 32.0 s (load average 6 to 9). The `:tsr` solution
-  errors agree to four digits; the `:abg` step-2 error is 1.82e-4, against 2.40e-4. The compat bound `"0.1"` takes its 0.1.1 release. A Jacobian of
+  JuliaGNI/GeometricSolvers.jl#164, released in 0.1.1, starts such a step from the residual at the
+  projected iterate and stops at every step: at its head 23c81f7, the two runs make 1268 and 2176
+  slab Jacobians, against 1323 and 4715 on 0.1.0, in 5.8 s and 32.0 s (load average 6 to 9). The `:tsr`
+  solution errors agree to four digits; the `:abg` step-2 error is 1.82e-4, against 2.40e-4. The
+  compat bound `"0.1"` admits both releases. A Jacobian of
   the eliminated block alone needs `BlockEliminated` to take one.
 - kind: upstream
 - found: 2026-11-30; a limit of the chosen form: the projected variant is
