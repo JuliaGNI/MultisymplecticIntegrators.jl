@@ -705,13 +705,13 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   macOS, one run each), take 7.2 s (`:abg`) and 108.3 s (`:tsr`), where the hand-written solve
   took 3.0 s and 0.5 s. A copy of the inner loop that stops at the first step that does not lower
   the inner residual takes 5.4 s and 15.0 s, with the same residuals and solution errors to three
-  digits. JuliaGNI/GeometricSolvers.jl#164 adds that stop, but at its head eeec642 the stop
-  applies only to a step without a rank-deficient projection. The inner `Newton` here truncates its
-  SVD on a rank-deficient block and projects at almost every step, so on eeec642 the two runs make
-  the same 1323 and 4715 slab Jacobians as on 0.1.0. A copy of eeec642 that evaluates the residual
-  again at the projected iterate and then stops at every step makes 1268 and 2176; the PR thread
-  holds that rule and its test run. A Jacobian of the eliminated block alone needs
-  `BlockEliminated` to take one.
+  digits. The inner `Newton` here truncates its SVD on a rank-deficient block and projects at
+  almost every step, so the stop must apply also after a projection.
+  JuliaGNI/GeometricSolvers.jl#164 at 23c81f7 starts such a step from the residual at the
+  projected iterate and stops at every step: the two runs make 1268 and 2176 slab Jacobians,
+  against 1323 and 4715 on 0.1.0, in 5.8 s and 32.0 s (load average 6 to 9). The `:tsr` solution
+  errors agree to four digits; the `:abg` step-2 error is 1.82e-4, against 2.40e-4. The compat bound `"0.1"` takes its 0.1.1 release. A Jacobian of
+  the eliminated block alone needs `BlockEliminated` to take one.
 - kind: upstream
 - found: 2026-11-30; a limit of the chosen form: the projected variant is
   `BlockEliminated(NonlinearProblem(f!, J), projected; …)` with the package's Jacobian as `J`
