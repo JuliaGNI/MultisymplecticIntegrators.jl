@@ -705,7 +705,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   macOS, one run each), take 7.2 s (`:abg`) and 108.3 s (`:tsr`), where the hand-written solve
   took 3.0 s and 0.5 s. A copy of the inner loop that stops at the first step that does not lower
   the inner residual takes 5.4 s and 15.0 s, with the same residuals and solution errors to three
-  digits. A Jacobian of the eliminated block alone needs `BlockEliminated` to take one.
+  digits; JuliaGNI/GeometricSolvers.jl#164 makes that stop, for a 0.1.1 release that the compat
+  bound `"0.1"` takes. A Jacobian of the eliminated block alone needs `BlockEliminated` to take one.
 - kind: upstream
 - found: 2026-11-30; a limit of the chosen form: the projected variant is
   `BlockEliminated(NonlinearProblem(f!, J), projected; …)` with the package's Jacobian as `J`
