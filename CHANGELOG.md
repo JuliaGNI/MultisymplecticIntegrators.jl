@@ -163,16 +163,17 @@ keeping.
     rejected, and `max_iterations` caps steps.
   - The fits run to their cap of steps (1000 for the datum, the `iterations` of the method for the
     level) or to the first stalled step, where they ran a fixed number of trials.
-  - The projected variant is `GeometricSolvers`' `BlockEliminated`. Its inner Newton solve (SVD cut
-    at 1e-12, up to 50 steps) runs to the round-off floor of `GeometricSolvers`. The recorded
-    residual is still ‖F‖ of the whole system, and a solve is converged by the package's
-    `step_converged` rule as before.
-    It costs far more per step: `LevenbergMarquardt(variable_projection = true)` evaluates the
-    `ForwardDiff` Jacobian of the whole slab at every inner Newton step and every outer trial. On
-    `Wave` with `h = 0.05`, two steps, cap 20, from `Continuation()`, one run on an aarch64 Mac with
-    Julia 1.13.4 took 216.5 s where it took 3.0 s under `:abg`, and 139.1 s where it took 0.5 s
-    under `:tsr`. The joint solve is not affected in the same way. K95 in `KNOWN_ISSUES.md` records
-    it.
+  - The projected variant is `GeometricSolvers`' `BlockEliminated`. It solves the eliminated block
+    again at every outer trial, by Newton's method with an SVD cut at 1e-12 and `GeometricSolvers`'
+    default inner stop: the larger of its round-off floor and half the square of the outer
+    residual, or 50 steps. The recorded residual is still ‖F‖ of the whole system, and a solve is
+    converged by the package's `step_converged` rule as before.
+    It costs more per step: `LevenbergMarquardt(variable_projection = true)` evaluates the
+    `ForwardDiff` Jacobian of the whole slab at every inner Newton step. On `Wave` with
+    `h = 0.05`, two steps, cap 20, from `Continuation()`, it took 7.2 s under `:abg` and 108.3 s
+    under `:tsr` (one run each, aarch64 Mac, Julia 1.13.4), where the hand-written solve took 3.0 s
+    and 0.5 s; with zero inner tolerances, the same runs took 234.8 s and 163.7 s. The joint solve
+    is not affected in the same way. K95 in `KNOWN_ISSUES.md` records the rest.
   - A fit with fewer residuals than unknowns is padded with zero rows, because the least-squares
     problem of `GeometricSolvers` requires at least as many residuals as unknowns. Zero rows leave
     every step unchanged.

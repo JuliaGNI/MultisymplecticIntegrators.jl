@@ -370,9 +370,10 @@ end
     @test projected.problem.prob.J !== nothing
     @test projected.problem.inner_method isa GeometricSolvers.Newton
     @test projected.problem.inner_method.linsolve.rtol == 1e-12
-    inner = projected.problem.inner_options
-    @test inner isa GeometricSolvers.Options{Float64}
-    @test (inner.f_abstol, inner.f_reltol, inner.max_iterations) == (0.0, 0.0, 50)
+    # GeometricSolvers' default inner stop, tied to the outer residual: zero inner tolerances
+    # chase a round-off floor that a slab residual does not reach, at one Jacobian of the whole
+    # slab per inner step (K95)
+    @test projected.problem.inner_options === nothing
     @test projected.method.globalization === lm
     @test projected.method.linsolve.rtol == 0
     # an empty projected block is solved as the joint system

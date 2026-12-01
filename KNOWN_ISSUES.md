@@ -694,16 +694,19 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   GeometricSolvers 0.1.0's `BlockEliminated`, which calls the problem's `J` for the whole system
 - evidence: `LevenbergMarquardt(variable_projection = true)` eliminates the bubble's output block
   by `BlockEliminated` on the square problem whose `J` is `jacobian_of`, the `ForwardDiff`
-  Jacobian of the whole slab residual. Its inner Newton solve, up to 50 steps to the round-off
-  floor, and each outer trial evaluate that Jacobian, so a projected step computes it far more
-  often than a joint step. On `Wave`, `:tsr`, `Continuation()`, a cap of 3 over two steps, a
-  counter in `jacobian_of` gave 1006 calls in 0.2 s for the joint solve and 2232 calls in 33.0 s
-  for the projected one (Julia 1.13.4, aarch64 macOS, compiled, one run). Two projected runs from
+  Jacobian of the whole slab residual. `BlockEliminated` solves the block again at every outer
+  trial and evaluates that Jacobian at every inner Newton step. Its inner stop is the larger of
+  `10 eps ‖F_y⁰‖` and `‖F_o‖² / 2` of the outer residual. Late in a solve the second falls below
+  the first, which a slab residual does not reach, and the inner loop then runs to its cap of 50
+  steps: GeometricSolvers 0.1.0 takes a step that does not lower the inner residual and goes on.
+  Under the profiler, 88 % of a projected run (`Wave`, `:tsr`, `Continuation()`, cap 3, two steps)
+  is in `jacobian_of`, 85 % from the inner Newton loop. The two projected runs from
   `Continuation()`, the guess of K52 (`Wave`, `h = 0.05`, two steps, cap 20; Julia 1.13.4, aarch64
-  macOS, one run each), took 3.0 s → 216.5 s (`:abg`) and 0.5 s → 139.1 s (`:tsr`) from the
-  hand-written solve to this one. A Jacobian of the eliminated block alone needs
-  `BlockEliminated` to take one.
-- kind: defect
+  macOS, one run each), take 7.2 s (`:abg`) and 108.3 s (`:tsr`), where the hand-written solve
+  took 3.0 s and 0.5 s. A copy of the inner loop that stops at the first step that does not lower
+  the inner residual takes 5.4 s and 15.0 s, with the same residuals and solution errors to three
+  digits. A Jacobian of the eliminated block alone needs `BlockEliminated` to take one.
+- kind: upstream
 - found: 2026-11-30; a limit of the chosen form: the projected variant is
   `BlockEliminated(NonlinearProblem(f!, J), projected; …)` with the package's Jacobian as `J`
 

@@ -21,8 +21,9 @@ rule of `step_converged`. Its iteration count is the number of steps, and its re
 the whole system, so the slab's record path is the one every family uses.
 
 With `variable_projection = true` the bubble's output weights are eliminated by GeometricSolvers'
-`BlockEliminated`: an inner Newton solve brings their own residuals to the round-off floor by the
-minimum-norm step of a decomposition truncated at `1e-12`, and the outer solve is
+`BlockEliminated`: an inner Newton solve brings their own residuals below the larger of the
+round-off floor and half the square of the outer residual, by the minimum-norm step of a
+decomposition truncated at `1e-12`, and the outer solve is
 Levenberg–Marquardt on the Schur complement `J_oo − J_oa J_aa⁺ J_ao`. The
 residuals the cache records stay those of the whole system, so that a joint row and a projected row
 of the benchmark matrix compare one quantity.
@@ -61,9 +62,6 @@ The iteration cap of a fixed-boundary solve, by Levenberg–Marquardt or by `New
 integrator's options name none.
 """
 const LM_MAX_ITERATIONS = 300
-
-"""The iteration cap of the inner Newton solve of the projected variant."""
-const LM_INNER_ITERATIONS = 50
 
 """The relative singular value below which a decomposition's rank stops."""
 const LM_TRUNCATION = 1e-12
@@ -230,8 +228,9 @@ The GeometricSolvers problem, method and options of [`lm_solve!`](@ref), as
 
 The problem is the square system of the `n` residuals of `f!`. With a non-empty `projected` it is
 that system with the block of `projected` eliminated on its own equations, by Newton's method on
-a decomposition cut at [`LM_TRUNCATION`](@ref), run to GeometricSolvers' round-off floor or
-[`LM_INNER_ITERATIONS`](@ref) steps. The method is [`lm_method`](@ref). The options stop a solve
+a decomposition cut at [`LM_TRUNCATION`](@ref), with GeometricSolvers' default inner stop: the
+larger of its round-off floor and `‖F_o‖² / 2` of the outer residual at the last iterate, or 50
+steps. The method is [`lm_method`](@ref). The options stop a solve
 on GeometricSolvers' residual test with `f_abstol` and `f_reltol`, at `max_iterations` steps, or
 at the first step that stalls; every other test is off. A negative `max_iterations` caps at no
 step, and one past `typemax(Int32)`, GeometricSolvers' count, at `typemax(Int32)`. Where
@@ -248,10 +247,8 @@ function lm_setup(x::AbstractVector{T}, f!, n::Integer;
     else
         inner_method = GeometricSolvers.Newton(;
             linsolve = GeometricSolvers.SVDFactorization(; rtol = T(LM_TRUNCATION)))
-        inner_options = GeometricSolvers.Options(T; f_abstol = zero(T), f_reltol = zero(T),
-            max_iterations = LM_INNER_ITERATIONS)
         GeometricSolvers.BlockEliminated(joint, projected; inner_eqs = projected,
-            inner_method, inner_options)
+            inner_method)
     end
     # GeometricSolvers counts steps in an `Int32` and refuses a negative cap; a cap below zero
     # takes no step, and a cap past `typemax(Int32)` is one that no solve reaches
