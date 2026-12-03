@@ -65,6 +65,20 @@ least-squares step: the residual that a step drives to zero is unchanged. The di
 of `linear_solver = true` factorises the Jacobian without the shift, so `λ` has no effect there.
 On a fixed-boundary network the shift can leave a step unconverged where the same step converges
 without it.
+
+The keyword `solver` also takes a method of GeometricSolvers, such as `GeometricSolvers.Newton()`,
+which GeometricIntegratorsBase's GeometricSolvers extension solves the steps with. A step then
+records the solve's `iterations`, its `fnorm` as the residual, and the norm of the residual at the
+step's guess as `r₀`, and the rule above decides convergence, whatever GeometricSolvers' return
+code. The options are GeometricSolvers' own: a tensor B-spline slab and the box scheme solve at
+`f_reltol = √eps(T)` and `max_iterations = 100` of `GeometricSolvers.Options`, beside the
+ecosystem's `f_abstol` and `min_iterations = 1`, and a fixed-boundary network at its family's
+options. The SimpleSolvers options `regularization_factor`, `verbosity` and `linear_solver_method`
+raise a `MethodError`, and `linear_solver = true` an `ArgumentError`, when the integrator is built.
+A solve that returns `NONFINITE` or `SINGULAR` raises a `NonlinearSolverException`, which ends the
+run as above. A solve that ends at `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` warns from the
+extension, at the occurrences 1, 2, 4, 8, … of such a code in one solver, beside the warning of
+`integrate` for a step that has not converged (K97 in `KNOWN_ISSUES.md`).
 """
 function integrate(problem::LagrangianPDEProblem, method::SpaceTimeMethod;
         on_failure = :warn, kwargs...)

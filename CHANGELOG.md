@@ -189,6 +189,25 @@ keeping.
 
 ### New Features
 
+- **A GeometricSolvers method solves the steps of every family.** `integrate(problem, method;
+  solver = GeometricSolvers.Newton())`, or any other `GeometricSolvers.NonlinearMethod`, solves each
+  step through the GeometricSolvers extension of GeometricIntegratorsBase, so the bounds rise to
+  `GeometricSolvers = "0.1.2"` and `GeometricIntegratorsBase = "0.7.3"`. The default stays
+  SimpleSolvers' `Newton()`, and its record is unchanged. On the new path the slab integrator and
+  the box scheme record the solve's `iterations`, its `fnorm` as the residual, and the norm of the
+  residual at the step's guess, evaluated once before the solve, as the initial residual; the step's
+  verdict is `step_converged` on these norms, not GeometricSolvers' return code. A fixed-boundary
+  network resolves its `f_reltol` as for a SimpleSolvers method and solves at its family's
+  `f_abstol = 0` and cap of 300 iterations. `linear_solver = true` with a GeometricSolvers method is
+  refused with an `ArgumentError` when the integrator is built, and the SimpleSolvers options
+  `regularization_factor`, `verbosity` and `linear_solver_method` with GeometricSolvers'
+  `MethodError`. A solve that returns `NONFINITE` or `SINGULAR` ends the run as a failed nonlinear
+  solve does. A guess whose residual's sum of squares overflows is solved and recorded with finite
+  norms, where SimpleSolvers' norm is `Inf`. A step that ends at `MAXITERS`, `STALLED` or
+  `LINESEARCH_FAILED` can warn twice (K97). The symbolic and the network ansatz take a caller's
+  method as it is given, with no rank cut of their own. `test/integration/geometric_solvers.jl` and
+  two testsets of `test/couplings/fixed_boundary_steps.jl` test the path.
+
 - **The problem layer.** `LagrangianDensity` builds `∂L/∂u`, `∂L/∂v` and `∂L/∂w` once with
   `Symbolics.build_function`, so an evaluation is a Julia call and not a re-derivation.
   `LagrangianPDEProblem{T}` holds its spans at the element type, passes its parameters to the
