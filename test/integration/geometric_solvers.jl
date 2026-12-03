@@ -68,6 +68,50 @@ end
     @test status.iterations == 0
 end
 
+@testset "a step capped at zero iterations keeps its guess" begin
+    # The guess of the first slab, filled by the steps that precede the solve in
+    # `integrate_step!`, on an integrator of its own.
+    problem = wave(Float64; steps = 1)
+    capped() = GeometricIntegrator(problem, bspline(Float64); solver = GS.Newton(),
+        min_iterations = 0, max_iterations = 0)
+    probe = capped()
+    solution = GeometricIntegratorsBase.GeometricSolution(problem)
+    solstep = GeometricIntegratorsBase.solutionstep(probe, solution[0])
+    GeometricIntegratorsBase.reset!(solstep, GeometricIntegratorsBase.timesteps(solution)[1])
+    c = GeometricIntegratorsBase.cache(probe)
+    sol = GeometricIntegratorsBase.current(solstep)
+    MultisymplecticIntegrators.slab_bottom!(c, c.coupling, problem,
+        MultisymplecticIntegrators.ansatz(GeometricIntegratorsBase.method(probe)), sol)
+    GeometricIntegratorsBase.initial_guess!(sol, GeometricIntegratorsBase.history(solstep),
+        GeometricIntegratorsBase.parameters(solstep), probe)
+    guess = copy(nlsolution(probe))
+    int = capped()
+    run = @test_logs (:warn, r"^GeometricSolvers returned MAXITERS \(occurrence 1 ") (
+        :warn, r"^The nonlinear solve did not converge at timestep n=1: ") integrate(int)
+    @test run.stats.iterations == [0]
+    @test any(!iszero, guess)
+    @test nlsolution(int) == guess
+end
+
+@testset "the package's verdict, not the solver's return code" begin
+    # At zero iterations the residual is the initial residual r₀. With f_abstol = 0.6 r₀ and
+    # f_reltol = 0.6, GeometricSolvers' residual test, r₀ ≤ max(0.6 r₀, 0.6 r₀), fails and the
+    # solve returns MAXITERS, while the package's rule, r₀ ≤ 0.6 r₀ + 0.6 r₀, holds.
+    problem = wave(Float64; steps = 1)
+    keywords = (solver = GS.Newton(), min_iterations = 0, max_iterations = 0)
+    unconverged = @test_logs (:warn, r"^GeometricSolvers returned MAXITERS") (:warn,
+        r"^The nonlinear solve did not converge") integrate(problem, bspline(Float64);
+        keywords...)
+    r₀ = only(unconverged.stats.initial_residuals)
+    int = GeometricIntegrator(problem, bspline(Float64); keywords...,
+        f_abstol = 0.6 * r₀, f_reltol = 0.6)
+    run = @test_logs (:warn, r"^GeometricSolvers returned MAXITERS \(occurrence 1 ") integrate(int)
+    @test SimpleSolvers.status(solver(int), solverstate(int)).code == GS.MAXITERS
+    @test run.stats.iterations == [0]
+    @test agrees(only(run.stats.initial_residuals), r₀, Float64)
+    @test run.stats.converged == [true]
+end
+
 @testset "the box scheme" begin
     problem = wave(Float64)
     int = GeometricIntegrator(problem, BoxScheme(); solver = GS.Newton())
@@ -78,6 +122,23 @@ end
     @test default.stats.converged == [true, true]
     @test all(≥(1), run.stats.iterations)
     @test all(agrees.(run.stats.initial_residuals, default.stats.initial_residuals, Float64))
+end
+
+@testset "the box scheme capped at zero iterations" begin
+    problem = wave(Float64)
+    int = GeometricIntegrator(problem, BoxScheme(); solver = GS.Newton(),
+        min_iterations = 0, max_iterations = 0)
+    options = config(solver(int))
+    run = @test_logs (:warn, r"^GeometricSolvers returned MAXITERS \(occurrence 1 ") (
+        :warn, r"^The nonlinear solve did not converge at timestep n=1: ") (
+        :warn, r"^GeometricSolvers returned MAXITERS \(occurrence 2 ") (
+        :warn, r"^The nonlinear solve did not converge at timestep n=2: ") integrate(int)
+    stats = run.stats
+    @test stats.iterations == [0, 0]
+    @test all(agrees.(stats.residuals, stats.initial_residuals, Float64))
+    @test stats.converged == [false, false]
+    @test all(stats.initial_residuals .>
+              options.f_abstol .+ options.f_reltol .* stats.initial_residuals)
 end
 
 @testset "Float32" begin

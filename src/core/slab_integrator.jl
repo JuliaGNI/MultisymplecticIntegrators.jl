@@ -689,14 +689,14 @@ end
 Push the record of one solved step into the cache: the iterations, the residual, the initial
 residual, and the verdict of [`step_converged`](@ref) under the solver's `options`.
 
-A SimpleSolvers status gives the residual as `rfₐ` and its `state` the initial residual. A
-`GeometricSolvers.SolverStatus` gives the residual as `fnorm`, and the initial residual is `r₀`,
-the norm that [`guess_residual`](@ref) evaluated at the guess. The verdict is the package's rule on
-these two norms, whatever return code GeometricSolvers gave: its `SUCCESS` also ends a solve on a
-step or a rate test, and its residual test is `fnorm ≤ max(f_abstol, f_reltol · r₀)`.
+The type of `options` chooses the record, as in [`guess_residual`](@ref). A SimpleSolvers status
+gives the residual as `rfₐ`, its `state` the initial residual. Under a `GeometricSolvers.Options`
+the residual is the status's `fnorm`, the initial residual `r₀`, the norm at the guess. The verdict
+is the package's rule on the two norms, whatever GeometricSolvers' return code: its `SUCCESS` also
+ends a solve on a step or a rate test; its residual test is `fnorm ≤ max(f_abstol, f_reltol · r₀)`.
 """
 function record_step!(c, status, state, r₀, options)
-    residual, initial = step_norms(status, state, r₀)
+    residual, initial = step_norms(options, status, state, r₀)
     push!(c.iterations, status.iterations)
     push!(c.residuals, convert(eltype(c.residuals), residual))
     push!(c.initial_residuals, convert(eltype(c.initial_residuals), initial))
@@ -704,8 +704,8 @@ function record_step!(c, status, state, r₀, options)
     return nothing
 end
 
-step_norms(status, state, r₀) = (status.rfₐ, initial_residual(state))
-step_norms(status::GeometricSolvers.SolverStatus, state, r₀) = (status.fnorm, r₀)
+step_norms(options, status, state, r₀) = (status.rfₐ, initial_residual(state))
+step_norms(::GeometricSolvers.Options, status, state, r₀) = (status.fnorm, r₀)
 
 """
     initsolver(solvermethod::GeometricSolvers.NonlinearMethod, method::SpaceTimeGalerkin, caches;
