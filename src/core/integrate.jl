@@ -70,7 +70,7 @@ The keyword `solver` also takes a method of GeometricSolvers, such as `Geometric
 which GeometricIntegratorsBase's GeometricSolvers extension solves the steps with. A step then
 records the solve's `iterations`, its `fnorm` as the residual, and the norm of the residual at the
 step's guess as `r₀`, and the rule above decides convergence, whatever GeometricSolvers' return
-code. The options are GeometricSolvers' own: a tensor B-spline slab and the box scheme solve at
+code. The options are GeometricSolvers' own: every method but a fixed-boundary network solves at
 `f_reltol = √eps(T)` and `max_iterations = 100` of `GeometricSolvers.Options`, beside the
 ecosystem's `f_abstol` and `min_iterations = 1`, and a fixed-boundary network at its family's
 options. The SimpleSolvers options `regularization_factor`, `verbosity` and `linear_solver_method`

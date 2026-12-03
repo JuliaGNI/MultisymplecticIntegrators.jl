@@ -263,7 +263,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K51 · `integrate!` applies a method's initial guess twice, so a guess that reads state it writes starts the step from its own output.
 
-- location: `src/core/integrate.jl:92`, `src/core/slab_integrator.jl:746`
+- location: `src/core/integrate.jl:113`, `src/core/slab_integrator.jl:746`
 - evidence: `integrate_steps!` drives each step with the ecosystem's `integrate!(solstep, integrator)`,
   which calls `initial_guess!` (`GeometricIntegratorsBase`'s `src/integrate.jl:10`) and then
   `integrate_step!`, which calls it again (`src/core/slab_integrator.jl:746`). A guess whose fit and
@@ -737,7 +737,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K97 · A step that a GeometricSolvers method ends at `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` warns twice.
 
-- location: `src/core/integrate.jl:124` (the warning of a step that has not converged);
+- location: `src/core/integrate.jl:124-128` (the warning of a step that has not converged);
   GeometricIntegratorsBase 0.7.3, `ext/GeometricIntegratorsBaseGeometricSolversExt.jl`, `report`
 - evidence: the extension warns "GeometricSolvers returned <code> (occurrence n of this solver)"
   at the occurrences 1, 2, 4, 8, … of such a code in one solver, and `integrate` warns "The
