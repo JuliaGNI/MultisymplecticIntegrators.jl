@@ -733,10 +733,10 @@ end
     integrate_step!(sol, history, params, int)
 
 One slab: the coupling fixes its datum, the initial guess fills the solver's vector, the
-ecosystem's Newton solver (or, when `method.linear_solver` is `true`, one solve with the cached
-factorisation of the solver's own linear method, from zero, and one step of iterative refinement
-with it) solves the slab, the cache records the solve, and the update writes the solution, the trace
-and the data the next slab starts from.
+integrator's nonlinear solver (or, when `method.linear_solver` is `true`, one solve with the
+cached factorisation of the solver's own linear method, from zero, and one step of iterative
+refinement with it) solves the slab, the cache records the solve, and the update writes the
+solution, the trace and the data the next slab starts from.
 """
 function integrate_step!(sol, history, params,
         int::GeometricIntegrator{<:SpaceTimeGalerkin, <:LagrangianPDEProblem})

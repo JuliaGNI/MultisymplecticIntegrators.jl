@@ -478,9 +478,9 @@ end
 """
     integrate_step!(sol, history, params, int)
 
-One box step: the boundary data of the new level is read from the problem, the ecosystem's Newton
-solver determines the step's unknowns, the cache records the solve, and [`update!`](@ref) writes the
-solved level into the solution and the cache.
+One box step: the boundary data of the new level is read from the problem, the integrator's
+nonlinear solver determines the step's unknowns, the cache records the solve, and [`update!`](@ref)
+writes the solved level into the solution and the cache.
 
 The convergence of the step is recorded under `residual ≤ f_abstol + f_reltol · r₀`, with the
 tolerances of the method's own solver options, exactly as the slab integrator records it.
