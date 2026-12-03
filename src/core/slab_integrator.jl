@@ -358,10 +358,10 @@ coupling's own unknowns, in the layout of the coupling's block.
 `u`, `v` and `w` hold the field and its derivatives at the points of the slab's quadrature, and
 `du`, `dv` and `dw` the density's derivatives there; `trace_u`, `trace_v` and `trace_w` hold the
 trace at the top of the last slab. `iterations`, `residuals`, `initial_residuals` and `converged`
-record the Newton solve of every step: its iterate count, its final residual `‖F(x)‖₂`, its initial
-residual `r₀ = ‖F(x₀)‖₂` and whether the step converged. The direct linear solve records its two
-solves, the first and the refinement step, as two iterates. `steps` counts the steps taken, which is
-what tells the coupling and the guess whether the slab is the run's first.
+record the nonlinear solve of every step: its iterate count, its final residual `‖F(x)‖₂`, its
+initial residual `r₀ = ‖F(x₀)‖₂` and whether the step converged. The direct linear solve records its
+two solves, the first and the refinement step, as two iterates. `steps` counts the steps taken,
+which is what tells the coupling and the guess whether the slab is the run's first.
 
 `ansatz` is the ansatz's block, of type `AD`, which holds what the ansatz keeps of a slab, and
 `coupling` the coupling's block, of type `CD`.
@@ -468,7 +468,7 @@ end
 
 Clear the state a run leaves in the cache: the step counter, which is what tells the coupling and
 the guess whether the slab is the run's first, the counter of linear-solver factorisations, at zero
-of which the next step factorises again, and the per-step records of the Newton solve.
+of which the next step factorises again, and the per-step records of the nonlinear solve.
 
 A run starts at the problem's initial data, so a cache that still counted the previous run's steps
 would hand that run's last top row to the new first slab as its bottom datum.
@@ -500,7 +500,7 @@ end
 """
     solve_stats(cache::SpaceTimeGalerkinCache)
 
-The records of the Newton solves of the steps taken, as the named tuple
+The records of the nonlinear solves of the steps taken, as the named tuple
 `(; iterations, residuals, initial_residuals, converged)`, one entry per step.
 """
 function solve_stats(c::SpaceTimeGalerkinCache)
@@ -653,8 +653,8 @@ end
 """
     step_converged(residual, initial_residual, options)
 
-Whether a step's Newton solve converged: `residual ≤ f_abstol + f_reltol · initial_residual`, with
-the tolerances of the solver's `options`. The relative term counts only for a finite
+Whether a step's nonlinear solve converged: `residual ≤ f_abstol + f_reltol · initial_residual`,
+with the tolerances of the solver's `options`. The relative term counts only for a finite
 `initial_residual`, as in SimpleSolvers' own residual test, so the bound is finite and a residual
 of `Inf` or `NaN` never converges.
 """

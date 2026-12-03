@@ -262,7 +262,7 @@ end
 """
     reset!(cache::BoxSchemeCache)
 
-Clear what a run leaves behind: the step counter and the record of the steps' Newton solves. The
+Clear what a run leaves behind: the step counter and the record of the steps' nonlinear solves. The
 level a run starts from is the problem's initial data, which the first step reads from the solution
 step, so a cache that still counted the previous run's steps would start the new one at the old
 level.
@@ -279,7 +279,7 @@ end
 """
     solve_stats(cache::BoxSchemeCache)
 
-The records of the steps' Newton solves, as the named tuple
+The records of the steps' nonlinear solves, as the named tuple
 `(; iterations, residuals, initial_residuals, converged)`, one entry per step taken since the last
 [`reset!`](@ref).
 """
@@ -450,9 +450,9 @@ end
 
 The initial guess of one step: the level it starts from, continued.
 
-A box scheme's step is a Newton solve, and the previous level is the closest thing the method has to
-an answer for the new one: the two are one time step apart, so the guess differs from the solution
-by the size of a step's change.
+A box scheme's step is a nonlinear solve, and the previous level is the closest thing the method has
+to an answer for the new one: the two are one time step apart, so the guess differs from the
+solution by the size of a step's change.
 """
 function initial_guess!(sol, history, params,
         int::GeometricIntegrator{<:BoxScheme, <:LagrangianPDEProblem})
