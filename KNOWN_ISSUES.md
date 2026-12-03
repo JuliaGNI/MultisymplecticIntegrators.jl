@@ -751,3 +751,21 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-02; a limit of the chosen form: the change that brings in GeometricSolvers
   methods keeps both warnings and records the doubled one
+
+### K98 · A step on a GeometricSolvers method dispatches `check_solver_status` and `record_step!` at run time, because the seam's status infers the abstract `SolverStatus`.
+
+- location: `src/core/slab_integrator.jl:780-782`, `src/baselines/box_scheme.jl:497-499`;
+  GeometricIntegratorsBase 0.7.3, `ext/GeometricIntegratorsBaseGeometricSolversExt.jl:28`,
+  `:77-79`
+- evidence: the extension holds the built solver as `held::Base.RefValue{Any}`, so
+  `solve_with_status!` infers the abstract `GeometricSolvers.SolverStatus`. `check_solver_status`
+  and `record_step!` then dispatch at run time, and each runs on the concrete status, so every
+  recorded value is right. The cost is 464 B per step: with a `::GeometricSolvers.SolverStatus{R}`
+  assertion in the extension, a step allocates 12508 B in place of 12972 B on the B-spline slab
+  and 8380 B in place of 8844 B on the box scheme, and the step time is unchanged within noise
+  (Julia 1.13.4). Reading the status from `state.status` in this package changes neither the bytes
+  nor the time. The fix is that assertion in the extension.
+- kind: upstream
+- found: 2026-12-03; a limit of the chosen form: the change that brings in GeometricSolvers
+  methods asserts no type at the call, because no pinned inference or allocation test of the
+  package covers `integrate_step!`
