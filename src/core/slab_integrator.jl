@@ -665,6 +665,71 @@ function step_converged(residual, initial_residual, options)
 end
 
 """
+    guess_residual(options, x, sol, params, int)
+
+The norm of a step's residual at its guess `x`, evaluated before the solve where the solver's
+status does not carry it.
+
+A GeometricSolvers solver, whose `options` are a `GeometricSolvers.Options`, reports the residual
+norm at the iterate it returns and none at the guess: the residual is evaluated once at `x`, and
+its Euclidean norm `‖F(x)‖₂` returned. A SimpleSolvers solver keeps the initial residual in its
+state, so no residual is evaluated, and the answer is `nothing`.
+"""
+guess_residual(options, x, sol, params, int) = nothing
+
+function guess_residual(::GeometricSolvers.Options, x, sol, params, int)
+    b = similar(x)
+    residual!(b, x, sol, params, int)
+    return norm(b)
+end
+
+"""
+    record_step!(cache, status, state, r₀, options)
+
+Push the record of one solved step into the cache: the iterations, the residual, the initial
+residual, and the verdict of [`step_converged`](@ref) under the solver's `options`.
+
+A SimpleSolvers status gives the residual as `rfₐ` and its `state` the initial residual. A
+`GeometricSolvers.SolverStatus` gives the residual as `fnorm`, and the initial residual is `r₀`,
+the norm that [`guess_residual`](@ref) evaluated at the guess. The verdict is the package's rule on
+these two norms, whatever return code GeometricSolvers gave: its `SUCCESS` also ends a solve on a
+step or a rate test, and its residual test is `fnorm ≤ max(f_abstol, f_reltol · r₀)`.
+"""
+function record_step!(c, status, state, r₀, options)
+    residual, initial = step_norms(status, state, r₀)
+    push!(c.iterations, status.iterations)
+    push!(c.residuals, convert(eltype(c.residuals), residual))
+    push!(c.initial_residuals, convert(eltype(c.initial_residuals), initial))
+    push!(c.converged, step_converged(last(c.residuals), last(c.initial_residuals), options))
+    return nothing
+end
+
+step_norms(status, state, r₀) = (status.rfₐ, initial_residual(state))
+step_norms(status::GeometricSolvers.SolverStatus, state, r₀) = (status.fnorm, r₀)
+
+"""
+    initsolver(solvermethod::GeometricSolvers.NonlinearMethod, method::SpaceTimeGalerkin, caches;
+        kwargs...)
+
+The solver of a slab integrator for a GeometricSolvers method: the solver that
+GeometricIntegratorsBase builds for it, with the options it is handed.
+
+The direct linear solve (`linear_solver = true`) is refused with an `ArgumentError` when the
+integrator is built: that mode factorises with the SimpleSolvers linear solver of the solver
+object, which a GeometricSolvers solver does not have.
+"""
+function initsolver(
+        solvermethod::GeometricSolvers.NonlinearMethod, method::SpaceTimeGalerkin,
+        caches::CacheDict; kwargs...)
+    method.linear_solver && throw(ArgumentError(
+        "the direct linear solve takes a SimpleSolvers method; " *
+        "$(nameof(typeof(solvermethod))) is a GeometricSolvers method"))
+    return invoke(initsolver,
+        Tuple{GeometricSolvers.NonlinearMethod, GeometricMethod, CacheDict},
+        solvermethod, method, caches; kwargs...)
+end
+
+"""
     integrate_step!(sol, history, params, int)
 
 One slab: the coupling fixes its datum, the initial guess fills the solver's vector, the
@@ -709,16 +774,13 @@ function integrate_step!(sol, history, params,
         update!(sol, params, x, int)
         return nothing
     end
-    status = solve_with_status!(nlsolution(int), solver(int), solverstate(int),
-        (sol, params, int))
+    x = nlsolution(int)
+    s = solver(int)
+    r₀ = guess_residual(config(s), x, sol, params, int)
+    status = solve_with_status!(x, s, solverstate(int), (sol, params, int))
     check_solver_status(status, int)
-    push!(c.iterations, status.iterations)
-    push!(c.residuals, convert(eltype(c.residuals), status.rfₐ))
-    push!(c.initial_residuals,
-        convert(eltype(c.initial_residuals), initial_residual(solverstate(int))))
-    push!(c.converged,
-        step_converged(last(c.residuals), last(c.initial_residuals), config(solver(int))))
-    update!(sol, params, nlsolution(int), int)
+    record_step!(c, status, solverstate(int), r₀, config(s))
+    update!(sol, params, x, int)
     return nothing
 end
 

@@ -586,7 +586,7 @@ end
 
 @testset "N14 the family's tolerance reaches every solver" begin
     # N14: `default_options` hands the tolerance on unresolved, and the family's `initsolver` fills
-    # it in — the one method every nonlinear solver of the family reaches, because
+    # it in — the one method every SimpleSolvers nonlinear solver of the family reaches, because
     # `GeometricIntegrator` merges `default_options` before the caller's keywords. A solver that
     # names no tolerance of its own is solved at the element type's measured value, whichever
     # nonlinear solver it is.
@@ -612,6 +612,50 @@ end
     # solver resolves the tolerance as every other one does
     @test_throws r"^ArgumentError: the fixed-boundary network has no measured f_reltol at BigFloat; name the tolerance as an option of its own$" GeometricIntegrator(
         big, big_method)
+end
+
+@testset "N14 the family's tolerance reaches a GeometricSolvers method" begin
+    # Any GeometricSolvers method is solved at the family's options: `f_abstol = 0`, the element
+    # type's measured `f_reltol` and the cap of 300 where the caller names none, the caller's own
+    # where it names them, and GeometricSolvers' `min_iterations = 0`, since the family names none.
+    reltol = Dict(Float64 => 1e-8, Float32 => 3.0f-2)
+    for T in (Float64, Float32), s in (GeometricSolvers.Newton(), GeometricSolvers.Picard())
+
+        problem = clause_problem(:wave; T = T)
+        method = SpaceTimeGalerkin(fixed_ansatz(problem), FixedBoundary())
+        options = config(solver(GeometricIntegrator(problem, method; solver = s)))
+        @test options isa GeometricSolvers.Options{T}
+        @test options.f_abstol == 0
+        @test options.f_reltol === reltol[T]
+        @test options.max_iterations == 300
+        @test options.min_iterations == 0
+        named = config(solver(GeometricIntegrator(problem, method; solver = s,
+            f_reltol = 1e-6, max_iterations = 40)))
+        @test named.f_reltol == T(1e-6)
+        @test named.max_iterations == 40
+    end
+    # an element type the family has not measured is refused with the family's message
+    big = WF.problem(T = BigFloat, timespan = (big"0.0", big"0.1"), timestep = big"0.05",
+        xstep = big"0.05", xspan = (big"0.0", big"1.0"))
+    big_method = SpaceTimeGalerkin(fixed_ansatz(big; Sx = 4, St = 4), FixedBoundary())
+    @test_throws r"^ArgumentError: the fixed-boundary network has no measured f_reltol at BigFloat; name the tolerance as an option of its own$" GeometricIntegrator(
+        big, big_method; solver = GeometricSolvers.Newton())
+end
+
+@testset "N14 one converged slab under GeometricSolvers.Newton" begin
+    # The step is judged by the family's rule, and its initial residual is the norm of the residual
+    # at the same guess as the default run's.
+    problem = clause_problem(:wave)
+    method = SpaceTimeGalerkin(clause_ansatz(problem), FixedBoundary())
+    cut = M.fixed_boundary_qr_cut(Float64)
+    newton = GeometricSolvers.Newton(;
+        linsolve = GeometricSolvers.SVDFactorization(; rtol = cut))
+    run = integrate(problem, method; solver = newton)
+    default = integrate(problem, method; verbosity = 0)
+    @test run.stats.converged == [true]
+    @test run.stats.residuals[1] ≤ 1e-8 * run.stats.initial_residuals[1]
+    r₀ = default.stats.initial_residuals[1]
+    @test abs(run.stats.initial_residuals[1] - r₀) ≤ 8 * eps() * max(1, r₀)
 end
 
 # ---- FB9 -----------------------------------------------------------------------------

@@ -491,16 +491,13 @@ function integrate_step!(sol, history, params,
     p = problem(int)
     c.steps == 0 && read_initial_level!(c, sol)
     boundary_data!(c, sol, p)
-    status = solve_with_status!(nlsolution(int), solver(int), solverstate(int),
-        (sol, params, int))
+    x = nlsolution(int)
+    s = solver(int)
+    r₀ = guess_residual(config(s), x, sol, params, int)
+    status = solve_with_status!(x, s, solverstate(int), (sol, params, int))
     check_solver_status(status, int)
-    push!(c.iterations, status.iterations)
-    push!(c.residuals, convert(eltype(c.residuals), status.rfₐ))
-    push!(c.initial_residuals,
-        convert(eltype(c.initial_residuals), initial_residual(solverstate(int))))
-    push!(c.converged,
-        step_converged(last(c.residuals), last(c.initial_residuals), config(solver(int))))
-    update!(sol, params, nlsolution(int), int)
+    record_step!(c, status, solverstate(int), r₀, config(s))
+    update!(sol, params, x, int)
     return nothing
 end
 
