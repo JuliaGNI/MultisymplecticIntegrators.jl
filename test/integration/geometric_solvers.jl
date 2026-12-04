@@ -166,13 +166,18 @@ end
 
 @testset "a large finite guess, $T" for T in (Float64, Float32)
     # The sum of squares of the residual at this guess overflows; its norm does not, and the solve
-    # of this linear slab takes one step. The verdict of the step is not asserted.
+    # of this linear slab takes one step. The package's relative rule
+    # `residual ≤ f_abstol + f_reltol · r₀` accepts that step: at `r₀ ≈ 1.5e201` (1.5e31 in Float32)
+    # its residual of 6e185 (2.4e24), and in Float64 its field's difference of about 1e185 from a
+    # run from the exact guess, are the round-off of one Newton step at that scale, far below
+    # `f_reltol · r₀`. Each step is recorded as converged, and the run logs no warning.
     big = T === Float64 ? T(1e200) : T(1e30)
     guess = FitTo(TargetFunction((t, x, p) -> t > T(0.05) ? big : Wave.solution_u(t, x, p)))
-    run = @test_logs match_mode=:any integrate(
+    run = @test_logs integrate(
         wave(T; steps = 3), bspline(T; initial_guess = guess); solver = GS.Newton())
     @test length(run.traces) == 3
     @test all(entries -> length(entries) == 3, values(run.stats))
+    @test run.stats.converged == [true, true, true]
     @test run.stats.iterations[2] == 1
     @test isfinite(run.stats.residuals[2])
     @test isfinite(run.stats.initial_residuals[2])

@@ -203,7 +203,10 @@ keeping.
   `regularization_factor`, `verbosity` and `linear_solver_method` with GeometricSolvers'
   `MethodError`. A solve that returns `NONFINITE` or `SINGULAR` ends the run as a failed nonlinear
   solve does. A guess whose residual's sum of squares overflows is solved and recorded with finite
-  norms, where SimpleSolvers' norm is `Inf`. A step that ends at `MAXITERS`, `STALLED` or
+  norms, where SimpleSolvers' norm is `Inf`. Such a step is recorded as converged under the
+  package's relative rule `residual ≤ f_abstol + f_reltol · r₀`: its residual is the round-off of
+  one Newton step at the scale of the guess, far below `f_reltol · r₀`, while SimpleSolvers' record
+  of it is unconverged only because its norm overflows. A step that ends at `MAXITERS`, `STALLED` or
   `LINESEARCH_FAILED` can warn twice (K97). The symbolic and the network ansatz take a caller's
   method as it is given, with no rank cut of their own, so `GeometricSolvers.Newton()`, with its
   default `LUFactorization`, ends their run at step 1 with `SINGULAR`, and a rank-revealing
