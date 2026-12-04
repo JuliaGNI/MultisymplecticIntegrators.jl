@@ -1,6 +1,7 @@
 using GeometricBase
 using GeometricIntegratorsBase
 using GeometricSolutions
+import GeometricSolvers
 using LinearAlgebra: BLAS, norm
 using MultisymplecticIntegrators
 using Random
@@ -624,6 +625,9 @@ same_states(x, y) = axes(x) == axes(y) && all(n -> x[n] == y[n], eachindex(x))
         options = config(solver(int))
         @test length(result.traces) == 3
         @test M.factorisations(int) == 1
+        # the held solver is the SVD, cut at `√eps(T)`
+        @test c.linear_solver.method isa GeometricSolvers.SVDFactorization
+        @test c.linear_solver.method.rtol == sqrt(eps(T))
         @test c.iterations == fill(2, 3)
         @test all(c.residuals .≤
                   options.f_abstol .+ options.f_reltol .* c.initial_residuals)

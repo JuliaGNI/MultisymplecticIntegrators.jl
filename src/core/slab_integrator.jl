@@ -33,17 +33,19 @@ solves, with a pivoted QR as its linear solve for a symbolic or a network ansatz
 linear solve replaces Newton's iterations: the step's equations are the slab's weak-form rows — a
 network's interior weak form beside the coupling's weak initial and boundary rows — with the
 Jacobian of the whole system, and a solution is read from zero and then refined once with the same
-factorisation, two solves in all and no iterate. The factorisation is the solver's own linear
-method — the `linear_solver_method` of its configuration, which is
-`SimpleSolvers.LapackPivotedQR` for a network — taken at the run's first step and again at each step
-whose guess has moved the parameters the step holds fixed, because the Jacobian depends on them: for
-a `:last_layer` network those are the hidden parameters before its free output weights, of which the
-cache keeps a copy and compares it exactly. The Jacobian of such a step is a saddle point whose
-constraint rows reach only the free output weights of a `:last_layer` network, so the pivoted QR of a
-network solves it by its minimum-norm step, where a factorisation without rank detection raises on a
-zero pivot. In `Float32` that step leaves a residual of order `1e-2` of the initial one — at most
-`2.4e-2` over three steps of `LinearTransport` at `S = 20` and `D = 2`, where `Float64` leaves
-`1.5e-14` — so the solver's default tolerances record such a step as not converged. The iterate
+factorisation, two solves in all and no iterate. The Jacobian is taken at zero by
+[`jacobian_of`](@ref), and factorised in a `GeometricSolvers.LinearSolver` of the linear method
+that [`direct_method`](@ref) gives the ansatz — LU for a tensor B-spline ansatz, the SVD cut at
+`√eps(T)` for a network — whatever the nonlinear solver, at the run's first step and again at each
+step whose guess has moved the parameters the step holds fixed, because the Jacobian depends on
+them: for a `:last_layer` network those are the hidden parameters before its free output weights,
+of which the cache keeps a copy and compares it exactly. The Jacobian of such a step is a saddle
+point whose constraint rows reach only the free output weights of a `:last_layer` network, so it
+can be rank deficient, and the SVD of a network solves it by its truncated minimum-norm step. That
+step leaves a residual of at most `2.6e-2` of the initial one in `Float32` and `4.6e-6` in
+`Float64` over three steps of `LinearTransport` at `S = 20` and `D = 2`, so the solver's default
+tolerances record such a step as not converged. A singular or non-finite factorisation gives a
+solution of `NaN`s, which ends the run with the warning of [`integrate`](@ref). The iterate
 count, the residual, the initial residual and the convergence of every step are recorded in the
 cache, and the trace `(u, v, w)` at the top of the slab, at the nodes of the space quadrature, is
 kept for the diagnostics.
@@ -363,6 +365,11 @@ initial residual `r₀ = ‖F(x₀)‖₂` and whether the step converged. The d
 two solves, the first and the refinement step, as two iterates. `steps` counts the steps taken,
 which is what tells the coupling and the guess whether the slab is the run's first.
 
+`linear_solver` holds the factorised Jacobian of the direct linear solve, a
+`GeometricSolvers.LinearSolver`, in the cache of the problem's element type from its first
+factorisation on; it is `nothing` before, and in every cache of another element type. Its type is
+known only at run time, so the step reads it through a function barrier.
+
 `ansatz` is the ansatz's block, of type `AD`, which holds what the ansatz keeps of a slab, and
 `coupling` the coupling's block, of type `CD`.
 """
@@ -386,6 +393,7 @@ mutable struct SpaceTimeGalerkinCache{ST, AD, CD <: CouplingData} <: IntegratorC
     linear_held::Vector{ST}
     linear_rhs::Vector{ST}
     linear_zero::Vector{ST}
+    linear_solver::Union{Nothing, GeometricSolvers.LinearSolver}
     ansatz::AD
     coupling::CD
 end
@@ -423,6 +431,7 @@ function Cache{ST}(problem::LagrangianPDEProblem,
         zeros(ST, nheld),
         zeros(ST, nlin),
         zeros(ST, nlin),
+        nothing,
         slab,
         coupling_data(coupling(method), a, problem, ST))
 end
@@ -468,7 +477,8 @@ end
 
 Clear the state a run leaves in the cache: the step counter, which is what tells the coupling and
 the guess whether the slab is the run's first, the counter of linear-solver factorisations, at zero
-of which the next step factorises again, and the per-step records of the nonlinear solve.
+of which the next step factorises again, and the per-step records of the nonlinear solve. The held
+linear solver stays, and the next factorisation writes into it.
 
 A run starts at the problem's initial data, so a cache that still counted the previous run's steps
 would hand that run's last top row to the new first slab as its bottom datum.
@@ -708,35 +718,50 @@ step_norms(options, status, state, r₀) = (status.rfₐ, initial_residual(state
 step_norms(::GeometricSolvers.Options, status, state, r₀) = (status.fnorm, r₀)
 
 """
-    initsolver(solvermethod::GeometricSolvers.NonlinearMethod, method::SpaceTimeGalerkin, caches;
-        kwargs...)
+    factorise_held(held, J, method)
 
-The solver of a slab integrator for a GeometricSolvers method: the solver that
-GeometricIntegratorsBase builds for it, with the options it is handed.
-
-The direct linear solve (`linear_solver = true`) is refused with an `ArgumentError` when the
-integrator is built: that mode factorises with the SimpleSolvers linear solver of the solver
-object, which a GeometricSolvers solver does not have.
+The linear solver of the matrix `J`: a new `GeometricSolvers.LinearSolver` of the linear `method`
+where `held` is `nothing`, and otherwise `held` with `J` factorised into its buffers by
+`GeometricSolvers.refactorize!!`, whose result replaces `held`, which is not to be used again.
 """
-function initsolver(
-        solvermethod::GeometricSolvers.NonlinearMethod, method::SpaceTimeGalerkin,
-        caches::CacheDict; kwargs...)
-    method.linear_solver && throw(ArgumentError(
-        "the direct linear solve takes a SimpleSolvers method; " *
-        "$(nameof(typeof(solvermethod))) is a GeometricSolvers method"))
-    return invoke(initsolver,
-        Tuple{GeometricSolvers.NonlinearMethod, GeometricMethod, CacheDict},
-        solvermethod, method, caches; kwargs...)
+function factorise_held(::Nothing, J::AbstractMatrix, method)
+    return GeometricSolvers.init(GeometricSolvers.LinearProblem(J), method)
+end
+
+function factorise_held(held::GeometricSolvers.LinearSolver, J::AbstractMatrix, method)
+    return GeometricSolvers.refactorize!!(held, J)
+end
+
+"""
+    direct_solve!(x, lsolver, rhs, x₀, sol, params, int)
+
+The two solves of the direct linear step with the factorised Jacobian `lsolver`: the solve from
+`x₀ = 0`, `x = -J⁻¹ F(0)`, and one step of iterative refinement, `x ← x - J⁻¹ F(x)`. `rhs` is the
+residual's buffer. The status of each solve is not read: a singular or non-finite solve gives a
+solution of `NaN`s, whose residual records the step as not converged and whose state ends the run.
+
+The function is the barrier behind which the type of `lsolver`, which the cache's field does not
+fix, is known.
+"""
+function direct_solve!(x::AbstractVector, lsolver::GeometricSolvers.LinearSolver,
+        rhs::AbstractVector, x₀::AbstractVector, sol, params, int)
+    residual!(rhs, x₀, sol, params, int)
+    y, _ = GeometricSolvers.solve!(lsolver, rhs)
+    x .= .-y
+    residual!(rhs, x, sol, params, int)
+    y, _ = GeometricSolvers.solve!(lsolver, rhs)
+    x .-= y
+    return nothing
 end
 
 """
     integrate_step!(sol, history, params, int)
 
 One slab: the coupling fixes its datum, the initial guess fills the solver's vector, the
-integrator's nonlinear solver (or, when `method.linear_solver` is `true`, one solve with the
-cached factorisation of the solver's own linear method, from zero, and one step of iterative
-refinement with it) solves the slab, the cache records the solve, and the update writes the
-solution, the trace and the data the next slab starts from.
+integrator's nonlinear solver (or, when `method.linear_solver` is `true`, the two solves of
+[`direct_solve!`](@ref) with the held factorisation of the Jacobian at zero, in the linear method
+that [`direct_method`](@ref) gives the ansatz) solves the slab, the cache records the solve, and the
+update writes the solution, the trace and the data the next slab starts from.
 """
 function integrate_step!(sol, history, params,
         int::GeometricIntegrator{<:SpaceTimeGalerkin, <:LagrangianPDEProblem})
@@ -749,21 +774,16 @@ function integrate_step!(sol, history, params,
         s = solver(int)
         residual!(c.linear_rhs, x, sol, params, int)
         r₀ = norm(c.linear_rhs)
-        lsolver = linearsolver(s)
         held = held_parameters(c.ansatz)
         if c.factorisations == 0 || held != c.linear_held
-            jacobian!(s, c.linear_zero, (sol, params, int))
-            factorize!(lsolver, jacobianmatrix(s))
+            J = jacobian_of((b, z) -> residual!(b, z, sol, params, int), c.linear_zero,
+                length(c.linear_zero))
+            c.linear_solver = factorise_held(
+                c.linear_solver, J, direct_method(ansatz(m), eltype(x)))
             c.factorisations += 1
             copyto!(c.linear_held, held)
         end
-        residual!(c.linear_rhs, c.linear_zero, sol, params, int)
-        ldiv!(c.linear_rhs, lsolver, c.linear_rhs)
-        x .= .-c.linear_rhs
-        # one step of iterative refinement with the same factorisation
-        residual!(c.linear_rhs, x, sol, params, int)
-        ldiv!(c.linear_rhs, lsolver, c.linear_rhs)
-        x .-= c.linear_rhs
+        direct_solve!(x, c.linear_solver, c.linear_rhs, c.linear_zero, sol, params, int)
         residual!(c.linear_rhs, x, sol, params, int)
         rfₐ = norm(c.linear_rhs)
         push!(c.iterations, 2)

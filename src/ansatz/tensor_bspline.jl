@@ -132,6 +132,16 @@ end
 is_linear_in_coefficients(::TensorBSplineAnsatz) = true
 
 """
+    direct_method(ansatz, T)
+
+The linear method that factorises the Jacobian of the direct linear solve
+(`linear_solver = true`) of the ansatz, at the element type `T`. A tensor B-spline ansatz's method
+is GeometricSolvers' LU with partial pivoting, in `T`, which factorises `BigFloat` too; a singular
+Jacobian gives a solution of `NaN`s.
+"""
+direct_method(::TensorBSplineAnsatz, ::Type) = GeometricSolvers.LUFactorization()
+
+"""
     check_ansatz(problem, ansatz)
 
 Reject an ansatz that the problem cannot support, when the integrator is built.
