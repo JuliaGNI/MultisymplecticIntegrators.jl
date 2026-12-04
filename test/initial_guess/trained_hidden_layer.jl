@@ -625,9 +625,9 @@ same_states(x, y) = axes(x) == axes(y) && all(n -> x[n] == y[n], eachindex(x))
         options = config(solver(int))
         @test length(result.traces) == 3
         @test M.factorisations(int) == 1
-        # the held solver is the SVD, cut at `√eps(T)`
+        # the held solver is the SVD, at GeometricSolvers' default cut
         @test c.linear_solver.method isa GeometricSolvers.SVDFactorization
-        @test c.linear_solver.method.rtol == sqrt(eps(T))
+        @test c.linear_solver.method.rtol === nothing
         @test c.iterations == fill(2, 3)
         @test all(c.residuals .≤
                   options.f_abstol .+ options.f_reltol .* c.initial_residuals)
@@ -642,6 +642,13 @@ same_states(x, y) = axes(x) == axes(y) && all(n -> x[n] == y[n], eachindex(x))
         assert_no_upcast(c.x, T)
         record_ratio(:E3b, T, c.residuals ./ c.initial_residuals ./ eps(T), c.residuals,
             c.initial_residuals)
+        # at the integrator's default options, `f_reltol = √eps(Float64)`, every `Float64` step
+        # converges: its residual ratio is of order `1e-14`
+        if T == Float64
+            default = GeometricIntegrator(transport, make(true))
+            @test length(integrate(default).traces) == 3
+            @test all(cache(default).converged)
+        end
         # the Newton arm is a record of its own iterations and residuals
         newton = GeometricIntegrator(transport, make(false))
         newton_result = integrate(newton)

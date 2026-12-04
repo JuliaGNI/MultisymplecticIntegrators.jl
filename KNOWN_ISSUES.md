@@ -792,14 +792,14 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K100 · A `:last_layer` network's direct linear solve has no `BigFloat` factorisation, because GeometricSolvers' dense SVD takes only LAPACK element types.
 
-- location: `src/ansatz/network.jl:258` (`direct_method`), `src/core/slab_integrator.jl:727`
+- location: `src/ansatz/network.jl:259` (`direct_method`), `src/core/slab_integrator.jl:727`
   (`factorise_held`)
 - evidence: `factorise_held(nothing, BigFloat[2 1; 1 3], direct_method(ansatz, BigFloat))`, with
   the `NetworkAnsatz(S = 20, D = 2, mode = :last_layer, degree = 3, ncells = (2, 5))` of E3b at
   `BigFloat`, raises `MethodError: no method matching
   factorize!!(::GeometricSolvers.DenseSVD{Matrix{BigFloat}, …},
-  ::GeometricSolvers.SVDFactorization{Nothing, Float64}, ::Matrix{BigFloat})` (Julia 1.13.4,
-  GeometricSolvers 0.1.4). Under the network's default solver the run stops earlier, when the
+  ::GeometricSolvers.SVDFactorization{Nothing, Nothing}, ::Matrix{BigFloat})` (Julia 1.13.4,
+  GeometricSolvers 0.1.3). Under the network's default solver the run stops earlier, when the
   integrator is built, at SimpleSolvers' refusal of `LapackPivotedQR` at `BigFloat`, as before the
   direct mode moved to GeometricSolvers; `integrate` of the E3b method on a `BigFloat`
   `LinearTransport` raises that `ArgumentError`. A B-spline direct run at `BigFloat` factorises with
@@ -817,10 +817,11 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   runtime `linear_solver` flag of the method. `direct_solve!` is the function barrier, and every
   value it computes is that of the concrete solver. The cost is 6016 B per step: on the B-spline
   slab (`Wave`, `h = 0.05`, `xstep = 0.05`, `degree = 2`, `ncells = (2, 20)`, `n = 3`,
-  `CoefficientRestriction()`), the difference of 20 and 10 steps allocates 53753.6 B per step, and
-  47737.6 B with the field's value asserted to its concrete type at the call; the step time is
-  80–85 μs in both, within noise (two cold runs each, Julia 1.13.4, 2 BLAS threads,
-  `--check-bounds=auto`, GeometricSolvers 0.1.4).
+  `CoefficientRestriction()`), the difference of `integrate(problem, method)` at 20 and at 10 steps
+  allocates 9484.8 B per step, and 3468.8 B with the field's value asserted to its concrete type at
+  the call; the step time of `integrate(int)` on a built integrator is 77.3 μs, and 79.2 μs with the
+  assertion, within noise (one cold run each, Julia 1.13.4, 2 BLAS threads, `--check-bounds=auto`,
+  GeometricSolvers 0.1.3).
 - kind: defect
 - found: 2026-12-04; a limit of the chosen form: the field's type is the user's decision P1 of the
   direct mode's port to GeometricSolvers

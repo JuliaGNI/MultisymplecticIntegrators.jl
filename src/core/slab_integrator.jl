@@ -35,17 +35,18 @@ network's interior weak form beside the coupling's weak initial and boundary row
 Jacobian of the whole system, and a solution is read from zero and then refined once with the same
 factorisation, two solves in all and no iterate. The Jacobian is taken at zero by
 [`jacobian_of`](@ref), and factorised in a `GeometricSolvers.LinearSolver` of the linear method
-that [`direct_method`](@ref) gives the ansatz — LU for a tensor B-spline ansatz, the SVD cut at
-`√eps(T)` for a network — whatever the nonlinear solver, at the run's first step and again at each
-step whose guess has moved the parameters the step holds fixed, because the Jacobian depends on
-them: for a `:last_layer` network those are the hidden parameters before its free output weights,
-of which the cache keeps a copy and compares it exactly. The Jacobian of such a step is a saddle
-point whose constraint rows reach only the free output weights of a `:last_layer` network, so it
-can be rank deficient, and the SVD of a network solves it by its truncated minimum-norm step. That
-step leaves a residual of at most `2.6e-2` of the initial one in `Float32` and `4.6e-6` in
-`Float64` over three steps of `LinearTransport` at `S = 20` and `D = 2`, so the solver's default
-tolerances record such a step as not converged. A singular or non-finite factorisation gives a
-solution of `NaN`s, which ends the run with the warning of [`integrate`](@ref). The iterate
+that [`direct_method`](@ref) gives the ansatz — LU for a tensor B-spline ansatz, the SVD at
+GeometricSolvers' default cut for a network — whatever the nonlinear solver, at the run's first
+step and again at each step whose guess has moved the parameters the step holds fixed, because the
+Jacobian depends on them: for a `:last_layer` network those are the hidden parameters before its
+free output weights, of which the cache keeps a copy and compares it exactly. The Jacobian of such
+a step is a saddle point whose constraint rows reach only the free output weights of a
+`:last_layer` network, so it can be rank deficient, and the SVD of a network solves it by its
+truncated minimum-norm step. That step leaves a residual of at most `8.6e-4` of the initial one in
+`Float32` and `1.3e-14` in `Float64` over three steps of `LinearTransport` at `S = 20` and `D = 2`,
+and the solver's default tolerances record each of those steps as converged. A singular or
+non-finite factorisation gives a solution of `NaN`s, which ends the run with the warning of
+[`integrate`](@ref). The iterate
 count, the residual, the initial residual and the convergence of every step are recorded in the
 cache, and the trace `(u, v, w)` at the top of the slab, at the nodes of the space quadrature, is
 kept for the diagnostics.
