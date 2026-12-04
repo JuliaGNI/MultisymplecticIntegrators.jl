@@ -78,7 +78,12 @@ raise a `MethodError`, and `linear_solver = true` an `ArgumentError`, when the i
 A solve that returns `NONFINITE` or `SINGULAR` raises a `NonlinearSolverException`, which ends the
 run as above. A solve that ends at `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` warns from the
 extension, at the occurrences 1, 2, 4, 8, … of such a code in one solver, beside the warning of
-`integrate` for a step that has not converged (K97 in `KNOWN_ISSUES.md`).
+`integrate` for a step that has not converged (K97 in `KNOWN_ISSUES.md`). The method solves with
+the linear solve it names, and no family adds a rank cut: on the symbolic and the network ansatz,
+the default `LUFactorization` of `GeometricSolvers.Newton()` ends the run at the first step with
+`SINGULAR`, and a rank-revealing linear solve, such as
+`GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization())`, takes every step
+(K99 in `KNOWN_ISSUES.md`).
 """
 function integrate(problem::LagrangianPDEProblem, method::SpaceTimeMethod;
         on_failure = :warn, kwargs...)

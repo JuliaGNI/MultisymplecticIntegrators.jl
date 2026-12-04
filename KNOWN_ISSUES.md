@@ -263,7 +263,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K51 · `integrate!` applies a method's initial guess twice, so a guess that reads state it writes starts the step from its own output.
 
-- location: `src/core/integrate.jl:113`, `src/core/slab_integrator.jl:746`
+- location: `src/core/integrate.jl:118`, `src/core/slab_integrator.jl:746`
 - evidence: `integrate_steps!` drives each step with the ecosystem's `integrate!(solstep, integrator)`,
   which calls `initial_guess!` (`GeometricIntegratorsBase`'s `src/integrate.jl:10`) and then
   `integrate_step!`, which calls it again (`src/core/slab_integrator.jl:746`). A guess whose fit and
@@ -737,7 +737,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K97 · A step that a GeometricSolvers method ends at `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` warns twice.
 
-- location: `src/core/integrate.jl:124-128` (the warning of a step that has not converged);
+- location: `src/core/integrate.jl:129-133` (the warning of a step that has not converged);
   GeometricIntegratorsBase 0.7.3, `ext/GeometricIntegratorsBaseGeometricSolversExt.jl`, `report`
 - evidence: the extension warns "GeometricSolvers returned <code> (occurrence n of this solver)"
   at the occurrences 1, 2, 4, 8, … of such a code in one solver, and `integrate` warns "The
@@ -769,3 +769,22 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - found: 2026-12-03; a limit of the chosen form: the change that brings in GeometricSolvers
   methods asserts no type at the call, because no pinned inference or allocation test of the
   package covers `integrate_step!`
+
+### K99 · `GeometricSolvers.Newton()` ends a run of the symbolic or the network ansatz at its first step with `SINGULAR`, and no test runs either family on a GeometricSolvers method.
+
+- location: `src/core/integrate.jl:81-86` (the `integrate` docstring)
+- evidence: the default linear solve of `GeometricSolvers.Newton()` is `LUFactorization()`, and
+  neither family adds a rank cut to a caller's method. The symbolic travelling wave of
+  `test/ansatz/symbolic.jl` (`travelling_problem(Float64)`, `travelling_ansatz(Float64)`,
+  `WeakInitialAndBoundaryConditions()`, five steps) warns "The nonlinear solver failed at timestep
+  n=1: GeometricSolvers returned SINGULAR after 1 iterations" and keeps no trace; with
+  `GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization())` every step converges
+  in one iteration, at residuals of at most `7.4e-15`. The `:all` `NetworkAnsatz` (`S = 10`,
+  `degree = 3`, `ncells = (2, 5)`, `FitTo(InitialCondition(); method = OrthogonalGreedy())`, `Wave`
+  over five steps) returns `SINGULAR after 4 iterations` at n=1; with `SVDFactorization` it takes
+  all five steps, and the first four do not converge, as K38 records for every solver (Julia
+  1.13.4, GeometricSolvers 0.1.3, GeometricIntegratorsBase 0.7.4).
+- kind: missing test
+- found: PR #95; a limit of the chosen form: the change that brings in GeometricSolvers methods
+  takes the symbolic and the network ansatz's method as the caller gives it, with no rank cut of
+  their own

@@ -205,8 +205,11 @@ keeping.
   solve does. A guess whose residual's sum of squares overflows is solved and recorded with finite
   norms, where SimpleSolvers' norm is `Inf`. A step that ends at `MAXITERS`, `STALLED` or
   `LINESEARCH_FAILED` can warn twice (K97). The symbolic and the network ansatz take a caller's
-  method as it is given, with no rank cut of their own. `test/integration/geometric_solvers.jl` and
-  two testsets of `test/couplings/fixed_boundary_steps.jl` test the path.
+  method as it is given, with no rank cut of their own, so `GeometricSolvers.Newton()`, with its
+  default `LUFactorization`, ends their run at step 1 with `SINGULAR`, and a rank-revealing
+  `linsolve` such as `SVDFactorization` is needed (K99).
+  `test/integration/geometric_solvers.jl` and two testsets of
+  `test/couplings/fixed_boundary_steps.jl` test the path.
 
 - **The problem layer.** `LagrangianDensity` builds `∂L/∂u`, `∂L/∂v` and `∂L/∂w` once with
   `Symbolics.build_function`, so an evaluation is a Julia call and not a re-derivation.

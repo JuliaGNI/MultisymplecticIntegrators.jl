@@ -144,9 +144,7 @@ end
 @testset "Float32" begin
     run = integrate(wave(Float32), bspline(Float32); solver = GS.Newton())
     stats = run.stats
-    @info("GeometricSolvers.Newton on the B-spline slab in Float32", stats.converged,
-        stats.iterations, ratios = stats.residuals ./ stats.initial_residuals)
-    @test length(stats.converged) == 2
+    @test stats.converged == [true, true]
     @test eltype(stats.residuals) === Float32
     @test eltype(stats.initial_residuals) === Float32
     @test all(isfinite, stats.residuals)
@@ -178,8 +176,6 @@ end
     @test run.stats.iterations[2] == 1
     @test isfinite(run.stats.residuals[2])
     @test isfinite(run.stats.initial_residuals[2])
-    @info("GeometricSolvers.Newton from a large finite guess", T, run.stats.converged,
-        run.stats.residuals, run.stats.initial_residuals)
 end
 
 @testset "a SimpleSolvers option, $key" for (key, value) in (
