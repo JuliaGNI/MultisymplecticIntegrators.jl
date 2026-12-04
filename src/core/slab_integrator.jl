@@ -358,10 +358,10 @@ coupling's own unknowns, in the layout of the coupling's block.
 `u`, `v` and `w` hold the field and its derivatives at the points of the slab's quadrature, and
 `du`, `dv` and `dw` the density's derivatives there; `trace_u`, `trace_v` and `trace_w` hold the
 trace at the top of the last slab. `iterations`, `residuals`, `initial_residuals` and `converged`
-record the Newton solve of every step: its iterate count, its final residual `‖F(x)‖₂`, its initial
-residual `r₀ = ‖F(x₀)‖₂` and whether the step converged. The direct linear solve records its two
-solves, the first and the refinement step, as two iterates. `steps` counts the steps taken, which is
-what tells the coupling and the guess whether the slab is the run's first.
+record the nonlinear solve of every step: its iterate count, its final residual `‖F(x)‖₂`, its
+initial residual `r₀ = ‖F(x₀)‖₂` and whether the step converged. The direct linear solve records its
+two solves, the first and the refinement step, as two iterates. `steps` counts the steps taken,
+which is what tells the coupling and the guess whether the slab is the run's first.
 
 `ansatz` is the ansatz's block, of type `AD`, which holds what the ansatz keeps of a slab, and
 `coupling` the coupling's block, of type `CD`.
@@ -468,7 +468,7 @@ end
 
 Clear the state a run leaves in the cache: the step counter, which is what tells the coupling and
 the guess whether the slab is the run's first, the counter of linear-solver factorisations, at zero
-of which the next step factorises again, and the per-step records of the Newton solve.
+of which the next step factorises again, and the per-step records of the nonlinear solve.
 
 A run starts at the problem's initial data, so a cache that still counted the previous run's steps
 would hand that run's last top row to the new first slab as its bottom datum.
@@ -500,7 +500,7 @@ end
 """
     solve_stats(cache::SpaceTimeGalerkinCache)
 
-The records of the Newton solves of the steps taken, as the named tuple
+The records of the nonlinear solves of the steps taken, as the named tuple
 `(; iterations, residuals, initial_residuals, converged)`, one entry per step.
 """
 function solve_stats(c::SpaceTimeGalerkinCache)
@@ -653,8 +653,8 @@ end
 """
     step_converged(residual, initial_residual, options)
 
-Whether a step's Newton solve converged: `residual ≤ f_abstol + f_reltol · initial_residual`, with
-the tolerances of the solver's `options`. The relative term counts only for a finite
+Whether a step's nonlinear solve converged: `residual ≤ f_abstol + f_reltol · initial_residual`,
+with the tolerances of the solver's `options`. The relative term counts only for a finite
 `initial_residual`, as in SimpleSolvers' own residual test, so the bound is finite and a residual
 of `Inf` or `NaN` never converges.
 """
@@ -665,13 +665,78 @@ function step_converged(residual, initial_residual, options)
 end
 
 """
+    guess_residual(options, x, sol, params, int)
+
+The norm of a step's residual at its guess `x`, evaluated before the solve where the solver's
+status does not carry it.
+
+A GeometricSolvers solver, whose `options` are a `GeometricSolvers.Options`, reports the residual
+norm at the iterate it returns and none at the guess: the residual is evaluated once at `x`, and
+its Euclidean norm `‖F(x)‖₂` returned. A SimpleSolvers solver keeps the initial residual in its
+state, so no residual is evaluated, and the answer is `nothing`.
+"""
+guess_residual(options, x, sol, params, int) = nothing
+
+function guess_residual(::GeometricSolvers.Options, x, sol, params, int)
+    b = similar(x)
+    residual!(b, x, sol, params, int)
+    return norm(b)
+end
+
+"""
+    record_step!(cache, status, state, r₀, options)
+
+Push the record of one solved step into the cache: the iterations, the residual, the initial
+residual, and the verdict of [`step_converged`](@ref) under the solver's `options`.
+
+The type of `options` chooses the record, as in [`guess_residual`](@ref). A SimpleSolvers status
+gives the residual as `rfₐ`, its `state` the initial residual. Under a `GeometricSolvers.Options`
+the residual is the status's `fnorm`, the initial residual `r₀`, the norm at the guess. The verdict
+is the package's rule on the two norms, whatever GeometricSolvers' return code: its `SUCCESS` also
+ends a solve on a step or a rate test; its residual test is `fnorm ≤ max(f_abstol, f_reltol · r₀)`.
+"""
+function record_step!(c, status, state, r₀, options)
+    residual, initial = step_norms(options, status, state, r₀)
+    push!(c.iterations, status.iterations)
+    push!(c.residuals, convert(eltype(c.residuals), residual))
+    push!(c.initial_residuals, convert(eltype(c.initial_residuals), initial))
+    push!(c.converged, step_converged(last(c.residuals), last(c.initial_residuals), options))
+    return nothing
+end
+
+step_norms(options, status, state, r₀) = (status.rfₐ, initial_residual(state))
+step_norms(::GeometricSolvers.Options, status, state, r₀) = (status.fnorm, r₀)
+
+"""
+    initsolver(solvermethod::GeometricSolvers.NonlinearMethod, method::SpaceTimeGalerkin, caches;
+        kwargs...)
+
+The solver of a slab integrator for a GeometricSolvers method: the solver that
+GeometricIntegratorsBase builds for it, with the options it is handed.
+
+The direct linear solve (`linear_solver = true`) is refused with an `ArgumentError` when the
+integrator is built: that mode factorises with the SimpleSolvers linear solver of the solver
+object, which a GeometricSolvers solver does not have.
+"""
+function initsolver(
+        solvermethod::GeometricSolvers.NonlinearMethod, method::SpaceTimeGalerkin,
+        caches::CacheDict; kwargs...)
+    method.linear_solver && throw(ArgumentError(
+        "the direct linear solve takes a SimpleSolvers method; " *
+        "$(nameof(typeof(solvermethod))) is a GeometricSolvers method"))
+    return invoke(initsolver,
+        Tuple{GeometricSolvers.NonlinearMethod, GeometricMethod, CacheDict},
+        solvermethod, method, caches; kwargs...)
+end
+
+"""
     integrate_step!(sol, history, params, int)
 
 One slab: the coupling fixes its datum, the initial guess fills the solver's vector, the
-ecosystem's Newton solver (or, when `method.linear_solver` is `true`, one solve with the cached
-factorisation of the solver's own linear method, from zero, and one step of iterative refinement
-with it) solves the slab, the cache records the solve, and the update writes the solution, the trace
-and the data the next slab starts from.
+integrator's nonlinear solver (or, when `method.linear_solver` is `true`, one solve with the
+cached factorisation of the solver's own linear method, from zero, and one step of iterative
+refinement with it) solves the slab, the cache records the solve, and the update writes the
+solution, the trace and the data the next slab starts from.
 """
 function integrate_step!(sol, history, params,
         int::GeometricIntegrator{<:SpaceTimeGalerkin, <:LagrangianPDEProblem})
@@ -709,16 +774,13 @@ function integrate_step!(sol, history, params,
         update!(sol, params, x, int)
         return nothing
     end
-    status = solve_with_status!(nlsolution(int), solver(int), solverstate(int),
-        (sol, params, int))
+    x = nlsolution(int)
+    s = solver(int)
+    r₀ = guess_residual(config(s), x, sol, params, int)
+    status = solve_with_status!(x, s, solverstate(int), (sol, params, int))
     check_solver_status(status, int)
-    push!(c.iterations, status.iterations)
-    push!(c.residuals, convert(eltype(c.residuals), status.rfₐ))
-    push!(c.initial_residuals,
-        convert(eltype(c.initial_residuals), initial_residual(solverstate(int))))
-    push!(c.converged,
-        step_converged(last(c.residuals), last(c.initial_residuals), config(solver(int))))
-    update!(sol, params, nlsolution(int), int)
+    record_step!(c, status, solverstate(int), r₀, config(s))
+    update!(sol, params, x, int)
     return nothing
 end
 

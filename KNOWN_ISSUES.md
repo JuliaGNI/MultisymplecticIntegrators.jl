@@ -263,10 +263,10 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K51 · `integrate!` applies a method's initial guess twice, so a guess that reads state it writes starts the step from its own output.
 
-- location: `src/core/integrate.jl:92`, `src/core/slab_integrator.jl:681`
+- location: `src/core/integrate.jl:118`, `src/core/slab_integrator.jl:746`
 - evidence: `integrate_steps!` drives each step with the ecosystem's `integrate!(solstep, integrator)`,
   which calls `initial_guess!` (`GeometricIntegratorsBase`'s `src/integrate.jl:10`) and then
-  `integrate_step!`, which calls it again (`src/core/slab_integrator.jl:681`). A guess whose fit and
+  `integrate_step!`, which calls it again (`src/core/slab_integrator.jl:746`). A guess whose fit and
   target read the block's parameter vector measures its own first output on the second application.
   Measured on `Wave` over two steps, step 2's datum `φ₀` differs from step 1's solved `φ₁` by `5.90`
   at `Sx = St = 4` and by `0.427` at `Sx = 8`, `St = 10`, and by `0` through `integrate_step!`
@@ -300,7 +300,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - location: `scripts/experiments.jl` (the `BigFloat` plateau entry); GeometricSolvers 0.1.0's
   `SVDFactorization`, which factorises only LAPACK element types, called from
   `src/core/levenberg_marquardt.jl:221` (`least_squares!`), reached from
-  `src/couplings/fixed_boundary.jl:632` (`first_datum!`)
+  `src/couplings/fixed_boundary.jl:653` (`first_datum!`)
 - evidence: `integrate` of a `BigFloat` `Wave` with
   `FixedBoundaryNetwork(Sx = 4, St = 4, ncells = 3, nq = (6, 4))`, `solver =
   LevenbergMarquardt()` and `f_reltol = big"1e-30"` raises `MethodError: no method matching
@@ -334,7 +334,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K56 · The box scheme copies the initial level into its cache twice on the first step.
 
-- location: `src/baselines/box_scheme.jl:457` (`initial_guess!`) and `:508` (`read_initial_level!`)
+- location: `src/baselines/box_scheme.jl:457` (`initial_guess!`) and `:505` (`read_initial_level!`)
 - evidence: `initial_guess!` copies `sol.u`, `sol.v` and `sol.w` into the cache when `c.steps == 0`,
   and `integrate_step!` then calls `read_initial_level!` (`:492`), which copies the same three
   arrays again. Removing the second copy makes a bare `integrate_step!` start from a zero cache, so
@@ -584,7 +584,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - evidence: `default_solver(::SpaceTimeGalerkin) = Newton()`, and the package gives the solver no
   Jacobian of its own, so SimpleSolvers' `Newton()` builds it with `ForwardDiff.jacobian!` over the
   whole slab residual into a dense matrix, which `factorize!(lsolver, jacobianmatrix(s))` factorises
-  (`src/core/slab_integrator.jl:690-691`) under `linear_solver = true`. The fixed-boundary
+  (`src/core/slab_integrator.jl:755-756`) under `linear_solver = true`. The fixed-boundary
   network's `LevenbergMarquardt` takes `ForwardDiff`'s `jacobian` of the residual as well
   (`jacobian_of`, `src/core/levenberg_marquardt.jl:139`). Under a B-spline ansatz with a
   coupling that adds no lifting, a coefficient reaches only the residual rows of its own support,
@@ -609,7 +609,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K90 · The bubble fit builds its whole dictionary on every fit, also when it keeps its workspace.
 
-- location: `src/couplings/fixed_boundary.jl:922`
+- location: `src/couplings/fixed_boundary.jl:943`
 - evidence: `fit_bubble!` calls `bubble_atoms(key, ST)` before it decides whether to rebuild the
   workspace, and uses the result there only to compare sizes and, on a rebuild, to store it; a fit
   that keeps the workspace allocates an `nα nβ nγ × 3` matrix and discards it. The greedy fit of a
@@ -641,7 +641,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K92 · The family's pivoted QR keeps a direction that the SVD's rank cut drops, and the Newton step along it grows the residual.
 
-- location: `src/couplings/fixed_boundary.jl:463` (`initsolver(::Newton, …)`), `:202`
+- location: `src/couplings/fixed_boundary.jl:484` (`initsolver(::Newton, …)`), `:202`
   (`fixed_boundary_qr_cut`)
 - evidence: on the case of K91, step 21 stops at the cap of 300 iterations at `r₀ = 129.3` and
   `r/r₀ = 9.97e-3`. At the cut `1e-12 σ₁` the SVD of the slab Jacobian keeps 30 directions, and
@@ -657,7 +657,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K93 · SimpleSolvers' Newton loop makes no progress for 298 iterations at a step that two plain Newton steps solve.
 
-- location: `src/couplings/fixed_boundary.jl:463` (`initsolver(::Newton, …)`); SimpleSolvers 0.14,
+- location: `src/couplings/fixed_boundary.jl:484` (`initsolver(::Newton, …)`); SimpleSolvers 0.14,
   its Newton loop
 - evidence: `Wave` at `h = 0.05` over 160 steps to `t = 8`, `:tsr`, with
   `FixedBoundaryNetwork(Sx = 8, St = 10, ncells = 20, nq = (6, 4))`, `Continuation()` and the
@@ -673,7 +673,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K94 · On the coarse quadrature of `ncells = 3`, the default `Newton()` stalls at the cap where Levenberg–Marquardt reduces the residual by six orders.
 
-- location: `src/couplings/fixed_boundary.jl:391` (`default_solver`), `:463`
+- location: `src/couplings/fixed_boundary.jl:391` (`default_solver`), `:484`
   (`initsolver(::Newton, …)`)
 - evidence: `Wave` at `h = 0.05` over two steps, with
   `FixedBoundaryNetwork(Sx = 8, St = 10, ncells = 3, nq = (6, 4))`, `Continuation()` and the
@@ -734,3 +734,57 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - found: 2026-12-01; a limit of the chosen form: the change that brings in GeometricSolvers
   builds `LevenbergMarquardt(T; μ₀, …)` and `BlockEliminated(…)` from the caller's values and
   leaves GeometricSolvers unchanged
+
+### K97 · A step that a GeometricSolvers method ends at `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` warns twice.
+
+- location: `src/core/integrate.jl:129-133` (the warning of a step that has not converged);
+  GeometricIntegratorsBase 0.7.3, `ext/GeometricIntegratorsBaseGeometricSolversExt.jl`, `report`
+- evidence: the extension warns "GeometricSolvers returned <code> (occurrence n of this solver)"
+  at the occurrences 1, 2, 4, 8, … of such a code in one solver, and `integrate` warns "The
+  nonlinear solve did not converge at timestep n=…" at each step whose residual fails
+  `step_converged`. The testset "a step capped at zero iterations" of
+  `test/integration/geometric_solvers.jl` (`Wave`, the B-spline slab, two steps,
+  `solver = GeometricSolvers.Newton()`, `min_iterations = 0, max_iterations = 0`) asserts the four
+  warnings in order: `MAXITERS` occurrence 1, step 1, `MAXITERS` occurrence 2, step 2. One warning
+  per unconverged step needs one of the two sources to yield to the other: the extension's
+  warning belongs to GeometricIntegratorsBase, and `integrate`'s to this package.
+- kind: defect
+- found: 2026-12-02; a limit of the chosen form: the change that brings in GeometricSolvers
+  methods keeps both warnings and records the doubled one
+
+### K98 · A step on a GeometricSolvers method dispatches `check_solver_status` and `record_step!` at run time, because the seam's status infers the abstract `SolverStatus`.
+
+- location: `src/core/slab_integrator.jl:780-782`, `src/baselines/box_scheme.jl:497-499`;
+  GeometricIntegratorsBase 0.7.3, `ext/GeometricIntegratorsBaseGeometricSolversExt.jl:28`,
+  `:77-79`
+- evidence: the extension holds the built solver as `held::Base.RefValue{Any}`, so
+  `solve_with_status!` infers the abstract `GeometricSolvers.SolverStatus`. `check_solver_status`
+  and `record_step!` then dispatch at run time, and each runs on the concrete status, so every
+  recorded value is right. The cost is 464 B per step: with a `::GeometricSolvers.SolverStatus{R}`
+  assertion in the extension, a step allocates 12508 B in place of 12972 B on the B-spline slab
+  and 8380 B in place of 8844 B on the box scheme, and the step time is unchanged within noise
+  (Julia 1.13.4). Reading the status from `state.status` in this package changes neither the bytes
+  nor the time. The fix is that assertion in the extension.
+- kind: upstream
+- found: 2026-12-03; a limit of the chosen form: the change that brings in GeometricSolvers
+  methods asserts no type at the call, because no pinned inference or allocation test of the
+  package covers `integrate_step!`
+
+### K99 · `GeometricSolvers.Newton()` ends a run of the symbolic or the network ansatz at its first step with `SINGULAR`, and no test runs either family on a GeometricSolvers method.
+
+- location: `src/core/integrate.jl:81-86` (the `integrate` docstring)
+- evidence: the default linear solve of `GeometricSolvers.Newton()` is `LUFactorization()`, and
+  neither family adds a rank cut to a caller's method. The symbolic travelling wave of
+  `test/ansatz/symbolic.jl` (`travelling_problem(Float64)`, `travelling_ansatz(Float64)`,
+  `WeakInitialAndBoundaryConditions()`, five steps) warns "The nonlinear solver failed at timestep
+  n=1: GeometricSolvers returned SINGULAR after 1 iterations" and keeps no trace; with
+  `GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization())` every step converges
+  in one iteration, at residuals of at most `7.4e-15`. The `:all` `NetworkAnsatz` (`S = 10`,
+  `degree = 3`, `ncells = (2, 5)`, `FitTo(InitialCondition(); method = OrthogonalGreedy())`, `Wave`
+  over five steps) returns `SINGULAR after 4 iterations` at n=1; with `SVDFactorization` it takes
+  all five steps, and the first four do not converge, as K38 records for every solver (Julia
+  1.13.4, GeometricSolvers 0.1.3, GeometricIntegratorsBase 0.7.4).
+- kind: missing test
+- found: PR #95; a limit of the chosen form: the change that brings in GeometricSolvers methods
+  takes the symbolic and the network ansatz's method as the caller gives it, with no rank cut of
+  their own

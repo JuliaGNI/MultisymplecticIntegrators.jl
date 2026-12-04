@@ -12,6 +12,7 @@ const TESTS = [
         "Coupling seam" => "core/slab_integrator.jl",
         "Initial guess" => "initial_guess/guess.jl",
         "Integrator shell" => "integration/integrator_shell.jl",
+        "GeometricSolvers methods" => "integration/geometric_solvers.jl",
         "Archives" => "integration/archives.jl",
         "Registry" => "integration/registry.jl",
         "Box scheme" => "baselines/box_scheme.jl",

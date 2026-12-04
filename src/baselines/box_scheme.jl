@@ -262,7 +262,7 @@ end
 """
     reset!(cache::BoxSchemeCache)
 
-Clear what a run leaves behind: the step counter and the record of the steps' Newton solves. The
+Clear what a run leaves behind: the step counter and the record of the steps' nonlinear solves. The
 level a run starts from is the problem's initial data, which the first step reads from the solution
 step, so a cache that still counted the previous run's steps would start the new one at the old
 level.
@@ -279,7 +279,7 @@ end
 """
     solve_stats(cache::BoxSchemeCache)
 
-The records of the steps' Newton solves, as the named tuple
+The records of the steps' nonlinear solves, as the named tuple
 `(; iterations, residuals, initial_residuals, converged)`, one entry per step taken since the last
 [`reset!`](@ref).
 """
@@ -450,9 +450,9 @@ end
 
 The initial guess of one step: the level it starts from, continued.
 
-A box scheme's step is a Newton solve, and the previous level is the closest thing the method has to
-an answer for the new one: the two are one time step apart, so the guess differs from the solution
-by the size of a step's change.
+A box scheme's step is a nonlinear solve, and the previous level is the closest thing the method has
+to an answer for the new one: the two are one time step apart, so the guess differs from the
+solution by the size of a step's change.
 """
 function initial_guess!(sol, history, params,
         int::GeometricIntegrator{<:BoxScheme, <:LagrangianPDEProblem})
@@ -478,9 +478,9 @@ end
 """
     integrate_step!(sol, history, params, int)
 
-One box step: the boundary data of the new level is read from the problem, the ecosystem's Newton
-solver determines the step's unknowns, the cache records the solve, and [`update!`](@ref) writes the
-solved level into the solution and the cache.
+One box step: the boundary data of the new level is read from the problem, the integrator's
+nonlinear solver determines the step's unknowns, the cache records the solve, and [`update!`](@ref)
+writes the solved level into the solution and the cache.
 
 The convergence of the step is recorded under `residual ≤ f_abstol + f_reltol · r₀`, with the
 tolerances of the method's own solver options, exactly as the slab integrator records it.
@@ -491,16 +491,13 @@ function integrate_step!(sol, history, params,
     p = problem(int)
     c.steps == 0 && read_initial_level!(c, sol)
     boundary_data!(c, sol, p)
-    status = solve_with_status!(nlsolution(int), solver(int), solverstate(int),
-        (sol, params, int))
+    x = nlsolution(int)
+    s = solver(int)
+    r₀ = guess_residual(config(s), x, sol, params, int)
+    status = solve_with_status!(x, s, solverstate(int), (sol, params, int))
     check_solver_status(status, int)
-    push!(c.iterations, status.iterations)
-    push!(c.residuals, convert(eltype(c.residuals), status.rfₐ))
-    push!(c.initial_residuals,
-        convert(eltype(c.initial_residuals), initial_residual(solverstate(int))))
-    push!(c.converged,
-        step_converged(last(c.residuals), last(c.initial_residuals), config(solver(int))))
-    update!(sol, params, nlsolution(int), int)
+    record_step!(c, status, solverstate(int), r₀, config(s))
+    update!(sol, params, x, int)
     return nothing
 end
 

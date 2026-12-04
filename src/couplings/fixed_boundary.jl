@@ -416,8 +416,8 @@ else
         initsolver(solvermethod::NonlinearSolverMethod, method, caches; kwargs...)
 
     A fixed-boundary integrator's solver, built from the options the integrator was handed: the
-    family's tolerance is resolved here, in the one method every nonlinear solver of the family
-    reaches.
+    family's tolerance is resolved here, in the one method every SimpleSolvers nonlinear solver of
+    the family reaches.
 
     [`default_options`](@ref) hands `f_reltol` on as `nothing`, because `GeometricIntegrator` merges
     those defaults into the caller's keywords before any solver is built. Here the caller's own
@@ -430,6 +430,27 @@ else
         options = resolved_f_reltol(values(kwargs), eltype(nlsolution(caches)))
         return invoke(initsolver,
             Tuple{NonlinearSolverMethod, GeometricMethod, CacheDict},
+            solvermethod, method, caches; options...)
+    end
+
+    @doc """
+        initsolver(solvermethod::GeometricSolvers.NonlinearMethod, method, caches; kwargs...)
+
+    A fixed-boundary integrator's solver for a GeometricSolvers method, its tolerance resolved as
+    for a SimpleSolvers method: a caller who names an `f_reltol` keeps it, and one who names none is
+    solved at [`fixed_boundary_f_reltol`](@ref) of the problem's element type, or refused at an
+    element type the family has not measured. The family's other options, `f_abstol = 0` and the cap
+    of 300 iterations, reach the solver as the caller's own options do.
+
+    The method is used as given, with the linear solve it names: the family's rank cut is the
+    caller's to set, as
+    `linsolve = GeometricSolvers.SVDFactorization(; rtol = fixed_boundary_qr_cut(T))`.
+    """
+    function initsolver(solvermethod::GeometricSolvers.NonlinearMethod,
+            method::SpaceTimeGalerkin{<:FixedBoundaryNetwork}, caches::CacheDict; kwargs...)
+        options = resolved_f_reltol(values(kwargs), eltype(nlsolution(caches)))
+        return invoke(initsolver,
+            Tuple{GeometricSolvers.NonlinearMethod, SpaceTimeGalerkin, CacheDict},
             solvermethod, method, caches; options...)
     end
 
