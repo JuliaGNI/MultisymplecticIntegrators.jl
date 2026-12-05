@@ -567,7 +567,7 @@ end
         @test strict.stats.converged == [false, false]
         @test all(>(0), strict.stats.residuals)
 
-        # a keyword that the options do not know is refused as before
+        # a keyword that the options do not know is refused
         @test_throws r"^MethodError: no method matching (SimpleSolvers\.)?Options\(.*\bnot_an_option::" GeometricIntegrator(
             prob, m_lin; not_an_option = 1)
 
@@ -576,11 +576,22 @@ end
         @test solver(int_lm) isa M.DirectLinearSolve
         @test config(solver(int_lm)).f_abstol == options.f_abstol
         @test integrate(int_lm).stats.converged == [true, true]
+        # and refuses the projected variant on an ansatz that names no block, in both modes
+        for m in (m_lin, m_nl)
+            @test_throws r"^ArgumentError: variable_projection = true needs a method whose ansatz names the block it eliminates; SpaceTimeGalerkin names none$" GeometricIntegrator(
+                prob, m; solver = LevenbergMarquardt(variable_projection = true))
+        end
+
+        # the other Newton construction keywords are dropped as well
+        dropped = GeometricIntegrator(prob, m_lin; refactorize = 2,
+            jacobian_prototype = zeros(T, n, n))
+        @test solver(dropped) isa M.DirectLinearSolve
+        @test config(solver(dropped)).f_reltol == options.f_reltol
 
         # The construction saves at least the Newton solver's Jacobian prototype and the matrix of
         # its linear solver, two `n × n` arrays of `T`: 57600 and 28800 bytes at `n = 60`. Measured
         # cold on Julia 1.13.4, the Newton solver of this slab allocates 234592 bytes in Float64 and
-        # 137088 in Float32, and the `DirectLinearSolve` that replaces it 224 and 160.
+        # 137088 in Float32, and the `DirectLinearSolve` of the direct mode 224 and 160.
         GeometricIntegrator(prob, m_lin)
         GeometricIntegrator(prob, m_nl)
         a_lin = minimum(_ -> (@allocated GeometricIntegrator(prob, m_lin)), 1:3)

@@ -119,19 +119,25 @@ end
 config(s::DirectLinearSolve) = s.options
 
 """
-    direct_linear_solve(caches; kwargs...)
+    direct_linear_solve(method, caches; kwargs...)
 
 The [`DirectLinearSolve`](@ref) of the direct linear solve: the SimpleSolvers `Options`, in the
 element type of the solver's vector, of the keywords that the integrator hands a nonlinear solver
 method — `default_options` of the method beneath the caller's own keywords. These are the options
 that the method's own solver would build, so the tolerances of a step are the same as under that
 solver. The keywords that build the parts of a Newton solver which the direct step does not use,
-`linear_solver_method`, `linesearch`, `jacobian` and `jacobian_prototype`, are accepted and
-dropped; any other keyword that `Options` does not know raises a `MethodError`.
+`linear_solver_method`, `linesearch`, `jacobian`, `jacobian_prototype`, `refactorize` and `DF!`,
+are accepted and dropped; any other keyword that `Options` does not know raises a `MethodError`. A
+problem for which the method has no cache raises the `ArgumentError` of the ecosystem's solver.
 """
-function direct_linear_solve(caches::CacheDict; linear_solver_method = nothing,
-        linesearch = nothing, jacobian = nothing, jacobian_prototype = nothing, kwargs...)
-    return DirectLinearSolve(SimpleSolvers.Options(eltype(nlsolution(caches)); kwargs...))
+function direct_linear_solve(method::SpaceTimeGalerkin, caches::CacheDict;
+        linear_solver_method = nothing, linesearch = nothing, jacobian = nothing,
+        jacobian_prototype = nothing, refactorize = nothing, (DF!) = nothing, kwargs...)
+    x = nlsolution(caches)
+    ismissing(x) && throw(ArgumentError(string(
+        nameof(typeof(method)), " does not support problems of type ",
+        nameof(typeof(equation(caches.problem))), ".")))
+    return DirectLinearSolve(SimpleSolvers.Options(eltype(x); kwargs...))
 end
 
 """
@@ -145,7 +151,7 @@ solve, which the direct step never calls.
 """
 function initsolver(solvermethod::NonlinearSolverMethod, method::SpaceTimeGalerkin,
         caches::CacheDict; kwargs...)
-    method.linear_solver && return direct_linear_solve(caches; kwargs...)
+    method.linear_solver && return direct_linear_solve(method, caches; kwargs...)
     return invoke(initsolver, Tuple{NonlinearSolverMethod, GeometricMethod, CacheDict},
         solvermethod, method, caches; kwargs...)
 end

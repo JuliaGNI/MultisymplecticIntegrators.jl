@@ -340,25 +340,41 @@ function initsolver(solvermethod::LevenbergMarquardt, method::GeometricMethod,
         nameof(typeof(method)), " does not support problems of type ",
         nameof(typeof(equation(caches.problem))), ".")))
     T = eltype(x)
-    projected = variable_projection_indices(method)
-    if solvermethod.variable_projection && projected === nothing
-        throw(ArgumentError("variable_projection = true needs a method whose ansatz names the " *
-                            "block it eliminates; $(nameof(typeof(method))) names none"))
-    end
+    projected = projected_block(solvermethod, method)
     options = merge(default_options(method, caches.problem), values(kwargs))
     return LevenbergMarquardtSolver{T, typeof(x)}(Options(T; options...), x,
         solvermethod.variable_projection, projected)
 end
 
 """
+    projected_block(solvermethod::LevenbergMarquardt, method)
+
+The block of the method's unknowns that the projected variant eliminates, as
+[`variable_projection_indices`](@ref) names it, or `nothing`. A solver with
+`variable_projection = true` on a method that names no block is refused with an `ArgumentError`.
+"""
+function projected_block(solvermethod::LevenbergMarquardt, method::GeometricMethod)
+    projected = variable_projection_indices(method)
+    if solvermethod.variable_projection && projected === nothing
+        throw(ArgumentError("variable_projection = true needs a method whose ansatz names the " *
+                            "block it eliminates; $(nameof(typeof(method))) names none"))
+    end
+    return projected
+end
+
+"""
     initsolver(solvermethod::LevenbergMarquardt, method::SpaceTimeGalerkin, caches; kwargs...)
 
 The Levenberg–Marquardt solver of a slab integrator, and, in the direct linear solve, only its
-options, in a [`DirectLinearSolve`](@ref), as for every SimpleSolvers method.
+options, in a [`DirectLinearSolve`](@ref), as for every SimpleSolvers method. The direct linear
+solve refuses `variable_projection = true` on a method that names no block, as the solver does.
 """
 function initsolver(solvermethod::LevenbergMarquardt, method::SpaceTimeGalerkin,
         caches::CacheDict; kwargs...)
-    method.linear_solver && return direct_linear_solve(caches; kwargs...)
+    if method.linear_solver
+        projected_block(solvermethod, method)
+        return direct_linear_solve(method, caches; kwargs...)
+    end
     return invoke(initsolver, Tuple{LevenbergMarquardt, GeometricMethod, CacheDict},
         solvermethod, method, caches; kwargs...)
 end

@@ -950,11 +950,11 @@ keeping.
   an internal `DirectLinearSolve`, which holds only the SimpleSolvers `Options` that the method's
   solver would hold (`default_options` beneath the caller's keywords). The step reads `f_abstol`
   and `f_reltol` from them through `config(solver(int))`, as before, so its convergence verdicts
-  are unchanged. The Newton construction keywords `linear_solver_method`, `linesearch`, `jacobian`
-  and `jacobian_prototype` are accepted and dropped; an unknown keyword still raises a
-  `MethodError` from `Options`. A GeometricSolvers method is unchanged, since its solver builds
+  are unchanged. The Newton construction keywords `linear_solver_method`, `linesearch`, `jacobian`,
+  `jacobian_prototype`, `refactorize` and `DF!` are accepted and dropped; an unknown keyword still
+  raises a `MethodError` from `Options`. A GeometricSolvers method is unchanged, since its solver builds
   nothing before its first solve. The solver built for a direct-mode quadratic B-spline `Wave`
-  slab allocates a constant 224 bytes in `Float64` (160 in `Float32`), where it allocated 234592
+  slab allocates a constant 224 bytes in `Float64` (160 in `Float32`), where at 6a1252f it allocated 234592
   bytes at n = 60 unknowns and 746480 at n = 120 (137088 and 393744 in `Float32`), growing with
   n². Measured cold, in a fresh process, on Julia 1.13.4 with GeometricIntegratorsBase 0.7.4 and
   SimpleSolvers 0.14.4 at `--check-bounds=auto`, as the minimum of five readings; two runs agree
