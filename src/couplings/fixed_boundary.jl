@@ -389,10 +389,10 @@ else
     [`fixed_boundary_qr_cut`](@ref), `1e-12` at `Float64`: under a full Newton step, the SVD's own
     default cut leaves steps of `Wave` at `h = 0.05` unconverged, with a field error of `1.3` after
     20 steps against `6.6e-4`. A caller's SimpleSolvers `Newton()` takes the minimum-norm step of a
-    pivoted QR cut at the same value. That SimpleSolvers `Newton()`, from the `Continuation()` guess on the quadrature of `ncells = 20` cells, converges at steps where
-    Levenberg–Marquardt stops above the tolerance; on the coarser `ncells = 3` it stalls at its
-    cap where Levenberg–Marquardt reduces the residual by six orders (K94 in `KNOWN_ISSUES.md`).
-    [`LevenbergMarquardt`](@ref) is a solver a caller may name.
+    pivoted QR cut at the same value. That SimpleSolvers `Newton()`, from the `Continuation()`
+    guess on the quadrature of `ncells = 20` cells, converges at steps where Levenberg–Marquardt
+    stops above the tolerance; on the coarser `ncells = 3` it stalls at its cap where
+    [`LevenbergMarquardt`](@ref), which a caller may name, reduces the residual by six orders (K94).
     """
     function default_solver(::SpaceTimeGalerkin{<:FixedBoundaryNetwork})
         return GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization(),
@@ -411,9 +411,9 @@ else
 
     The family's solver options: a step converges on the rule of `step_converged` at
     `f_abstol = 0` and the element type's own relative tolerance, and a solve is capped at 300
-    iterations. They are the defaults of both the family's `Newton()` and the
-    [`LevenbergMarquardt`](@ref) a caller may name instead, so that an affine control and a dead
-    branch are measured under one rule.
+    iterations. They are the defaults of the family's `Newton`, GeometricSolvers' or
+    SimpleSolvers', and of the [`LevenbergMarquardt`](@ref) a caller may name instead, so that an
+    affine control and a dead branch are measured under one rule.
 
     The tolerance is handed on as `nothing`, because `GeometricIntegrator` merges these defaults
     into the caller's keywords before any solver is built: the family's `initsolver` resolves it from

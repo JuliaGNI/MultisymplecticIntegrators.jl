@@ -811,8 +811,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `WeakInitialAndBoundaryConditions()`, five steps) with `solver = GeometricSolvers.Newton()` warns
   "The nonlinear solver failed at timestep n=1: GeometricSolvers returned SINGULAR after 1
   iterations" and keeps no trace; on the family's default, `Newton` with the SVD cut at
-  `√eps(T)` and `DogLeg()`, every step converges in one iteration, at residuals of at most `7.4e-15` (Julia
-  1.13.4, GeometricSolvers 0.1.4, GeometricIntegratorsBase 0.7.4). The `:all` `NetworkAnsatz`
+  `√eps(T)` and `DogLeg()`, every step converges in one iteration, at residuals of at most
+  `7.4e-15` (Julia 1.13.4, GeometricSolvers 0.1.4, GeometricIntegratorsBase 0.7.4). The `:all`
+  `NetworkAnsatz`
   (`S = 10`, `degree = 3`, `ncells = (2, 5)`, `FitTo(InitialCondition(); method =
   OrthogonalGreedy())`, `Wave` over five steps) returns `SINGULAR after 4 iterations` at n=1 with
   `GeometricSolvers.Newton()` (GeometricSolvers 0.1.3); with `SVDFactorization` it takes all five
