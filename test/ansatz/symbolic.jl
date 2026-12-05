@@ -885,10 +885,11 @@ end
 
     # The entry's convergence is recorded and not asserted: the closed-form oracle asserts it
     # (`A4a`), and `symbolic_f_reltol` is a tolerance measured on the family's affine control (`A2c`)
-    # which a `Float32` step of this entry does not reach: both of its steps stagnate after five
-    # iterations at `1.3e-4` and `7.9e-5` of their initial residual, and report
-    # `converged = false`. The stats are still read, so a step that produces no residual, or a
-    # residual that is not finite, fails here.
+    # which a step of this entry need not reach on the default solver: in `Float32` both steps end
+    # after four and three iterations at `2.0e-4` and `1.4e-4` of their initial residual, and in
+    # `Float64` the first step ends after five iterations at `1.46e-12`, above `f_reltol = 1e-12`;
+    # these steps report `converged = false` (K109 in `KNOWN_ISSUES.md`). The stats are still read,
+    # so a step that produces no residual, or a residual that is not finite, fails here.
     #
     # The ansatz can represent the exact solution, `[0.8, 0.8, 0, 0, 1, 0.5]`, but the discrete
     # solve shows a phase error: it returns `ENTRY_PARAMETERS`, measured cold in `Float64`. The sum

@@ -445,7 +445,7 @@ else
             method::SpaceTimeGalerkin{<:FixedBoundaryNetwork}, caches::CacheDict; kwargs...)
         options = resolved_f_reltol(values(kwargs), eltype(nlsolution(caches)))
         return invoke(initsolver,
-            Tuple{NonlinearSolverMethod, GeometricMethod, CacheDict},
+            Tuple{NonlinearSolverMethod, SpaceTimeGalerkin, CacheDict},
             solvermethod, method, caches; options...)
     end
 
@@ -490,14 +490,14 @@ else
 
     The Levenberg–Marquardt solver a caller may name, its tolerance resolved as above.
 
-    It is a method of its own because the generic Levenberg–Marquardt method and the family's method
-    for every nonlinear solver would otherwise both apply to this method and this solver, and this
-    one is the more specific of the three.
+    It is a method of its own because the slab integrator's Levenberg–Marquardt method and the
+    family's method for every nonlinear solver would otherwise both apply to this method and this
+    solver, and this one is more specific than either.
     """
     function initsolver(solvermethod::LevenbergMarquardt,
             method::SpaceTimeGalerkin{<:FixedBoundaryNetwork}, caches::CacheDict; kwargs...)
         options = resolved_f_reltol(values(kwargs), eltype(nlsolution(caches)))
-        return invoke(initsolver, Tuple{LevenbergMarquardt, GeometricMethod, CacheDict},
+        return invoke(initsolver, Tuple{LevenbergMarquardt, SpaceTimeGalerkin, CacheDict},
             solvermethod, method, caches; options...)
     end
 
@@ -524,7 +524,7 @@ else
                 values(kwargs)),
             T)
         return invoke(initsolver,
-            Tuple{NonlinearSolverMethod, GeometricMethod, CacheDict},
+            Tuple{NonlinearSolverMethod, SpaceTimeGalerkin, CacheDict},
             solvermethod, method, caches; options...)
     end
 

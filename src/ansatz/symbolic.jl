@@ -433,6 +433,6 @@ function initsolver(solvermethod::Newton,
     options = merge((; linear_solver_method = SimpleSolvers.LapackPivotedQR()),
         values(kwargs))
     return invoke(initsolver,
-        Tuple{NonlinearSolverMethod, GeometricMethod, CacheDict},
+        Tuple{NonlinearSolverMethod, SpaceTimeGalerkin, CacheDict},
         solvermethod, method, caches; options...)
 end

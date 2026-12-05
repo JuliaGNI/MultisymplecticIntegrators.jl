@@ -63,6 +63,8 @@ function default_solver(::BoxScheme)
         globalization = GeometricSolvers.DogLeg())
 end
 
+newton_cut(::BoxScheme, ::Type) = nothing
+
 """
     box_grid(problem) -> NamedTuple
 

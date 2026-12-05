@@ -207,7 +207,9 @@ keeping.
     backtracking line search. The steps of the hard-constraint lifting's test slab and of a
     two-output network on `VectorWave` do not converge under it, nor under GeometricSolvers'
     `Backtracking`, `StrongWolfe`, `Bisection` or `LevenbergMarquardt`, as they did not under
-    SimpleSolvers' `Newton()` (K106, K107).
+    SimpleSolvers' `Newton()` (K106, K107). The first `Float64` step of the registry's symbolic
+    entry ends just above its `f_reltol = 1e-12`, where SimpleSolvers' `Newton()` converged it
+    (K109).
   - The solver stops at GeometricSolvers' default `f_reltol = √eps(T)`, so in `Float32` a step can
     end after one iteration where SimpleSolvers took two (K108).
   - `regularization_factor` and `verbosity` raise GeometricSolvers' `MethodError` when the
@@ -993,6 +995,32 @@ keeping.
 
 ### Changed
 
+- **The direct linear solve builds no nonlinear solver.** With `linear_solver = true` and a
+  SimpleSolvers method (`Newton()`, the default at 6a1252f, or `LevenbergMarquardt()`),
+  `initsolver` no longer constructs the method's nonlinear solver, whose buffers the direct step
+  never touched. It returns an internal `DirectLinearSolve`, which holds only the SimpleSolvers
+  `Options` that the method's solver would hold (`default_options` beneath the caller's keywords).
+  The step reads `f_abstol` and `f_reltol` from them through `config(solver(int))`, as before, so
+  its convergence verdicts are unchanged. The integrator drops only the construction keywords that the method's own
+  SimpleSolvers solver accepts, as the internal `construction_keywords` lists them per method:
+  `linear_solver_method`, `linesearch`, `jacobian`, `jacobian_prototype`, `refactorize` and `DF!`
+  for `Newton()` and `QuasiNewton()`, the same without `linesearch` for `DogLeg()`, `jacobian` and
+  `DF!` for `Picard()`, and none for `LevenbergMarquardt()` or any other method. Every other keyword
+  reaches `Options`, so a keyword that the method's solver refuses raises the same `MethodError`
+  from `Options` as in the nonlinear mode, for example `linear_solver_method` with
+  `LevenbergMarquardt()`, or `linesearch` and `refactorize` with `Picard()`. A GeometricSolvers
+  method is unchanged, since its solver builds nothing before its first solve. With a
+  SimpleSolvers method, the solver state `solverstate(int)` is a `NullSolverState` (the GeometricBase
+  fallback for a solver with no state), so `SimpleSolvers.status(solver(int), solverstate(int))`
+  raises a `MethodError`
+  (`no method matching status(::DirectLinearSolve{Options{Float64}}, ::NullSolverState)`), where at
+  6a1252f it returned the status of the unused Newton solver, which the direct step never updated:
+  `i = 0` and every residual `NaN`. The solver that `Newton()` builds for a direct-mode quadratic
+  B-spline `Wave` slab allocates a constant 224 bytes in `Float64` (160 in `Float32`), where at 6a1252f it
+  allocated 234592 bytes at n = 60 unknowns and 746480 at n = 120 (137088 and 393744 in `Float32`),
+  growing with n². Measured cold, in a fresh process, on Julia 1.13.4 with GeometricIntegratorsBase
+  0.7.4 and SimpleSolvers 0.14.4 at `--check-bounds=auto`, as the minimum of five readings; two
+  runs agree exactly. Relates to #96.
 - **The direct linear solve factorises with GeometricSolvers' `LinearSolver`, and takes a
   GeometricSolvers method.** With `linear_solver = true` the step's Jacobian at zero comes from the
   package's own `jacobian_of`, and a `GeometricSolvers.LinearSolver` that the cache of the problem's

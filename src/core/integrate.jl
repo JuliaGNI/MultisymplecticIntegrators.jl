@@ -85,7 +85,10 @@ and must be a linear method of GeometricSolvers, or the integrator's constructor
 `ArgumentError`. The SimpleSolvers options `regularization_factor` and `verbosity` raise a
 `MethodError` there with a GeometricSolvers method, and `linear_solver_method` with a
 GeometricSolvers method other than `Newton`. The direct linear solve of `linear_solver = true`
-takes either kind of solver, and reads only the tolerances of its options.
+takes either kind of solver, and reads only the tolerances of its options: for a SimpleSolvers
+method the integrator builds no nonlinear solver but a [`DirectLinearSolve`](@ref), which holds the
+`Options` that the method's solver would hold, and for a GeometricSolvers method its solver, which
+builds nothing before its first solve.
 
 With `solver = SimpleSolvers.Newton()`, a step takes SimpleSolvers' line search, and LAPACK's
 pivoted QR on the symbolic, the network and the fixed-boundary ansatz, at the cut

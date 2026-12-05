@@ -263,10 +263,10 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K51 · `integrate!` applies a method's initial guess twice, so a guess that reads state it writes starts the step from its own output.
 
-- location: `src/core/integrate.jl:130`, `src/core/slab_integrator.jl:857`
+- location: `src/core/integrate.jl:133`, `src/core/slab_integrator.jl:937`
 - evidence: `integrate_steps!` drives each step with the ecosystem's `integrate!(solstep, integrator)`,
   which calls `initial_guess!` (`GeometricIntegratorsBase`'s `src/integrate.jl:10`) and then
-  `integrate_step!`, which calls it again (`src/core/slab_integrator.jl:857`). A guess whose fit and
+  `integrate_step!`, which calls it again (`src/core/slab_integrator.jl:937`). A guess whose fit and
   target read the block's parameter vector measures its own first output on the second application.
   Measured on `Wave` over two steps, step 2's datum `φ₀` differs from step 1's solved `φ₁` by `5.90`
   at `Sx = St = 4` and by `0.427` at `Sx = 8`, `St = 10`, and by `0` through `integrate_step!`
@@ -299,7 +299,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 - location: `scripts/experiments.jl` (the `BigFloat` plateau entry); GeometricSolvers 0.1.0's
   `SVDFactorization`, which factorises only LAPACK element types, called from
-  `src/core/levenberg_marquardt.jl:221` (`least_squares!`), reached from
+  `src/core/levenberg_marquardt.jl:216` (`least_squares!`), reached from
   `src/couplings/fixed_boundary.jl:684` (`first_datum!`)
 - evidence: `integrate` of a `BigFloat` `Wave` with
   `FixedBoundaryNetwork(Sx = 4, St = 4, ncells = 3, nq = (6, 4))`, `solver =
@@ -334,9 +334,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K56 · The box scheme copies the initial level into its cache twice on the first step.
 
-- location: `src/baselines/box_scheme.jl:461` (`initial_guess!`) and `:509` (`read_initial_level!`)
+- location: `src/baselines/box_scheme.jl:463` (`initial_guess!`) and `:511` (`read_initial_level!`)
 - evidence: `initial_guess!` copies `sol.u`, `sol.v` and `sol.w` into the cache when `c.steps == 0`,
-  and `integrate_step!` then calls `read_initial_level!` (`:496`), which copies the same three
+  and `integrate_step!` then calls `read_initial_level!` (`:498`), which copies the same three
   arrays again. Removing the second copy makes a bare `integrate_step!` start from a zero cache, so
   the choice of the one copy that stays is a design decision.
 - kind: dead code
@@ -391,18 +391,18 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K61 · JET reports runtime dispatches in the box scheme's `residual!` and in the construction of its cache.
 
-- location: `src/baselines/box_scheme.jl:357`
+- location: `src/baselines/box_scheme.jl:359`
 - evidence: `JET.report_opt` with `target_modules = (MultisymplecticIntegrators,)` reports on
   `residual!` and on `cache(int, T)` of a `BoxScheme()` integrator at all eight entries of
   `test/helpers/quality_cases.jl` (`Float64` and `Float32`, `D = 1` and `D = 2`, unforced on
   `Wave.problem` and `VectorWave.problem` and forced on the manufactured problem): six reports on
   `residual!` and five on `cache` at each entry, on Julia 1.13.4 with JET 0.13.1. Five are in
-  `check_box_density` (`:138`), which runs once per cache, when `cache(int, T)` builds it, and
-  which `residual!` reaches through the cache: the call of its closure `partials` (`:144`), whose
+  `check_box_density` (`:140`), which runs once per cache, when `cache(int, T)` builds it, and
+  which `residual!` reaches through the cache: the call of its closure `partials` (`:146`), whose
   `point_derivatives(…, Val(D))` takes the runtime `D = components(problem)`, and the `all` of its
-  checks at `:156`, `:173`, `:177` and `:184`, which read the partials that call returns. The
+  checks at `:158`, `:175`, `:179` and `:186`, which read the partials that call returns. The
   sixth, on `residual!` alone, is the call through the barrier
-  `box_residual!(b, x, c, problem, Val(components(problem)), tc)` (`:357`), dispatched at run time
+  `box_residual!(b, x, c, problem, Val(components(problem)), tc)` (`:359`), dispatched at run time
   one call below `residual!`, because `components(problem)` is a runtime integer. JET stops at this
   dispatch, so while it stays the forced entries of the box scheme repeat the reports of the
   unforced ones and do not see the forced row of `box_residual!`: with a forcing that returns its
@@ -604,7 +604,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   SimpleSolvers' `Newton()`, which a caller may name, builds it with `ForwardDiff.jacobian!` the
   same way. Under `linear_solver = true` the step takes the same dense
   Jacobian from `jacobian_of` and factorises it in a dense `GeometricSolvers.LinearSolver`
-  (`src/core/slab_integrator.jl:865-868`). The fixed-boundary
+  (`src/core/slab_integrator.jl:945-948`). The fixed-boundary
   network's `LevenbergMarquardt` takes `ForwardDiff`'s `jacobian` of the residual as well
   (`jacobian_of`, `src/core/levenberg_marquardt.jl:139`). Under a B-spline ansatz with a
   coupling that adds no lifting, a coefficient reaches only the residual rows of its own support,
@@ -640,7 +640,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K91 · The relative convergence rule asks a fixed-boundary step with a small initial residual for a residual below the floor its slab reaches.
 
-- location: `src/couplings/fixed_boundary.jl:221` (`fixed_boundary_f_reltol`), `:423`
+- location: `src/couplings/fixed_boundary.jl:225` (`fixed_boundary_f_reltol`), `:423`
   (`default_options`)
 - evidence: a step converges at `r ≤ f_abstol + f_reltol · r₀`, and the family's defaults are
   `f_reltol = 1e-8` and `f_abstol = 0`. The case is a problem with a position-dependent density
@@ -746,7 +746,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K96 · `least_squares!` infers `Any`, and `lm_solve!` infers `iterations::Any`, because two GeometricSolvers constructors infer a non-concrete type.
 
-- location: `src/core/levenberg_marquardt.jl:176` (`lm_method`), `:253` (`lm_setup`);
+- location: `src/core/levenberg_marquardt.jl:173` (`lm_method`), `:240` (`lm_setup`);
   GeometricSolvers 0.1.0's `LevenbergMarquardt(R; …)` and `BlockEliminated(…)`
 - evidence: `LevenbergMarquardt(T; μ₀, …)` with a runtime `μ₀` infers
   `LevenbergMarquardt{T, Val{_A}}`, because it returns `Val(scaling)` from a runtime `Symbol`, and
@@ -764,7 +764,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K97 · A step that a GeometricSolvers method ends at `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` warns twice.
 
-- location: `src/core/integrate.jl:141-145` (the warning of a step that has not converged);
+- location: `src/core/integrate.jl:144-148` (the warning of a step that has not converged);
   GeometricIntegratorsBase 0.7.3, `ext/GeometricIntegratorsBaseGeometricSolversExt.jl`, `report`
 - evidence: the extension warns "GeometricSolvers returned <code> (occurrence n of this solver)"
   at the occurrences 1, 2, 4, 8, … of such a code in one solver, and `integrate` warns "The
@@ -784,7 +784,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K98 · A step on a GeometricSolvers method dispatches `check_solver_status` and `record_step!` at run time, because the seam's status infers the abstract `SolverStatus`.
 
-- location: `src/core/slab_integrator.jl:890-892`, `src/baselines/box_scheme.jl:501-503`;
+- location: `src/core/slab_integrator.jl:970-972`, `src/baselines/box_scheme.jl:503-505`;
   GeometricIntegratorsBase 0.7.3, `ext/GeometricIntegratorsBaseGeometricSolversExt.jl:28`,
   `:77-79`
 - evidence: the extension holds the built solver as `held::Base.RefValue{Any}`, so
@@ -823,7 +823,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K100 · A `:last_layer` network's direct linear solve has no `BigFloat` factorisation, because GeometricSolvers' dense SVD takes only LAPACK element types.
 
-- location: `src/ansatz/network.jl:259` (`direct_method`), `src/core/slab_integrator.jl:817`
+- location: `src/ansatz/network.jl:259` (`direct_method`), `src/core/slab_integrator.jl:897`
   (`factorise_held`)
 - evidence: `factorise_held(nothing, BigFloat[2 1; 1 3], direct_method(ansatz, BigFloat))`, with
   the `NetworkAnsatz(S = 20, D = 2, mode = :last_layer, degree = 3, ncells = (2, 5))` of E3b at
@@ -843,7 +843,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K101 · A B-spline direct linear run allocates a fixed amount per run more than on SimpleSolvers' linear solver, because its first factorisation takes a new Jacobian from `jacobian_of`.
 
-- location: `src/core/slab_integrator.jl:865-868` (the Jacobian and its factorisation)
+- location: `src/core/slab_integrator.jl:945-948` (the Jacobian and its factorisation)
 - evidence: on the B-spline slabs of `Wave` and `VectorWave` (`h = 0.05`, `xstep = 0.25`,
   `degree = 2`, `n = 3`, `ncells = (2, 4)` and `(2, 12)`, under `CoefficientRestriction()` and
   `WeakInitialAndBoundaryConditions()`, in `Float32` and `Float64`), the difference of
@@ -854,7 +854,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   more than at `b6369c2`. `jacobian_of` of a linear function of the same size allocates all but
   7.6 kB to 12.0 kB of it (2768 B and 428240 B in those two configurations), and
   `GeometricSolvers.refactorize!!` 80 B. The held solver's field,
-  `Union{Nothing, GeometricSolvers.LinearSolver}` (`src/core/slab_integrator.jl:486`), is read
+  `Union{Nothing, GeometricSolvers.LinearSolver}` (`src/core/slab_integrator.jl:566`), is read
   through the function barrier `direct_solve!`, whose arguments are arrays, so its run-time
   dispatch adds no bytes to a step. Each figure is the smallest `@allocated` of three runs on a
   built integrator after a first run (Julia 1.13.4, GeometricSolvers 0.1.4, 1 BLAS thread,
@@ -873,7 +873,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - evidence: `code_typed(MultisymplecticIntegrators.jacobian_of, (typeof(f!), Vector{Float64}, Int))`
   with a trivial `f!` gives `Union{Matrix{Any}, Matrix{Float64}, Matrix{T} where
   T<:ForwardDiff.Dual{…}}`: ForwardDiff selects its chunk at run time. The Levenberg–Marquardt
-  path and the direct linear step (`src/core/slab_integrator.jl:865-866`) take their Jacobian from
+  path and the direct linear step (`src/core/slab_integrator.jl:945-946`) take their Jacobian from
   it, so each factorisation of a direct run selects the chunk once at run time; its result goes to
   `factorise_held`, which the held solver's field of abstract type dispatches at run time already.
   A `JacobianConfig` with a fixed chunk is the fix (Julia 1.13.4, GeometricSolvers 0.1.3).
@@ -967,3 +967,19 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `min_iterations = 1` (Julia 1.13.4, GeometricSolvers 0.1.4, GeometricIntegratorsBase 0.7.4).
 - kind: defect
 - found: 2026-12-05; a limit of the chosen form: the default keeps the stop of its options
+
+### K109 · The first `Float64` step of the registry's symbolic entry does not converge on the default solver.
+
+- location: `test/ansatz/symbolic.jl:901` (A5a)
+- evidence: A5a integrates the entry's `symbolic_problem` with `symbolic_method` at
+  `f_abstol = 0` and `f_reltol = symbolic_f_reltol(T)`, `1e-12` in `Float64`. On the default
+  GeometricSolvers `Newton` with `DogLeg()` the two `Float64` steps take 5 and 3 iterations and end
+  at `residual / r₀` of `1.46e-12` and `4.2e-13`, so `converged == [false, true]`; with
+  `solver = SimpleSolvers.Newton()` they take 6 and 3 iterations, at `9.8e-13` and `1.0e-13`, and
+  both converge. In `Float32` neither solver converges a step: `2.0e-4` and `1.4e-4` on the
+  default, `1.3e-4` and `7.9e-5` on SimpleSolvers' `Newton`, against `1e-6`. A5a records the
+  convergence and does not assert it (Julia 1.13.4, GeometricSolvers 0.1.4,
+  GeometricIntegratorsBase 0.7.4, SimpleSolvers 0.14.4).
+- kind: defect
+- found: 2026-12-05; a limit of the chosen form: the default takes `GeometricSolvers.DogLeg()`
+  at the stop of its options

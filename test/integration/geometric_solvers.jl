@@ -4,6 +4,7 @@
 # cut. The fixed-boundary family's runs are tested in `test/couplings/fixed_boundary_steps.jl`, the
 # symbolic family's cut on a caller's method in `test/ansatz/symbolic.jl`.
 using GeometricIntegratorsBase
+import GeometricEquations
 import GeometricSolvers
 using LinearAlgebra: I
 using MultisymplecticIntegrators
@@ -275,6 +276,24 @@ end
     @test linsolve(int).rtol === nothing
 end
 
+@testset "linear_solver_method on the box scheme, $T" for T in (Float32, Float64)
+    # the key replaces the linear solve of the default and of a caller's Newton; the box takes no cut
+    linsolve(int::GeometricIntegrator) = solver(int).method.linsolve
+    int = GeometricIntegrator(wave(T), BoxScheme();
+        linear_solver_method = GS.SVDFactorization())
+    @test linsolve(int) isa GS.SVDFactorization
+    @test linsolve(int).rtol === nothing
+    @test solver(int).method.globalization isa GS.DogLeg
+    int = GeometricIntegrator(wave(T), BoxScheme(); solver = GS.Newton(),
+        linear_solver_method = GS.SVDFactorization(; rtol = 1e-3))
+    @test linsolve(int) isa GS.SVDFactorization
+    @test linsolve(int).rtol == 1e-3
+    int = GeometricIntegrator(wave(T), BoxScheme();
+        solver = GS.Newton(; linsolve = GS.SVDFactorization()),
+        linear_solver_method = GS.LUFactorization())
+    @test linsolve(int) isa GS.LUFactorization
+end
+
 # A caller's `Newton` keeps every field but its linear solve when `linear_solver_method` replaces
 # that solve and when the cut rebuilds it. Each field takes a value other than its default; a
 # refinement and a Broyden update exclude each other, so two methods cover them.
@@ -309,10 +328,28 @@ end
         linear_solver_method = lsm)
     @test_throws pattern GeometricIntegrator(wave(Float64), bspline(Float64);
         solver = GS.Newton(), linear_solver_method = lsm)
+    @test_throws pattern GeometricIntegrator(wave(Float64), BoxScheme();
+        linear_solver_method = lsm)
+    @test_throws pattern GeometricIntegrator(wave(Float64), BoxScheme();
+        solver = GS.Newton(), linear_solver_method = lsm)
     # the same key with a SimpleSolvers Newton builds, and its solver takes the method
-    int = GeometricIntegrator(wave(Float64), bspline(Float64);
-        solver = SimpleSolvers.Newton(), linear_solver_method = lsm)
-    @test SimpleSolvers.linearsolver(solver(int)).method isa typeof(lsm)
+    for method in (bspline(Float64), BoxScheme())
+        int = GeometricIntegrator(wave(Float64), method;
+            solver = SimpleSolvers.Newton(), linear_solver_method = lsm)
+        @test SimpleSolvers.linearsolver(solver(int)).method isa typeof(lsm)
+    end
+end
+
+@testset "a problem that a family has no cache for, $family" for family in (
+    :bspline, :symbolic, :network, :fixed)
+    # the refusal of the ecosystem's solver, on the default and on a caller's Newton
+    ode = GeometricEquations.ODEProblem((v, t, x, params) -> (v .= x),
+        (0.0, 1.0), 0.1, [1.0])
+    pattern = r"^ArgumentError: SpaceTimeGalerkin does not support problems of type ODE\.$"
+    method = families(Float64)[family]
+    @test_throws pattern GeometricIntegrator(ode, method)
+    @test_throws pattern GeometricIntegrator(ode, method; solver = GS.Newton(),
+        linear_solver_method = GS.SVDFactorization())
 end
 
 @testset "a BigFloat step on the default" begin

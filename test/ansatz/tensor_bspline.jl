@@ -4,8 +4,11 @@ using MultisymplecticIntegrators
 using SimpleSplines
 using Test
 
-import GeometricIntegratorsBase: GeometricIntegrator, cache
+import GeometricIntegratorsBase: GeometricIntegrator, cache, solver
+import GeometricEquations
 import GeometricSolvers
+import SimpleSolvers
+import SimpleSolvers: config
 
 include("../helpers/testsetup.jl")
 include("../helpers/fem_stencil.jl")
@@ -523,5 +526,108 @@ end
         run = integrate(prob, method)
         @test run.stats.iterations == [2, 2]
         @test run.stats.converged == [true, true]
+    end
+
+    # The direct mode of a SimpleSolvers method builds no nonlinear solver: the integrator holds
+    # only the options that the method's solver would hold, and the step reads its tolerances there.
+    @testset "R3 the direct mode builds no nonlinear solver, $T" for T in (Float64, Float32)
+        prob = Wave.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xstep = T(0.05))
+        ansatz = TensorBSplineAnsatz(degree = 2, ncells = (2, 20),
+            xspan = (zero(T), one(T)), n = 3)
+        m_lin = SpaceTimeGalerkin(ansatz; linear_solver = true)
+        m_nl = SpaceTimeGalerkin(ansatz)
+        n = M.total_free_coefficients(m_lin, prob)
+        newton = SimpleSolvers.Newton()
+        int_lin = GeometricIntegrator(prob, m_lin; solver = newton)
+        int_nl = GeometricIntegrator(prob, m_nl; solver = newton)
+        @test solver(int_lin) isa M.DirectLinearSolve
+        @test solver(int_nl) isa SimpleSolvers.NonlinearSolver
+
+        # the default tolerances are those of the ecosystem's Newton: `f_abstol = 8 eps(T)`, the
+        # floor of the ecosystem's scaling, which the method's `solversize` of zero leaves, and
+        # `f_reltol = √eps(T)`
+        options = config(solver(int_lin))
+        @test options isa SimpleSolvers.Options{T}
+        @test options.f_abstol == 8 * eps(T)
+        @test options.f_reltol == sqrt(eps(T))
+        @test options.f_abstol == config(solver(int_nl)).f_abstol
+        @test options.f_reltol == config(solver(int_nl)).f_reltol
+
+        # the caller's tolerances reach the step, beside a Newton keyword that it drops
+        loose = GeometricIntegrator(prob, m_lin; solver = newton, f_abstol = T(3e-3),
+            f_reltol = T(2e-2), linear_solver_method = SimpleSolvers.LapackPivotedQR())
+        @test config(solver(loose)).f_abstol == T(3e-3)
+        @test config(solver(loose)).f_reltol == T(2e-2)
+        run = integrate(loose)
+        @test run.stats.converged == [true, true]
+        # and decide convergence: at zero tolerances no step converges
+        strict = @test_logs (
+            :warn, r"^The nonlinear solve did not converge at timestep n=1") (
+            :warn, r"^The nonlinear solve did not converge at timestep n=2") integrate(
+            GeometricIntegrator(prob, m_lin; solver = newton, f_abstol = zero(T),
+            f_reltol = zero(T)))
+        @test strict.stats.converged == [false, false]
+        @test all(>(0), strict.stats.residuals)
+
+        # a keyword that the options do not know is refused
+        @test_throws r"^MethodError: no method matching (SimpleSolvers\.)?Options\(.*\bnot_an_option::" GeometricIntegrator(
+            prob, m_lin; solver = newton, not_an_option = 1)
+
+        # Levenberg–Marquardt builds no solver of its own in the direct mode either
+        int_lm = GeometricIntegrator(prob, m_lin; solver = LevenbergMarquardt())
+        @test solver(int_lm) isa M.DirectLinearSolve
+        @test config(solver(int_lm)).f_abstol == options.f_abstol
+        @test integrate(int_lm).stats.converged == [true, true]
+        # and refuses the projected variant on an ansatz that names no block, in both modes
+        for m in (m_lin, m_nl)
+            @test_throws r"^ArgumentError: variable_projection = true needs a method whose ansatz names the block it eliminates; SpaceTimeGalerkin names none$" GeometricIntegrator(
+                prob, m; solver = LevenbergMarquardt(variable_projection = true))
+        end
+
+        # a construction keyword is accepted in the direct mode exactly where the method's solver
+        # accepts it, and refused by `Options` in both modes elsewhere: Levenberg–Marquardt takes
+        # none, Picard only `jacobian` and `DF!`
+        keywords = (:linear_solver_method => SimpleSolvers.LapackPivotedQR(),
+            :linesearch => SimpleSolvers.Backtracking(T),
+            :jacobian => missing,
+            :jacobian_prototype => zeros(T, n, n),
+            :refactorize => 2,
+            Symbol("DF!") => missing)
+        for (s, accepted) in ((LevenbergMarquardt(), ()),
+                (SimpleSolvers.Picard(), (:jacobian, Symbol("DF!")))),
+            (k, v) in keywords, m in (m_lin, m_nl)
+            if k in accepted
+                @test GeometricIntegrator(prob, m; solver = s, (k => v,)...) isa
+                      GeometricIntegrator
+            else
+                @test_throws Regex("^MethodError: no method matching (SimpleSolvers\\.)?Options\\(.*\\b$(k)::") GeometricIntegrator(
+                    prob, m; solver = s, (k => v,)...)
+            end
+        end
+
+        # the other Newton construction keywords are dropped as well
+        dropped = GeometricIntegrator(prob, m_lin; solver = newton, refactorize = 2,
+            jacobian_prototype = zeros(T, n, n))
+        @test solver(dropped) isa M.DirectLinearSolve
+        @test config(solver(dropped)).f_reltol == options.f_reltol
+
+        # a problem that the method has no cache for is refused in both modes, on the default and
+        # on a SimpleSolvers method
+        ode = GeometricEquations.ODEProblem((v, t, x, params) -> (v .= x),
+            (zero(T), one(T)), T(0.1), [one(T)])
+        for m in (m_lin, m_nl), keywords in ((;), (; solver = newton))
+
+            @test_throws r"^ArgumentError: SpaceTimeGalerkin does not support problems of type ODE\.$" GeometricIntegrator(
+                ode, m; keywords...)
+        end
+
+        # the construction saves at least the Newton solver's Jacobian prototype and the matrix of
+        # its linear solver, two `n × n` arrays of `T`
+        GeometricIntegrator(prob, m_lin; solver = newton)
+        GeometricIntegrator(prob, m_nl; solver = newton)
+        a_lin = minimum(_ -> (@allocated GeometricIntegrator(prob, m_lin; solver = newton)), 1:3)
+        a_nl = minimum(_ -> (@allocated GeometricIntegrator(prob, m_nl; solver = newton)), 1:3)
+        @test a_nl - a_lin ≥ 2 * n^2 * sizeof(T)
     end
 end
