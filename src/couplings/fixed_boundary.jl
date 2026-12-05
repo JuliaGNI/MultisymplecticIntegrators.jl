@@ -450,7 +450,7 @@ else
             method::SpaceTimeGalerkin{<:FixedBoundaryNetwork}, caches::CacheDict; kwargs...)
         options = resolved_f_reltol(values(kwargs), eltype(nlsolution(caches)))
         return invoke(initsolver,
-            Tuple{GeometricSolvers.NonlinearMethod, SpaceTimeGalerkin, CacheDict},
+            Tuple{GeometricSolvers.NonlinearMethod, GeometricMethod, CacheDict},
             solvermethod, method, caches; options...)
     end
 
