@@ -597,10 +597,8 @@ end
                 ode, m)
         end
 
-        # The construction saves at least the Newton solver's Jacobian prototype and the matrix of
-        # its linear solver, two `n × n` arrays of `T`: 57600 and 28800 bytes at `n = 60`. Measured
-        # cold on Julia 1.13.4, the Newton solver of this slab allocates 234592 bytes in Float64 and
-        # 137088 in Float32, and the `DirectLinearSolve` of the direct mode 224 and 160.
+        # the construction saves at least the Newton solver's Jacobian prototype and the matrix of
+        # its linear solver, two `n × n` arrays of `T`
         GeometricIntegrator(prob, m_lin)
         GeometricIntegrator(prob, m_nl)
         a_lin = minimum(_ -> (@allocated GeometricIntegrator(prob, m_lin)), 1:3)

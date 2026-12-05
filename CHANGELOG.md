@@ -953,8 +953,13 @@ keeping.
   are unchanged. The Newton construction keywords `linear_solver_method`, `linesearch`, `jacobian`,
   `jacobian_prototype`, `refactorize` and `DF!` are accepted and dropped; an unknown keyword still
   raises a `MethodError` from `Options`. A GeometricSolvers method is unchanged, since its solver
-  builds nothing before its first solve. The solver built for a direct-mode quadratic B-spline
-  `Wave` slab allocates a constant 224 bytes in `Float64` (160 in `Float32`), where at 6a1252f it
+  builds nothing before its first solve. With a SimpleSolvers method, the solver state
+  `solverstate(int)` is a `NullSolverState` (the GeometricBase fallback for a solver with no state),
+  so `SimpleSolvers.status(solver(int), solverstate(int))` raises a `MethodError`
+  (`no method matching status(::DirectLinearSolve{Options{Float64}}, ::NullSolverState)`), where at
+  6a1252f it returned the status of the unused Newton solver, which the direct step never updated:
+  `i = 0` and every residual `NaN`. The solver built for a direct-mode quadratic B-spline `Wave`
+  slab allocates a constant 224 bytes in `Float64` (160 in `Float32`), where at 6a1252f it
   allocated 234592 bytes at n = 60 unknowns and 746480 at n = 120 (137088 and 393744 in `Float32`),
   growing with n². Measured cold, in a fresh process, on Julia 1.13.4 with GeometricIntegratorsBase
   0.7.4 and SimpleSolvers 0.14.4 at `--check-bounds=auto`, as the minimum of five readings; two
