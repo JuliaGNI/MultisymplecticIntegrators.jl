@@ -690,7 +690,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   full Newton steps of the same factorization converge (`r/r₀ = 2.1e-6`, then `1.3e-11`), so the
   stall is in the loop of `SimpleSolvers` and not in the factorization. Which steps fail depends
   on round-off in the history, as K59 records for the network's generated kernels. The default
-  GeometricSolvers `Newton` no longer reaches it: only a caller's `solver = SimpleSolvers.Newton()`
+  GeometricSolvers `Newton` does not reach it: only a caller's `solver = SimpleSolvers.Newton()`
   runs SimpleSolvers' loop.
 - kind: upstream
 - found: 2026-11-23
