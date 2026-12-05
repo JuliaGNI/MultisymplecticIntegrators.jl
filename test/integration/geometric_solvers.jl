@@ -4,6 +4,7 @@
 # `test/couplings/fixed_boundary_steps.jl`.
 using GeometricIntegratorsBase
 import GeometricSolvers
+using LinearAlgebra: I
 using MultisymplecticIntegrators
 using SimpleSolvers
 using Test
@@ -191,12 +192,25 @@ end
         solver = GS.Newton(), (key => value,)...)
 end
 
-@testset "the direct linear solve" begin
-    problem = wave(Float64; steps = 1)
-    method = bspline(Float64; linear_solver = true)
-    @test_throws r"^ArgumentError: the direct linear solve takes a SimpleSolvers method" GeometricIntegrator(
-        problem, method; solver = GS.Newton())
-    run = integrate(problem, method)
-    @test length(run.stats.converged) == 1
+@testset "the direct linear solve, $T" for T in (Float32, Float64)
+    int = GeometricIntegrator(
+        wave(T; steps = 1), bspline(T; linear_solver = true); solver = GS.Newton())
+    @test config(solver(int)) isa GS.Options{T}
+    run = integrate(int)
     @test run.stats.iterations == [2]
+    @test run.stats.converged == [true]
+end
+
+# The first factorisation builds the solver, each later one factorises the new matrix into it: the
+# solve after a rank-2 matrix and then `2I` is that of `2I`.
+@testset "the held factorisation, $T" for T in (Float32, Float64)
+    method = GS.SVDFactorization(; rtol = sqrt(eps(T)))
+    first = MultisymplecticIntegrators.factorise_held(nothing, T[1 0 1; 0 1 1; 1 1 2], method)
+    @test first isa GS.LinearSolver
+    @test GS.solve!(first, T[1, 1, 2])[2].rank == 2
+    held = MultisymplecticIntegrators.factorise_held(first, Matrix{T}(2I, 3, 3), method)
+    x, status = GS.solve!(held, T[2, 4, 6])
+    @test status.code == GS.SUCCESS
+    @test status.rank == 3
+    @test isapprox(x, T[1, 2, 3]; rtol = 0, atol = 8 * eps(T) * 3)
 end

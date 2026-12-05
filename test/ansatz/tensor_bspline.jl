@@ -5,6 +5,7 @@ using SimpleSplines
 using Test
 
 import GeometricIntegratorsBase: GeometricIntegrator, cache
+import GeometricSolvers
 
 include("../helpers/testsetup.jl")
 include("../helpers/fem_stencil.jl")
@@ -386,15 +387,18 @@ end
                     res_lin = integrate(int_lin)
                     @test M.factorisations(int_lin) == 1
                     @test M.factorisations(cache(int_lin)) == 1
+                    # the held solver factorises with LU in the working type
+                    @test cache(int_lin).linear_solver.method isa
+                          GeometricSolvers.LUFactorization{Nothing}
                     # one solve from zero and one step of iterative refinement
                     @test res_lin.stats.iterations == fill(2, 5)
                     @test all(res_lin.stats.converged)
-                    # Without the refinement step the LU path's round-off builds up over the
-                    # slabs, to 169 eps(T) in Float32 on slab 5. With it, measured on Julia 1.13
-                    # by `scripts/linear_solver_accuracy.jl`, the same under `--check-bounds=auto`
-                    # and `yes`: the two paths differ by at most 9.5 eps(T) in Float32 and 13.9
+                    # Without the refinement step the LU path differs from Newton by up to 169
+                    # eps(T) in Float32 over the five slabs. With it, measured on Julia 1.13 by
+                    # `scripts/linear_solver_accuracy.jl`, the same under `--check-bounds=auto`
+                    # and `yes`: the two paths differ by at most 12.4 eps(T) in Float32 and 13.5
                     # eps(T) in Float64 over the five slabs, and against a Float64 run the LU path
-                    # in Float32 stays within 5.6 eps(Float32), Newton within 8.0.
+                    # in Float32 stays within 5.3 eps(Float32), Newton within 8.0.
                     for n in 1:5
                         scale = max(one(T), maximum(abs, res_nl.solution.u[n]))
                         @test maximum(abs.(res_lin.solution.u[n] .- res_nl.solution.u[n])) ≤
@@ -478,5 +482,46 @@ end
         @test_throws ArgumentError M.check_method(
             prob1, SpaceTimeGalerkin(DummyNonlinearAnsatz(prob1.xspan),
                 CoefficientRestriction(); linear_solver = true))
+
+        # The Dirichlet Wave slab with its initial data scaled by `s`, over `steps` steps of `h`.
+        function scaled_wave_slab(::Type{T}, s; degree = 2, ncells = (2, 4),
+                steps = 1, h = T(0.05)) where {T}
+            t = Wave.problem(T = T, timespan = (zero(T), steps * h), timestep = h,
+                xstep = T(0.25))
+            ics = (x, p) -> map(a -> a .* s, t.ics_function(x, p))
+            prob = LagrangianPDEProblem(Wave.density();
+                D = 1, ics_function = ics, bcs_function = t.bcs_function,
+                timespan = t.timespan, timestep = t.timestep,
+                xspan = t.xspan, xstep = t.xstep, params = t.params)
+            ansatz = TensorBSplineAnsatz(degree = degree, ncells = ncells,
+                xspan = (zero(T), one(T)), n = 3, x_boundary = Dirichlet())
+            return prob,
+            SpaceTimeGalerkin(ansatz, CoefficientRestriction(); linear_solver = true)
+        end
+
+        # A non-finite datum gives a non-finite solve, which ends the run at its first step with
+        # the NaN warning of `integrate`; the direct mode itself throws nothing.
+        for T in (Float64, Float32), s in (T(NaN), T(Inf))
+
+            prob, method = scaled_wave_slab(T, s)
+            run = @test_logs (
+                :warn, r"^The nonlinear solve did not converge at timestep n=1") (
+                :warn, r"^The state holds a NaN at timestep n=1") integrate(prob, method)
+            @test length(run.traces) == 1
+            @test run.stats.iterations == [2]
+            @test run.stats.converged == [false]
+        end
+
+        # The direct mode factorises in BigFloat, and solves a slab of one unknown.
+        prob, method = scaled_wave_slab(BigFloat, one(BigFloat); steps = 2)
+        run = integrate(prob, method)
+        @test run.stats.iterations == [2, 2]
+        @test run.stats.converged == [true, true]
+        prob, method = scaled_wave_slab(
+            Float64, 1.0; degree = 1, ncells = (1, 2), steps = 2)
+        @test M.total_free_coefficients(method, prob) == 1
+        run = integrate(prob, method)
+        @test run.stats.iterations == [2, 2]
+        @test run.stats.converged == [true, true]
     end
 end

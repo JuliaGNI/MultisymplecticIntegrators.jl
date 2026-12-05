@@ -74,7 +74,8 @@ code. The options are GeometricSolvers' own: every method but a fixed-boundary n
 `f_reltol = √eps(T)` and `max_iterations = 100` of `GeometricSolvers.Options`, beside the
 ecosystem's `f_abstol` and `min_iterations = 1`, and a fixed-boundary network at its family's
 options. The SimpleSolvers options `regularization_factor`, `verbosity` and `linear_solver_method`
-raise a `MethodError`, and `linear_solver = true` an `ArgumentError`, when the integrator is built.
+raise a `MethodError` when the integrator is built. The direct linear solve of
+`linear_solver = true` takes either kind of solver, and reads only the tolerances of its options.
 A solve that returns `NONFINITE` or `SINGULAR` raises a `NonlinearSolverException`, which ends the
 run as above. A solve that ends at `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` warns from the
 extension, at the occurrences 1, 2, 4, 8, … of such a code in one solver, beside the warning of

@@ -263,10 +263,10 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K51 · `integrate!` applies a method's initial guess twice, so a guess that reads state it writes starts the step from its own output.
 
-- location: `src/core/integrate.jl:118`, `src/core/slab_integrator.jl:746`
+- location: `src/core/integrate.jl:119`, `src/core/slab_integrator.jl:768`
 - evidence: `integrate_steps!` drives each step with the ecosystem's `integrate!(solstep, integrator)`,
   which calls `initial_guess!` (`GeometricIntegratorsBase`'s `src/integrate.jl:10`) and then
-  `integrate_step!`, which calls it again (`src/core/slab_integrator.jl:746`). A guess whose fit and
+  `integrate_step!`, which calls it again (`src/core/slab_integrator.jl:768`). A guess whose fit and
   target read the block's parameter vector measures its own first output on the second application.
   Measured on `Wave` over two steps, step 2's datum `φ₀` differs from step 1's solved `φ₁` by `5.90`
   at `Sx = St = 4` and by `0.427` at `Sx = 8`, `St = 10`, and by `0` through `integrate_step!`
@@ -474,7 +474,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K72 · A cache lookup of a `NetworkAnsatz` integrator allocates.
 
-- location: `src/ansatz/network.jl:608`
+- location: `src/ansatz/network.jl:614`
 - evidence: `ansatz_data_type` of a `NetworkAnsatz` returns
   `NetworkSlab{ST, T, typeof(a), typeof(parameter_set(a, Vector{ST}(undef, a.np)))}`, and
   `parameter_set` builds a parameter set of views into that new vector. The type folds to a
@@ -580,11 +580,12 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K84 · The slab Jacobian is dense and built by ForwardDiff over the whole residual.
 
-- location: `src/core/slab_integrator.jl:101`
+- location: `src/core/slab_integrator.jl:104`
 - evidence: `default_solver(::SpaceTimeGalerkin) = Newton()`, and the package gives the solver no
   Jacobian of its own, so SimpleSolvers' `Newton()` builds it with `ForwardDiff.jacobian!` over the
-  whole slab residual into a dense matrix, which `factorize!(lsolver, jacobianmatrix(s))` factorises
-  (`src/core/slab_integrator.jl:755-756`) under `linear_solver = true`. The fixed-boundary
+  whole slab residual into a dense matrix. Under `linear_solver = true` the step takes the same dense
+  Jacobian from `jacobian_of` and factorises it in a dense `GeometricSolvers.LinearSolver`
+  (`src/core/slab_integrator.jl:776-779`). The fixed-boundary
   network's `LevenbergMarquardt` takes `ForwardDiff`'s `jacobian` of the residual as well
   (`jacobian_of`, `src/core/levenberg_marquardt.jl:139`). Under a B-spline ansatz with a
   coupling that adds no lifting, a coefficient reaches only the residual rows of its own support,
@@ -737,7 +738,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K97 · A step that a GeometricSolvers method ends at `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` warns twice.
 
-- location: `src/core/integrate.jl:129-133` (the warning of a step that has not converged);
+- location: `src/core/integrate.jl:130-134` (the warning of a step that has not converged);
   GeometricIntegratorsBase 0.7.3, `ext/GeometricIntegratorsBaseGeometricSolversExt.jl`, `report`
 - evidence: the extension warns "GeometricSolvers returned <code> (occurrence n of this solver)"
   at the occurrences 1, 2, 4, 8, … of such a code in one solver, and `integrate` warns "The
@@ -754,7 +755,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K98 · A step on a GeometricSolvers method dispatches `check_solver_status` and `record_step!` at run time, because the seam's status infers the abstract `SolverStatus`.
 
-- location: `src/core/slab_integrator.jl:780-782`, `src/baselines/box_scheme.jl:497-499`;
+- location: `src/core/slab_integrator.jl:801-803`, `src/baselines/box_scheme.jl:497-499`;
   GeometricIntegratorsBase 0.7.3, `ext/GeometricIntegratorsBaseGeometricSolversExt.jl:28`,
   `:77-79`
 - evidence: the extension holds the built solver as `held::Base.RefValue{Any}`, so
@@ -772,7 +773,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K99 · `GeometricSolvers.Newton()` ends a run of the symbolic or the network ansatz at its first step with `SINGULAR`, and no test runs either family on a GeometricSolvers method.
 
-- location: `src/core/integrate.jl:81-86` (the `integrate` docstring)
+- location: `src/core/integrate.jl:82-87` (the `integrate` docstring)
 - evidence: the default linear solve of `GeometricSolvers.Newton()` is `LUFactorization()`, and
   neither family adds a rank cut to a caller's method. The symbolic travelling wave of
   `test/ansatz/symbolic.jl` (`travelling_problem(Float64)`, `travelling_ansatz(Float64)`,
@@ -788,3 +789,69 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - found: PR #95; a limit of the chosen form: the change that brings in GeometricSolvers methods
   takes the symbolic and the network ansatz's method as the caller gives it, with no rank cut of
   their own
+
+### K100 · A `:last_layer` network's direct linear solve has no `BigFloat` factorisation, because GeometricSolvers' dense SVD takes only LAPACK element types.
+
+- location: `src/ansatz/network.jl:259` (`direct_method`), `src/core/slab_integrator.jl:728`
+  (`factorise_held`)
+- evidence: `factorise_held(nothing, BigFloat[2 1; 1 3], direct_method(ansatz, BigFloat))`, with
+  the `NetworkAnsatz(S = 20, D = 2, mode = :last_layer, degree = 3, ncells = (2, 5))` of E3b at
+  `BigFloat`, raises `MethodError: no method matching
+  factorize!!(::GeometricSolvers.DenseSVD{Matrix{BigFloat}, …},
+  ::GeometricSolvers.SVDFactorization{Nothing, Nothing}, ::Matrix{BigFloat})` (Julia 1.13.4,
+  GeometricSolvers 0.1.3). Under the network's default solver the run stops earlier, when the
+  integrator is built, at SimpleSolvers' refusal of `LapackPivotedQR` at `BigFloat`, as before the
+  direct mode moved to GeometricSolvers; `integrate` of the E3b method on a `BigFloat`
+  `LinearTransport` raises that `ArgumentError`. A B-spline direct run at `BigFloat` factorises with
+  GeometricSolvers' generic LU and converges (R2 of `test/ansatz/tensor_bspline.jl`).
+- kind: upstream
+- found: 2026-12-04, one issue with K53; a limit of the chosen form: the network's linear method is
+  the SVD, with no fallback, by the decision of the direct mode's port to GeometricSolvers
+
+### K101 · A B-spline direct linear run allocates a fixed amount per run more than on SimpleSolvers' linear solver, because its first factorisation takes a new Jacobian from `jacobian_of`.
+
+- location: `src/core/slab_integrator.jl:776-779` (the Jacobian and its factorisation)
+- evidence: on the B-spline slabs of `Wave` and `VectorWave` (`h = 0.05`, `xstep = 0.25`,
+  `degree = 2`, `n = 3`, `ncells = (2, 4)` and `(2, 12)`, under `CoefficientRestriction()` and
+  `WeakInitialAndBoundaryConditions()`, in `Float32` and `Float64`), the difference of
+  `@allocated integrate(int)` at 20 and at 10 steps is the same as at `b6369c2` in all 16
+  configurations, from 1633.6 B to 14412.8 B per step: a step allocates no more. Per run, a direct
+  run allocates 11.7 kB (`Float32`, `Wave`, `CoefficientRestriction()`, `(2, 4)`, 12 unknowns) to
+  439.5 kB (`Float64`, `VectorWave`, `WeakInitialAndBoundaryConditions()`, `(2, 12)`, 152 unknowns)
+  more than at `b6369c2`. `jacobian_of` of a linear function of the same size allocates all but
+  7.6 kB to 12.0 kB of it (2768 B and 428240 B in those two configurations), and
+  `GeometricSolvers.refactorize!!` 80 B. The held solver's field,
+  `Union{Nothing, GeometricSolvers.LinearSolver}` (`src/core/slab_integrator.jl:397`), is read
+  through the function barrier `direct_solve!`, whose arguments are arrays, so its run-time
+  dispatch adds no bytes to a step. Each figure is the smallest `@allocated` of three runs on a
+  built integrator after a first run (Julia 1.13.4, GeometricSolvers 0.1.4, 1 BLAS thread,
+  `--check-bounds=auto`, MultisymplecticIntegrators `b6369c2` against `8863349`). A network direct
+  step allocates less than at `b6369c2` on E3b and E3c of
+  `test/initial_guess/trained_hidden_layer.jl` and on the run of `docs/src/elm.md`, measured on
+  `96a4880`, before the barrier moved to the two solves.
+- kind: defect
+- found: 2026-12-04; a limit of the chosen form: the field's type is the user's decision P1, and
+  the direct step's Jacobian comes from `jacobian_of` by the decision of the direct mode's port to
+  GeometricSolvers
+
+### K102 · `jacobian_of` infers a `Union` that holds `Matrix{Any}`, because it calls `ForwardDiff.jacobian` with no `JacobianConfig`.
+
+- location: `src/core/levenberg_marquardt.jl:136-139`
+- evidence: `code_typed(MultisymplecticIntegrators.jacobian_of, (typeof(f!), Vector{Float64}, Int))`
+  with a trivial `f!` gives `Union{Matrix{Any}, Matrix{Float64}, Matrix{T} where
+  T<:ForwardDiff.Dual{…}}`: ForwardDiff selects its chunk at run time. The Levenberg–Marquardt
+  path and the direct linear step (`src/core/slab_integrator.jl:776-777`) take their Jacobian from
+  it, so each factorisation of a direct run selects the chunk once at run time; its result goes to
+  `factorise_held`, which the held solver's field of abstract type dispatches at run time already.
+  A `JacobianConfig` with a fixed chunk is the fix (Julia 1.13.4, GeometricSolvers 0.1.3).
+- kind: defect
+- found: 2026-12-05; a limit of the chosen form for the direct step, whose Jacobian comes from
+  `jacobian_of` by the decision of the direct mode's port to GeometricSolvers
+
+### K103 · `test/initial_guess/trained_hidden_layer.jl` imports `jacobian!` and `jacobianmatrix` from SimpleSolvers and uses neither.
+
+- location: `test/initial_guess/trained_hidden_layer.jl:13`
+- evidence: `grep -n -E 'jacobian!|jacobianmatrix' test/initial_guess/trained_hidden_layer.jl`
+  matches only the import line; the fix is `import SimpleSolvers: config`
+- kind: dead code
+- found: 2026-12-05

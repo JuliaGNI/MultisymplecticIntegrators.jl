@@ -253,6 +253,11 @@ is_linear_in_coefficients(::NetworkAnsatz) = false
 
 has_affine_step(a::NetworkAnsatz) = a.mode === :last_layer
 
+# A `:last_layer` step's Jacobian is a saddle point whose constraint rows reach only the free output
+# weights, so it can be rank deficient: the SVD, at GeometricSolvers' default cut `√m · eps(T) · σ₁`
+# for `m` rows, gives its minimum-norm step.
+direct_method(::NetworkAnsatz, ::Type) = GeometricSolvers.SVDFactorization()
+
 default_fit(::NetworkAnsatz) = OrthogonalGreedy()
 
 """

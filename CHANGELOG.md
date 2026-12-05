@@ -198,12 +198,11 @@ keeping.
   residual at the step's guess, evaluated once before the solve, as the initial residual; the step's
   verdict is `step_converged` on these norms, not GeometricSolvers' return code. A fixed-boundary
   network resolves its `f_reltol` as for a SimpleSolvers method and solves at its family's
-  `f_abstol = 0` and cap of 300 iterations. `linear_solver = true` with a GeometricSolvers method is
-  refused with an `ArgumentError` when the integrator is built, and the SimpleSolvers options
-  `regularization_factor`, `verbosity` and `linear_solver_method` with GeometricSolvers'
-  `MethodError`. A solve that returns `NONFINITE` or `SINGULAR` ends the run as a failed nonlinear
-  solve does. A guess whose residual's sum of squares overflows is solved and recorded with finite
-  norms, where SimpleSolvers' norm is `Inf`. Such a step is recorded as converged under the
+  `f_abstol = 0` and cap of 300 iterations. The SimpleSolvers options `regularization_factor`,
+  `verbosity` and `linear_solver_method` are refused with GeometricSolvers' `MethodError` when the
+  integrator is built. A solve that returns `NONFINITE` or `SINGULAR` ends the run as a failed
+  nonlinear solve does. A guess whose residual's sum of squares overflows is solved and recorded
+  with finite norms, where SimpleSolvers' norm is `Inf`. Such a step is recorded as converged under the
   package's relative rule `residual ≤ f_abstol + f_reltol · r₀`: its residual is the round-off of
   one Newton step at the scale of the guess, far below `f_reltol · r₀`, while SimpleSolvers' record
   of it is unconverged only because its norm overflows. A step that ends at `MAXITERS`, `STALLED` or
@@ -945,6 +944,51 @@ keeping.
 
 ### Changed
 
+- **The direct linear solve factorises with GeometricSolvers' `LinearSolver`, and takes a
+  GeometricSolvers method.** With `linear_solver = true` the step's Jacobian at zero comes from the
+  package's own `jacobian_of`, and a `GeometricSolvers.LinearSolver` that the cache of the problem's
+  element type holds factorises it, in the method that `direct_method(ansatz, T)` gives:
+  `LUFactorization()` for a `TensorBSplineAnsatz`, and `SVDFactorization()`, at GeometricSolvers'
+  default cut, for a `:last_layer` `NetworkAnsatz`. The first factorisation of a cache builds the
+  solver with `GeometricSolvers.init`, each later one writes into it with
+  `GeometricSolvers.refactorize!!`, and `reset!` keeps it. The direct mode no longer reads the
+  solver's `linear_solver_method`, nor the `linsolve` of a GeometricSolvers method; it reads only
+  the tolerances of the solver's options. So `linear_solver = true` runs with
+  `solver = GeometricSolvers.Newton()`, where the integrator was refused with an `ArgumentError`.
+  This supersedes the factorisation in the solver's own `linear_solver_method` and
+  `linearsolver(s)` that the entry on the `:last_layer` network's option below names. What a
+  caller sees:
+  - A singular or non-finite factorisation, or a non-finite right-hand side, gives a solution of
+    `NaN`s, and the run stops with the warning "The state holds a NaN at timestep n=…"; a singular
+    LU of a B-spline Jacobian raised `SingularException`.
+  - A network's step is the truncated minimum-norm step of the SVD, which drops a singular value
+    `σᵢ ≤ √m · eps(T) · σ₁` for a Jacobian of `m` rows, where the pivoted QR dropped
+    `|Rᵢᵢ| ≤ √eps(T) · |R₁₁|`. Over three steps of `LinearTransport` at `S = 20` and `D = 2` its
+    residual is at most `1.3e-14` of the initial one in `Float64`, where it was `1.5e-14`, and at
+    most `8.6e-4` in `Float32`, where it was `2.4e-2`; at the integrator's default options every
+    one of these steps converges, in both types.
+  - The B-spline direct runs of the R2 testset differ from Newton by at most `12.4 eps(T)` in
+    `Float32` and `13.5 eps(T)` in `Float64` over five slabs (`scripts/linear_solver_accuracy.jl`),
+    and a B-spline direct run at `BigFloat` factorises with GeometricSolvers' generic LU.
+  - A network's direct step at `BigFloat` raises a `MethodError` at its factorisation, because
+    GeometricSolvers' dense SVD takes only LAPACK element types (K100); the network's default
+    solver refuses `BigFloat` when the integrator is built, as it did.
+  - Each direct step reads the held solver through a field whose type is known only at run time,
+    behind a function barrier on the two linear solves alone, so a step allocates no more than at
+    `b6369c2`: over 16 B-spline configurations, the bytes of a step (the difference of a 20-step and
+    a 10-step run) are equal to those at `b6369c2` in every one (K101). A B-spline direct run
+    allocates a fixed 11.7 kB to 439.5 kB more than at `b6369c2`, growing with the slab's unknowns
+    (12 to 152); all but 7.6 kB to 12.0 kB of it is the Jacobian of the run's first factorisation,
+    which `jacobian_of` builds anew (K101). A network direct step allocated less than at `b6369c2`
+    on E3b, E3c and the run of `docs/src/elm.md`, measured before the barrier moved to the two
+    solves and not measured since (K101).
+
+  `jacobian!`, `jacobianmatrix` and `linearsolver` are no longer imported from SimpleSolvers. The
+  R2 testset of `test/ansatz/tensor_bspline.jl` asserts the LU method, a non-finite datum's stop and
+  a direct run at `BigFloat` and at one unknown; E3b of `test/initial_guess/trained_hidden_layer.jl`
+  asserts the SVD, its default cut and the `Float64` run's convergence at the default options;
+  `test/integration/geometric_solvers.jl` runs the direct mode on
+  `GeometricSolvers.Newton()` and tests `factorise_held`.
 - **Compat only: the bounds admit the latest releases of the dependencies.** `Project.toml` and
   `scripts/Project.toml` admit `SimpleSplines` 0.5 (`"0.3.5, 0.4, 0.5"`), and
   `scripts/Project.toml`, which admitted only 0.3, now admits 0.4 too; each floor stays.
