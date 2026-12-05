@@ -821,7 +821,17 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   allocates 9484.8 B per step, and 3468.8 B with the field's value asserted to its concrete type at
   the call; the step time of `integrate(int)` on a built integrator is 77.3 μs, and 79.2 μs with the
   assertion, within noise (one cold run each, Julia 1.13.4, 2 BLAS threads, `--check-bounds=auto`,
-  GeometricSolvers 0.1.3).
+  GeometricSolvers 0.1.3). Per run, a B-spline direct step allocates 1.8 to 2.4 times the bytes of
+  the direct step on SimpleSolvers' linear solver at `b6369c2`, 6.7 kB to 29.4 kB more per step,
+  growing with the slab: 6534.4 B at `b6369c2` against 13280.0 B on the `Wave` slab of R2 in
+  `test/ansatz/tensor_bspline.jl` under `CoefficientRestriction()` in `Float32`, and 21616.0 B
+  against 51008.0 B on the `VectorWave` slab under `WeakInitialAndBoundaryConditions()` in
+  `Float64`, over the 12 runs of R2. A network direct step allocates less than at `b6369c2`, on E3b and
+  E3c of `test/initial_guess/trained_hidden_layer.jl` and on the run of `docs/src/elm.md`. Each
+  figure is the smaller `@allocated integrate(int)` of two runs on a built integrator, after a
+  first run, divided by the run's steps, so it holds each run's fixed cost, which the difference
+  of 20 and 10 steps above does not (Julia 1.13.4, GeometricSolvers 0.1.4, 2 BLAS threads,
+  `check_bounds = 0`, MultisymplecticIntegrators `b6369c2` against `96a4880`).
 - kind: defect
 - found: 2026-12-04; a limit of the chosen form: the field's type is the user's decision P1 of the
   direct mode's port to GeometricSolvers

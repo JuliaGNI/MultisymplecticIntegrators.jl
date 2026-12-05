@@ -974,7 +974,9 @@ keeping.
     GeometricSolvers' dense SVD takes only LAPACK element types (K100); the network's default
     solver refuses `BigFloat` when the integrator is built, as it did.
   - Each direct step reads the held solver through a field whose type is known only at run time,
-    which costs 6016 B per step (K101).
+    which costs 6016 B per step (K101). Per run, a B-spline direct step allocates 1.8 to 2.4 times
+    its bytes at `b6369c2`, 6.7 kB to 29.4 kB more over the R2 runs, and a network direct step less
+    (K101).
 
   `jacobian!`, `jacobianmatrix` and `linearsolver` are no longer imported from SimpleSolvers. The
   R2 testset of `test/ansatz/tensor_bspline.jl` asserts the LU method, a non-finite datum's stop and
