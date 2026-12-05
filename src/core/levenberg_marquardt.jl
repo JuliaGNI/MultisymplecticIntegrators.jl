@@ -373,7 +373,7 @@ function initsolver(solvermethod::LevenbergMarquardt, method::SpaceTimeGalerkin,
         caches::CacheDict; kwargs...)
     if method.linear_solver
         projected_block(solvermethod, method)
-        return direct_linear_solve(method, caches; kwargs...)
+        return direct_linear_solve(solvermethod, method, caches; kwargs...)
     end
     return invoke(initsolver, Tuple{LevenbergMarquardt, GeometricMethod, CacheDict},
         solvermethod, method, caches; kwargs...)

@@ -950,12 +950,18 @@ keeping.
   an internal `DirectLinearSolve`, which holds only the SimpleSolvers `Options` that the method's
   solver would hold (`default_options` beneath the caller's keywords). The step reads `f_abstol`
   and `f_reltol` from them through `config(solver(int))`, as before, so its convergence verdicts
-  are unchanged. The Newton construction keywords `linear_solver_method`, `linesearch`, `jacobian`,
-  `jacobian_prototype`, `refactorize` and `DF!` are accepted and dropped; an unknown keyword still
-  raises a `MethodError` from `Options`. A GeometricSolvers method is unchanged, since its solver
-  builds nothing before its first solve. With a SimpleSolvers method, the solver state
-  `solverstate(int)` is a `NullSolverState` (the GeometricBase fallback for a solver with no state),
-  so `SimpleSolvers.status(solver(int), solverstate(int))` raises a `MethodError`
+  are unchanged. The integrator drops only the construction keywords that the method's own
+  SimpleSolvers solver accepts, as the internal `construction_keywords` lists them per method:
+  `linear_solver_method`, `linesearch`, `jacobian`, `jacobian_prototype`, `refactorize` and `DF!`
+  for `Newton()` and `QuasiNewton()`, the same without `linesearch` for `DogLeg()`, `jacobian` and
+  `DF!` for `Picard()`, and none for `LevenbergMarquardt()` or any other method. Every other keyword
+  reaches `Options`, so a keyword that the method's solver refuses raises the same `MethodError`
+  from `Options` as in the nonlinear mode, for example `linear_solver_method` with
+  `LevenbergMarquardt()`, or `linesearch` and `refactorize` with `Picard()`. A GeometricSolvers
+  method is unchanged, since its solver builds nothing before its first solve. With a
+  SimpleSolvers method, the solver state `solverstate(int)` is a `NullSolverState` (the GeometricBase
+  fallback for a solver with no state), so `SimpleSolvers.status(solver(int), solverstate(int))`
+  raises a `MethodError`
   (`no method matching status(::DirectLinearSolve{Options{Float64}}, ::NullSolverState)`), where at
   6a1252f it returned the status of the unused Newton solver, which the direct step never updated:
   `i = 0` and every residual `NaN`. The solver built for a direct-mode quadratic B-spline `Wave`

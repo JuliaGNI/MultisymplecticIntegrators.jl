@@ -583,6 +583,27 @@ end
                 prob, m; solver = LevenbergMarquardt(variable_projection = true))
         end
 
+        # a construction keyword is accepted in the direct mode exactly where the method's solver
+        # accepts it, and refused by `Options` in both modes elsewhere: Levenberg–Marquardt takes
+        # none, Picard only `jacobian` and `DF!`
+        keywords = (:linear_solver_method => SimpleSolvers.LapackPivotedQR(),
+            :linesearch => SimpleSolvers.Backtracking(T),
+            :jacobian => missing,
+            :jacobian_prototype => zeros(T, n, n),
+            :refactorize => 2,
+            Symbol("DF!") => missing)
+        for (s, accepted) in ((LevenbergMarquardt(), ()),
+                (SimpleSolvers.Picard(), (:jacobian, Symbol("DF!")))),
+            (k, v) in keywords, m in (m_lin, m_nl)
+            if k in accepted
+                @test GeometricIntegrator(prob, m; solver = s, (k => v,)...) isa
+                      GeometricIntegrator
+            else
+                @test_throws Regex("^MethodError: no method matching (SimpleSolvers\\.)?Options\\(.*\\b$(k)::") GeometricIntegrator(
+                    prob, m; solver = s, (k => v,)...)
+            end
+        end
+
         # the other Newton construction keywords are dropped as well
         dropped = GeometricIntegrator(prob, m_lin; refactorize = 2,
             jacobian_prototype = zeros(T, n, n))

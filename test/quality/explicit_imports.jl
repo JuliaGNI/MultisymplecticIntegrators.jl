@@ -6,7 +6,7 @@ using Test
 # other than the owner of the name, and on a qualified access to a name its owner does not declare
 # public. `no_implicit_imports` is off so that the guard has one form in every package of the
 # stack; the check of the explicit imports' public-ness is off because the package imports names
-# that their owners do not mark `public`: `CacheType`, `IntegratorCache`,
+# that their owners do not mark `public`: `structdiff` from `Base`; `CacheType`, `IntegratorCache`,
 # `copy_internal_variables!`, `default_options`, `initial_guess!`, `initsolver`, `internal`,
 # `residual!`, `solutionstep`, `solver` and `solverstate` from `GeometricIntegratorsBase`;
 # `initial_residual`, `isconverged` and `method` from `SimpleSolvers`; `Jacobian` and `derivative`

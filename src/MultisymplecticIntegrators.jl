@@ -13,6 +13,7 @@ import ForwardDiff: gradient, jacobian, value
 using SparseArrays
 using Random: AbstractRNG, Xoshiro
 using Symbolics
+using Base: structdiff
 
 import SimpleSplines: SplineQuadrature, TensorProductBasis, TensorProductQuadrature,
                       BSplineBasis, UniformMesh, evaluate, basis, bases,

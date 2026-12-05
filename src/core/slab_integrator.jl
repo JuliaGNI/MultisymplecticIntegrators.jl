@@ -119,25 +119,46 @@ end
 config(s::DirectLinearSolve) = s.options
 
 """
-    direct_linear_solve(method, caches; kwargs...)
+    construction_keywords(solvermethod::NonlinearSolverMethod)
+
+The names of the keywords with which the solver of `solvermethod` builds its parts beside its
+`Options`, as SimpleSolvers 0.14 accepts them: `linear_solver_method`, `linesearch`, `jacobian`,
+`jacobian_prototype`, `refactorize` and `DF!` for `Newton`, which `QuasiNewton` builds, the same
+but `linesearch` for `DogLeg`, `jacobian` and `DF!` for `Picard`, and none for any other method,
+[`LevenbergMarquardt`](@ref) among them.
+"""
+construction_keywords(::NonlinearSolverMethod) = ()
+function construction_keywords(::Newton)
+    (:linear_solver_method, :linesearch, :jacobian, :jacobian_prototype, :refactorize,
+        :DF!)
+end
+function construction_keywords(::DogLeg)
+    (:linear_solver_method, :jacobian, :jacobian_prototype, :refactorize, :DF!)
+end
+construction_keywords(::Picard) = (:jacobian, :DF!)
+
+"""
+    direct_linear_solve(solvermethod, method, caches; kwargs...)
 
 The [`DirectLinearSolve`](@ref) of the direct linear solve: the SimpleSolvers `Options`, in the
 element type of the solver's vector, of the keywords that the integrator hands a nonlinear solver
 method — `default_options` of the method beneath the caller's own keywords. These are the options
 that the method's own solver would build, so the tolerances of a step are the same as under that
-solver. The keywords that build the parts of a Newton solver which the direct step does not use,
-`linear_solver_method`, `linesearch`, `jacobian`, `jacobian_prototype`, `refactorize` and `DF!`,
-are accepted and dropped; any other keyword that `Options` does not know raises a `MethodError`. A
-problem for which the method has no cache raises the `ArgumentError` of the ecosystem's solver.
+solver. The keywords with which that solver builds its parts, its
+[`construction_keywords`](@ref), are accepted and dropped. Every other keyword reaches `Options`,
+so a keyword that the method's solver refuses raises the same `MethodError` as in the nonlinear
+solve. A problem for which the method has no cache raises the `ArgumentError` of the ecosystem's
+solver.
 """
-function direct_linear_solve(method::SpaceTimeGalerkin, caches::CacheDict;
-        linear_solver_method = nothing, linesearch = nothing, jacobian = nothing,
-        jacobian_prototype = nothing, refactorize = nothing, (DF!) = nothing, kwargs...)
+function direct_linear_solve(
+        solvermethod::NonlinearSolverMethod, method::SpaceTimeGalerkin,
+        caches::CacheDict; kwargs...)
     x = nlsolution(caches)
     ismissing(x) && throw(ArgumentError(string(
         nameof(typeof(method)), " does not support problems of type ",
         nameof(typeof(equation(caches.problem))), ".")))
-    return DirectLinearSolve(SimpleSolvers.Options(eltype(x); kwargs...))
+    options = structdiff(values(kwargs), NamedTuple{construction_keywords(solvermethod)})
+    return DirectLinearSolve(SimpleSolvers.Options(eltype(x); options...))
 end
 
 """
@@ -151,7 +172,8 @@ solve, which the direct step never calls.
 """
 function initsolver(solvermethod::NonlinearSolverMethod, method::SpaceTimeGalerkin,
         caches::CacheDict; kwargs...)
-    method.linear_solver && return direct_linear_solve(method, caches; kwargs...)
+    method.linear_solver &&
+        return direct_linear_solve(solvermethod, method, caches; kwargs...)
     return invoke(initsolver, Tuple{NonlinearSolverMethod, GeometricMethod, CacheDict},
         solvermethod, method, caches; kwargs...)
 end
