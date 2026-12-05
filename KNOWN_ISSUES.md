@@ -835,3 +835,25 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-04; a limit of the chosen form: the field's type is the user's decision P1 of the
   direct mode's port to GeometricSolvers
+
+### K102 · `jacobian_of` infers a `Union` that holds `Matrix{Any}`, because it calls `ForwardDiff.jacobian` with no `JacobianConfig`.
+
+- location: `src/core/levenberg_marquardt.jl:136-139`
+- evidence: `code_typed(MultisymplecticIntegrators.jacobian_of, (typeof(f!), Vector{Float64}, Int))`
+  with a trivial `f!` gives `Union{Matrix{Any}, Matrix{Float64}, Matrix{T} where
+  T<:ForwardDiff.Dual{…}}`: ForwardDiff selects its chunk at run time. The Levenberg–Marquardt
+  path and the direct linear step (`src/core/slab_integrator.jl:780-781`) take their Jacobian from
+  it, so each factorisation of a direct run selects the chunk once at run time; its result goes to
+  `factorise_held`, which K101's field dispatches at run time already. A `JacobianConfig` with a
+  fixed chunk is the fix (Julia 1.13.4, GeometricSolvers 0.1.3).
+- kind: defect
+- found: 2026-12-05; a limit of the chosen form for the direct step, whose Jacobian comes from
+  `jacobian_of` by the decision of the direct mode's port to GeometricSolvers
+
+### K103 · `test/initial_guess/trained_hidden_layer.jl` imports `jacobian!` and `jacobianmatrix` from SimpleSolvers and uses neither.
+
+- location: `test/initial_guess/trained_hidden_layer.jl:13`
+- evidence: `grep -n -E 'jacobian!|jacobianmatrix' test/initial_guess/trained_hidden_layer.jl`
+  matches only the import line; the fix is `import SimpleSolvers: config`
+- kind: dead code
+- found: 2026-12-05
