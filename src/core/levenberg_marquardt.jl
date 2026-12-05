@@ -349,3 +349,16 @@ function initsolver(solvermethod::LevenbergMarquardt, method::GeometricMethod,
     return LevenbergMarquardtSolver{T, typeof(x)}(Options(T; options...), x,
         solvermethod.variable_projection, projected)
 end
+
+"""
+    initsolver(solvermethod::LevenbergMarquardt, method::SpaceTimeGalerkin, caches; kwargs...)
+
+The Levenberg–Marquardt solver of a slab integrator, and, in the direct linear solve, only its
+options, in a [`DirectLinearSolve`](@ref), as for every SimpleSolvers method.
+"""
+function initsolver(solvermethod::LevenbergMarquardt, method::SpaceTimeGalerkin,
+        caches::CacheDict; kwargs...)
+    method.linear_solver && return direct_linear_solve(caches; kwargs...)
+    return invoke(initsolver, Tuple{LevenbergMarquardt, GeometricMethod, CacheDict},
+        solvermethod, method, caches; kwargs...)
+end

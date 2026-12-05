@@ -4,8 +4,10 @@ using MultisymplecticIntegrators
 using SimpleSplines
 using Test
 
-import GeometricIntegratorsBase: GeometricIntegrator, cache
+import GeometricIntegratorsBase: GeometricIntegrator, cache, solver
 import GeometricSolvers
+import SimpleSolvers
+import SimpleSolvers: config
 
 include("../helpers/testsetup.jl")
 include("../helpers/fem_stencil.jl")
@@ -523,5 +525,66 @@ end
         run = integrate(prob, method)
         @test run.stats.iterations == [2, 2]
         @test run.stats.converged == [true, true]
+    end
+
+    # The direct mode of a SimpleSolvers method builds no nonlinear solver: the integrator holds
+    # only the options that the method's solver would hold, and the step reads its tolerances there.
+    @testset "R3 the direct mode builds no nonlinear solver, $T" for T in (Float64, Float32)
+        prob = Wave.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xstep = T(0.05))
+        ansatz = TensorBSplineAnsatz(degree = 2, ncells = (2, 20),
+            xspan = (zero(T), one(T)), n = 3)
+        m_lin = SpaceTimeGalerkin(ansatz; linear_solver = true)
+        m_nl = SpaceTimeGalerkin(ansatz)
+        n = M.total_free_coefficients(m_lin, prob)
+        int_lin = GeometricIntegrator(prob, m_lin)
+        int_nl = GeometricIntegrator(prob, m_nl)
+        @test solver(int_lin) isa M.DirectLinearSolve
+        @test solver(int_nl) isa SimpleSolvers.NonlinearSolver
+
+        # the default tolerances are those of the ecosystem's Newton: `f_abstol = 8 eps(T)`, the
+        # floor of the ecosystem's scaling, which the method's `solversize` of zero leaves, and
+        # `f_reltol = √eps(T)`
+        options = config(solver(int_lin))
+        @test options isa SimpleSolvers.Options{T}
+        @test options.f_abstol == 8 * eps(T)
+        @test options.f_reltol == sqrt(eps(T))
+        @test options.f_abstol == config(solver(int_nl)).f_abstol
+        @test options.f_reltol == config(solver(int_nl)).f_reltol
+
+        # the caller's tolerances reach the step, beside a Newton keyword that it drops
+        loose = GeometricIntegrator(prob, m_lin; f_abstol = T(3e-3), f_reltol = T(2e-2),
+            linear_solver_method = SimpleSolvers.LapackPivotedQR())
+        @test config(solver(loose)).f_abstol == T(3e-3)
+        @test config(solver(loose)).f_reltol == T(2e-2)
+        run = integrate(loose)
+        @test run.stats.converged == [true, true]
+        # and decide convergence: at zero tolerances no step converges
+        strict = @test_logs (
+            :warn, r"^The nonlinear solve did not converge at timestep n=1") (
+            :warn, r"^The nonlinear solve did not converge at timestep n=2") integrate(
+            GeometricIntegrator(prob, m_lin; f_abstol = zero(T), f_reltol = zero(T)))
+        @test strict.stats.converged == [false, false]
+        @test all(>(0), strict.stats.residuals)
+
+        # a keyword that the options do not know is refused as before
+        @test_throws r"^MethodError: no method matching (SimpleSolvers\.)?Options\(.*\bnot_an_option::" GeometricIntegrator(
+            prob, m_lin; not_an_option = 1)
+
+        # Levenberg–Marquardt builds no solver of its own in the direct mode either
+        int_lm = GeometricIntegrator(prob, m_lin; solver = LevenbergMarquardt())
+        @test solver(int_lm) isa M.DirectLinearSolve
+        @test config(solver(int_lm)).f_abstol == options.f_abstol
+        @test integrate(int_lm).stats.converged == [true, true]
+
+        # The construction saves at least the Newton solver's Jacobian prototype and the matrix of
+        # its linear solver, two `n × n` arrays of `T`: 57600 and 28800 bytes at `n = 60`. Measured
+        # cold on Julia 1.13.4, the Newton solver of this slab allocates 234592 bytes in Float64 and
+        # 137088 in Float32, and the `DirectLinearSolve` that replaces it 224 and 160.
+        GeometricIntegrator(prob, m_lin)
+        GeometricIntegrator(prob, m_nl)
+        a_lin = minimum(_ -> (@allocated GeometricIntegrator(prob, m_lin)), 1:3)
+        a_nl = minimum(_ -> (@allocated GeometricIntegrator(prob, m_nl)), 1:3)
+        @test a_nl - a_lin ≥ 2 * n^2 * sizeof(T)
     end
 end

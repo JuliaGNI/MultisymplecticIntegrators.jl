@@ -623,6 +623,10 @@ same_states(x, y) = axes(x) == axes(y) && all(n -> x[n] == y[n], eachindex(x))
         c = cache(int)
         result = integrate(int)
         options = config(solver(int))
+        # the family's Newton is not built: the integrator holds the caller's tolerances only
+        @test solver(int) isa M.DirectLinearSolve
+        @test options.f_abstol == zero(T)
+        @test options.f_reltol == T(trained_f_reltol(T))
         @test length(result.traces) == 3
         @test M.factorisations(int) == 1
         # the held solver is the SVD, at GeometricSolvers' default cut
