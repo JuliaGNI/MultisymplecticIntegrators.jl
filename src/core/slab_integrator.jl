@@ -184,11 +184,9 @@ otherwise.
 """
 function initsolver(solvermethod::GeometricSolvers.Newton, method::SpaceTimeGalerkin,
         caches::CacheDict; linear_solver_method = nothing, kwargs...)
-    x = nlsolution(caches)
-    # a method with no cache for the problem has no unknowns; the extension raises its error then
-    newton = ismissing(x) ? solvermethod :
-             with_cut(with_linsolve(solvermethod, linear_solver_method),
-        newton_cut(ansatz(method), real(eltype(x))))
+    T = real(eltype(nlsolution(caches)))
+    newton = with_cut(with_linsolve(solvermethod, linear_solver_method),
+        newton_cut(ansatz(method), T))
     return invoke(initsolver,
         Tuple{GeometricSolvers.NonlinearMethod, typeof(method), CacheDict},
         newton, method, caches; kwargs...)
