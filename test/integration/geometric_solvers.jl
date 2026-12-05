@@ -279,9 +279,9 @@ end
 # that solve and when the cut rebuilds it. Each field takes a value other than its default; a
 # refinement and a Broyden update exclude each other, so two methods cover them.
 @testset "a caller's Newton keeps its other fields, $T" for T in (Float32, Float64)
-    jacobian!(J, x, params) = nothing
+    callers_jacobian(J, x, params) = nothing
     common = (;
-        globalization = GS.Backtracking(), jacobian = jacobian!, regularization = 1e-10,
+        globalization = GS.Backtracking(), jacobian = callers_jacobian, regularization = 1e-10,
         reuse = 3, best = true, keep_factor = true)
     for caller in (GS.Newton(; refinement = GS.Refinement(), common...),
         GS.Newton(; update = GS.BroydenUpdate(2), common...))
