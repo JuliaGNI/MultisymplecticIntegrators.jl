@@ -156,8 +156,11 @@ end
         slab = SpaceTimeGalerkin(TensorBSplineAnsatz(degree = 2, ncells = (2, 20),
             xspan = (zero(T), one(T)), n = 3))
         options = (max_iterations = 1, f_reltol = 100 * eps(T))
-        warned = @test_logs (
+        # GeometricSolvers' own warning of a solve that ends at its cap comes before the
+        # integrator's, at the occurrences 1, 2, 4, … in one solver (K97 in `KNOWN_ISSUES.md`)
+        warned = @test_logs (:warn, r"^GeometricSolvers returned MAXITERS \(occurrence 1 ") (
             :warn, r"^The nonlinear solve did not converge at timestep n=1: ") (
+            :warn, r"^GeometricSolvers returned MAXITERS \(occurrence 2 ") (
             :warn, r"^The nonlinear solve did not converge at timestep n=2: ") (
             :warn, r"^The nonlinear solve did not converge at timestep n=3: ") integrate(
             short, slab; options...)
@@ -168,7 +171,9 @@ end
         @test eltype(warned.stats.initial_residuals) === T
         # `:warn` is the default, and names the step as the default does
         explicit = @test_logs (
+            :warn, r"^GeometricSolvers returned MAXITERS \(occurrence 1 ") (
             :warn, r"^The nonlinear solve did not converge at timestep n=1: ") (
+            :warn, r"^GeometricSolvers returned MAXITERS \(occurrence 2 ") (
             :warn, r"^The nonlinear solve did not converge at timestep n=2: ") (
             :warn, r"^The nonlinear solve did not converge at timestep n=3: ") integrate(
             short, slab; on_failure = :warn, options...)
@@ -178,10 +183,12 @@ end
             short, slab; on_failure = :error, options...)
         @test_throws ErrorException integrate(
             GeometricIntegrator(short, slab; options...); on_failure = :error)
-        # a run that converges warns of nothing, under either policy
+        # a run that converges warns of nothing, under either policy; in `Float32` one iteration
+        # reaches GeometricSolvers' default `f_reltol = √eps(T)`, with a residual of `2.7e-5` to
+        # `4.3e-5` of the initial one, and in `Float64` two
         converged = @test_logs integrate(short, slab; on_failure = :error)
         @test converged.stats.converged == [true, true, true]
-        @test all(≥(2), converged.stats.iterations)
+        @test converged.stats.iterations == fill(T === Float64 ? 2 : 1, 3)
     end
 
     @testset "R1d the stats belong to the run, $T" for T in (Float64, Float32)
@@ -236,7 +243,11 @@ end
         @test stats.residuals[2] > reltol * stats.initial_residuals[1]
         if T === Float64
             plain = GeometricIntegrator(short, slab; max_iterations = 1)
-            rejected = @test_logs (:warn,) (:warn,) (:warn,) integrate(plain)
+            rejected = @test_logs (:warn, r"^GeometricSolvers returned MAXITERS") (:warn,
+                r"^The nonlinear solve did not converge at timestep n=1") (:warn,
+                r"^GeometricSolvers returned MAXITERS") (:warn,
+                r"^The nonlinear solve did not converge at timestep n=2") (:warn,
+                r"^The nonlinear solve did not converge at timestep n=3") integrate(plain)
             @test rejected.stats.converged == [false, false, false]
         end
     end
@@ -260,6 +271,9 @@ end
 
     @testset "a NaN in the state of a spline run keeps its step, $T" for T in (Float64, Float32)
         # With no Newton iteration the state is the guess, which is NaN from the second slab on.
+        # SimpleSolvers' `Newton` takes `max_iterations = 0` and leaves the guess in place; the
+        # GeometricSolvers path stops at a NaN guess with its own exception (the testset "a NaN
+        # guess on the second slab" of `test/integration/geometric_solvers.jl`).
         short = Wave.problem(T = T, timespan = (zero(T), T(0.15)), timestep = T(0.05),
             xstep = T(0.05))
         guess = FitTo(TargetFunction((t, x, p) -> t > T(0.05) ? T(NaN) :
@@ -270,7 +284,8 @@ end
         stopped = @test_logs (
             :warn, r"^The nonlinear solve did not converge at timestep n=1: ") (
             :warn, r"^The nonlinear solve did not converge at timestep n=2: ") (
-            :warn, r"NaN at timestep n=2") integrate(short, slab; max_iterations = 0)
+            :warn, r"NaN at timestep n=2") integrate(short, slab;
+            solver = SimpleSolvers.Newton(), max_iterations = 0)
         @test length(stopped.traces) == 2
         @test any(isnan, stopped.traces[2].u)
         @test all(entries -> length(entries) == 2, values(stopped.stats))
@@ -280,7 +295,9 @@ end
     @testset "a step with a residual that is not finite has not converged, $T" for T in (
         Float64, Float32)
         # The guess is finite on the first slab and huge on the second, so the second Newton solve
-        # starts and ends at an infinite residual, which no relative tolerance may accept.
+        # of SimpleSolvers starts and ends at an infinite residual, which no relative tolerance may
+        # accept. GeometricSolvers' residual norm does not overflow there (the testset "a large
+        # finite guess" of `test/integration/geometric_solvers.jl`).
         short = Wave.problem(T = T, timespan = (zero(T), T(0.15)), timestep = T(0.05),
             xstep = T(0.05))
         big = T === Float64 ? T(1e200) : T(1e30)
@@ -292,11 +309,11 @@ end
         result = @test_logs (
             :warn, r"^The nonlinear solve did not converge at timestep n=2: ") (
             :warn, r"^The nonlinear solve did not converge at timestep n=3: ") match_mode=:any integrate(
-            short, slab)
+            short, slab; solver = SimpleSolvers.Newton())
         @test !isfinite(result.stats.residuals[2])
         @test result.stats.converged == [true, false, false]
         @test_throws r"^The nonlinear solve did not converge at timestep n=2: " integrate(
-            short, slab; on_failure = :error)
+            short, slab; solver = SimpleSolvers.Newton(), on_failure = :error)
     end
 
     @testset "the rule of a step with an infinite initial residual, $T" for T in (Float64, Float32)

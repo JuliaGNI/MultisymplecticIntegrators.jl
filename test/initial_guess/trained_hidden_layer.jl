@@ -10,7 +10,7 @@ using SimpleSplines
 using Test
 
 import GeometricIntegratorsBase: cache, current, solutionstep, solver, reset!
-import SimpleSolvers: config, jacobian!, jacobianmatrix
+import SimpleSolvers: config
 
 include("../helpers/testsetup.jl")
 include("../helpers/action_oracle.jl")

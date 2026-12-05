@@ -382,9 +382,9 @@ end
         for _ in 1:16
             θ = 2 .* rand(rng, T, N) .- 1
             int, _, solstep, _ = lifting_slab(problem, method, θ)
-            s = solver(int)
-            SimpleSolvers.jacobian!(s, θ, (current(solstep), params, int))
-            J = copy(SimpleSolvers.jacobianmatrix(s))
+            J = MultisymplecticIntegrators.jacobian_of(
+                (b, z) -> GeometricIntegratorsBase.residual!(
+                    b, z, (current(solstep), params, int)), θ, N)
             scale = maximum(abs, J)
             @test scale ≥ T(1 // 100)
             @test maximum(abs, J - slab_jacobian(int, θ, params)) ≤ sqrt(eps(T)) * scale

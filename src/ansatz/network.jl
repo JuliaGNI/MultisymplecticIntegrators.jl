@@ -823,9 +823,31 @@ function nunknowns(ansatz::NetworkAnsatz, coupling::SlabCoupling,
 end
 
 """
+    default_solver(method::SpaceTimeGalerkin{<:NetworkAnsatz})
+
+The network family's solver: GeometricSolvers' `Newton`, globalised by the dogleg trust region of
+`GeometricSolvers.DogLeg`, with the truncated SVD of `GeometricSolvers.SVDFactorization` as its
+linear solve, which [`initsolver`](@ref) cuts at [`newton_cut`](@ref), `√eps(T)`.
+"""
+function default_solver(::SpaceTimeGalerkin{<:NetworkAnsatz})
+    return GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization(),
+        globalization = GeometricSolvers.DogLeg())
+end
+
+"""
+    newton_cut(ansatz::NetworkAnsatz, ::Type{T})
+
+A network slab's SVD is cut at `√eps(T)`, the default cut of the pivoted QR that its SimpleSolvers
+`Newton` takes.
+"""
+newton_cut(::NetworkAnsatz, ::Type{T}) where {T} = sqrt(eps(T))
+
+"""
     initsolver(solvermethod, method, caches)
 
-The network family solves its slab with a rank-revealing linear solve.
+The network family solves its slab with a rank-revealing linear solve: here a caller's
+SimpleSolvers `Newton` takes a pivoted QR, as the family's default GeometricSolvers `Newton` takes
+the cut SVD.
 
 A network's rows are its parameters, and the constraint rows of a multiplier coupling depend on the
 field alone, so the Jacobian is a saddle point whose rank is at most the number of parameters plus

@@ -10,7 +10,6 @@ using Test
 
 import GeometricIntegratorsBase: GeometricIntegrator, cache, current, nlsolution, reset!,
                                  solutionstep, solver, integrate!
-import SimpleSolvers: jacobian!, jacobianmatrix
 
 include("../helpers/testsetup.jl")
 include("../helpers/reference_values.jl")
@@ -263,13 +262,13 @@ end
         assert_no_upcast(control.solution.u, T)
     end
 
-    # The Jacobian the solver builds against central differences of the residual, on the first slab
-    # of N1's case, in both modes: a `:last_layer` step whose fixed parameters never reached the
-    # cache of the solver's element type has a Jacobian of zero, whatever its residual is.
+    # The forward-mode Jacobian of the residual, `jacobian_of`, against central differences of the
+    # residual, on the first slab of N1's case, in both modes: a `:last_layer` step whose fixed
+    # parameters never reached the cache of the dual element type has a Jacobian of zero, whatever
+    # its residual is.
     @testset "N1b the Jacobian is the derivative of the residual" for T in (Float64, Float32)
         for mode in (:all, :last_layer)
             slab = network_slab(T; S = 10, mode = mode)
-            s = solver(slab.int)
             N = length(cache(slab.int).x)
             params = parameters(slab.problem)
             reference = network_slab(Float64; S = 10, mode = mode)
@@ -280,8 +279,9 @@ end
             rng = Xoshiro(1234)
             for _ in 1:16
                 θ = T.(2 .* rand(rng, N) .- 1)
-                jacobian!(s, θ, (current(slab.solstep), params, slab.int))
-                J = copy(jacobianmatrix(s))
+                J = M.jacobian_of(
+                    (b, z) -> GeometricIntegratorsBase.residual!(
+                        b, z, (current(slab.solstep), params, slab.int)), θ, N)
                 scale = maximum(abs, J)
                 @test scale ≥ T(1 // 100)
                 @test maximum(abs,
@@ -291,17 +291,24 @@ end
         end
     end
 
-    # The solver's `regularization_factor` reaches the step: one Newton iteration of N1's first slab
-    # at `λ = 0` and at `λ = 1e-2` solves two different linear systems, so the two steps' states
-    # differ by far more than round-off, and each integrator's options hold the `λ` it was built
-    # with. No convergence is asserted: one iteration of the `:all` mode is an unconverged iterate.
+    # SimpleSolvers' `regularization_factor` reaches the step of its `Newton`: one Newton iteration
+    # of N1's first slab at `λ = 0` and at `λ = 1e-2` solves two different linear systems, so the
+    # two steps' states differ by far more than round-off, and each integrator's options hold the
+    # `λ` it was built with. No convergence is asserted: one iteration of the `:all` mode is an
+    # unconverged iterate. The default GeometricSolvers `Newton` refuses the option, as it refuses
+    # `verbosity`.
     @testset "N8 the regularization factor reaches the step" for T in (Float64, Float32)
         problem = wave_problem(T; timespan = (zero(T), T(0.05)))
         method = SpaceTimeGalerkin(network_ansatz(T), WeakInitialAndBoundaryConditions();
             initial_guess = FitTo(InitialCondition(); method = OrthogonalGreedy()))
+        for (key, value) in (:regularization_factor => T(1e-2), :verbosity => 0)
+            pattern = Regex(
+                "^MethodError: no method matching GeometricSolvers\\.Options\\(.*\\b$(key)::")
+            @test_throws pattern GeometricIntegrator(problem, method; (key => value,)...)
+        end
         states = map((zero(T), T(1e-2))) do λ
-            int = GeometricIntegrator(problem, method; max_iterations = 1,
-                regularization_factor = λ)
+            int = GeometricIntegrator(problem, method; solver = SimpleSolvers.Newton(),
+                max_iterations = 1, regularization_factor = λ)
             @test SimpleSolvers.config(solver(int)).regularization_factor == λ
             result = integrate(int)
             @test length(result.traces) == 1
@@ -313,6 +320,15 @@ end
         end
         plain, shifted = states
         @test norm(shifted - plain) > 100 * eps(T) * norm(plain)
+    end
+
+    # A caller's SimpleSolvers `Newton` solves a network slab with the pivoted QR at its own cut.
+    @testset "N8b a SimpleSolvers Newton keeps the pivoted QR" for T in (Float64, Float32)
+        int = GeometricIntegrator(wave_problem(T),
+            SpaceTimeGalerkin(network_ansatz(T), WeakInitialAndBoundaryConditions());
+            solver = SimpleSolvers.Newton())
+        @test SimpleSolvers.linearsolver(solver(int)).method isa
+              SimpleSolvers.LapackPivotedQR
     end
 
     @testset "N7 networks of one architecture share their kernels" for T in (Float64, Float32)

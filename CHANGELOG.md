@@ -128,11 +128,13 @@ keeping.
   `field_side_data`, so the two modules keep neither helper: `SineGordon.problem` and
   `LinearTransport.problem` build their data from the closed forms they carry. `Wave` keeps
   `initial_data` and its `boundary_data` is now `side_data`.
-- **The default solver of a fixed-boundary method is `Newton()`, not `LevenbergMarquardt()`, so a
-  fixed-boundary run that names no `solver` gives a different result.** `default_solver` of a
-  `SpaceTimeGalerkin` over a `FixedBoundaryNetwork` returns `Newton()`, which the family builds with
-  its minimum-norm `LapackPivotedQR` step, its tolerance and its 300 iterations; no tolerance, cut
-  or solver code changes. Under `Continuation()`, on the `ncells = 20` quadrature that every run
+- **The default solver of a fixed-boundary method is a Newton method, not `LevenbergMarquardt()`,
+  so a fixed-boundary run that names no `solver` gives a different result.** The figures of this
+  entry are those of SimpleSolvers' `Newton()`, which the family builds with its minimum-norm
+  `LapackPivotedQR` step, its tolerance and its 300 iterations; GeometricSolvers' `Newton`, with
+  the SVD at the same cut, is the default of the release (the entry *GeometricSolvers' `Newton` is
+  the default solver of every family*). Under
+  `Continuation()`, on the `ncells = 20` quadrature that every run
   here uses, it converges at every step of the eight `Wave` and `SineGordon` runs at `h = 0.1` and
   `0.05`, in both bubble forms, to `t = 0.2`, and at 612 of 615 steps over those, the `h = 0.025`
   rows, long runs and a 119-step screen of a problem with a position-dependent density parameter,
@@ -141,9 +143,9 @@ keeping.
   the coarser `ncells = 3` quadrature the default stalls at its 300-iteration cap where
   Levenberg–Marquardt reduces the residual by six orders (K94). Pass
   `solver = LevenbergMarquardt()` for the previous behaviour.
-  Building the integrator at `BigFloat` with an `f_reltol` and no solver is now refused with an
-  `ArgumentError`, because LAPACK's pivoted QR does not provide that element type; an integrator at
-  such a type names its solver, `solver = LevenbergMarquardt()`, as well as its tolerance.
+  Building the integrator at `BigFloat` with an `f_reltol` and SimpleSolvers' `Newton()` is refused
+  with an `ArgumentError`, because LAPACK's pivoted QR does not provide that element type; an
+  integrator at such a type names `solver = LevenbergMarquardt()` as well as its tolerance.
 - **Levenberg–Marquardt solves with `GeometricSolvers`, and the Julia floor rises to
   `julia = "1.13"`.** `GeometricSolvers = "0.1"` is a new dependency, and `GeometricSolvers` needs
   Julia 1.13, so the floor moves from 1.12 to `julia = "1.13"`, which supersedes the 1.12 floor
@@ -187,29 +189,76 @@ keeping.
   and the central-difference check of the Schur complement. FB7 asserts the method, the options and
   the stops that the solve hands to `GeometricSolvers`.
 
+- **GeometricSolvers' `Newton` is the default solver of every family, so a run that names no
+  `solver` gives a different result.** `default_solver` returns
+  `GeometricSolvers.Newton(; linsolve = GeometricSolvers.LUFactorization(), globalization =
+  GeometricSolvers.DogLeg())` for a tensor B-spline slab and the box scheme, and
+  `GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization(), globalization =
+  GeometricSolvers.DogLeg())` for a symbolic, a network and a fixed-boundary slab, where
+  SimpleSolvers' `Newton()` took LAPACK's LU and, on the last three, its pivoted QR. The slab's
+  `initsolver` cuts an `SVDFactorization` that names no cut at `√eps(T)` on the symbolic and the
+  network ansatz, the QR's default cut, and at `fixed_boundary_qr_cut(T)` on a fixed-boundary
+  network, the QR's cut there; a caller's `GeometricSolvers.Newton` gets the same cut, and keeps a
+  cut of its own, its SVD's factor type and any other linear solve. Pass
+  `solver = SimpleSolvers.Newton()` for the previous behaviour.
+  - A solve is capped at 100 iterations, GeometricSolvers' cap, where SimpleSolvers' was 1000; a
+    fixed-boundary network keeps its 300.
+  - A step takes a dogleg trust region (`GeometricSolvers.DogLeg()`) where SimpleSolvers took a
+    backtracking line search. The steps of the hard-constraint lifting's test slab and of a
+    two-output network on `VectorWave` do not converge under it, nor under GeometricSolvers'
+    `Backtracking`, `StrongWolfe`, `Bisection` or `LevenbergMarquardt`, as they did not under
+    SimpleSolvers' `Newton()` (K106, K107).
+  - The solver stops at GeometricSolvers' default `f_reltol = √eps(T)`, so in `Float32` a step can
+    end after one iteration where SimpleSolvers took two (K108).
+  - `regularization_factor` and `verbosity` raise GeometricSolvers' `MethodError` when the
+    integrator is built on the default; they stay options of `solver = SimpleSolvers.Newton()`.
+  - `linear_solver_method` with a `GeometricSolvers.Newton` must be a linear method of
+    GeometricSolvers, which replaces the `Newton`'s `linsolve` before the cut; a SimpleSolvers
+    linear method raises an `ArgumentError` that names `linsolve`. With a SimpleSolvers `Newton` it
+    reaches that solver as before.
+  - At `BigFloat` the default builds and its first step throws (K104): the B-spline slab and the
+    box scheme lose a default that converged, and the symbolic, the network and the
+    fixed-boundary slab, whose SimpleSolvers QR refused `BigFloat` with an `ArgumentError` when
+    the integrator was built, now throw at step 1. `solver = SimpleSolvers.Newton()` keeps the
+    B-spline slab and the box scheme at `BigFloat`.
+  - Under the two weak couplings a non-finite residual ends the run with the warning of a failed
+    nonlinear solve, where SimpleSolvers' LU threw a `SingularException` (K63).
+  - `GeometricIntegratorsBase = "0.7.4"`, whose contract accepts a GeometricSolvers method as a
+    `default_solver`.
+  - `scripts/network_regularisation_model.jl` passes `solver = SimpleSolvers.Newton()` with its
+    `regularization_factor`, and the manual's example of the option in `docs/src/network.md` does
+    too. `scripts/action_residual_spike.jl` reads SimpleSolvers' Jacobian from a default-built
+    integrator and fails (K105).
+  - The tests that read SimpleSolvers' Jacobian of a default-built solver take `jacobian_of`, and
+    the unused imports of `jacobian!` and `jacobianmatrix` go, which removes K103.
+
 ### New Features
 
 - **A GeometricSolvers method solves the steps of every family.** `integrate(problem, method;
   solver = GeometricSolvers.Newton())`, or any other `GeometricSolvers.NonlinearMethod`, solves each
   step through the GeometricSolvers extension of GeometricIntegratorsBase, so the bounds rise to
-  `GeometricSolvers = "0.1.2"` and `GeometricIntegratorsBase = "0.7.3"`. The default stays
-  SimpleSolvers' `Newton()`, and its record is unchanged. On the new path the slab integrator and
+  `GeometricSolvers = "0.1.2"` and `GeometricIntegratorsBase = "0.7.4"`, whose contract accepts a
+  GeometricSolvers method as a `default_solver`. GeometricSolvers' `Newton` is the default of every
+  family (Breaking Changes), and SimpleSolvers' `Newton()` stays a solver a caller may name. On the
+  GeometricSolvers path the slab integrator and
   the box scheme record the solve's `iterations`, its `fnorm` as the residual, and the norm of the
   residual at the step's guess, evaluated once before the solve, as the initial residual; the step's
   verdict is `step_converged` on these norms, not GeometricSolvers' return code. A fixed-boundary
   network resolves its `f_reltol` as for a SimpleSolvers method and solves at its family's
-  `f_abstol = 0` and cap of 300 iterations. The SimpleSolvers options `regularization_factor`,
-  `verbosity` and `linear_solver_method` are refused with GeometricSolvers' `MethodError` when the
-  integrator is built. A solve that returns `NONFINITE` or `SINGULAR` ends the run as a failed
+  `f_abstol = 0` and cap of 300 iterations. The SimpleSolvers options `regularization_factor` and
+  `verbosity` are refused with GeometricSolvers' `MethodError` when the integrator is built, as is
+  `linear_solver_method` with a GeometricSolvers method other than `Newton`; a
+  `GeometricSolvers.Newton` takes a GeometricSolvers linear method there as its `linsolve`. A
+  solve that returns `NONFINITE` or `SINGULAR` ends the run as a failed
   nonlinear solve does. A guess whose residual's sum of squares overflows is solved and recorded
   with finite norms, where SimpleSolvers' norm is `Inf`. Such a step is recorded as converged under the
   package's relative rule `residual ≤ f_abstol + f_reltol · r₀`: its residual is the round-off of
   one Newton step at the scale of the guess, far below `f_reltol · r₀`, while SimpleSolvers' record
   of it is unconverged only because its norm overflows. A step that ends at `MAXITERS`, `STALLED` or
-  `LINESEARCH_FAILED` can warn twice (K97). The symbolic and the network ansatz take a caller's
-  method as it is given, with no rank cut of their own, so `GeometricSolvers.Newton()`, with its
-  default `LUFactorization`, ends their run at step 1 with `SINGULAR`, and a rank-revealing
-  `linsolve` such as `SVDFactorization` is needed (K99).
+  `LINESEARCH_FAILED` can warn twice (K97). The symbolic and the network ansatz keep a caller's
+  linear solve but for the cut of an `SVDFactorization` that names none, so
+  `GeometricSolvers.Newton()`, with its default `LUFactorization`, ends their run at step 1 with
+  `SINGULAR`, and a rank-revealing `linsolve` such as `SVDFactorization` is needed (K99).
   `test/integration/geometric_solvers.jl` and two testsets of
   `test/couplings/fixed_boundary_steps.jl` test the path.
 
@@ -971,8 +1020,8 @@ keeping.
     `Float32` and `13.5 eps(T)` in `Float64` over five slabs (`scripts/linear_solver_accuracy.jl`),
     and a B-spline direct run at `BigFloat` factorises with GeometricSolvers' generic LU.
   - A network's direct step at `BigFloat` raises a `MethodError` at its factorisation, because
-    GeometricSolvers' dense SVD takes only LAPACK element types (K100); the network's default
-    solver refuses `BigFloat` when the integrator is built, as it did.
+    GeometricSolvers' dense SVD takes only LAPACK element types (K100); SimpleSolvers' `Newton()`
+    refuses `BigFloat` when the integrator is built, as it did.
   - Each direct step reads the held solver through a field whose type is known only at run time,
     behind a function barrier on the two linear solves alone, so a step allocates no more than at
     `b6369c2`: over 16 B-spline configurations, the bytes of a step (the difference of a 20-step and

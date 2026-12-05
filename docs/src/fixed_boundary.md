@@ -11,10 +11,13 @@ are no multipliers. The coupling [`FixedBoundary`](@ref) carries the previous le
 and the momentum that level received, and hands the momentum of the solved level on; the ansatz
 takes this coupling and nothing else.
 
-The default solver of the method is SimpleSolvers' `Newton()`, which takes the minimum-norm step of
-a pivoted QR of the slab Jacobian cut at the family's [`fixed_boundary_qr_cut`](@ref). That QR is
-LAPACK's, which refuses an element type LAPACK does not provide, such as `BigFloat`, so an
-integrator at such a type names its solver as well as its tolerance. A caller may name
+The default solver of the method is GeometricSolvers' `Newton` with the truncated SVD
+`GeometricSolvers.SVDFactorization()` as its linear solve, cut at the family's
+[`fixed_boundary_qr_cut`](@ref), and the dogleg trust region `GeometricSolvers.DogLeg()`: its Newton
+direction is the minimum-norm step of the slab Jacobian. Its step at
+`BigFloat` throws (K104 in `KNOWN_ISSUES.md`). A caller may name SimpleSolvers' `Newton()`, which
+takes the minimum-norm step of a pivoted QR cut at the same value. That QR is LAPACK's, which
+refuses an element type LAPACK does not provide, such as `BigFloat`. A caller may name
 [`LevenbergMarquardt`](@ref) instead, which damps the step by a shift on the singular values of the
 Jacobian; `LevenbergMarquardt(variable_projection = true)` eliminates the bubble's output weights in
 an inner solve. Both variants solve by GeometricSolvers' Newton method with its

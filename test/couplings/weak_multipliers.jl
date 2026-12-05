@@ -25,6 +25,12 @@ tolerance the oracle records: `newton_tolerance(T, SOLVER_OPTIONS)` is `8 eps(T)
 """
 reference_tolerance(::Type{T}) where {T} = T(100) * newton_tolerance(T, SOLVER_OPTIONS)
 
+"""The Newton tolerances of the oracle, `SOLVER_OPTIONS`, scaled to `T`."""
+function oracle_tolerances(::Type{T}) where {T}
+    return (f_abstol = newton_tolerance(T, SOLVER_OPTIONS),
+        f_reltol = T(SOLVER_OPTIONS.f_reltol / eps(Float64)) * eps(T))
+end
+
 """
     assert_orders(orders, floor)
 
@@ -95,17 +101,18 @@ function vector_density_problem(::Type{T}; β = 0.5, timespan = (zero(T), T(0.25
 end
 
 """
-    multiplier_momentum(problem, method)
+    multiplier_momentum(problem, method; options...)
 
 The discrete momentum of every step, `J = Σᵣ ωᵣ (u¹ᵣ λ²ᵣ − u²ᵣ λ¹ᵣ)`, over the top trace `u` at the
-nodes of the space rule, its weights `ω`, and the top multipliers `λ` there.
+nodes of the space rule, its weights `ω`, and the top multipliers `λ` there. The `options` go to
+the integrator.
 
 The steps are driven one at a time, because every step overwrites the trace and the multipliers the
 cache holds.
 """
-function multiplier_momentum(problem, method)
+function multiplier_momentum(problem, method; options...)
     T = datatype(problem)
-    int = GeometricIntegrator(problem, method)
+    int = GeometricIntegrator(problem, method; options...)
     c = cache(int)
     ω = c.ansatz.tabulation.space.weight
     solution = GeometricSolution(problem)
@@ -433,10 +440,12 @@ end
                 problem = wave_problem(T; timestep = T(0.25 / (2 * cells / 5)),
                     xstep = one(T) / cells)
                 coupling = WeakInitialAndBoundaryConditions(multiplier_basis = basis)
+                # two iterations: the slab is linear, and the default stops it after one, whose
+                # Float32 iterate leaves the fine pair at order 1.819 (KNOWN_ISSUES.md)
                 int = GeometricIntegrator(problem,
                     SpaceTimeGalerkin(
                         wave_ansatz(T; ncells = (2, cells), x_boundary = Free()),
-                        coupling))
+                        coupling); min_iterations = 2)
                 result = integrate(int)
                 @test all(result.stats.converged)
                 exact = problem.solutions.u(problem.timespan[2], collect(xgrid(problem)),
@@ -508,7 +517,9 @@ end
         problem = vector_density_problem(T; β = T(0.5), timespan = (zero(T), T(2.5)))
         ansatz = wave_ansatz(T; ncells = (1, 20), x_boundary = Free())
         method = SpaceTimeGalerkin(ansatz, WeakInitialAndBoundaryConditions())
-        momenta = multiplier_momentum(problem, method)
+        # at the oracle's tolerances: GeometricSolvers' default `f_reltol = √eps(T)` accepts an
+        # early `Float32` iterate, whose momentum drifts by `2.9e-4`
+        momenta = multiplier_momentum(problem, method; oracle_tolerances(T)...)
         @test length(momenta) == 50
         @test maximum(abs.(momenta .- momenta[1])) ≤ reference_tolerance(T)
         int = GeometricIntegrator(problem, method)

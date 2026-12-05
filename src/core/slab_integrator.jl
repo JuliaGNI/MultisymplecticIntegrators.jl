@@ -27,8 +27,10 @@ condition with multipliers of its own, so all `Nt` rows are free and the multipl
 A symbolic ansatz has no rows, and neither has a network: their parameters are their free
 unknowns, and [`WeakInitialAndBoundaryConditions`](@ref), the one coupling either takes, puts its
 multipliers after them. A step is a nonlinear system of
-[`total_free_coefficients`](@ref)`(method, problem)` equations, which the ecosystem's Newton solver
-solves, with a pivoted QR as its linear solve for a symbolic or a network ansatz. With
+[`total_free_coefficients`](@ref)`(method, problem)` equations, which the [`default_solver`](@ref),
+GeometricSolvers' `Newton` with the dogleg trust region of `GeometricSolvers.DogLeg`, solves: with
+an LU as its linear solve for a tensor B-spline ansatz, and with the truncated SVD, cut at
+`√eps(T)`, for a symbolic or a network ansatz. With
 `linear_solver = true`, for an ansatz whose step is affine in its unknowns and a linear density, one
 linear solve replaces Newton's iterations: the step's equations are the slab's weak-form rows — a
 network's interior weak form beside the coupling's weak initial and boundary rows — with the
@@ -101,7 +103,96 @@ coupling(method::SpaceTimeGalerkin) = method.coupling
 """The initial guess of the method."""
 initial_guess(method::SpaceTimeGalerkin) = method.initial_guess
 
-default_solver(::SpaceTimeGalerkin) = Newton()
+"""
+    default_solver(method::SpaceTimeGalerkin)
+
+The nonlinear solver of a slab: GeometricSolvers' `Newton`, globalised by the dogleg trust region
+of `GeometricSolvers.DogLeg`, with the LU of `GeometricSolvers.LUFactorization` as its linear solve
+for a tensor B-spline ansatz. The symbolic, the network and the fixed-boundary families give it a
+truncated SVD instead.
+"""
+function default_solver(::SpaceTimeGalerkin)
+    return GeometricSolvers.Newton(; linsolve = GeometricSolvers.LUFactorization(),
+        globalization = GeometricSolvers.DogLeg())
+end
+
+"""
+    newton_cut(ansatz, ::Type{T})
+
+The relative rank cut that a GeometricSolvers `Newton` of the ansatz's slab gives an
+`SVDFactorization` with no cut of its own, at element type `T`; `nothing` leaves the SVD at
+GeometricSolvers' default cut. A tensor B-spline slab is not rank deficient, so it takes none.
+"""
+newton_cut(::SpaceTimeAnsatz, ::Type) = nothing
+
+"""
+    with_cut(linsolve, cut)
+    with_cut(newton::GeometricSolvers.Newton, cut)
+
+The linear method with the relative rank cut `cut`: an `SVDFactorization` with no cut of its own
+takes `cut`, with its factor type kept, and every other linear method, an SVD with a cut of its
+own, and any method at `cut = nothing` come back as they are. A `Newton` comes back with the cut
+applied to its `linsolve` and every other field kept.
+"""
+with_cut(linsolve, cut) = linsolve
+
+function with_cut(::GeometricSolvers.SVDFactorization{TF, Nothing}, cut::Real) where {TF}
+    return GeometricSolvers.SVDFactorization{TF}(; rtol = cut)
+end
+
+function with_cut(newton::GeometricSolvers.Newton, cut)
+    return rebuild_newton(newton, with_cut(newton.linsolve, cut))
+end
+
+"""
+    with_linsolve(newton::GeometricSolvers.Newton, linear_solver_method)
+
+The `Newton` with the caller's `linear_solver_method` as its `linsolve`, or as it is where the
+caller names none. Only a `GeometricSolvers.LinearMethod` is a linear solve of a GeometricSolvers
+`Newton`: a SimpleSolvers linear method is refused, not translated.
+"""
+with_linsolve(newton::GeometricSolvers.Newton, ::Nothing) = newton
+
+function with_linsolve(newton::GeometricSolvers.Newton,
+        linsolve::GeometricSolvers.LinearMethod)
+    return rebuild_newton(newton, linsolve)
+end
+
+function with_linsolve(::GeometricSolvers.Newton, linsolve)
+    throw(ArgumentError("linear_solver_method = $(linsolve) is no linear method of " *
+                        "GeometricSolvers; a GeometricSolvers.Newton takes its linear solve " *
+                        "as linsolve, such as " *
+                        "GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization())"))
+end
+
+"""The `Newton` with its linear solve replaced by `linsolve`, and every other field kept."""
+function rebuild_newton(m::GeometricSolvers.Newton, linsolve)
+    return GeometricSolvers.Newton(linsolve, m.globalization, m.jacobian, m.refinement,
+        m.regularization, m.reuse, m.best, m.keep_factor, m.update)
+end
+
+"""
+    initsolver(solvermethod::GeometricSolvers.Newton, method::SpaceTimeGalerkin, caches;
+        linear_solver_method = nothing, kwargs...)
+
+A slab's solver for a GeometricSolvers `Newton`: the caller's `linear_solver_method`, a
+`GeometricSolvers.LinearMethod`, replaces the method's `linsolve` first, and an
+`SVDFactorization` with no cut of its own then takes the ansatz's [`newton_cut`](@ref) at the
+element type of the slab's unknowns. The other options reach the solver as they are: the family's
+own `initsolver` for a GeometricSolvers method where it has one, GeometricIntegratorsBase's
+otherwise.
+"""
+function initsolver(solvermethod::GeometricSolvers.Newton, method::SpaceTimeGalerkin,
+        caches::CacheDict; linear_solver_method = nothing, kwargs...)
+    x = nlsolution(caches)
+    # a method with no cache for the problem has no unknowns; the extension raises its error then
+    newton = ismissing(x) ? solvermethod :
+             with_cut(with_linsolve(solvermethod, linear_solver_method),
+        newton_cut(ansatz(method), real(eltype(x))))
+    return invoke(initsolver,
+        Tuple{GeometricSolvers.NonlinearMethod, typeof(method), CacheDict},
+        newton, method, caches; kwargs...)
+end
 
 """
     check_method(problem, method)

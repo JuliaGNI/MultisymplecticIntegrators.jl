@@ -34,7 +34,7 @@ include("../helpers/fixed_boundary_setup.jl")
         problem = entry.problem
         # the step is capped: the second slab's datum is a step's final iterate, converged or not,
         # so the cap changes which datum the second slab carries and not the identity asserted on it
-        slab = fixed_slab(problem, ansatz; max_iterations = 3, verbosity = 0)
+        slab = fixed_slab(problem, ansatz; max_iterations = 3)
         c = cache(slab.int)
         oracle = ActionOracle(problem, slab.method; block = c.ansatz)
         @test length(c.x) == unknown_count(oracle)
@@ -57,7 +57,7 @@ include("../helpers/fixed_boundary_setup.jl")
 
         problem = clause_problem(name; steps = 2)
         slab = fixed_slab(problem, clause_ansatz(problem; form = form, mode = mode);
-            max_iterations = 3, verbosity = 0)
+            max_iterations = 3)
         c = cache(slab.int)
         oracle = ActionOracle(problem, slab.method; block = c.ansatz)
         θ = 2 .* rand(rng, Float64, length(c.x)) .- 1

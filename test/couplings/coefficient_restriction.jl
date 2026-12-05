@@ -56,9 +56,9 @@ and the Newton iteration count of the step and whether the step converged beside
 
 The steps are driven one at a time, because the momentum of a step exists only while its cache does.
 """
-function slab_momentum(problem, method)
+function slab_momentum(problem, method; options...)
     T = datatype(problem)
-    int = GeometricIntegrator(problem, method)
+    int = GeometricIntegrator(problem, method; options...)
     c = cache(int)
     solution = GeometricSolution(problem)
     solstep = solutionstep(int, solution[0])
@@ -230,10 +230,14 @@ end
         # β ≠ 0: the quartic term couples the components, and the discrete momentum is conserved
         coupled = vector_density_problem(T; β = T(0.5), timespan = (zero(T), T(2.5)),
             timestep = T(0.05), xstep = T(0.05))
+        # at the oracle's tolerances: GeometricSolvers' default `f_reltol = √eps(T)` accepts the
+        # first `Float32` iterate of every step, whose momentum drifts by `1.1e-4`
         momenta, iterations, converged = slab_momentum(coupled,
-            SpaceTimeGalerkin(ansatz, CoefficientRestriction()))
+            SpaceTimeGalerkin(ansatz, CoefficientRestriction());
+            f_abstol = newton_tolerance(T, SOLVER_OPTIONS),
+            f_reltol = T(SOLVER_OPTIONS.f_reltol / eps(Float64)) * eps(T))
         @test length(momenta) == 50
-        # the spline family must converge at every step, under its integrator's own tolerances
+        # the spline family must converge at every step, under the tolerances it is given
         @test all(converged)
         @test maximum(abs.(momenta .- momenta[1])) ≤
               T(100) * newton_tolerance(T, SOLVER_OPTIONS)
