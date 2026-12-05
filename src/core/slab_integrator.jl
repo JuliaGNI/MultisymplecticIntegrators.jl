@@ -104,6 +104,81 @@ initial_guess(method::SpaceTimeGalerkin) = method.initial_guess
 default_solver(::SpaceTimeGalerkin) = Newton()
 
 """
+    DirectLinearSolve{O}
+
+The solver of an integrator in the direct linear solve, `linear_solver = true`, of a SimpleSolvers
+nonlinear solver method: it holds the `options` that the method's solver would hold, and none of
+its buffers. The direct step solves with the factorisation that its cache holds, and reads only the
+tolerances `f_abstol` and `f_reltol` of these options, through `config`, to decide whether a step
+has converged.
+"""
+struct DirectLinearSolve{O} <: GeometricBase.AbstractSolver
+    options::O
+end
+
+config(s::DirectLinearSolve) = s.options
+
+"""
+    construction_keywords(solvermethod::NonlinearSolverMethod)
+
+The names of the keywords with which the solver of `solvermethod` builds its parts beside its
+`Options`, as SimpleSolvers 0.14 accepts them: `linear_solver_method`, `linesearch`, `jacobian`,
+`jacobian_prototype`, `refactorize` and `DF!` for `Newton`, which `QuasiNewton` builds, the same
+but `linesearch` for `DogLeg`, `jacobian` and `DF!` for `Picard`, and none for any other method,
+[`LevenbergMarquardt`](@ref) among them.
+"""
+construction_keywords(::NonlinearSolverMethod) = ()
+function construction_keywords(::Newton)
+    (:linear_solver_method, :linesearch, :jacobian, :jacobian_prototype, :refactorize,
+        :DF!)
+end
+function construction_keywords(::DogLeg)
+    (:linear_solver_method, :jacobian, :jacobian_prototype, :refactorize, :DF!)
+end
+construction_keywords(::Picard) = (:jacobian, :DF!)
+
+"""
+    direct_linear_solve(solvermethod, method, caches; kwargs...)
+
+The [`DirectLinearSolve`](@ref) of the direct linear solve: the SimpleSolvers `Options`, in the
+element type of the solver's vector, of the keywords that the integrator hands a nonlinear solver
+method — `default_options` of the method beneath the caller's own keywords. These are the options
+that the method's own solver would build, so the tolerances of a step are the same as under that
+solver. The keywords with which that solver builds its parts, its
+[`construction_keywords`](@ref), are accepted and dropped. Every other keyword reaches `Options`,
+so a keyword that the method's solver refuses raises the same `MethodError` as in the nonlinear
+solve. A problem for which the method has no cache raises the `ArgumentError` of the ecosystem's
+solver.
+"""
+function direct_linear_solve(
+        solvermethod::NonlinearSolverMethod, method::SpaceTimeGalerkin,
+        caches::CacheDict; kwargs...)
+    x = nlsolution(caches)
+    ismissing(x) && throw(ArgumentError(string(
+        nameof(typeof(method)), " does not support problems of type ",
+        nameof(typeof(equation(caches.problem))), ".")))
+    options = structdiff(values(kwargs), NamedTuple{construction_keywords(solvermethod)})
+    return DirectLinearSolve(SimpleSolvers.Options(eltype(x); options...))
+end
+
+"""
+    initsolver(solvermethod::NonlinearSolverMethod, method::SpaceTimeGalerkin, caches; kwargs...)
+
+The integrator's solver for a SimpleSolvers nonlinear solver method: the ecosystem's solver of the
+method, and, in the direct linear solve, only its options, in a [`DirectLinearSolve`](@ref). A
+family's own `initsolver` of a SimpleSolvers method passes on to this one. A GeometricSolvers
+method keeps its own solver in both modes, because that solver builds its buffers at its first
+solve, which the direct step never calls.
+"""
+function initsolver(solvermethod::NonlinearSolverMethod, method::SpaceTimeGalerkin,
+        caches::CacheDict; kwargs...)
+    method.linear_solver &&
+        return direct_linear_solve(solvermethod, method, caches; kwargs...)
+    return invoke(initsolver, Tuple{NonlinearSolverMethod, GeometricMethod, CacheDict},
+        solvermethod, method, caches; kwargs...)
+end
+
+"""
     check_method(problem, method)
 
 Reject a method that the problem cannot support, before any step runs.
