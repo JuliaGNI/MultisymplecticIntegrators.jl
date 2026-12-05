@@ -808,33 +808,31 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - found: 2026-12-04, one issue with K53; a limit of the chosen form: the network's linear method is
   the SVD, with no fallback, by the decision of the direct mode's port to GeometricSolvers
 
-### K101 · A direct linear step reads the held `GeometricSolvers.LinearSolver` through a field of abstract type, and dispatches `direct_solve!` at run time.
+### K101 · A B-spline direct linear run allocates a fixed amount per run more than on SimpleSolvers' linear solver, because its first factorisation takes a new Jacobian from `jacobian_of`.
 
-- location: `src/core/slab_integrator.jl:397` (the field `linear_solver` of
-  `SpaceTimeGalerkinCache`), `src/core/slab_integrator.jl:787` (the call of `direct_solve!`)
-- evidence: the field is `Union{Nothing, GeometricSolvers.LinearSolver}`, because the cache's type
-  is asserted on every lookup from `CacheType`, which cannot name the solver's type without the
-  runtime `linear_solver` flag of the method. `direct_solve!` is the function barrier, and every
-  value it computes is that of the concrete solver. The cost is 6016 B per step: on the B-spline
-  slab (`Wave`, `h = 0.05`, `xstep = 0.05`, `degree = 2`, `ncells = (2, 20)`, `n = 3`,
-  `CoefficientRestriction()`), the difference of `integrate(problem, method)` at 20 and at 10 steps
-  allocates 9484.8 B per step, and 3468.8 B with the field's value asserted to its concrete type at
-  the call; the step time of `integrate(int)` on a built integrator is 77.3 μs, and 79.2 μs with the
-  assertion, within noise (one cold run each, Julia 1.13.4, 2 BLAS threads, `--check-bounds=auto`,
-  GeometricSolvers 0.1.3). Per run, a B-spline direct step allocates 1.8 to 2.4 times the bytes of
-  the direct step on SimpleSolvers' linear solver at `b6369c2`, 6.7 kB to 29.4 kB more per step,
-  growing with the slab: 6534.4 B at `b6369c2` against 13280.0 B on the `Wave` slab of R2 in
-  `test/ansatz/tensor_bspline.jl` under `CoefficientRestriction()` in `Float32`, and 21616.0 B
-  against 51008.0 B on the `VectorWave` slab under `WeakInitialAndBoundaryConditions()` in
-  `Float64`, over the 12 runs of R2. A network direct step allocates less than at `b6369c2`, on E3b and
-  E3c of `test/initial_guess/trained_hidden_layer.jl` and on the run of `docs/src/elm.md`. Each
-  figure is the smaller `@allocated integrate(int)` of two runs on a built integrator, after a
-  first run, divided by the run's steps, so it holds each run's fixed cost, which the difference
-  of 20 and 10 steps above does not (Julia 1.13.4, GeometricSolvers 0.1.4, 2 BLAS threads,
-  `check_bounds = 0`, MultisymplecticIntegrators `b6369c2` against `96a4880`).
+- location: `src/core/slab_integrator.jl:776-779` (the Jacobian and its factorisation)
+- evidence: on the B-spline slabs of `Wave` and `VectorWave` (`h = 0.05`, `xstep = 0.25`,
+  `degree = 2`, `n = 3`, `ncells = (2, 4)` and `(2, 12)`, under `CoefficientRestriction()` and
+  `WeakInitialAndBoundaryConditions()`, in `Float32` and `Float64`), the difference of
+  `@allocated integrate(int)` at 20 and at 10 steps is the same as at `b6369c2` in all 16
+  configurations, from 1633.6 B to 14412.8 B per step: a step allocates no more. Per run, a direct
+  run allocates 11.7 kB (`Float32`, `Wave`, `CoefficientRestriction()`, `(2, 4)`, 12 unknowns) to
+  439.5 kB (`Float64`, `VectorWave`, `WeakInitialAndBoundaryConditions()`, `(2, 12)`, 152 unknowns)
+  more than at `b6369c2`. `jacobian_of` of a linear function of the same size allocates all but
+  7.6 kB to 12.0 kB of it (2768 B and 428240 B in those two configurations), and
+  `GeometricSolvers.refactorize!!` 80 B. The held solver's field,
+  `Union{Nothing, GeometricSolvers.LinearSolver}` (`src/core/slab_integrator.jl:397`), is read
+  through the function barrier `direct_solve!`, whose arguments are arrays, so its run-time
+  dispatch adds no bytes to a step. Each figure is the smallest `@allocated` of three runs on a
+  built integrator after a first run (Julia 1.13.4, GeometricSolvers 0.1.4, 1 BLAS thread,
+  `--check-bounds=auto`, MultisymplecticIntegrators `b6369c2` against `8863349`). A network direct
+  step allocates less than at `b6369c2` on E3b and E3c of
+  `test/initial_guess/trained_hidden_layer.jl` and on the run of `docs/src/elm.md`, measured on
+  `96a4880`, before the barrier moved to the two solves.
 - kind: defect
-- found: 2026-12-04; a limit of the chosen form: the field's type is the user's decision P1 of the
-  direct mode's port to GeometricSolvers
+- found: 2026-12-04; a limit of the chosen form: the field's type is the user's decision P1, and
+  the direct step's Jacobian comes from `jacobian_of` by the decision of the direct mode's port to
+  GeometricSolvers
 
 ### K102 · `jacobian_of` infers a `Union` that holds `Matrix{Any}`, because it calls `ForwardDiff.jacobian` with no `JacobianConfig`.
 
