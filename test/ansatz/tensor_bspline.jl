@@ -5,6 +5,7 @@ using SimpleSplines
 using Test
 
 import GeometricIntegratorsBase: GeometricIntegrator, cache, solver
+import GeometricEquations
 import GeometricSolvers
 import SimpleSolvers
 import SimpleSolvers: config
@@ -587,6 +588,14 @@ end
             jacobian_prototype = zeros(T, n, n))
         @test solver(dropped) isa M.DirectLinearSolve
         @test config(solver(dropped)).f_reltol == options.f_reltol
+
+        # a problem that the method has no cache for is refused in both modes
+        ode = GeometricEquations.ODEProblem((v, t, x, params) -> (v .= x),
+            (zero(T), one(T)), T(0.1), [one(T)])
+        for m in (m_lin, m_nl)
+            @test_throws r"^ArgumentError: SpaceTimeGalerkin does not support problems of type ODE\.$" GeometricIntegrator(
+                ode, m)
+        end
 
         # The construction saves at least the Newton solver's Jacobian prototype and the matrix of
         # its linear solver, two `n × n` arrays of `T`: 57600 and 28800 bytes at `n = 60`. Measured
