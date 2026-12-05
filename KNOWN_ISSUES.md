@@ -932,7 +932,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   GeometricIntegratorsBase 0.7.4, SimpleSolvers 0.14.4).
 - kind: defect
 - found: 2026-12-05; a limit of the chosen form: the default takes `GeometricSolvers.DogLeg()`, and
-  no globalization of GeometricSolvers converges these steps
+  none of the globalizations above converges these steps
 
 ### K107 · The steps of the two-output network on `VectorWave` do not converge on the default solver.
 
@@ -952,7 +952,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   SimpleSolvers 0.14.4).
 - kind: defect
 - found: 2026-12-05; a limit of the chosen form: the default takes `GeometricSolvers.DogLeg()`, and
-  no globalization of GeometricSolvers converges these steps
+  none of the globalizations above converges these steps
 
 ### K108 · The default solver stops a linear B-spline slab after one Newton step, and in `Float32` that step leaves the error of A3a's finest mesh above the discretisation error.
 
@@ -962,8 +962,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   GeometricSolvers `Newton` accepts it after one iteration at GeometricIntegratorsBase's
   `min_iterations = 1`. In `Float32` the observed order of the fine pair is then `1.819` for the
   Lagrange multiplier basis and `2.216` for the B-spline basis, against `3.398` and `3.283` with
-  `min_iterations = 2`, the second step SimpleSolvers took; `Float64` keeps order 4 either way. A3a
-  passes `min_iterations = 2`; the default keeps `min_iterations = 1` (Julia 1.13.4,
-  GeometricSolvers 0.1.4, GeometricIntegratorsBase 0.7.4).
+  `min_iterations = 2`, the second step SimpleSolvers took; in `Float64` the two pairs reach `3.97`
+  and `4.01` with `min_iterations = 2`. A3a passes `min_iterations = 2`; the default keeps
+  `min_iterations = 1` (Julia 1.13.4, GeometricSolvers 0.1.4, GeometricIntegratorsBase 0.7.4).
 - kind: defect
 - found: 2026-12-05; a limit of the chosen form: the default keeps the stop of its options

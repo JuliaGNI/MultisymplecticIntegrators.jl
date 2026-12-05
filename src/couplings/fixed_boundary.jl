@@ -386,10 +386,10 @@ else
     A fixed-boundary slab is solved by GeometricSolvers' `Newton`, globalised by the dogleg trust
     region of `GeometricSolvers.DogLeg`, with the truncated SVD of
     `GeometricSolvers.SVDFactorization` as its linear solve, which the slab's `initsolver` cuts at
-    [`fixed_boundary_qr_cut`](@ref), `1e-12` at `Float64`: the SVD's own default cut leaves the
-    steps of `Wave` at `h = 0.05` unconverged. A caller's SimpleSolvers `Newton()` takes the
-    minimum-norm step of a pivoted QR cut at the same value. That SimpleSolvers `Newton()`, from the
-    `Continuation()` guess on the quadrature of `ncells = 20` cells, converges at steps where
+    [`fixed_boundary_qr_cut`](@ref), `1e-12` at `Float64`: under a full Newton step, the SVD's own
+    default cut leaves steps of `Wave` at `h = 0.05` unconverged, with a field error of `1.3` after
+    20 steps against `6.6e-4`. A caller's SimpleSolvers `Newton()` takes the minimum-norm step of a
+    pivoted QR cut at the same value. That SimpleSolvers `Newton()`, from the `Continuation()` guess on the quadrature of `ncells = 20` cells, converges at steps where
     Levenberg–Marquardt stops above the tolerance; on the coarser `ncells = 3` it stalls at its
     cap where Levenberg–Marquardt reduces the residual by six orders (K94 in `KNOWN_ISSUES.md`).
     [`LevenbergMarquardt`](@ref) is a solver a caller may name.
