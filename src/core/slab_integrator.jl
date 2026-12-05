@@ -734,22 +734,17 @@ function factorise_held(held::GeometricSolvers.LinearSolver, J::AbstractMatrix, 
 end
 
 """
-    direct_solve!(x, lsolver, rhs, x₀, sol, params, int)
+    direct_solve!(x, lsolver, rhs)
 
-The two solves of the direct linear step with the factorised Jacobian `lsolver`: the solve from
-`x₀ = 0`, `x = -J⁻¹ F(0)`, and one step of iterative refinement, `x ← x - J⁻¹ F(x)`. `rhs` is the
-residual's buffer. The status of each solve is not read: a singular or non-finite solve gives a
+One solve of the direct linear step with the factorised Jacobian `J` of `lsolver`:
+`x ← x - J⁻¹ rhs`. The status of the solve is not read: a singular or non-finite solve gives a
 solution of `NaN`s, whose residual records the step as not converged and whose state ends the run.
 
 The function is the barrier behind which the type of `lsolver`, which the cache's field does not
-fix, is known.
+fix, is known. Its arguments are arrays already, so the call at run time boxes nothing.
 """
 function direct_solve!(x::AbstractVector, lsolver::GeometricSolvers.LinearSolver,
-        rhs::AbstractVector, x₀::AbstractVector, sol, params, int)
-    residual!(rhs, x₀, sol, params, int)
-    y, _ = GeometricSolvers.solve!(lsolver, rhs)
-    x .= .-y
-    residual!(rhs, x, sol, params, int)
+        rhs::AbstractVector)
     y, _ = GeometricSolvers.solve!(lsolver, rhs)
     x .-= y
     return nothing
@@ -759,9 +754,10 @@ end
     integrate_step!(sol, history, params, int)
 
 One slab: the coupling fixes its datum, the initial guess fills the solver's vector, the
-integrator's nonlinear solver (or, when `method.linear_solver` is `true`, the two solves of
+integrator's nonlinear solver (or, when `method.linear_solver` is `true`, two solves of
 [`direct_solve!`](@ref) with the held factorisation of the Jacobian at zero, in the linear method
-that [`direct_method`](@ref) gives the ansatz) solves the slab, the cache records the solve, and the
+that [`direct_method`](@ref) gives the ansatz: the solve from zero, `x = -J⁻¹ F(0)`, and one step of
+iterative refinement, `x ← x - J⁻¹ F(x)`) solves the slab, the cache records the solve, and the
 update writes the solution, the trace and the data the next slab starts from.
 """
 function integrate_step!(sol, history, params,
@@ -784,7 +780,11 @@ function integrate_step!(sol, history, params,
             c.factorisations += 1
             copyto!(c.linear_held, held)
         end
-        direct_solve!(x, c.linear_solver, c.linear_rhs, c.linear_zero, sol, params, int)
+        residual!(c.linear_rhs, c.linear_zero, sol, params, int)
+        fill!(x, zero(eltype(x)))
+        direct_solve!(x, c.linear_solver, c.linear_rhs)
+        residual!(c.linear_rhs, x, sol, params, int)
+        direct_solve!(x, c.linear_solver, c.linear_rhs)
         residual!(c.linear_rhs, x, sol, params, int)
         rfₐ = norm(c.linear_rhs)
         push!(c.iterations, 2)

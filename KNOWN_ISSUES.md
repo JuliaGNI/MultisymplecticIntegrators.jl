@@ -263,10 +263,10 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K51 · `integrate!` applies a method's initial guess twice, so a guess that reads state it writes starts the step from its own output.
 
-- location: `src/core/integrate.jl:119`, `src/core/slab_integrator.jl:772`
+- location: `src/core/integrate.jl:119`, `src/core/slab_integrator.jl:768`
 - evidence: `integrate_steps!` drives each step with the ecosystem's `integrate!(solstep, integrator)`,
   which calls `initial_guess!` (`GeometricIntegratorsBase`'s `src/integrate.jl:10`) and then
-  `integrate_step!`, which calls it again (`src/core/slab_integrator.jl:772`). A guess whose fit and
+  `integrate_step!`, which calls it again (`src/core/slab_integrator.jl:768`). A guess whose fit and
   target read the block's parameter vector measures its own first output on the second application.
   Measured on `Wave` over two steps, step 2's datum `φ₀` differs from step 1's solved `φ₁` by `5.90`
   at `Sx = St = 4` and by `0.427` at `Sx = 8`, `St = 10`, and by `0` through `integrate_step!`
@@ -585,7 +585,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   Jacobian of its own, so SimpleSolvers' `Newton()` builds it with `ForwardDiff.jacobian!` over the
   whole slab residual into a dense matrix. Under `linear_solver = true` the step takes the same dense
   Jacobian from `jacobian_of` and factorises it in a dense `GeometricSolvers.LinearSolver`
-  (`src/core/slab_integrator.jl:780-783`). The fixed-boundary
+  (`src/core/slab_integrator.jl:776-779`). The fixed-boundary
   network's `LevenbergMarquardt` takes `ForwardDiff`'s `jacobian` of the residual as well
   (`jacobian_of`, `src/core/levenberg_marquardt.jl:139`). Under a B-spline ansatz with a
   coupling that adds no lifting, a coefficient reaches only the residual rows of its own support,
@@ -842,10 +842,10 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - evidence: `code_typed(MultisymplecticIntegrators.jacobian_of, (typeof(f!), Vector{Float64}, Int))`
   with a trivial `f!` gives `Union{Matrix{Any}, Matrix{Float64}, Matrix{T} where
   T<:ForwardDiff.Dual{…}}`: ForwardDiff selects its chunk at run time. The Levenberg–Marquardt
-  path and the direct linear step (`src/core/slab_integrator.jl:780-781`) take their Jacobian from
+  path and the direct linear step (`src/core/slab_integrator.jl:776-777`) take their Jacobian from
   it, so each factorisation of a direct run selects the chunk once at run time; its result goes to
-  `factorise_held`, which K101's field dispatches at run time already. A `JacobianConfig` with a
-  fixed chunk is the fix (Julia 1.13.4, GeometricSolvers 0.1.3).
+  `factorise_held`, which the held solver's field of abstract type dispatches at run time already.
+  A `JacobianConfig` with a fixed chunk is the fix (Julia 1.13.4, GeometricSolvers 0.1.3).
 - kind: defect
 - found: 2026-12-05; a limit of the chosen form for the direct step, whose Jacobian comes from
   `jacobian_of` by the decision of the direct mode's port to GeometricSolvers
