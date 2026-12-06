@@ -341,12 +341,12 @@ end
 end
 
 @testset "a problem that a family has no cache for, $family" for family in (
-    :bspline, :symbolic, :network, :fixed)
+    :bspline, :box, :symbolic, :network, :fixed)
     # the refusal of the ecosystem's solver, on the default and on a caller's Newton
     ode = GeometricEquations.ODEProblem((v, t, x, params) -> (v .= x),
         (0.0, 1.0), 0.1, [1.0])
-    pattern = r"^ArgumentError: SpaceTimeGalerkin does not support problems of type ODE\.$"
     method = families(Float64)[family]
+    pattern = Regex("^ArgumentError: $(nameof(typeof(method))) does not support problems of type ODE\\.\$")
     @test_throws pattern GeometricIntegrator(ode, method)
     @test_throws pattern GeometricIntegrator(ode, method; solver = GS.Newton(),
         linear_solver_method = GS.SVDFactorization())
@@ -360,7 +360,7 @@ end
         TensorBSplineAnsatz(degree = 2, ncells = (2, 4), xspan = (zero(T), one(T)), n = 3,
             x_boundary = Dirichlet()),
         CoefficientRestriction())
-    @test all(integrate(problem, method).stats.converged)
+    @test integrate(problem, method).stats.converged == [true]
     # and on SimpleSolvers' Newton, as before the default changed
     @test integrate(problem, method; solver = SimpleSolvers.Newton()).stats.converged ==
           [true]

@@ -887,8 +887,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K104 · A Newton step at `BigFloat` on the default of the symbolic, the network and the fixed-boundary slab throws, because GeometricSolvers' dense SVD takes only LAPACK element types.
 
-- location: `src/core/slab_integrator.jl` (`default_solver`); GeometricSolvers' dense SVD (as
-  K100)
+- location: `src/ansatz/symbolic.jl:400`, `src/ansatz/network.jl:832`,
+  `src/couplings/fixed_boundary.jl:397` (`default_solver`); GeometricSolvers' dense SVD (as K100)
 - evidence: on `Wave.problem(T = BigFloat, timestep = 0.05)` over one step, the default builds
   for every family. A symbolic slab (`p[1] * sin(p[2] * x - p[3] * t)`, `start = [1, 1, 1]`,
   `WeakInitialAndBoundaryConditions()`, `xstep = 0.25`), an `:all` network slab (`S = 2`,
