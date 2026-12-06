@@ -218,11 +218,13 @@ keeping.
     GeometricSolvers, which replaces the `Newton`'s `linsolve` before the cut; a SimpleSolvers
     linear method raises an `ArgumentError` that names `linsolve`. With a SimpleSolvers `Newton` it
     reaches that solver as before.
-  - At `BigFloat` the default builds and, under GeometricSolvers 0.1.4, its first step throws
-    (K104): the B-spline slab and the box scheme lose a default that converged, and the symbolic,
-    the network and the fixed-boundary slab, whose SimpleSolvers QR refused `BigFloat` with an
-    `ArgumentError` when the integrator was built, now throw at step 1.
-    `solver = SimpleSolvers.Newton()` keeps the B-spline slab and the box scheme at `BigFloat`.
+  - At `BigFloat` the default of the B-spline slab and the box scheme converges, as SimpleSolvers'
+    did. The symbolic, the network and the fixed-boundary slab, whose SimpleSolvers QR refused
+    `BigFloat` with an `ArgumentError` when the integrator was built, now build and throw a
+    `MethodError` at step 1, because GeometricSolvers' dense SVD takes only LAPACK element types
+    (K104).
+  - `GeometricSolvers = "0.1.5"`, the first release whose `Newton` takes a `BigFloat` step with its
+    own forward-mode Jacobian.
   - Under the two weak couplings a non-finite residual ends the run with the warning of a failed
     nonlinear solve, where SimpleSolvers' LU threw a `SingularException` (K63).
   - `GeometricIntegratorsBase = "0.7.4"`, whose contract accepts a GeometricSolvers method as a
@@ -239,7 +241,7 @@ keeping.
 - **A GeometricSolvers method solves the steps of every family.** `integrate(problem, method;
   solver = GeometricSolvers.Newton())`, or any other `GeometricSolvers.NonlinearMethod`, solves each
   step through the GeometricSolvers extension of GeometricIntegratorsBase, so the bounds rise to
-  `GeometricSolvers = "0.1.2"` and `GeometricIntegratorsBase = "0.7.4"`, whose contract accepts a
+  `GeometricSolvers = "0.1.5"` and `GeometricIntegratorsBase = "0.7.4"`, whose contract accepts a
   GeometricSolvers method as a `default_solver`. GeometricSolvers' `Newton` is the default of every
   family (Breaking Changes), and SimpleSolvers' `Newton()` stays a solver a caller may name. On the
   GeometricSolvers path the slab integrator and

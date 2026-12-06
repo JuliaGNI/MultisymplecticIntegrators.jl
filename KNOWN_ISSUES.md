@@ -530,7 +530,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `LUFactorization` and whose globalization is `DogLeg()`, the same call on macOS ends both steps
   at `LINESEARCH_FAILED` and records `iterations = [5, 8]`, `residuals = [0.026945, 0.026944]`
   from `initial_residuals = [0.026946, 0.026944]` and `converged = [false, false]` (Julia 1.13.4,
-  GeometricSolvers 0.1.4).
+  GeometricSolvers 0.1.4 and 0.1.5).
 - kind: not verified
 - found: 2026-11-21
 
@@ -554,7 +554,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   GeometricSolvers `Newton`, with the SVD cut at `√eps(T)` and `DogLeg()`, the network example
   ends both steps at `LINESEARCH_FAILED` and records `iterations = [2, 2]` at the same residuals,
   `[0.005585, 0.005472]` from `[1.2278, 0.5532]`, and `converged = [false, false]` (Julia 1.13.4,
-  GeometricSolvers 0.1.4); the
+  GeometricSolvers 0.1.4 and 0.1.5); the
   direct run of the ELM example does not depend on the nonlinear solver.
 - kind: not verified
 - found: 2026-11-21
@@ -812,12 +812,15 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   "The nonlinear solver failed at timestep n=1: GeometricSolvers returned SINGULAR after 1
   iterations" and keeps no trace; on the family's default, `Newton` with the SVD cut at
   `√eps(T)` and `DogLeg()`, every step converges in one iteration, at residuals of at most
-  `7.4e-15` (Julia 1.13.4, GeometricSolvers 0.1.4, GeometricIntegratorsBase 0.7.4). The `:all`
-  `NetworkAnsatz`
+  `7.4e-15` (Julia 1.13.4, GeometricSolvers 0.1.4 and 0.1.5, GeometricIntegratorsBase 0.7.4). The
+  `:all` `NetworkAnsatz`
   (`S = 10`, `degree = 3`, `ncells = (2, 5)`, `FitTo(InitialCondition(); method =
   OrthogonalGreedy())`, `Wave` over five steps) returns `SINGULAR after 4 iterations` at n=1 with
-  `GeometricSolvers.Newton()` (GeometricSolvers 0.1.3); with `SVDFactorization` it takes all five
-  steps, and the first four do not converge, as K38 records for every solver.
+  `GeometricSolvers.Newton()` (GeometricSolvers 0.1.3 and 0.1.5); with `SVDFactorization` it takes
+  all five steps, and the first four do not converge, as K38 records for every solver
+  (GeometricSolvers 0.1.3). Under GeometricSolvers 0.1.5, on `Wave` with `h = 0.05`,
+  `xstep = 0.05` and the time span `(0, 0.25)`, none of the five steps converges: the steps end at
+  `STALLED` or `MAXITERS`, with `residual / r₀` from `5.9e-7` to `8.8e-2`.
 - kind: defect
 - found: PR #95; a limit of the chosen form: a caller's linear solve is kept, and only an
   `SVDFactorization` with no cut of its own takes the family's cut
@@ -882,29 +885,22 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - found: 2026-12-05; a limit of the chosen form for the direct step, whose Jacobian comes from
   `jacobian_of` by the decision of the direct mode's port to GeometricSolvers
 
-### K104 · A Newton step at `BigFloat` on the default GeometricSolvers `Newton` throws under GeometricSolvers 0.1.4, so no family has a working `BigFloat` default there.
+### K104 · A Newton step at `BigFloat` on the default of the symbolic, the network and the fixed-boundary slab throws, because GeometricSolvers' dense SVD takes only LAPACK element types.
 
-- location: `src/core/slab_integrator.jl` (`default_solver`); GeometricSolvers 0.1.4,
-  `src/ad/chunked.jl:115` (its K106)
+- location: `src/core/slab_integrator.jl` (`default_solver`); GeometricSolvers' dense SVD (as
+  K100)
 - evidence: on `Wave.problem(T = BigFloat, timestep = 0.05)` over one step, the default builds
-  and `integrate` throws at the first step. The B-spline slab (`degree = 2`, `ncells = (2, 4)`,
-  `n = 3`, `x_boundary = Dirichlet()`, `CoefficientRestriction()`, `xstep = 0.25`), the box scheme,
-  a symbolic slab and an `:all` network slab (`S = 2`, `ncells = (2, 5)`, `quadrature_order = 4`)
-  throw `UndefRefError: access to undefined reference`, in the chunked forward-mode Jacobian of
-  GeometricSolvers' `Newton` (GeometricSolvers K106). A fixed-boundary slab (`Sx = St = 4`,
-  `ncells = 3`, `f_reltol = big"1e-30"`) throws `MethodError: no method matching
-  factorize!!(::GeometricSolvers.DenseSVD{Matrix{BigFloat}, …}`, because GeometricSolvers' dense
-  SVD takes only LAPACK element types (as K100). The workaround for the B-spline slab and the box
-  scheme is `solver = SimpleSolvers.Newton()`: the B-spline slab above converges in two iterations
-  there. Under that solver the symbolic, the network and the fixed-boundary slab are refused when
-  the integrator is built, because LAPACK's pivoted QR refuses `BigFloat`, as on `6a1252f`
-  (Julia 1.13.4, GeometricSolvers 0.1.4, GeometricIntegratorsBase 0.7.4). The outcome of the
-  B-spline run depends on the GeometricSolvers release that the environment resolves: on one
-  arm64 macOS machine it throws `UndefRefError` under GeometricSolvers 0.1.4 and converges at its
-  one time step under 0.1.5. In CI run 47582584638 of pull request #99 the Ubuntu jobs resolved
-  0.1.4, where a `@test_broken` on it held, and the macOS and Windows jobs resolved 0.1.5, where it
-  passed unexpectedly. `test/integration/geometric_solvers.jl` therefore holds a `@test_skip` on the
-  B-spline run. The other families are not measured under 0.1.5.
+  for every family. A symbolic slab (`p[1] * sin(p[2] * x - p[3] * t)`, `start = [1, 1, 1]`,
+  `WeakInitialAndBoundaryConditions()`, `xstep = 0.25`), an `:all` network slab (`S = 2`,
+  `degree = 3`, `ncells = (2, 5)`, `quadrature_order = 4`) and a fixed-boundary slab
+  (`Sx = St = 4`, `ncells = 3`, `xstep = 0.05`, `f_reltol = big"1e-30"`) throw `MethodError: no
+  method matching factorize!!(::GeometricSolvers.DenseSVD{Matrix{BigFloat}, …}` at the first
+  step. Under `solver = SimpleSolvers.Newton()` the three are refused when the integrator is built,
+  because LAPACK's pivoted QR refuses `BigFloat`, as on `6a1252f`. The B-spline slab
+  (`degree = 2`, `ncells = (2, 4)`, `n = 3`, `x_boundary = Dirichlet()`,
+  `CoefficientRestriction()`, `xstep = 0.25`) and the box scheme converge on the default in one
+  iteration, and on SimpleSolvers' `Newton()` in two (Julia 1.13.4, GeometricSolvers 0.1.5,
+  GeometricIntegratorsBase 0.7.4, arm64 macOS).
 - kind: upstream
 - found: 2026-12-05, issue #98; a limit of the chosen form: GeometricSolvers' `Newton` is the
   default of every family, with no fallback at `BigFloat`
@@ -922,7 +918,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `Backtracking`, `StrongWolfe`, `Bisection` and `LevenbergMarquardt` the `Float64` solves end at
   `MAXITERS` or `LINESEARCH_FAILED` too, and `solver = SimpleSolvers.Newton()` leaves both steps
   of the two-step run unconverged in both types (Julia 1.13.4, GeometricSolvers 0.1.4,
-  GeometricIntegratorsBase 0.7.4, SimpleSolvers 0.14.4).
+  GeometricIntegratorsBase 0.7.4, SimpleSolvers 0.14.4). The default's figures are the same under
+  GeometricSolvers 0.1.5.
 - kind: defect
 - found: 2026-12-05; a limit of the chosen form: the default takes `GeometricSolvers.DogLeg()`, and
   none of the globalizations above converges these steps
@@ -942,7 +939,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `StrongWolfe`, `Bisection` and `LevenbergMarquardt` the `Float64` solves end at `MAXITERS` or
   `LINESEARCH_FAILED` too, and `solver = SimpleSolvers.Newton()` converges none of the ten steps in
   either type (Julia 1.13.4, GeometricSolvers 0.1.4, GeometricIntegratorsBase 0.7.4,
-  SimpleSolvers 0.14.4).
+  SimpleSolvers 0.14.4). The default's figures are the same under GeometricSolvers 0.1.5.
 - kind: defect
 - found: 2026-12-05; a limit of the chosen form: the default takes `GeometricSolvers.DogLeg()`, and
   none of the globalizations above converges these steps
@@ -957,7 +954,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   Lagrange multiplier basis and `2.216` for the B-spline basis, against `3.398` and `3.283` with
   `min_iterations = 2`, the second step SimpleSolvers took; in `Float64` the two pairs reach `3.97`
   and `4.01` with `min_iterations = 2`. A3a passes `min_iterations = 2`; the default keeps
-  `min_iterations = 1` (Julia 1.13.4, GeometricSolvers 0.1.4, GeometricIntegratorsBase 0.7.4).
+  `min_iterations = 1` (Julia 1.13.4, GeometricSolvers 0.1.4 and 0.1.5, GeometricIntegratorsBase
+  0.7.4).
 - kind: defect
 - found: 2026-12-05; a limit of the chosen form: the default keeps the stop of its options
 
@@ -971,7 +969,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `solver = SimpleSolvers.Newton()` they take 6 and 3 iterations, at `9.8e-13` and `1.0e-13`, and
   both converge. In `Float32` neither solver converges a step: `2.0e-4` and `1.4e-4` on the
   default, `1.3e-4` and `7.9e-5` on SimpleSolvers' `Newton`, against `1e-6`. A5a records the
-  convergence and does not assert it (Julia 1.13.4, GeometricSolvers 0.1.4,
+  convergence and does not assert it (Julia 1.13.4, GeometricSolvers 0.1.4 and 0.1.5,
   GeometricIntegratorsBase 0.7.4, SimpleSolvers 0.14.4).
 - kind: defect
 - found: 2026-12-05; a limit of the chosen form: the default takes `GeometricSolvers.DogLeg()`

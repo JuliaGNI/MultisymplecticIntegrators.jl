@@ -72,8 +72,8 @@ fixed-boundary network at its family's options, with a cap of 300 iterations. A 
 `NONFINITE` or `SINGULAR` raises a `NonlinearSolverException`, which ends the run as above. A solve
 that ends at `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` warns from the extension, at the
 occurrences 1, 2, 4, 8, … of such a code in one solver, beside the warning of `integrate` for a
-step that has not converged (K97 in `KNOWN_ISSUES.md`). A Newton step at `BigFloat` throws (K104 in
-`KNOWN_ISSUES.md`).
+step that has not converged (K97 in `KNOWN_ISSUES.md`). At `BigFloat` a step of the truncated SVD
+throws a `MethodError` (K104 in `KNOWN_ISSUES.md`).
 
 The keyword `solver` takes another GeometricSolvers method, or a SimpleSolvers method. A
 `GeometricSolvers.Newton` that a caller names gets the same cut where its linear solve is an
