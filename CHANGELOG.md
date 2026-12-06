@@ -218,19 +218,19 @@ keeping.
     GeometricSolvers, which replaces the `Newton`'s `linsolve` before the cut; a SimpleSolvers
     linear method raises an `ArgumentError` that names `linsolve`. With a SimpleSolvers `Newton` it
     reaches that solver as before.
-  - At `BigFloat` the default builds and its first step throws (K104): the B-spline slab and the
-    box scheme lose a default that converged, and the symbolic, the network and the
-    fixed-boundary slab, whose SimpleSolvers QR refused `BigFloat` with an `ArgumentError` when
-    the integrator was built, now throw at step 1. `solver = SimpleSolvers.Newton()` keeps the
-    B-spline slab and the box scheme at `BigFloat`.
+  - At `BigFloat` the default builds and, under GeometricSolvers 0.1.4, its first step throws
+    (K104): the B-spline slab and the box scheme lose a default that converged, and the symbolic,
+    the network and the fixed-boundary slab, whose SimpleSolvers QR refused `BigFloat` with an
+    `ArgumentError` when the integrator was built, now throw at step 1.
+    `solver = SimpleSolvers.Newton()` keeps the B-spline slab and the box scheme at `BigFloat`.
   - Under the two weak couplings a non-finite residual ends the run with the warning of a failed
     nonlinear solve, where SimpleSolvers' LU threw a `SingularException` (K63).
   - `GeometricIntegratorsBase = "0.7.4"`, whose contract accepts a GeometricSolvers method as a
     `default_solver`.
   - `scripts/network_regularisation_model.jl` passes `solver = SimpleSolvers.Newton()` with its
     `regularization_factor`, and the manual's example of the option in `docs/src/network.md` does
-    too. `scripts/action_residual_spike.jl` reads SimpleSolvers' Jacobian from a default-built
-    integrator and fails (K105).
+    too. `scripts/action_residual_spike.jl` checks and times the package's forward-mode Jacobian,
+    `jacobian_of`, where it read SimpleSolvers' Jacobian from the integrator's solver.
   - The tests that read SimpleSolvers' Jacobian of a default-built solver take `jacobian_of`, and
     the unused imports of `jacobian!` and `jacobianmatrix` go, which removes K103.
 

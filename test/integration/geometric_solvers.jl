@@ -360,7 +360,7 @@ end
         TensorBSplineAnsatz(degree = 2, ncells = (2, 4), xspan = (zero(T), one(T)), n = 3,
             x_boundary = Dirichlet()),
         CoefficientRestriction())
-    @test_broken all(integrate(problem, method).stats.converged)  # issue #98, K104
+    @test_skip all(integrate(problem, method).stats.converged)  # issue #98, K104
     # the workaround of K104
     @test integrate(problem, method; solver = SimpleSolvers.Newton()).stats.converged ==
           [true]

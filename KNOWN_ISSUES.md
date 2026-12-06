@@ -882,7 +882,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - found: 2026-12-05; a limit of the chosen form for the direct step, whose Jacobian comes from
   `jacobian_of` by the decision of the direct mode's port to GeometricSolvers
 
-### K104 · A Newton step at `BigFloat` on the default GeometricSolvers `Newton` throws, so no family has a working `BigFloat` default.
+### K104 · A Newton step at `BigFloat` on the default GeometricSolvers `Newton` throws under GeometricSolvers 0.1.4, so no family has a working `BigFloat` default there.
 
 - location: `src/core/slab_integrator.jl` (`default_solver`); GeometricSolvers 0.1.4,
   `src/ad/chunked.jl:115` (its K106)
@@ -897,25 +897,17 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   SVD takes only LAPACK element types (as K100). The workaround for the B-spline slab and the box
   scheme is `solver = SimpleSolvers.Newton()`: the B-spline slab above converges in two iterations
   there. Under that solver the symbolic, the network and the fixed-boundary slab are refused when
-  the integrator is built, because LAPACK's pivoted QR refuses `BigFloat`, as on `6a1252f`.
-  `test/integration/geometric_solvers.jl` holds a `@test_broken` on the B-spline run (Julia 1.13.4,
-  GeometricSolvers 0.1.4, GeometricIntegratorsBase 0.7.4).
+  the integrator is built, because LAPACK's pivoted QR refuses `BigFloat`, as on `6a1252f`
+  (Julia 1.13.4, GeometricSolvers 0.1.4, GeometricIntegratorsBase 0.7.4). The outcome of the
+  B-spline run depends on the GeometricSolvers release that the environment resolves: on one
+  arm64 macOS machine it throws `UndefRefError` under GeometricSolvers 0.1.4 and converges at its
+  one time step under 0.1.5. In CI run 47582584638 of pull request #99 the Ubuntu jobs resolved
+  0.1.4, where a `@test_broken` on it held, and the macOS and Windows jobs resolved 0.1.5, where it
+  passed unexpectedly. `test/integration/geometric_solvers.jl` therefore holds a `@test_skip` on the
+  B-spline run. The other families are not measured under 0.1.5.
 - kind: upstream
 - found: 2026-12-05, issue #98; a limit of the chosen form: GeometricSolvers' `Newton` is the
   default of every family, with no fallback at `BigFloat`
-
-### K105 · `scripts/action_residual_spike.jl` reads the Jacobian of SimpleSolvers' solver from the default-built integrator, which holds a GeometricSolvers solver.
-
-- location: `scripts/action_residual_spike.jl:211-214` (`package_jacobian!`)
-- evidence: `package_jacobian!` calls `SimpleSolvers.jacobian!(slab.solver, θ, slab.arguments)`
-  and `SimpleSolvers.jacobianmatrix(slab.solver)` on `solver(slab.int)` of an integrator built
-  with no `solver`, which is the GeometricIntegratorsBase solver of a GeometricSolvers `Newton`;
-  the same call on a test slab raises `MethodError: no method matching
-  jacobian!(::GeometricIntegratorsBaseGeometricSolversExt.GeometricSolver{…}, …)`. The workaround is
-  `solver = SimpleSolvers.Newton()` where the script builds its integrator.
-- kind: defect
-- found: 2026-12-05; a limit of the chosen form: the default switches to GeometricSolvers, and the
-  script's move off SimpleSolvers' Jacobian belongs to a later part
 
 ### K106 · The steps of the hard-constraint lifting's test slab do not converge on the default solver.
 
