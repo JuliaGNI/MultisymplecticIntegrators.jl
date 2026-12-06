@@ -2,10 +2,9 @@ using GeometricBase: parameters
 using GeometricIntegratorsBase
 using MultisymplecticIntegrators
 using Random
-using SimpleSolvers
 using Test
 
-import GeometricIntegratorsBase: cache, current, solver
+import GeometricIntegratorsBase: cache, current
 
 include("../../helpers/problem_generator.jl")
 
@@ -43,13 +42,13 @@ end
         coupling in COUPLINGS
 
         slab = first_slab(entry, coupling)
-        s = solver(slab.int)
         N = length(cache(slab.int).x)
         θ = 2 .* rand(rng, T, N) .- 1
-        # the Jacobian Newton calls, with the parameters `residual!` takes
+        # the forward-mode Jacobian of the residual, with the parameters `residual!` takes
         params = parameters(entry.problem)
-        SimpleSolvers.jacobian!(s, θ, (current(slab.solstep), params, slab.int))
-        J = copy(SimpleSolvers.jacobianmatrix(s))
+        J = M.jacobian_of(
+            (b, z) -> GeometricIntegratorsBase.residual!(
+                b, z, (current(slab.solstep), params, slab.int)), θ, N)
         scale = maximum(abs, J)
         @test scale ≥ T(1 // 100)
         @test maximum(abs, J - central_differences(slab.int, θ, params)) ≤

@@ -1,15 +1,19 @@
 # A GeometricSolvers method as the solver of the B-spline slab and of the box scheme: the record of
 # each step, the steps that the seam of GeometricIntegratorsBase stops, and the options that the
-# GeometricSolvers path refuses. The fixed-boundary family's method is tested in
-# `test/couplings/fixed_boundary_steps.jl`.
+# GeometricSolvers path refuses; and the default solver of each family, its linear solve and its
+# cut. The fixed-boundary family's runs are tested in `test/couplings/fixed_boundary_steps.jl`, the
+# symbolic family's cut on a caller's method in `test/ansatz/symbolic.jl`.
 using GeometricIntegratorsBase
+import GeometricEquations
 import GeometricSolvers
 using LinearAlgebra: I
 using MultisymplecticIntegrators
 using SimpleSolvers
+using SimpleSplines: Dirichlet
+using Symbolics
 using Test
 
-import GeometricIntegratorsBase: solver, solverstate
+import GeometricIntegratorsBase: default_solver, solver, solverstate
 
 include("../helpers/testsetup.jl")
 
@@ -184,12 +188,188 @@ end
     @test isfinite(run.stats.initial_residuals[2])
 end
 
+# Each option is refused with a GeometricSolvers method, the default one included; with the
+# SimpleSolvers method a caller names, it reaches that solver's options.
 @testset "a SimpleSolvers option, $key" for (key, value) in (
-    :regularization_factor => 1e-8, :verbosity => 0,
-    :linear_solver_method => SimpleSolvers.LapackPivotedQR())
+    :regularization_factor => 1e-8, :verbosity => 0)
     pattern = Regex("^MethodError: no method matching GeometricSolvers\\.Options\\(.*\\b$(key)::")
     @test_throws pattern GeometricIntegrator(wave(Float64), bspline(Float64);
         solver = GS.Newton(), (key => value,)...)
+    @test_throws pattern GeometricIntegrator(wave(Float64), bspline(Float64);
+        (key => value,)...)
+    int = GeometricIntegrator(wave(Float64), bspline(Float64);
+        solver = SimpleSolvers.Newton(), (key => value,)...)
+    @test getproperty(config(solver(int)), key) == value
+end
+
+@variables t x p[1:3]
+
+"""
+The five families on `wave(T)`, each with its default solver: the B-spline slab, the box scheme,
+a symbolic slab, a `:last_layer` network slab and a fixed-boundary network slab.
+"""
+function families(::Type{T}) where {T}
+    span = (zero(T), one(T))
+    symbolic = SymbolicAnsatz(p[1] * sin(p[2] * x - p[3] * t), t, x, p;
+        xspan = span, start = T[1, 1, 1])
+    network = NetworkAnsatz(S = 10, D = 1, mode = :last_layer, xspan = span, degree = 3,
+        ncells = (2, 5))
+    fixed = FixedBoundaryNetwork(Sx = 8, St = 10, bubble_form = :abg, mode = :all,
+        xspan = span, nq = (6, 4), ncells = 3, D = 1)
+    return (bspline = bspline(T), box = BoxScheme(),
+        symbolic = SpaceTimeGalerkin(symbolic, WeakInitialAndBoundaryConditions()),
+        network = SpaceTimeGalerkin(network, WeakInitialAndBoundaryConditions()),
+        fixed = SpaceTimeGalerkin(fixed, FixedBoundary()))
+end
+
+# The linear solve of a family's step: LU where the Jacobian is square and of full rank, the SVD
+# where it is a saddle point that can be rank deficient.
+const LU_FAMILIES = (:bspline, :box)
+const SVD_FAMILIES = (:symbolic, :network, :fixed)
+
+@testset "the default solver of each family" begin
+    methods = families(Float64)
+    for family in LU_FAMILIES
+        newton = default_solver(methods[family])
+        @test newton isa GS.Newton
+        @test newton.linsolve isa GS.LUFactorization
+        @test newton.globalization isa GS.DogLeg
+    end
+    for family in SVD_FAMILIES
+        newton = default_solver(methods[family])
+        @test newton isa GS.Newton
+        @test newton.globalization isa GS.DogLeg
+        @test newton.linsolve isa GS.SVDFactorization
+        @test newton.linsolve.rtol === nothing
+    end
+end
+
+@testset "the solver each family builds, $T" for T in (Float32, Float64)
+    cut = (bspline = nothing, box = nothing, symbolic = sqrt(eps(T)),
+        network = sqrt(eps(T)), fixed = MultisymplecticIntegrators.fixed_boundary_qr_cut(T))
+    cap = (bspline = 100, box = 100, symbolic = 100, network = 100, fixed = 300)
+    for (family, method) in pairs(families(T))
+        s = solver(GeometricIntegrator(wave(T), method))
+        @test s.method isa GS.Newton
+        @test s.method.globalization isa GS.DogLeg
+        if family in LU_FAMILIES
+            @test s.method.linsolve isa GS.LUFactorization
+        else
+            @test s.method.linsolve isa GS.SVDFactorization
+            @test s.method.linsolve.rtol == cut[family]
+        end
+        @test config(s) isa GS.Options{T}
+        @test config(s).max_iterations == cap[family]
+    end
+end
+
+@testset "a caller's linear solve on the B-spline slab, $T" for T in (Float32, Float64)
+    # the B-spline slab takes no cut, on the caller's method and through linear_solver_method
+    linsolve(int::GeometricIntegrator) = solver(int).method.linsolve
+    int = GeometricIntegrator(wave(T), bspline(T);
+        solver = GS.Newton(; linsolve = GS.SVDFactorization()))
+    @test linsolve(int) isa GS.SVDFactorization
+    @test linsolve(int).rtol === nothing
+    int = GeometricIntegrator(wave(T), bspline(T);
+        linear_solver_method = GS.SVDFactorization())
+    @test linsolve(int) isa GS.SVDFactorization
+    @test linsolve(int).rtol === nothing
+end
+
+@testset "linear_solver_method on the box scheme, $T" for T in (Float32, Float64)
+    # the key replaces the linear solve of the default and of a caller's Newton; the box takes no cut
+    linsolve(int::GeometricIntegrator) = solver(int).method.linsolve
+    int = GeometricIntegrator(wave(T), BoxScheme();
+        linear_solver_method = GS.SVDFactorization())
+    @test linsolve(int) isa GS.SVDFactorization
+    @test linsolve(int).rtol === nothing
+    @test solver(int).method.globalization isa GS.DogLeg
+    int = GeometricIntegrator(wave(T), BoxScheme(); solver = GS.Newton(),
+        linear_solver_method = GS.SVDFactorization(; rtol = 1e-3))
+    @test linsolve(int) isa GS.SVDFactorization
+    @test linsolve(int).rtol == 1e-3
+    int = GeometricIntegrator(wave(T), BoxScheme();
+        solver = GS.Newton(; linsolve = GS.SVDFactorization()),
+        linear_solver_method = GS.LUFactorization())
+    @test linsolve(int) isa GS.LUFactorization
+end
+
+# A caller's `Newton` keeps every field but its linear solve when `linear_solver_method` replaces
+# that solve and when the cut rebuilds it. Each field takes a value other than its default; a
+# refinement and a Broyden update exclude each other, so two methods cover them.
+@testset "a caller's Newton keeps its other fields, $T" for T in (Float32, Float64)
+    callers_jacobian(J, x, params) = nothing
+    common = (;
+        globalization = GS.Backtracking(), jacobian = callers_jacobian, regularization = 1e-10,
+        reuse = 3, best = true, keep_factor = true)
+    for caller in (GS.Newton(; refinement = GS.Refinement(), common...),
+        GS.Newton(; update = GS.BroydenUpdate(2), common...))
+        bspline_int = GeometricIntegrator(wave(T), bspline(T); solver = caller,
+            linear_solver_method = GS.SVDFactorization(Float64))
+        symbolic_int = GeometricIntegrator(wave(T), families(T).symbolic;
+            solver = GS.Newton(
+                GS.SVDFactorization(), caller.globalization, caller.jacobian,
+                caller.refinement, caller.regularization, caller.reuse, caller.best,
+                caller.keep_factor, caller.update))
+        @test solver(bspline_int).method.linsolve isa GS.SVDFactorization{Float64}
+        @test solver(symbolic_int).method.linsolve.rtol == sqrt(eps(T))
+        for int in (bspline_int, symbolic_int), field in fieldnames(typeof(caller))
+
+            field === :linsolve && continue
+            @test getfield(solver(int).method, field) == getfield(caller, field)
+        end
+    end
+end
+
+@testset "a SimpleSolvers linear_solver_method with a GeometricSolvers Newton, $(nameof(typeof(lsm)))" for lsm in (
+    SimpleSolvers.LapackPivotedQR(), SimpleSolvers.LapackLU())
+    pattern = r"^ArgumentError: linear_solver_method = .* is no linear method of GeometricSolvers; a GeometricSolvers\.Newton takes its linear solve as linsolve"
+    @test_throws pattern GeometricIntegrator(wave(Float64), bspline(Float64);
+        linear_solver_method = lsm)
+    @test_throws pattern GeometricIntegrator(wave(Float64), bspline(Float64);
+        solver = GS.Newton(), linear_solver_method = lsm)
+    @test_throws pattern GeometricIntegrator(wave(Float64), BoxScheme();
+        linear_solver_method = lsm)
+    @test_throws pattern GeometricIntegrator(wave(Float64), BoxScheme();
+        solver = GS.Newton(), linear_solver_method = lsm)
+    # the same key with a SimpleSolvers Newton builds, and its solver takes the method
+    for method in (bspline(Float64), BoxScheme())
+        int = GeometricIntegrator(wave(Float64), method;
+            solver = SimpleSolvers.Newton(), linear_solver_method = lsm)
+        @test SimpleSolvers.linearsolver(solver(int)).method isa typeof(lsm)
+    end
+end
+
+@testset "a problem that a family has no cache for, $family" for family in (
+    :bspline, :box, :symbolic, :network, :fixed)
+    # the refusal of the ecosystem's solver, on the default and on a caller's Newton
+    ode = GeometricEquations.ODEProblem((v, t, x, params) -> (v .= x),
+        (0.0, 1.0), 0.1, [1.0])
+    method = families(Float64)[family]
+    pattern = Regex("^ArgumentError: $(nameof(typeof(method))) does not support problems of type ODE\\.\$")
+    @test_throws pattern GeometricIntegrator(ode, method)
+    @test_throws pattern GeometricIntegrator(ode, method; solver = GS.Newton(),
+        linear_solver_method = GS.SVDFactorization())
+end
+
+@testset "a BigFloat step on the default" begin
+    T = BigFloat
+    problem = Wave.problem(T = T, timespan = (zero(T), T(0.05)), timestep = T(0.05),
+        xstep = T(0.25))
+    method = SpaceTimeGalerkin(
+        TensorBSplineAnsatz(degree = 2, ncells = (2, 4), xspan = (zero(T), one(T)), n = 3,
+            x_boundary = Dirichlet()),
+        CoefficientRestriction())
+    @test integrate(problem, method).stats.converged == [true]
+    # and on SimpleSolvers' Newton, as before the default changed
+    @test integrate(problem, method; solver = SimpleSolvers.Newton()).stats.converged ==
+          [true]
+end
+
+@testset "linear_solver_method with a GeometricSolvers method other than Newton" begin
+    pattern = r"^MethodError: no method matching GeometricSolvers\.Options\(.*\blinear_solver_method::"
+    @test_throws pattern GeometricIntegrator(wave(Float64), bspline(Float64);
+        solver = GS.Picard(), linear_solver_method = GS.LUFactorization())
 end
 
 @testset "the direct linear solve, $T" for T in (Float32, Float64)

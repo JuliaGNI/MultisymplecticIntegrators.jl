@@ -391,9 +391,31 @@ function total_free_coefficients(method::SpaceTimeGalerkin{A, C, G},
 end
 
 """
+    default_solver(method::SpaceTimeGalerkin{<:SymbolicAnsatz})
+
+The symbolic family's solver: GeometricSolvers' `Newton`, globalised by the dogleg trust region of
+`GeometricSolvers.DogLeg`, with the truncated SVD of `GeometricSolvers.SVDFactorization` as its
+linear solve, which [`initsolver`](@ref) cuts at [`newton_cut`](@ref), `√eps(T)`.
+"""
+function default_solver(::SpaceTimeGalerkin{<:SymbolicAnsatz})
+    return GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization(),
+        globalization = GeometricSolvers.DogLeg())
+end
+
+"""
+    newton_cut(ansatz::SymbolicAnsatz, ::Type{T})
+
+A symbolic slab's SVD is cut at `√eps(T)`, the default cut of the pivoted QR that its SimpleSolvers
+`Newton` takes.
+"""
+newton_cut(::SymbolicAnsatz, ::Type{T}) where {T} = sqrt(eps(T))
+
+"""
     initsolver(solvermethod, method, caches)
 
-The symbolic family solves its slab with a rank-revealing linear solve.
+The symbolic family solves its slab with a rank-revealing linear solve: here a caller's
+SimpleSolvers `Newton` takes a pivoted QR, as the family's default GeometricSolvers `Newton` takes
+the cut SVD.
 
 The multiplier coupling's Jacobian is a saddle point whose constraint rows depend only on the
 field, so its rank is at most twice the parameter count: for the three-parameter travelling wave
@@ -403,7 +425,8 @@ of a complete orthogonal factorization solves a consistent system exactly and dr
 directions the rank does not carry, where a factorisation without rank detection loses the
 descent direction: started at its exact parameters, that run takes three to 29 iterations per
 slab with the ecosystem's LU and reaches the tolerance on its first slab alone in `Float64`,
-where the pivoted QR converges in two iterations at every slab in both precisions.
+where the pivoted QR converges in two iterations at every slab in both precisions. A caller's
+`linear_solver_method` overrides the QR.
 """
 function initsolver(solvermethod::Newton,
         method::SpaceTimeGalerkin{<:SymbolicAnsatz}, caches::CacheDict; kwargs...)

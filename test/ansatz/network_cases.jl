@@ -13,7 +13,6 @@ using Test
 
 import GeometricIntegratorsBase: GeometricIntegrator, cache, current, nlsolution, reset!,
                                  solutionstep, solver, integrate!
-import SimpleSolvers: jacobian!, jacobianmatrix
 
 include("../helpers/testsetup.jl")
 include("../helpers/reference_values.jl")

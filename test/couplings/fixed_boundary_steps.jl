@@ -64,15 +64,15 @@ include("../helpers/fixed_boundary_setup.jl")
         problem, SpaceTimeGalerkin(a, HardConstraintLifting()))
     method = SpaceTimeGalerkin(a, FixedBoundary())
     int = GeometricIntegrator(problem, method)
-    @test default_solver(method) isa Newton
-    @test solver(int) isa SimpleSolvers.NonlinearSolver{Float64, <:Newton}
+    @test default_solver(method) isa GeometricSolvers.Newton
+    @test solver(int).method isa GeometricSolvers.Newton
+    @test solver(int).method.linsolve isa GeometricSolvers.SVDFactorization
     # Levenberg–Marquardt is the solver a caller names, and the family builds it as its own
     named = GeometricIntegrator(problem, method; solver = LevenbergMarquardt())
     @test solver(named) isa M.LevenbergMarquardtSolver
     # the `FitTo(Predictor())` guess changes the guess and not the solver
     predicted = SpaceTimeGalerkin(a, FixedBoundary(); initial_guess = FitTo(Predictor()))
-    @test solver(GeometricIntegrator(problem, predicted)) isa
-          SimpleSolvers.NonlinearSolver{Float64, <:Newton}
+    @test solver(GeometricIntegrator(problem, predicted)).method isa GeometricSolvers.Newton
     @test length(cache(int).x) == 28
     # A `PINNTraining` fit on a fixed-boundary network matches the network's refusal for any fit
     # method and `PINNTraining`'s refusal for any ansatz, so it reaches this intersection's.
@@ -180,7 +180,7 @@ end
 
         problem = clause_problem(name; steps = 3)
         method = SpaceTimeGalerkin(clause_ansatz(problem; form = form), FixedBoundary())
-        result = integrate(problem, method; max_iterations = 3, verbosity = 0)
+        result = integrate(problem, method; max_iterations = 3)
         @test length(result.traces) == 3
         for n in eachindex(result.stats.converged)
             t = result.solution.t[n]
@@ -204,7 +204,7 @@ end
         @test leg.entry.kind === leg.kind
         problem = leg.entry.problem
         method = SpaceTimeGalerkin(clause_ansatz(problem; form = form), FixedBoundary())
-        result = integrate(problem, method; max_iterations = 3, verbosity = 0)
+        result = integrate(problem, method; max_iterations = 3)
         for n in eachindex(result.stats.converged)
             bcs = problem.bcs_function(result.solution.t[n], parameters(problem))
             scale = max(1, maximum(abs, result.solution.u[n]))
@@ -280,7 +280,7 @@ end
 
 @testset "FB6 the record of a step under each form and solve" begin
     @test default_solver(SpaceTimeGalerkin(fixed_ansatz(PROBLEMS[:wave]()),
-        FixedBoundary())) isa Newton
+        FixedBoundary())) isa GeometricSolvers.Newton
     for name in (:wave, :sinegordon), form in (:abg, :tsr),
         solve in (:lm, :projected, :newton)
         problem = PROBLEMS[name]()
@@ -553,16 +553,22 @@ end
     # and the refusal names it — matched whole and anchored, as every refusal of this file is.
     @test_throws r"^ArgumentError: the fixed-boundary network has no measured f_reltol at BigFloat; name the tolerance as an option of its own$" fixed_boundary_f_reltol(
         BigFloat)
-    # The default `Newton()` factorizes with LAPACK's pivoted QR, which refuses an element type
-    # LAPACK does not provide, so a caller at such a type names the solver as well as the tolerance.
-    # Such a caller runs: the option reaches the solver's config unmoved, and the same build without
-    # the tolerance raises the same refusal.
+    # The default GeometricSolvers `Newton` builds at an element type LAPACK does not provide, once
+    # the caller names the tolerance; its step at `BigFloat` is K104 in `KNOWN_ISSUES.md`. A
+    # SimpleSolvers `Newton()` factorizes with LAPACK's pivoted QR, which refuses such a type, so a
+    # caller at such a type names the solver as well as the tolerance. Such a caller runs: the
+    # option reaches the solver's config unmoved, and the same build without the tolerance raises
+    # the same refusal.
     big = WF.problem(T = BigFloat, timespan = (big"0.0", big"0.1"), timestep = big"0.05",
         xstep = big"0.05", xspan = (big"0.0", big"1.0"))
     big_method = SpaceTimeGalerkin(fixed_ansatz(big; Sx = 4, St = 4), FixedBoundary())
+    big_default = GeometricIntegrator(big, big_method; f_reltol = big"1e-30")
+    @test config(solver(big_default)) isa GeometricSolvers.Options{BigFloat}
+    @test config(solver(big_default)).f_reltol == big"1e-30"
     # the refusal's text is SimpleSolvers', so only its type is this package's to assert
     # ast-grep-ignore: test-throws-bare-type
-    @test_throws ArgumentError GeometricIntegrator(big, big_method; f_reltol = big"1e-30")
+    @test_throws ArgumentError GeometricIntegrator(big, big_method;
+        solver = SimpleSolvers.Newton(), f_reltol = big"1e-30")
     big_int = GeometricIntegrator(big, big_method; solver = LevenbergMarquardt(),
         f_reltol = big"1e-30")
     @test eltype(nlsolution(cache(big_int))) === BigFloat
@@ -573,6 +579,15 @@ end
     # for another type
     @test M.fixed_boundary_qr_cut(Float64) == 1e-12
     @test M.fixed_boundary_qr_cut(Float32) == 10 * eps(Float32)
+    # a caller's SimpleSolvers `Newton()` takes the pivoted QR at that cut
+    for T in (Float64, Float32)
+        problemT = clause_problem(:wave; T = T)
+        pivoted = SimpleSolvers.linearsolver(solver(GeometricIntegrator(problemT,
+            SpaceTimeGalerkin(fixed_ansatz(problemT), FixedBoundary());
+            solver = SimpleSolvers.Newton()))).method
+        @test pivoted isa SimpleSolvers.LapackPivotedQR
+        @test pivoted.rtol == M.fixed_boundary_qr_cut(T)
+    end
     problem = PROBLEMS[:wave]()
     int = GeometricIntegrator(problem,
         SpaceTimeGalerkin(fixed_ansatz(problem), FixedBoundary()))
@@ -651,7 +666,7 @@ end
     newton = GeometricSolvers.Newton(;
         linsolve = GeometricSolvers.SVDFactorization(; rtol = cut))
     run = integrate(problem, method; solver = newton)
-    default = integrate(problem, method; verbosity = 0)
+    default = integrate(problem, method)
     @test run.stats.converged == [true]
     @test run.stats.residuals[1] ≤ 1e-8 * run.stats.initial_residuals[1]
     r₀ = default.stats.initial_residuals[1]
@@ -667,7 +682,7 @@ end
         ncells = 20, nq = (6, 4))
     # the family's defaults: the guess, the solver, its rank cut, its tolerance and its cap
     method = SpaceTimeGalerkin(ansatz, FixedBoundary())
-    result = integrate(problem, method; verbosity = 0)
+    result = integrate(problem, method)
     stats = result.stats
     @test length(stats.converged) == 20
     @test all(stats.converged)
@@ -689,7 +704,7 @@ end
     ansatz32 = FixedBoundaryNetwork(Sx = 8, St = 10, bubble_form = :abg,
         xspan = (0.0f0, 1.0f0), ncells = 20, nq = (6, 4))
     method32 = SpaceTimeGalerkin(ansatz32, FixedBoundary())
-    result32 = integrate(problem32, method32; verbosity = 0)
+    result32 = integrate(problem32, method32)
     @info("FB9 the dead branch's Float32 arm", VERSION, T="Float32",
         ratios=result32.stats.residuals ./ result32.stats.initial_residuals,
         converged=result32.stats.converged,
@@ -738,7 +753,7 @@ end
         ncells = 3, nq = (4, 3))
     @test length(M.bubble_start(abg, Float64)) == M.nbubble(abg)
     method = SpaceTimeGalerkin(abg, FixedBoundary())
-    result = integrate(problem, method; max_iterations = 2, verbosity = 0)
+    result = integrate(problem, method; max_iterations = 2)
     @test isfinite(norm(result.solution.u[end]))
     atoms = bubble_atoms(BubbleGreedy(), Float64)
     @test size(atoms, 1) == 2184
@@ -751,7 +766,7 @@ end
     for name in (:wave, :sinegordon)
         problem = PROBLEMS[name]()
         ansatz = fixed_ansatz(problem)
-        slab = fixed_slab(problem, ansatz; max_iterations = 3, verbosity = 0)
+        slab = fixed_slab(problem, ansatz; max_iterations = 3)
         c = cache(slab.int)
         tb = ansatz.tabulation
         p = parameters(problem)
@@ -1179,7 +1194,7 @@ end
             xspan = (0.0, 1.0))
         ansatz = FixedBoundaryNetwork(Sx = 8, St = 10, bubble_form = form,
             xspan = (0.0, 1.0), ncells = 20, nq = (6, 4))
-        result = integrate(problem, SpaceTimeGalerkin(ansatz, FixedBoundary()); verbosity = 0)
+        result = integrate(problem, SpaceTimeGalerkin(ansatz, FixedBoundary()))
         stats = result.stats
         t = result.solution.t
         u = result.solution.u

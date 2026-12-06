@@ -46,8 +46,9 @@ at every node are the unknowns, and the three rows of every box are the step's e
 both end nodes and `v` at the first node are the problem's boundary data; `v` needs one of them
 because the box rows see `v` only through sums over the box, so that an alternating mode of `v` is
 invisible to them and one datum fixes it. The step's initial guess is the level it starts from,
-continued, and the ecosystem's Newton solver — the one every method of the package uses —
-determines the step, so the solve's residuals and its convergence are the run's own record.
+continued, and GeometricSolvers' `Newton` with an LU linear solve and the dogleg trust region of
+`GeometricSolvers.DogLeg` — the solver of the tensor B-spline slab too — determines the step, so the
+solve's residuals and its convergence are the run's own record.
 
 # The energy
 
@@ -57,7 +58,12 @@ rule [`box_quadrature_weights`](@ref) gives.
 """
 struct BoxScheme <: SpaceTimeMethod end
 
-default_solver(::BoxScheme) = Newton()
+function default_solver(::BoxScheme)
+    return GeometricSolvers.Newton(; linsolve = GeometricSolvers.LUFactorization(),
+        globalization = GeometricSolvers.DogLeg())
+end
+
+newton_cut(::BoxScheme, ::Type) = nothing
 
 """
     box_grid(problem) -> NamedTuple

@@ -10,8 +10,8 @@
 # action oracle, `test/helpers/action_oracle.jl`, for `TensorBSplineAnsatz` under
 # `CoefficientRestriction` on `Wave` and `SineGordon`, and sets each slab up with
 # `test/helpers/problem_generator.jl`. It compares the AD gradient and Hessian of `S_h` with the
-# package's `residual!` and the Newton solver's Jacobian: first for equality, then in time and
-# allocations.
+# package's `residual!` and its forward-mode Jacobian, `jacobian_of`: first for equality, then in
+# time and allocations.
 #
 # Under the restriction the unknowns are the time rows `2:Nt` of the coefficient array `ĉ`, and the
 # equations are `∂S_h/∂ĉ` on the rows `1:Nt-1`, as the oracle's `oracle_residual` lays them out.
@@ -20,7 +20,7 @@
 # Hessian whose rows are the equation rows and whose columns are the unknown rows.
 #
 # At each size `N`, before any timing, the AD gradient must equal `residual!` within `100 eps`, and
-# the AD Hessian block the solver's Jacobian within `1e-8`, both relative to the largest entry of
+# the AD Hessian block the package's Jacobian within `1e-8`, both relative to the largest entry of
 # the AD value, in the max norm, at a seeded random vector. A failed check stops the process with
 # the size and the error, and that process records no number at that size or after it.
 #
@@ -38,12 +38,10 @@ using DifferentiationInterface: AutoEnzyme, AutoForwardDiff, AutoMooncake, Const
                                 prepare_hessian
 using Enzyme: Enzyme
 using GeometricBase: parameters
-using GeometricIntegratorsBase: solver
 using LinearAlgebra: BLAS
 using Mooncake: Mooncake
 using Printf: @printf
 using Random: Xoshiro
-using SimpleSolvers: SimpleSolvers
 
 include(joinpath(@__DIR__, "..", "test", "helpers", "problem_generator.jl"))
 include(joinpath(@__DIR__, "..", "test", "helpers", "action_oracle.jl"))
@@ -168,14 +166,13 @@ end
 """
     Slab
 
-One slab of a problem at one mesh: the package's residual and the solver's Jacobian, the oracle's
-action and its datum, the vector `θ` at which everything is evaluated, and the indices into the
-whole coefficient array of the equation rows `1:Nt-1` and of the unknown rows `2:Nt`, each in the
-solver's order.
+One slab of a problem at one mesh: the integrator and the arguments of the package's residual, the
+oracle's action and its datum, the vector `θ` at which everything is evaluated, and the indices into
+the whole coefficient array of the equation rows `1:Nt-1` and of the unknown rows `2:Nt`, each in
+the solver's order.
 """
-struct Slab{I, S, A, O, D}
+struct Slab{I, A, O, D}
     integrator::I
-    solver::S
     arguments::A
     oracle::O
     datum::D
@@ -196,8 +193,7 @@ function Slab(problem, ncells::Integer)
     equations = vec(indices[1:(oracle.nt - 1), :, :])
     unknown_rows = vec(indices[2:(oracle.nt), :, :])
     datum = first_datum(oracle)
-    return Slab(
-        slab.int, solver(slab.int), arguments, oracle, datum, θ, equations, unknown_rows)
+    return Slab(slab.int, arguments, oracle, datum, θ, equations, unknown_rows)
 end
 
 """The whole coefficient array of the solver's vector `θ`, as a vector."""
@@ -208,9 +204,9 @@ function package_residual!(b, slab::Slab, θ)
     return b
 end
 
-function package_jacobian!(slab::Slab, θ)
-    SimpleSolvers.jacobian!(slab.solver, θ, slab.arguments)
-    return SimpleSolvers.jacobianmatrix(slab.solver)
+"""The forward-mode Jacobian of the package's residual at `θ`, from `jacobian_of`."""
+function package_jacobian(slab::Slab, θ)
+    return M.jacobian_of((b, z) -> package_residual!(b, slab, z), θ, length(θ))
 end
 
 contexts(slab::Slab) = (Constant(slab.oracle), Constant(slab.datum))
@@ -239,14 +235,14 @@ end
     checks(slab, backend, preparation, context)
 
 The two equality checks at the slab's vector: the AD gradient against `residual!`, then the AD
-Hessian block against the solver's Jacobian. Returns the two relative errors.
+Hessian block against the package's Jacobian. Returns the two relative errors.
 """
 function checks(slab::Slab, backend, preparation, context)
     θ = slab.θ
     b = package_residual!(similar(θ), slab, θ)
     g = ad_residual(slab, preparation, backend, θ)
     gradient_error = check("gradient", g, b, GRADIENT_BOUND, context)
-    J = copy(package_jacobian!(slab, θ))
+    J = package_jacobian(slab, θ)
     H = ad_jacobian(slab, preparation, backend, θ)
     hessian_error = check("Hessian", H, J, HESSIAN_BOUND, context)
     return gradient_error, hessian_error
@@ -270,7 +266,7 @@ function timings(slab::Slab, backend, preparation, samples::Integer)
     seconds = samples == 1 ? 1e-3 : 5.0
     residual = measured(@benchmark(package_residual!($b, $slab, $θ),
         samples=samples, evals=1, seconds=seconds))
-    jacobian = measured(@benchmark(package_jacobian!($slab, $θ),
+    jacobian = measured(@benchmark(package_jacobian($slab, $θ),
         samples=samples, evals=1, seconds=seconds))
     g = measured(@benchmark(ad_residual($slab, $preparation, $backend, $θ),
         samples=samples, evals=1, seconds=seconds))
@@ -352,7 +348,7 @@ function selfcheck()
     end
     try
         check("Hessian", ad_jacobian(slab, preparation, backend, perturbed),
-            copy(package_jacobian!(slab, θ)), HESSIAN_BOUND, context * ", perturbed")
+            package_jacobian(slab, θ), HESSIAN_BOUND, context * ", perturbed")
         push!(accepted, "Hessian")
     catch e
         e isa CheckFailure || rethrow()

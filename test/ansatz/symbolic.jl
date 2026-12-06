@@ -11,8 +11,8 @@ using Symbolics
 using Test
 
 import GeometricIntegratorsBase: GeometricIntegrator, cache, current, integrate!,
-                                 reset!, solutionstep
-import SimpleSolvers: jacobian!, jacobianmatrix
+                                 reset!, solutionstep, solver
+import GeometricSolvers
 
 include("../helpers/testsetup.jl")
 include("../helpers/action_oracle.jl")
@@ -579,7 +579,8 @@ end
         end
     end
 
-    # The solver's Jacobian against central differences of the residual. The differences are taken
+    # The forward-mode Jacobian of the residual, `jacobian_of`, against central differences of the
+    # residual. The differences are taken
     # on the `Float64` slab in both precisions: at the step `cbrt(eps(T))` their truncation error
     # `δ²|∂³F|/6` reaches `6.1e-4` of the scale in `Float32`, above the bound of
     # `sqrt(eps(Float32)) = 3.45e-4`, although the `Float32` Jacobian agrees with the `Float64` one
@@ -598,14 +599,14 @@ end
             reference_method = SpaceTimeGalerkin(fixture[2](Float64),
                 WeakInitialAndBoundaryConditions())
             reference = slab_setup(reference_problem, reference_method)
-            s = GeometricIntegratorsBase.solver(slab.int)
             N = length(cache(slab.int).x)
             params = parameters(problem)
             rng = Xoshiro(SYMBOLIC_SEED + 2)
             for _ in 1:16
                 θ = 2 .* rand(rng, T, N) .- 1
-                jacobian!(s, θ, (current(slab.solstep), params, slab.int))
-                J = copy(jacobianmatrix(s))
+                J = M.jacobian_of(
+                    (b, z) -> GeometricIntegratorsBase.residual!(
+                        b, z, (current(slab.solstep), params, slab.int)), θ, N)
                 scale = maximum(abs, J)
                 differences = central_differences(reference.int, Float64.(θ),
                     parameters(reference_problem))
@@ -789,6 +790,73 @@ end
         end
     end
 
+    # A caller's SimpleSolvers `Newton` solves the slab with the pivoted QR, and takes every slab of
+    # A4a's run from its exact parameters.
+    @testset "A4a a SimpleSolvers Newton keeps the pivoted QR" begin
+        for T in (Float64, Float32)
+            method = SpaceTimeGalerkin(travelling_ansatz(T), WeakInitialAndBoundaryConditions())
+            int = GeometricIntegrator(travelling_problem(T), method;
+                solver = SimpleSolvers.Newton(), f_abstol = zero(T),
+                f_reltol = T(100) * eps(T))
+            @test SimpleSolvers.linearsolver(solver(int)).method isa
+                  SimpleSolvers.LapackPivotedQR
+            result = integrate(int)
+            @test length(result.traces) == 5
+            @test all(result.stats.converged)
+        end
+    end
+
+    # The cut of a GeometricSolvers `Newton` on the symbolic slab: an SVD with no cut of its own
+    # takes `√eps(T)`, in place of GeometricSolvers' default cut; a cut of the caller's own, the
+    # factor type of the caller's SVD and a linear solve other than the SVD are kept. The caller's
+    # `linear_solver_method` replaces the method's linear solve before the cut.
+    @testset "A4c the cut of a GeometricSolvers Newton, $T" for T in (Float64, Float32)
+        method = SpaceTimeGalerkin(travelling_ansatz(T), WeakInitialAndBoundaryConditions())
+        linsolve(; keywords...) = solver(GeometricIntegrator(
+            travelling_problem(T), method; keywords...)).method.linsolve
+        cut = linsolve(solver = GeometricSolvers.Newton(;
+            linsolve = GeometricSolvers.SVDFactorization()))
+        @test cut isa GeometricSolvers.SVDFactorization{Nothing}
+        @test cut.rtol == sqrt(eps(T))
+        own = linsolve(solver = GeometricSolvers.Newton(;
+            linsolve = GeometricSolvers.SVDFactorization(; rtol = 1e-3)))
+        @test own.rtol == 1e-3
+        typed = linsolve(solver = GeometricSolvers.Newton(;
+            linsolve = GeometricSolvers.SVDFactorization(Float64)))
+        @test typed isa GeometricSolvers.SVDFactorization{Float64}
+        @test typed.rtol == sqrt(eps(T))
+        @test linsolve(solver = GeometricSolvers.Newton()) isa
+              GeometricSolvers.LUFactorization
+        # linear_solver_method on the family's default
+        @test linsolve(linear_solver_method = GeometricSolvers.LUFactorization()) isa
+              GeometricSolvers.LUFactorization
+        mapped = linsolve(linear_solver_method = GeometricSolvers.SVDFactorization())
+        @test mapped isa GeometricSolvers.SVDFactorization
+        @test mapped.rtol == sqrt(eps(T))
+    end
+
+    # Initial data that hold a NaN or an infinity end the run of the default solver at the first
+    # slab, whose solve returns `NONFINITE`: `integrate` catches the solver's exception and warns
+    # "The nonlinear solver failed at timestep n=1: GeometricSolvers returned NONFINITE after 0
+    # iterations, with residual norm NaN. The solution is valid up to n=0; …" (measured in
+    # `Float32` at `NaN`), so the run keeps no trace and records no step.
+    @testset "A4d a non-finite state on the default, $T, $s" for T in (Float64, Float32),
+        s in (T(NaN), T(Inf))
+
+        exact = travelling_problem(T)
+        problem = LagrangianPDEProblem(Wave.density(; params = exact.params);
+            D = 1, ics_function = (x, q) -> map(a -> a .* s, exact.ics_function(x, q)),
+            bcs_function = exact.bcs_function, timespan = exact.timespan,
+            timestep = exact.timestep, xspan = exact.xspan, xstep = exact.xstep,
+            params = exact.params)
+        method = SpaceTimeGalerkin(travelling_ansatz(T), WeakInitialAndBoundaryConditions())
+        result = @test_logs (:warn,
+            r"^The nonlinear solver failed at timestep n=1: GeometricSolvers returned NONFINITE ") integrate(
+            problem, method)
+        @test isempty(result.traces)
+        @test isempty(result.stats.converged)
+    end
+
     @testset "A4b the vector field of two expressions" begin
         for T in (Float64, Float32)
             problem = vector_problem(T)
@@ -817,10 +885,11 @@ end
 
     # The entry's convergence is recorded and not asserted: the closed-form oracle asserts it
     # (`A4a`), and `symbolic_f_reltol` is a tolerance measured on the family's affine control (`A2c`)
-    # which a `Float32` step of this entry does not reach: both of its steps stagnate after five
-    # iterations at `1.3e-4` and `7.9e-5` of their initial residual, and report
-    # `converged = false`. The stats are still read, so a step that produces no residual, or a
-    # residual that is not finite, fails here.
+    # which a step of this entry need not reach on the default solver: in `Float32` both steps end
+    # after four and three iterations at `2.0e-4` and `1.4e-4` of their initial residual, and in
+    # `Float64` the first step ends after five iterations at `1.46e-12`, above `f_reltol = 1e-12`;
+    # these steps report `converged = false` (K109 in `KNOWN_ISSUES.md`). The stats are still read,
+    # so a step that produces no residual, or a residual that is not finite, fails here.
     #
     # The ansatz can represent the exact solution, `[0.8, 0.8, 0, 0, 1, 0.5]`, but the discrete
     # solve shows a phase error: it returns `ENTRY_PARAMETERS`, measured cold in `Float64`. The sum

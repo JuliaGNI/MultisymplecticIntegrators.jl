@@ -57,37 +57,48 @@ raises a `NonlinearSolverException` ends the run with a warning too; `traces` th
 before it, and the solution is valid up to that step only. The keyword arguments other than
 `on_failure` go to the integrator's constructor, and to nothing else.
 
-Among them, the solver option `regularization_factor = λ` makes SimpleSolvers' `Newton`, the
-default solver of every method, add `λ`, unscaled, to the diagonal of the slab Jacobian before each
-factorisation; the [`LevenbergMarquardt`](@ref) solver a fixed-boundary network may be given does
-not read it. It is a shift of the Newton matrix, not a Tikhonov term of a
-least-squares step: the residual that a step drives to zero is unchanged. The direct linear solve
-of `linear_solver = true` factorises the Jacobian without the shift, so `λ` has no effect there.
-On a fixed-boundary network the shift can leave a step unconverged where the same step converges
-without it.
+The default solver of every method is GeometricSolvers' `Newton`, which GeometricIntegratorsBase's
+GeometricSolvers extension solves the steps with: with the LU of
+`GeometricSolvers.LUFactorization` as its linear solve for a tensor B-spline ansatz and the box
+scheme, and with the truncated SVD of `GeometricSolvers.SVDFactorization` for a symbolic, a network
+and a fixed-boundary network ansatz, cut at `√eps(T)` for the first two and at
+[`fixed_boundary_qr_cut`](@ref) for the third. It globalises the Newton step by the dogleg trust
+region of `GeometricSolvers.DogLeg`. A step records the solve's `iterations`, its `fnorm` as the
+residual, and the norm of the residual at the step's guess as `r₀`, and the rule above decides
+convergence, whatever GeometricSolvers' return code. The options are GeometricSolvers' own: every
+method but a fixed-boundary network solves at `f_reltol = √eps(T)` and `max_iterations = 100` of
+`GeometricSolvers.Options`, beside the ecosystem's `f_abstol` and `min_iterations = 1`, and a
+fixed-boundary network at its family's options, with a cap of 300 iterations. A solve that returns
+`NONFINITE` or `SINGULAR` raises a `NonlinearSolverException`, which ends the run as above. A solve
+that ends at `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` warns from the extension, at the
+occurrences 1, 2, 4, 8, … of such a code in one solver, beside the warning of `integrate` for a
+step that has not converged (K97 in `KNOWN_ISSUES.md`). At `BigFloat` a step of the truncated SVD
+throws a `MethodError` (K104 in `KNOWN_ISSUES.md`).
 
-The keyword `solver` also takes a method of GeometricSolvers, such as `GeometricSolvers.Newton()`,
-which GeometricIntegratorsBase's GeometricSolvers extension solves the steps with. A step then
-records the solve's `iterations`, its `fnorm` as the residual, and the norm of the residual at the
-step's guess as `r₀`, and the rule above decides convergence, whatever GeometricSolvers' return
-code. The options are GeometricSolvers' own: every method but a fixed-boundary network solves at
-`f_reltol = √eps(T)` and `max_iterations = 100` of `GeometricSolvers.Options`, beside the
-ecosystem's `f_abstol` and `min_iterations = 1`, and a fixed-boundary network at its family's
-options. The SimpleSolvers options `regularization_factor`, `verbosity` and `linear_solver_method`
-raise a `MethodError` when the integrator is built. The direct linear solve of
-`linear_solver = true` takes either kind of solver, and reads only the tolerances of its options:
-for a SimpleSolvers method the integrator builds no nonlinear solver but a
-[`DirectLinearSolve`](@ref), which holds the `Options` that the method's solver would hold, and for
-a GeometricSolvers method its solver, which builds nothing before its first solve.
-A solve that returns `NONFINITE` or `SINGULAR` raises a `NonlinearSolverException`, which ends the
-run as above. A solve that ends at `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` warns from the
-extension, at the occurrences 1, 2, 4, 8, … of such a code in one solver, beside the warning of
-`integrate` for a step that has not converged (K97 in `KNOWN_ISSUES.md`). The method solves with
-the linear solve it names, and no family adds a rank cut: on the symbolic and the network ansatz,
-the default `LUFactorization` of `GeometricSolvers.Newton()` ends the run at the first step with
-`SINGULAR`, and a rank-revealing linear solve, such as
-`GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization())`, takes every step
-(K99 in `KNOWN_ISSUES.md`).
+The keyword `solver` takes another GeometricSolvers method, or a SimpleSolvers method. A
+`GeometricSolvers.Newton` that a caller names gets the same cut where its linear solve is an
+`SVDFactorization` with no cut of its own, and keeps any other linear solve:
+`GeometricSolvers.Newton()` solves with its `LUFactorization`, which on the symbolic and the network
+ansatz ends the run at the first step with `SINGULAR` (K99 in `KNOWN_ISSUES.md`). The option
+`linear_solver_method` replaces the linear solve of a `GeometricSolvers.Newton`, before the cut,
+and must be a linear method of GeometricSolvers, or the integrator's constructor raises an
+`ArgumentError`. The SimpleSolvers options `regularization_factor` and `verbosity` raise a
+`MethodError` there with a GeometricSolvers method, and `linear_solver_method` with a
+GeometricSolvers method other than `Newton`. The direct linear solve of `linear_solver = true`
+takes either kind of solver, and reads only the tolerances of its options: for a SimpleSolvers
+method the integrator builds no nonlinear solver but a [`DirectLinearSolve`](@ref), which holds the
+`Options` that the method's solver would hold, and for a GeometricSolvers method its solver, which
+builds nothing before its first solve.
+
+With `solver = SimpleSolvers.Newton()`, a step takes SimpleSolvers' line search, and LAPACK's
+pivoted QR on the symbolic, the network and the fixed-boundary ansatz, at the cut
+[`fixed_boundary_qr_cut`](@ref) for the third. Its option `regularization_factor = λ` then makes
+the `Newton` add `λ`, unscaled, to the diagonal of the slab Jacobian before each factorisation; the
+[`LevenbergMarquardt`](@ref) solver a fixed-boundary network may be given does not read it. It is a
+shift of the Newton matrix, not a Tikhonov term of a least-squares step: the residual that a step
+drives to zero is unchanged. The direct linear solve of `linear_solver = true` factorises the
+Jacobian without the shift, so `λ` has no effect there. On a fixed-boundary network the shift can
+leave a step unconverged where the same step converges without it.
 """
 function integrate(problem::LagrangianPDEProblem, method::SpaceTimeMethod;
         on_failure = :warn, kwargs...)

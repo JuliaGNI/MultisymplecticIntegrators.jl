@@ -1,4 +1,5 @@
 using GeometricBase: ntime
+using LinearAlgebra: cond
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: box_grid, xgrid
 using Test
@@ -147,10 +148,38 @@ end
             new = trace_difference(base.traces[end], second.traces[end]))
         # The density of that problem is `½v² − ½c²w² − ½m²u²` with `c = 1/2`, so the first-order
         # form's coefficient is `c² = 1/4`.
+        #
+        # The bound is the rounding of the solves. The law holds exactly on exact solutions of the
+        # scheme, and each traced level comes from a solve of one linear system `J x = r` by LU,
+        # whose relative error is of order `κ·eps(T)`, with `κ` the 2-norm condition number of `J`.
+        # The law is bilinear in the two differences of levels, and the estimate carries that
+        # relative error into its residual, relative to `scale`, with the constant `c = 1`:
+        # `|residual| ≤ c·κ·eps(T)·scale`. On a fresh cache, whose level and boundary data are zero,
+        # the step's residual `F` is linear in the unknowns, so `J` is read column by column as
+        # `F(e_k)`. On this grid `κ ≈ 1061` and the largest ratio `|residual| / (eps(T)·scale)` is
+        # 59 in Float32 (103 on the Ubuntu CI runner) and 24 in Float64.
+        n = length(MultisymplecticIntegrators.Cache{T}(problem, BoxScheme()).x)
+        step_residual(x) = begin
+            level = MultisymplecticIntegrators.Cache{T}(problem, BoxScheme())
+            b = zeros(T, n)
+            MultisymplecticIntegrators.box_residual!(b, x, level, problem, nothing)
+            b
+        end
+        J = reduce(hcat, (step_residual(T.(1:n .== k)) for k in 1:n))
+        κ = cond(Float64.(J))
+        c = 1
+        bound = c * κ * eps(T)
         for box in 1:box_grid(problem).boxes
             balance = box_balance(U, V, problem, box, T(1) / 4)
             @test balance.scale > zero(T)
-            @test abs(balance.residual) ≤ 100 * eps(T) * balance.scale
+            @test abs(balance.residual) ≤ bound * balance.scale
+        end
+        # Outside the bound: a coefficient `c²` wrong by one part in a thousand leaves a residual of
+        # about `½·10⁻³·scale`: 4159 to 4196 eps(T)·scale over the boxes in Float32, above the
+        # bound.
+        for box in 1:box_grid(problem).boxes
+            wrong = box_balance(U, V, problem, box, T(1) / 4 * (1 + T(1 // 1000)))
+            @test abs(wrong.residual) > bound * wrong.scale
         end
     end
 

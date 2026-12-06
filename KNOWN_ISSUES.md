@@ -263,10 +263,10 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K51 · `integrate!` applies a method's initial guess twice, so a guess that reads state it writes starts the step from its own output.
 
-- location: `src/core/integrate.jl:119`, `src/core/slab_integrator.jl:768`
+- location: `src/core/integrate.jl:133`, `src/core/slab_integrator.jl:937`
 - evidence: `integrate_steps!` drives each step with the ecosystem's `integrate!(solstep, integrator)`,
   which calls `initial_guess!` (`GeometricIntegratorsBase`'s `src/integrate.jl:10`) and then
-  `integrate_step!`, which calls it again (`src/core/slab_integrator.jl:768`). A guess whose fit and
+  `integrate_step!`, which calls it again (`src/core/slab_integrator.jl:937`). A guess whose fit and
   target read the block's parameter vector measures its own first output on the second application.
   Measured on `Wave` over two steps, step 2's datum `φ₀` differs from step 1's solved `φ₁` by `5.90`
   at `Sx = St = 4` and by `0.427` at `Sx = 8`, `St = 10`, and by `0` through `integrate_step!`
@@ -299,8 +299,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 - location: `scripts/experiments.jl` (the `BigFloat` plateau entry); GeometricSolvers 0.1.0's
   `SVDFactorization`, which factorises only LAPACK element types, called from
-  `src/core/levenberg_marquardt.jl:221` (`least_squares!`), reached from
-  `src/couplings/fixed_boundary.jl:653` (`first_datum!`)
+  `src/core/levenberg_marquardt.jl:216` (`least_squares!`), reached from
+  `src/couplings/fixed_boundary.jl:684` (`first_datum!`)
 - evidence: `integrate` of a `BigFloat` `Wave` with
   `FixedBoundaryNetwork(Sx = 4, St = 4, ncells = 3, nq = (6, 4))`, `solver =
   LevenbergMarquardt()` and `f_reltol = big"1e-30"` raises `MethodError: no method matching
@@ -334,9 +334,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K56 · The box scheme copies the initial level into its cache twice on the first step.
 
-- location: `src/baselines/box_scheme.jl:457` (`initial_guess!`) and `:505` (`read_initial_level!`)
+- location: `src/baselines/box_scheme.jl:463` (`initial_guess!`) and `:511` (`read_initial_level!`)
 - evidence: `initial_guess!` copies `sol.u`, `sol.v` and `sol.w` into the cache when `c.steps == 0`,
-  and `integrate_step!` then calls `read_initial_level!` (`:492`), which copies the same three
+  and `integrate_step!` then calls `read_initial_level!` (`:498`), which copies the same three
   arrays again. Removing the second copy makes a bare `integrate_step!` start from a zero cache, so
   the choice of the one copy that stays is a design decision.
 - kind: dead code
@@ -391,18 +391,18 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K61 · JET reports runtime dispatches in the box scheme's `residual!` and in the construction of its cache.
 
-- location: `src/baselines/box_scheme.jl:353`
+- location: `src/baselines/box_scheme.jl:359`
 - evidence: `JET.report_opt` with `target_modules = (MultisymplecticIntegrators,)` reports on
   `residual!` and on `cache(int, T)` of a `BoxScheme()` integrator at all eight entries of
   `test/helpers/quality_cases.jl` (`Float64` and `Float32`, `D = 1` and `D = 2`, unforced on
   `Wave.problem` and `VectorWave.problem` and forced on the manufactured problem): six reports on
   `residual!` and five on `cache` at each entry, on Julia 1.13.4 with JET 0.13.1. Five are in
-  `check_box_density` (`:134`), which runs once per cache, when `cache(int, T)` builds it, and
-  which `residual!` reaches through the cache: the call of its closure `partials` (`:140`), whose
+  `check_box_density` (`:140`), which runs once per cache, when `cache(int, T)` builds it, and
+  which `residual!` reaches through the cache: the call of its closure `partials` (`:146`), whose
   `point_derivatives(…, Val(D))` takes the runtime `D = components(problem)`, and the `all` of its
-  checks at `:152`, `:169`, `:173` and `:180`, which read the partials that call returns. The
+  checks at `:158`, `:175`, `:179` and `:186`, which read the partials that call returns. The
   sixth, on `residual!` alone, is the call through the barrier
-  `box_residual!(b, x, c, problem, Val(components(problem)), tc)` (`:353`), dispatched at run time
+  `box_residual!(b, x, c, problem, Val(components(problem)), tc)` (`:359`), dispatched at run time
   one call below `residual!`, because `components(problem)` is a runtime integer. JET stops at this
   dispatch, so while it stays the forced entries of the box scheme repeat the reports of the
   unforced ones and do not see the forced row of `box_residual!`: with a forcing that returns its
@@ -431,7 +431,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-11-14
 
-### K63 · Under the two weak couplings a non-finite residual ends `integrate` with a `SingularException`.
+### K63 · Under the two weak couplings and SimpleSolvers' `Newton`, a non-finite residual ends `integrate` with a `SingularException`.
 
 - location: `src/core/integrate.jl`
 - evidence: `integrate` records a failed solve only for a `NonlinearSolverException` and rethrows
@@ -443,7 +443,14 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   with 0 traces and `converged = Bool[]`. The unforced `Wave.problem(timespan = (0.0, 0.2),
   timestep = 0.1, xstep = 0.1)` with a `NaN` initial velocity gives the same four outcomes, so the
   forcing does not cause it. `test/verification/manufactured.jl` asserts the recorded run under
-  `CoefficientRestriction` and the box scheme only.
+  `CoefficientRestriction` and the box scheme only. The default GeometricSolvers `Newton` does not
+  reach it: with the `NaN` and the `Inf` forcing, both weak couplings (`x_boundary = Dirichlet()`
+  under `WeakInitialCondition()`, `Free()` under `WeakInitialAndBoundaryConditions()`,
+  `ncells = (1, 10)`) warn "The nonlinear solver failed at timestep n=1: GeometricSolvers returned
+  NONFINITE after 0 iterations" and return 0 traces and `converged = Bool[]`; with
+  `solver = SimpleSolvers.Newton()` the `NaN` forcing under `WeakInitialCondition()` still throws
+  the `SingularException` at index 1 (Julia 1.13.4, GeometricSolvers 0.1.4,
+  GeometricIntegratorsBase 0.7.4).
 - kind: defect
 - found: 2026-11-15
 
@@ -518,7 +525,12 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   "L5 a B-spline ansatz runs under the lifting" of `test/couplings/hard_constraint_lifting.jl`
   runs this arm on another configuration, `lifting_problem` with `ncells = (2, 5)` and
   `FitTo(ExactSolution())`, logs its iterations and residuals with `@info`, and asserts nothing
-  about their convergence. Whether the arm must converge is open.
+  about their convergence. Whether the arm must converge is open. The figures above are those of
+  SimpleSolvers' `Newton`. Under the default GeometricSolvers `Newton`, whose linear solve is
+  `LUFactorization` and whose globalization is `DogLeg()`, the same call on macOS ends both steps
+  at `LINESEARCH_FAILED` and records `iterations = [5, 8]`, `residuals = [0.026945, 0.026944]`
+  from `initial_residuals = [0.026946, 0.026944]` and `converged = [false, false]` (Julia 1.13.4,
+  GeometricSolvers 0.1.4 and 0.1.5).
 - kind: not verified
 - found: 2026-11-21
 
@@ -538,7 +550,12 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `:last_layer` step wherever the output weights carry every constraint row of the coupling.
   `network_f_reltol` of `test/helpers/testsetup.jl` is measured at `S = 20`, with step
   ratios up to `7.8e-6`; the examples use `S = 4` and `integrate`'s default options. Whether a
-  step at `S = 4` has a root that the residual norm can reach is open.
+  step at `S = 4` has a root that the residual norm can reach is open. Under the default
+  GeometricSolvers `Newton`, with the SVD cut at `√eps(T)` and `DogLeg()`, the network example
+  ends both steps at `LINESEARCH_FAILED` and records `iterations = [2, 2]` at the same residuals,
+  `[0.005585, 0.005472]` from `[1.2278, 0.5532]`, and `converged = [false, false]` (Julia 1.13.4,
+  GeometricSolvers 0.1.4 and 0.1.5); the
+  direct run of the ELM example does not depend on the nonlinear solver.
 - kind: not verified
 - found: 2026-11-21
 
@@ -580,12 +597,14 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K84 · The slab Jacobian is dense and built by ForwardDiff over the whole residual.
 
-- location: `src/core/slab_integrator.jl:104`
-- evidence: `default_solver(::SpaceTimeGalerkin) = Newton()`, and the package gives the solver no
-  Jacobian of its own, so SimpleSolvers' `Newton()` builds it with `ForwardDiff.jacobian!` over the
-  whole slab residual into a dense matrix. Under `linear_solver = true` the step takes the same dense
+- location: `src/core/slab_integrator.jl:114`
+- evidence: `default_solver(::SpaceTimeGalerkin)` gives GeometricSolvers' `Newton`, and the
+  package gives the solver no Jacobian of its own, so the `Newton` builds it by GeometricSolvers'
+  chunked forward-mode differentiation over the whole slab residual into a dense matrix;
+  SimpleSolvers' `Newton()`, which a caller may name, builds it with `ForwardDiff.jacobian!` the
+  same way. Under `linear_solver = true` the step takes the same dense
   Jacobian from `jacobian_of` and factorises it in a dense `GeometricSolvers.LinearSolver`
-  (`src/core/slab_integrator.jl:776-779`). The fixed-boundary
+  (`src/core/slab_integrator.jl:945-948`). The fixed-boundary
   network's `LevenbergMarquardt` takes `ForwardDiff`'s `jacobian` of the residual as well
   (`jacobian_of`, `src/core/levenberg_marquardt.jl:139`). Under a B-spline ansatz with a
   coupling that adds no lifting, a coefficient reaches only the residual rows of its own support,
@@ -610,7 +629,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K90 · The bubble fit builds its whole dictionary on every fit, also when it keeps its workspace.
 
-- location: `src/couplings/fixed_boundary.jl:943`
+- location: `src/couplings/fixed_boundary.jl:974`
 - evidence: `fit_bubble!` calls `bubble_atoms(key, ST)` before it decides whether to rebuild the
   workspace, and uses the result there only to compare sizes and, on a rebuild, to store it; a fit
   that keeps the workspace allocates an `nα nβ nγ × 3` matrix and discards it. The greedy fit of a
@@ -621,13 +640,13 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K91 · The relative convergence rule asks a fixed-boundary step with a small initial residual for a residual below the floor its slab reaches.
 
-- location: `src/couplings/fixed_boundary.jl:219` (`fixed_boundary_f_reltol`), `:407`
+- location: `src/couplings/fixed_boundary.jl:225` (`fixed_boundary_f_reltol`), `:423`
   (`default_options`)
 - evidence: a step converges at `r ≤ f_abstol + f_reltol · r₀`, and the family's defaults are
   `f_reltol = 1e-8` and `f_abstol = 0`. The case is a problem with a position-dependent density
   parameter, which the package does not hold, on 71 cells at `h = 0.1499` over 119 steps, `:tsr`,
-  with `FixedBoundaryNetwork(Sx = 8, St = 10, ncells = 20, nq = (6, 4))`, `Continuation()` and the
-  default `Newton()`, in `Float64` (Julia 1.13, SimpleSolvers 0.14). Step 80 stops after 37
+  with `FixedBoundaryNetwork(Sx = 8, St = 10, ncells = 20, nq = (6, 4))`, `Continuation()` and
+  SimpleSolvers' `Newton()`, in `Float64` (Julia 1.13, SimpleSolvers 0.14). Step 80 stops after 37
   iterations at `r₀ = 174.7` and `r/r₀ = 1.71e-8`: SimpleSolvers reports stagnation at
   `‖r‖ = 2.98e-6`, a floor that no step lowers, because the residual lies outside the range of the
   Jacobian (share 1.000), and Levenberg–Marquardt from that iterate stops at its μ cap without
@@ -642,7 +661,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K92 · The family's pivoted QR keeps a direction that the SVD's rank cut drops, and the Newton step along it grows the residual.
 
-- location: `src/couplings/fixed_boundary.jl:484` (`initsolver(::Newton, …)`), `:202`
+- location: `src/couplings/fixed_boundary.jl:515` (`initsolver(::Newton, …)`), `:204`
   (`fixed_boundary_qr_cut`)
 - evidence: on the case of K91, step 21 stops at the cap of 300 iterations at `r₀ = 129.3` and
   `r/r₀ = 9.97e-3`. At the cut `1e-12 σ₁` the SVD of the slab Jacobian keeps 30 directions, and
@@ -651,36 +670,43 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   times longer (`5.0e-3` against `3.3e-5`) and multiplies `‖r‖` by 2.9 at the full step.
   Levenberg–Marquardt from the same iterate converges in 20 trials (`r/r₀ = 3.4e-9`). Which steps
   fail depends on round-off in the history: the 21-step run of the same case converges at step 21,
-  as K59 records for the network's generated kernels. The route of the fix is the cut SVD of the
-  port to `GeometricSolvers`; the package keeps the pivoted QR until then.
+  as K59 records for the network's generated kernels. It is a defect of a caller's
+  `solver = SimpleSolvers.Newton()`, which keeps the pivoted QR: the default GeometricSolvers
+  `Newton` takes the SVD cut at the same `fixed_boundary_qr_cut`. Whether the default solves K91's
+  case is not verified.
 - kind: defect
 - found: 2026-11-23
 
 ### K93 · SimpleSolvers' Newton loop makes no progress for 298 iterations at a step that two plain Newton steps solve.
 
-- location: `src/couplings/fixed_boundary.jl:484` (`initsolver(::Newton, …)`); SimpleSolvers 0.14,
+- location: `src/couplings/fixed_boundary.jl:515` (`initsolver(::Newton, …)`); SimpleSolvers 0.14,
   its Newton loop
 - evidence: `Wave` at `h = 0.05` over 160 steps to `t = 8`, `:tsr`, with
-  `FixedBoundaryNetwork(Sx = 8, St = 10, ncells = 20, nq = (6, 4))`, `Continuation()` and the
-  default `Newton()`, in `Float64` (Julia 1.13, SimpleSolvers 0.14), converges at 159 of 160
+  `FixedBoundaryNetwork(Sx = 8, St = 10, ncells = 20, nq = (6, 4))`, `Continuation()` and
+  SimpleSolvers' `Newton()`, in `Float64` (Julia 1.13, SimpleSolvers 0.14), converges at 159 of 160
   steps. Step 25 (`t = 1.25`) stops at the cap of 300 iterations at `r₀ = 1.014` and
   `r/r₀ = 1.445e-4`, with no progress for 298 iterations and no line-search failure in the status.
   At the final iterate the QR step and the SVD step agree (rank 27, `‖δ‖ = 2.9e-3`), and two plain
   full Newton steps of the same factorization converge (`r/r₀ = 2.1e-6`, then `1.3e-11`), so the
   stall is in the loop of `SimpleSolvers` and not in the factorization. Which steps fail depends
-  on round-off in the history, as K59 records for the network's generated kernels.
+  on round-off in the history, as K59 records for the network's generated kernels. The default
+  GeometricSolvers `Newton` does not reach it: only a caller's `solver = SimpleSolvers.Newton()`
+  runs SimpleSolvers' loop.
 - kind: upstream
 - found: 2026-11-23
 
-### K94 · On the coarse quadrature of `ncells = 3`, the default `Newton()` stalls at the cap where Levenberg–Marquardt reduces the residual by six orders.
+### K94 · On the coarse quadrature of `ncells = 3`, the Newton solvers stall at the cap where Levenberg–Marquardt reduces the residual by six orders.
 
-- location: `src/couplings/fixed_boundary.jl:391` (`default_solver`), `:484`
+- location: `src/couplings/fixed_boundary.jl:397` (`default_solver`), `:515`
   (`initsolver(::Newton, …)`)
 - evidence: `Wave` at `h = 0.05` over two steps, with
   `FixedBoundaryNetwork(Sx = 8, St = 10, ncells = 3, nq = (6, 4))`, `Continuation()` and the
-  family's default options, in `Float64` (Julia 1.13.4, SimpleSolvers 0.14.4). Under the default
+  family's default options, in `Float64` (Julia 1.13.4, SimpleSolvers 0.14.4). Under SimpleSolvers'
   `Newton()` both steps stop at the cap of 300 iterations, in both forms: from `r₀ = [0.4689,
-  0.0544]` to `r = [0.4559, 0.0317]`. Under `LevenbergMarquardt()` both steps also stop at 300
+  0.0544]` to `r = [0.4559, 0.0317]`. Under the default GeometricSolvers `Newton` both steps stop
+  at the cap too, in its own record: from `r₀ = [0.5072, 0.3143]` to `r = [1.01e-3, 2.20e-3]`
+  (`:abg`) and from `r₀ = [0.5072, 0.3035]` to `r = [9.54e-4, 7.23e-3]` (`:tsr`), GeometricSolvers
+  0.1.4. Under `LevenbergMarquardt()` both steps also stop at 300
   iterations, at `r = [1.18e-7, 1.37e-7]` (`:abg`) and `[6.96e-7, 6.07e-7]` (`:tsr`) from
   `r₀ = [0.4689, 0.398]`, so their ratios are above `f_reltol = 1e-8` as well. Every measurement behind the
   default is on `ncells = 20`, and the default's docstring is limited to it. `fixed_ansatz` in
@@ -720,7 +746,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K96 · `least_squares!` infers `Any`, and `lm_solve!` infers `iterations::Any`, because two GeometricSolvers constructors infer a non-concrete type.
 
-- location: `src/core/levenberg_marquardt.jl:176` (`lm_method`), `:253` (`lm_setup`);
+- location: `src/core/levenberg_marquardt.jl:173` (`lm_method`), `:240` (`lm_setup`);
   GeometricSolvers 0.1.0's `LevenbergMarquardt(R; …)` and `BlockEliminated(…)`
 - evidence: `LevenbergMarquardt(T; μ₀, …)` with a runtime `μ₀` infers
   `LevenbergMarquardt{T, Val{_A}}`, because it returns `Val(scaling)` from a runtime `Symbol`, and
@@ -738,7 +764,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K97 · A step that a GeometricSolvers method ends at `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` warns twice.
 
-- location: `src/core/integrate.jl:130-134` (the warning of a step that has not converged);
+- location: `src/core/integrate.jl:144-148` (the warning of a step that has not converged);
   GeometricIntegratorsBase 0.7.3, `ext/GeometricIntegratorsBaseGeometricSolversExt.jl`, `report`
 - evidence: the extension warns "GeometricSolvers returned <code> (occurrence n of this solver)"
   at the occurrences 1, 2, 4, 8, … of such a code in one solver, and `integrate` warns "The
@@ -748,14 +774,17 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `solver = GeometricSolvers.Newton()`, `min_iterations = 0, max_iterations = 0`) asserts the four
   warnings in order: `MAXITERS` occurrence 1, step 1, `MAXITERS` occurrence 2, step 2. One warning
   per unconverged step needs one of the two sources to yield to the other: the extension's
-  warning belongs to GeometricIntegratorsBase, and `integrate`'s to this package.
+  warning belongs to GeometricIntegratorsBase, and `integrate`'s to this package. The default
+  solver of every family is a GeometricSolvers `Newton`, so a run that names no solver reaches it:
+  the testsets R1a and R1b of `test/integration/integrator_shell.jl` assert the interleaved
+  warnings on the default.
 - kind: defect
 - found: 2026-12-02; a limit of the chosen form: the change that brings in GeometricSolvers
   methods keeps both warnings and records the doubled one
 
 ### K98 · A step on a GeometricSolvers method dispatches `check_solver_status` and `record_step!` at run time, because the seam's status infers the abstract `SolverStatus`.
 
-- location: `src/core/slab_integrator.jl:801-803`, `src/baselines/box_scheme.jl:497-499`;
+- location: `src/core/slab_integrator.jl:970-972`, `src/baselines/box_scheme.jl:503-505`;
   GeometricIntegratorsBase 0.7.3, `ext/GeometricIntegratorsBaseGeometricSolversExt.jl:28`,
   `:77-79`
 - evidence: the extension holds the built solver as `held::Base.RefValue{Any}`, so
@@ -765,44 +794,52 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   assertion in the extension, a step allocates 12508 B in place of 12972 B on the B-spline slab
   and 8380 B in place of 8844 B on the box scheme, and the step time is unchanged within noise
   (Julia 1.13.4). Reading the status from `state.status` in this package changes neither the bytes
-  nor the time. The fix is that assertion in the extension.
+  nor the time. The fix is that assertion in the extension. The default solver of every family is
+  a GeometricSolvers `Newton`, so every step of a run that names no solver pays it.
 - kind: upstream
 - found: 2026-12-03; a limit of the chosen form: the change that brings in GeometricSolvers
   methods asserts no type at the call, because no pinned inference or allocation test of the
   package covers `integrate_step!`
 
-### K99 · `GeometricSolvers.Newton()` ends a run of the symbolic or the network ansatz at its first step with `SINGULAR`, and no test runs either family on a GeometricSolvers method.
+### K99 · A caller's `GeometricSolvers.Newton()` ends a run of the symbolic or the network ansatz at its first step with `SINGULAR`.
 
-- location: `src/core/integrate.jl:82-87` (the `integrate` docstring)
-- evidence: the default linear solve of `GeometricSolvers.Newton()` is `LUFactorization()`, and
-  neither family adds a rank cut to a caller's method. The symbolic travelling wave of
-  `test/ansatz/symbolic.jl` (`travelling_problem(Float64)`, `travelling_ansatz(Float64)`,
-  `WeakInitialAndBoundaryConditions()`, five steps) warns "The nonlinear solver failed at timestep
-  n=1: GeometricSolvers returned SINGULAR after 1 iterations" and keeps no trace; with
-  `GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization())` every step converges
-  in one iteration, at residuals of at most `7.4e-15`. The `:all` `NetworkAnsatz` (`S = 10`,
-  `degree = 3`, `ncells = (2, 5)`, `FitTo(InitialCondition(); method = OrthogonalGreedy())`, `Wave`
-  over five steps) returns `SINGULAR after 4 iterations` at n=1; with `SVDFactorization` it takes
-  all five steps, and the first four do not converge, as K38 records for every solver (Julia
-  1.13.4, GeometricSolvers 0.1.3, GeometricIntegratorsBase 0.7.4).
-- kind: missing test
-- found: PR #95; a limit of the chosen form: the change that brings in GeometricSolvers methods
-  takes the symbolic and the network ansatz's method as the caller gives it, with no rank cut of
-  their own
+- location: `src/core/integrate.jl` (the `integrate` docstring)
+- evidence: the default linear solve of `GeometricSolvers.Newton()` is `LUFactorization()`, and a
+  `GeometricSolvers.Newton` that a caller names keeps its linear solve: the family cuts an
+  `SVDFactorization` that names no cut and changes no other method. The symbolic travelling wave
+  of `test/ansatz/symbolic.jl` (`travelling_problem(Float64)`, `travelling_ansatz(Float64)`,
+  `WeakInitialAndBoundaryConditions()`, five steps) with `solver = GeometricSolvers.Newton()` warns
+  "The nonlinear solver failed at timestep n=1: GeometricSolvers returned SINGULAR after 1
+  iterations" and keeps no trace; on the family's default, `Newton` with the SVD cut at
+  `√eps(T)` and `DogLeg()`, every step converges in one iteration, at residuals of at most
+  `7.4e-15` (Julia 1.13.4, GeometricSolvers 0.1.4 and 0.1.5, GeometricIntegratorsBase 0.7.4). The
+  `:all` `NetworkAnsatz`
+  (`S = 10`, `degree = 3`, `ncells = (2, 5)`, `FitTo(InitialCondition(); method =
+  OrthogonalGreedy())`, `Wave` over five steps) returns `SINGULAR after 4 iterations` at n=1 with
+  `GeometricSolvers.Newton()` (GeometricSolvers 0.1.3 and 0.1.5); with `SVDFactorization` it takes
+  all five steps, and the first four do not converge, as K38 records for every solver
+  (GeometricSolvers 0.1.3). Under GeometricSolvers 0.1.5, on `Wave` with `h = 0.05`,
+  `xstep = 0.05` and the time span `(0, 0.25)`, none of the five steps converges: the steps end at
+  `STALLED` or `MAXITERS`, with `residual / r₀` from `5.9e-7` to `8.8e-2`.
+- kind: defect
+- found: PR #95; a limit of the chosen form: a caller's linear solve is kept, and only an
+  `SVDFactorization` with no cut of its own takes the family's cut
 
 ### K100 · A `:last_layer` network's direct linear solve has no `BigFloat` factorisation, because GeometricSolvers' dense SVD takes only LAPACK element types.
 
-- location: `src/ansatz/network.jl:259` (`direct_method`), `src/core/slab_integrator.jl:728`
+- location: `src/ansatz/network.jl:259` (`direct_method`), `src/core/slab_integrator.jl:897`
   (`factorise_held`)
 - evidence: `factorise_held(nothing, BigFloat[2 1; 1 3], direct_method(ansatz, BigFloat))`, with
   the `NetworkAnsatz(S = 20, D = 2, mode = :last_layer, degree = 3, ncells = (2, 5))` of E3b at
   `BigFloat`, raises `MethodError: no method matching
   factorize!!(::GeometricSolvers.DenseSVD{Matrix{BigFloat}, …},
   ::GeometricSolvers.SVDFactorization{Nothing, Nothing}, ::Matrix{BigFloat})` (Julia 1.13.4,
-  GeometricSolvers 0.1.3). Under the network's default solver the run stops earlier, when the
-  integrator is built, at SimpleSolvers' refusal of `LapackPivotedQR` at `BigFloat`, as before the
-  direct mode moved to GeometricSolvers; `integrate` of the E3b method on a `BigFloat`
-  `LinearTransport` raises that `ArgumentError`. A B-spline direct run at `BigFloat` factorises with
+  GeometricSolvers 0.1.3). Under the network's default GeometricSolvers `Newton` the integrator
+  builds at `BigFloat`, and `integrate` of a `:last_layer` network (`S = 4`, `degree = 3`,
+  `ncells = (2, 5)`) with `linear_solver = true` on a `BigFloat` `Wave` raises this `MethodError`
+  at its first step (GeometricSolvers 0.1.4); under `solver = SimpleSolvers.Newton()` the run stops
+  earlier, when the integrator is built, at SimpleSolvers' refusal of `LapackPivotedQR` at
+  `BigFloat`. A B-spline direct run at `BigFloat` factorises with
   GeometricSolvers' generic LU and converges (R2 of `test/ansatz/tensor_bspline.jl`).
 - kind: upstream
 - found: 2026-12-04, one issue with K53; a limit of the chosen form: the network's linear method is
@@ -810,7 +847,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K101 · A B-spline direct linear run allocates a fixed amount per run more than on SimpleSolvers' linear solver, because its first factorisation takes a new Jacobian from `jacobian_of`.
 
-- location: `src/core/slab_integrator.jl:776-779` (the Jacobian and its factorisation)
+- location: `src/core/slab_integrator.jl:945-948` (the Jacobian and its factorisation)
 - evidence: on the B-spline slabs of `Wave` and `VectorWave` (`h = 0.05`, `xstep = 0.25`,
   `degree = 2`, `n = 3`, `ncells = (2, 4)` and `(2, 12)`, under `CoefficientRestriction()` and
   `WeakInitialAndBoundaryConditions()`, in `Float32` and `Float64`), the difference of
@@ -821,7 +858,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   more than at `b6369c2`. `jacobian_of` of a linear function of the same size allocates all but
   7.6 kB to 12.0 kB of it (2768 B and 428240 B in those two configurations), and
   `GeometricSolvers.refactorize!!` 80 B. The held solver's field,
-  `Union{Nothing, GeometricSolvers.LinearSolver}` (`src/core/slab_integrator.jl:397`), is read
+  `Union{Nothing, GeometricSolvers.LinearSolver}` (`src/core/slab_integrator.jl:566`), is read
   through the function barrier `direct_solve!`, whose arguments are arrays, so its run-time
   dispatch adds no bytes to a step. Each figure is the smallest `@allocated` of three runs on a
   built integrator after a first run (Julia 1.13.4, GeometricSolvers 0.1.4, 1 BLAS thread,
@@ -840,7 +877,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - evidence: `code_typed(MultisymplecticIntegrators.jacobian_of, (typeof(f!), Vector{Float64}, Int))`
   with a trivial `f!` gives `Union{Matrix{Any}, Matrix{Float64}, Matrix{T} where
   T<:ForwardDiff.Dual{…}}`: ForwardDiff selects its chunk at run time. The Levenberg–Marquardt
-  path and the direct linear step (`src/core/slab_integrator.jl:776-777`) take their Jacobian from
+  path and the direct linear step (`src/core/slab_integrator.jl:945-946`) take their Jacobian from
   it, so each factorisation of a direct run selects the chunk once at run time; its result goes to
   `factorise_held`, which the held solver's field of abstract type dispatches at run time already.
   A `JacobianConfig` with a fixed chunk is the fix (Julia 1.13.4, GeometricSolvers 0.1.3).
@@ -848,10 +885,92 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - found: 2026-12-05; a limit of the chosen form for the direct step, whose Jacobian comes from
   `jacobian_of` by the decision of the direct mode's port to GeometricSolvers
 
-### K103 · `test/initial_guess/trained_hidden_layer.jl` imports `jacobian!` and `jacobianmatrix` from SimpleSolvers and uses neither.
+### K104 · A Newton step at `BigFloat` on the default of the symbolic, the network and the fixed-boundary slab throws, because GeometricSolvers' dense SVD takes only LAPACK element types.
 
-- location: `test/initial_guess/trained_hidden_layer.jl:13`
-- evidence: `grep -n -E 'jacobian!|jacobianmatrix' test/initial_guess/trained_hidden_layer.jl`
-  matches only the import line; the fix is `import SimpleSolvers: config`
-- kind: dead code
-- found: 2026-12-05
+- location: `src/ansatz/symbolic.jl:400`, `src/ansatz/network.jl:832`,
+  `src/couplings/fixed_boundary.jl:397` (`default_solver`); GeometricSolvers' dense SVD (as K100)
+- evidence: on `Wave.problem(T = BigFloat, timestep = 0.05)` over one step, the default builds
+  for every family. A symbolic slab (`p[1] * sin(p[2] * x - p[3] * t)`, `start = [1, 1, 1]`,
+  `WeakInitialAndBoundaryConditions()`, `xstep = 0.25`), an `:all` network slab (`S = 2`,
+  `degree = 3`, `ncells = (2, 5)`, `quadrature_order = 4`) and a fixed-boundary slab
+  (`Sx = St = 4`, `ncells = 3`, `xstep = 0.05`, `f_reltol = big"1e-30"`) throw `MethodError: no
+  method matching factorize!!(::GeometricSolvers.DenseSVD{Matrix{BigFloat}, …}` at the first
+  step. Under `solver = SimpleSolvers.Newton()` the three are refused when the integrator is built,
+  because LAPACK's pivoted QR refuses `BigFloat`, as on `6a1252f`. The B-spline slab
+  (`degree = 2`, `ncells = (2, 4)`, `n = 3`, `x_boundary = Dirichlet()`,
+  `CoefficientRestriction()`, `xstep = 0.25`) and the box scheme converge on the default in one
+  iteration, and on SimpleSolvers' `Newton()` in two (Julia 1.13.4, GeometricSolvers 0.1.5,
+  GeometricIntegratorsBase 0.7.4, arm64 macOS).
+- kind: upstream
+- found: 2026-12-05, issue #98; a limit of the chosen form: GeometricSolvers' `Newton` is the
+  default of every family, with no fallback at `BigFloat`
+
+### K106 · The steps of the hard-constraint lifting's test slab do not converge on the default solver.
+
+- location: `test/couplings/hard_constraint_lifting.jl:204-253` (L1)
+- evidence: L1 integrates `lifting_problem(T; steps = 1)` and `lifting_problem(T; steps = 2)` with
+  `lifting_method(T)` on the default GeometricSolvers `Newton` with `DogLeg()`. In `Float64` each of
+  the three solves ends at `MAXITERS`, and the two-step run records `converged == [false, false]`
+  with `residual / r₀` of `4.0e-3` and `8.1e-4`; in `Float32` each solve ends at
+  `LINESEARCH_FAILED`, with `3.1e-3` and `1.2e-3`. L1 asserts the lifted field at the boundary and
+  the carried trace, which hold on these iterates. The full step without a globalization stops at
+  a spurious root, whose top trace is at most `2.6e-9` against `1.17`, and fails L1. Under
+  `Backtracking`, `StrongWolfe`, `Bisection` and `LevenbergMarquardt` the `Float64` solves end at
+  `MAXITERS` or `LINESEARCH_FAILED` too, and `solver = SimpleSolvers.Newton()` leaves both steps
+  of the two-step run unconverged in both types (Julia 1.13.4, GeometricSolvers 0.1.4,
+  GeometricIntegratorsBase 0.7.4, SimpleSolvers 0.14.4). The default's figures are the same under
+  GeometricSolvers 0.1.5.
+- kind: defect
+- found: 2026-12-05; a limit of the chosen form: the default takes `GeometricSolvers.DogLeg()`, and
+  none of the globalizations above converges these steps
+
+### K107 · The steps of the two-output network on `VectorWave` do not converge on the default solver.
+
+- location: `test/ansatz/network_cases.jl:73-97` (N4)
+- evidence: N4 integrates ten steps of `VectorWave` (`β = 0.5`, `h = 0.05`) with
+  `network_ansatz(T; S = 10, D = 2)` under `WeakInitialAndBoundaryConditions()` and the
+  `FitTo(InitialCondition(); method = OrthogonalGreedy())` guess, on the default GeometricSolvers
+  `Newton` with `DogLeg()`. In `Float64` every step takes the cap of 100 iterations and warns
+  `MAXITERS`, with `residual / r₀` from `8.3e-4` to `1.6e-2` (step 1: `3.95` to `6.3e-2`); in
+  `Float32` the steps take 5 to 9 iterations and warn `LINESEARCH_FAILED` or `STALLED`, with
+  `residual / r₀` from `2.4e-3` to `0.14`. No step converges. N4 asserts finite states and a
+  residual below the initial one at step 1, which hold. The full step without a globalization
+  grows the residual of step 1 from `3.95` to `4.35e5` and fails N4. Under `Backtracking`,
+  `StrongWolfe`, `Bisection` and `LevenbergMarquardt` the `Float64` solves end at `MAXITERS` or
+  `LINESEARCH_FAILED` too, and `solver = SimpleSolvers.Newton()` converges none of the ten steps in
+  either type (Julia 1.13.4, GeometricSolvers 0.1.4, GeometricIntegratorsBase 0.7.4,
+  SimpleSolvers 0.14.4). The default's figures are the same under GeometricSolvers 0.1.5.
+- kind: defect
+- found: 2026-12-05; a limit of the chosen form: the default takes `GeometricSolvers.DogLeg()`, and
+  none of the globalizations above converges these steps
+
+### K108 · The default solver stops a linear B-spline slab after one Newton step, and in `Float32` that step leaves the error of A3a's finest mesh above the discretisation error.
+
+- location: `test/couplings/weak_multipliers.jl:433-471` (A3a)
+- evidence: A3a's slab (`wave_ansatz(T; ncells = (2, cells), x_boundary = Free())` under
+  `WeakInitialAndBoundaryConditions`, `cells ∈ (5, 10, 20)`) is linear, and the default
+  GeometricSolvers `Newton` accepts it after one iteration at GeometricIntegratorsBase's
+  `min_iterations = 1`. In `Float32` the observed order of the fine pair is then `1.819` for the
+  Lagrange multiplier basis and `2.216` for the B-spline basis, against `3.398` and `3.283` with
+  `min_iterations = 2`, the second step SimpleSolvers took; in `Float64` the two pairs reach `3.97`
+  and `4.01` with `min_iterations = 2`. A3a passes `min_iterations = 2`; the default keeps
+  `min_iterations = 1` (Julia 1.13.4, GeometricSolvers 0.1.4 and 0.1.5, GeometricIntegratorsBase
+  0.7.4).
+- kind: defect
+- found: 2026-12-05; a limit of the chosen form: the default keeps the stop of its options
+
+### K109 · The first `Float64` step of the registry's symbolic entry does not converge on the default solver.
+
+- location: `test/ansatz/symbolic.jl:901` (A5a)
+- evidence: A5a integrates the entry's `symbolic_problem` with `symbolic_method` at
+  `f_abstol = 0` and `f_reltol = symbolic_f_reltol(T)`, `1e-12` in `Float64`. On the default
+  GeometricSolvers `Newton` with `DogLeg()` the two `Float64` steps take 5 and 3 iterations and end
+  at `residual / r₀` of `1.46e-12` and `4.2e-13`, so `converged == [false, true]`; with
+  `solver = SimpleSolvers.Newton()` they take 6 and 3 iterations, at `9.8e-13` and `1.0e-13`, and
+  both converge. In `Float32` neither solver converges a step: `2.0e-4` and `1.4e-4` on the
+  default, `1.3e-4` and `7.9e-5` on SimpleSolvers' `Newton`, against `1e-6`. A5a records the
+  convergence and does not assert it (Julia 1.13.4, GeometricSolvers 0.1.4 and 0.1.5,
+  GeometricIntegratorsBase 0.7.4, SimpleSolvers 0.14.4).
+- kind: defect
+- found: 2026-12-05; a limit of the chosen form: the default takes `GeometricSolvers.DogLeg()`
+  at the stop of its options

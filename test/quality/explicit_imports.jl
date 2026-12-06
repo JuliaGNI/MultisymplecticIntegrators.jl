@@ -11,9 +11,12 @@ using Test
 # `residual!`, `solutionstep`, `solver` and `solverstate` from `GeometricIntegratorsBase`;
 # `initial_residual`, `isconverged` and `method` from `SimpleSolvers`; `Jacobian` and `derivative`
 # from `SymbolicNeuralNetworks`; `layers` from `AbstractNeuralNetworks`; and `gradient`, `jacobian`
-# and `value` from `ForwardDiff`.
+# and `value` from `ForwardDiff`. The one qualified access to a name its owner does not declare
+# public is `GeometricSolvers.LinearMethod`, the supertype of GeometricSolvers' linear methods, on
+# which a caller's `linear_solver_method` is checked.
 test_explicit_imports(
     MultisymplecticIntegrators;
     no_implicit_imports = false,
-    all_explicit_imports_are_public = false
+    all_explicit_imports_are_public = false,
+    all_qualified_accesses_are_public = (; ignore = (:LinearMethod,))
 )

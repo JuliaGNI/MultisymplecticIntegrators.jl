@@ -191,9 +191,11 @@ if !@isdefined(FixedBoundaryData)
     @doc """
         fixed_boundary_qr_cut(::Type{T})
 
-    The relative rank cut of the pivoted QR a `Newton()` step takes, at element type `T`.
+    The relative rank cut of the pivoted QR and of the SVD that a Newton step of the family takes,
+    at element type `T`: the QR of a SimpleSolvers `Newton()` and the `SVDFactorization` of a
+    GeometricSolvers `Newton` that names no cut of its own.
 
-    `Float64` is `1e-12`. The factorization's own default `√eps(T) = 1.49e-8` drops two singular
+    `Float64` is `1e-12`. The QR's own default `√eps(T) = 1.49e-8` drops two singular
     directions of a slab's Jacobian in which the residual stalls, so the cut is the floor the step
     reaches rather than the factorization's guess. Another element type takes `10 eps(T)`, the same
     floor in its own round-off: a cut below it would keep directions that the factorization at that
@@ -381,23 +383,37 @@ else
     default_fit(::FixedBoundaryNetwork) = BubbleGreedy()
 
     @doc """
-    A fixed-boundary slab is solved by `Newton()`, which the family's `initsolver` gives the
-    minimum-norm step of a pivoted QR cut at [`fixed_boundary_qr_cut`](@ref). From the
-    `Continuation()` guess, on the quadrature of `ncells = 20` cells, it converges at steps where
-    Levenberg–Marquardt stops above the tolerance; on the coarser `ncells = 3` it stalls at its
-    cap where Levenberg–Marquardt reduces the residual by six orders (K94 in `KNOWN_ISSUES.md`).
-    [`LevenbergMarquardt`](@ref) is a solver a caller may name.
+    A fixed-boundary slab is solved by GeometricSolvers' `Newton`, globalised by the dogleg trust
+    region of `GeometricSolvers.DogLeg`, with the truncated SVD of
+    `GeometricSolvers.SVDFactorization` as its linear solve, which the slab's `initsolver` cuts at
+    [`fixed_boundary_qr_cut`](@ref), `1e-12` at `Float64`: under a full Newton step, the SVD's own
+    default cut leaves steps of `Wave` at `h = 0.05` unconverged, with a field error of `1.3` after
+    20 steps against `6.6e-4`. A caller's SimpleSolvers `Newton()` takes the minimum-norm step of a
+    pivoted QR cut at the same value. That SimpleSolvers `Newton()`, from the `Continuation()`
+    guess on the quadrature of `ncells = 20` cells, converges at steps where Levenberg–Marquardt
+    stops above the tolerance; on the coarser `ncells = 3` it stalls at its cap where
+    [`LevenbergMarquardt`](@ref), which a caller may name, reduces the residual by six orders (K94).
     """
-    default_solver(::SpaceTimeGalerkin{<:FixedBoundaryNetwork}) = Newton()
+    function default_solver(::SpaceTimeGalerkin{<:FixedBoundaryNetwork})
+        return GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization(),
+            globalization = GeometricSolvers.DogLeg())
+    end
+
+    @doc """
+        newton_cut(ansatz::FixedBoundaryNetwork, ::Type{T})
+
+    A fixed-boundary slab's SVD is cut at [`fixed_boundary_qr_cut`](@ref), as its pivoted QR is.
+    """
+    newton_cut(::FixedBoundaryNetwork, ::Type{T}) where {T} = fixed_boundary_qr_cut(T)
 
     @doc """
         default_options(method, problem)
 
     The family's solver options: a step converges on the rule of `step_converged` at
     `f_abstol = 0` and the element type's own relative tolerance, and a solve is capped at 300
-    iterations. They are the defaults of both the family's `Newton()` and the
-    [`LevenbergMarquardt`](@ref) a caller may name instead, so that an affine control and a dead
-    branch are measured under one rule.
+    iterations. They are the defaults of the family's `Newton`, GeometricSolvers' or
+    SimpleSolvers', and of the [`LevenbergMarquardt`](@ref) a caller may name instead, so that an
+    affine control and a dead branch are measured under one rule.
 
     The tolerance is handed on as `nothing`, because `GeometricIntegrator` merges these defaults
     into the caller's keywords before any solver is built: the family's `initsolver` resolves it from
@@ -442,9 +458,9 @@ else
     element type the family has not measured. The family's other options, `f_abstol = 0` and the cap
     of 300 iterations, reach the solver as the caller's own options do.
 
-    The method is used as given, with the linear solve it names: the family's rank cut is the
-    caller's to set, as
-    `linsolve = GeometricSolvers.SVDFactorization(; rtol = fixed_boundary_qr_cut(T))`.
+    A `GeometricSolvers.Newton` reaches this method with its linear solve settled: an
+    `SVDFactorization` with no cut of its own is cut at [`fixed_boundary_qr_cut`](@ref) first. Any
+    other method is used as given, with the linear solve it names.
     """
     function initsolver(solvermethod::GeometricSolvers.NonlinearMethod,
             method::SpaceTimeGalerkin{<:FixedBoundaryNetwork}, caches::CacheDict; kwargs...)
@@ -452,6 +468,21 @@ else
         return invoke(initsolver,
             Tuple{GeometricSolvers.NonlinearMethod, GeometricMethod, CacheDict},
             solvermethod, method, caches; options...)
+    end
+
+    @doc """
+        initsolver(solvermethod::GeometricSolvers.Newton, method, caches; kwargs...)
+
+    A fixed-boundary integrator's solver for a GeometricSolvers `Newton`: the slab's method for a
+    `Newton` settles its linear solve and its cut, and the family's method for a GeometricSolvers
+    method then resolves the tolerance. This method only decides between the two, which would
+    otherwise both apply.
+    """
+    function initsolver(solvermethod::GeometricSolvers.Newton,
+            method::SpaceTimeGalerkin{<:FixedBoundaryNetwork}, caches::CacheDict; kwargs...)
+        return invoke(initsolver,
+            Tuple{GeometricSolvers.Newton, SpaceTimeGalerkin, CacheDict},
+            solvermethod, method, caches; kwargs...)
     end
 
     @doc """

@@ -319,7 +319,8 @@ end
         end
         # A `BigFloat` slab converts the `Float64` ends of the method to new `BigFloat` objects
         # at every fit, and a second fit with the same method keeps the table the first one built.
-        # The LAPACK solver of a network refuses `BigFloat`, so the slab names a plain-Julia one.
+        # The LAPACK solver of a network's SimpleSolvers `Newton` refuses `BigFloat`, so the slab
+        # names that solver with a plain-Julia linear solve.
         T = BigFloat
         problem = Wave.problem(T = T, timespan = (zero(T), T(0.05)), timestep = T(0.05),
             xstep = T(0.05))
@@ -328,7 +329,7 @@ end
             quadrature_order = 4)
         c = cache(GeometricIntegrator(problem,
             SpaceTimeGalerkin(ansatz, WeakInitialAndBoundaryConditions());
-            linear_solver_method = SimpleSolvers.PivotedQR()))
+            solver = SimpleSolvers.Newton(), linear_solver_method = SimpleSolvers.PivotedQR()))
         sample, _ = greedy_sample(T, c, problem, (t, x) -> sin(2 * π * x) * cos(π * t))
         w, method = zeros(T, ansatz.np), OrthogonalGreedy(Nw = 4, Nb = 4)
         M.fit!(w, method, ansatz, sample, c)
