@@ -14,17 +14,6 @@ keeping.
 
 ## [Unreleased] — targeting 0.1.0
 
-### New Features
-
-- **Space-dependent Lagrangian densities via `point_parameters(params, x)`.** Densities whose
-  parameter `NamedTuple` carries key `:x` receive the local quadrature or box coordinate across
-  `density_derivatives!`, `momentum_load!`, `flux_load!`, `box_residual!`, `energy_error`, and
-  `FixedBoundary`, with zero overhead when `:x` is absent.
-- **Arbitrary spatial `SimpleSplines.Mesh` on `TensorBSplineAnsatz`.** `TensorBSplineAnsatz` accepts
-  an optional `xmesh::Union{Nothing, SimpleSplines.Mesh}` keyword (`UniformMesh`, `GeneralMesh`,
-  `GradedMesh`), validates its endpoints and cell count against `xspan` and `ncells`, and supports
-  `x_boundary = Periodic()` end-to-end with `CoefficientRestriction()`.
-
 ### Breaking Changes
 
 - **The package is rebuilt on the current GeometricBase stack, and every integrator family is back
@@ -249,6 +238,14 @@ keeping.
 
 ### New Features
 
+- **Space-dependent Lagrangian densities via `point_parameters(params, x)`.** Densities whose
+  parameter `NamedTuple` carries key `:x` receive the local quadrature or box coordinate across
+  `density_derivatives!`, `momentum_load!`, `flux_load!`, `box_residual!`, `energy_error`, and
+  `FixedBoundary`, with zero overhead when `:x` is absent.
+- **Arbitrary spatial `SimpleSplines.Mesh` on `TensorBSplineAnsatz`.** `TensorBSplineAnsatz` accepts
+  an optional `xmesh::Union{Nothing, SimpleSplines.Mesh}` keyword (`UniformMesh`, `GeneralMesh`,
+  `GradedMesh`), validates its endpoints and cell count against `xspan` and `ncells`, and supports
+  `x_boundary = Periodic()` end-to-end with `CoefficientRestriction()`.
 - **A GeometricSolvers method solves the steps of every family.** `integrate(problem, method;
   solver = GeometricSolvers.Newton())`, or any other `GeometricSolvers.NonlinearMethod`, solves each
   step through the GeometricSolvers extension of GeometricIntegratorsBase, so the bounds rise to

@@ -87,10 +87,10 @@ function TensorBSplineAnsatz(; degree, ncells = nothing, xspan = nothing,
             (isfinite(xsp[1]) && isfinite(xsp[2])) ||
                 throw(ArgumentError("xspan must be finite, got $xsp"))
             xsp[1] < xsp[2] || throw(ArgumentError("xspan must increase, got $xsp"))
-            (xm_a == xsp[1] && xm_b == xsp[2]) || throw(ArgumentError(
-                "xmesh span ($xm_a, $xm_b) does not match xspan $xsp"))
             eltype(xmesh) === T || throw(ArgumentError(
                 "xmesh element type $(eltype(xmesh)) does not match xspan type $T"))
+            (xm_a == xsp[1] && xm_b == xsp[2]) || throw(ArgumentError(
+                "xmesh span ($xm_a, $xm_b) does not match xspan $xsp"))
         end
         if ncells === nothing
             c = (1, Int(xm_cells))

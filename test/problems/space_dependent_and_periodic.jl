@@ -121,6 +121,11 @@ end
         other_span = T === Float64 ? (0.0f0, 1.0f0) : (0.0, 1.0)
         @test_throws r"^ArgumentError: xmesh element type .* does not match xspan type .*$" TensorBSplineAnsatz(
             degree = 2, ncells = (1, 6), xspan = other_span, xmesh = gmesh)
+        # Non-dyadic endpoint still reports the element-type mismatch first
+        nondyadic_mesh = UniformMesh(6, zero(T) .. T(0.1))
+        other_nondyadic = T === Float64 ? (0.0f0, 0.1f0) : (0.0, 0.1)
+        @test_throws r"^ArgumentError: xmesh element type .* does not match xspan type .*$" TensorBSplineAnsatz(
+            degree = 2, ncells = (1, 6), xspan = other_nondyadic, xmesh = nondyadic_mesh)
         @test_throws r"^ArgumentError: xspan must be finite, got .*$" TensorBSplineAnsatz(
             degree = 2, ncells = (1, 6), xspan = (T(NaN), one(T)))
         @test_throws r"^ArgumentError: ncells must be given when xmesh is not provided$" TensorBSplineAnsatz(
@@ -163,6 +168,14 @@ end
         @test maximum(solution_error(prob, res_grd)) < T(1e-2)
         @test maximum(energy_error(prob, m_grd, res_grd.traces)) < T(1e-2)
 
+        # WeakInitialCondition on spatially varying density
+        m_wic = SpaceTimeGalerkin(a_uni, WeakInitialCondition())
+        res_wic = integrate(prob, m_wic)
+        @test all(res_wic.stats.converged)
+        assert_no_upcast(res_wic.solution.u[end], T)
+        @test maximum(solution_error(prob, res_wic)) < T(1e-2)
+        @test maximum(energy_error(prob, m_wic, res_wic.traces)) < T(1e-2)
+
         # BoxScheme on spatially varying density
         res_box = integrate(prob, BoxScheme())
         @test all(res_box.stats.converged)
@@ -173,6 +186,21 @@ end
         @test eltype(eerr_box) === T
         @test maximum(err_box) < T(5e-2)
         @test maximum(eerr_box) < T(1e-2)
+
+        # BoxScheme and FixedBoundary Predictor refuse spatially varying λ(x) or c²(x)
+        u_s, v_s, w_s, x_s = Symbolics.variable.((:u, :v, :w, :x))
+        cvar_density = LagrangianDensity((v_s^2 - (1 + x_s) * w_s^2) / 2, u_s, v_s, w_s;
+            params = (x = zero(T),))
+        cvar_prob = LagrangianPDEProblem(cvar_density;
+            ics_function = prob.ics_function, bcs_function = prob.bcs_function,
+            timespan = prob.timespan, timestep = prob.timestep,
+            xspan = prob.xspan, xstep = prob.xstep, params = prob.params)
+        @test_throws r"^ArgumentError: the box scheme integrates a density with spatially constant λc²;" integrate(
+            cvar_prob, BoxScheme())
+        mvar_density = LagrangianDensity(((1 + x_s) * v_s^2 - w_s^2) / 2, u_s, v_s, w_s;
+            params = (x = zero(T),))
+        @test_throws r"^ArgumentError: Predictor\(\) needs one constant ∂L/∂v / v" MultisymplecticIntegrators.predictor_mass(
+            mvar_density, (x = zero(T),), T, 1, (zero(T), one(T)))
 
         # Temporal 2nd-order refinement on degree-1 time slab (Float64)
         if T === Float64

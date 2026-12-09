@@ -140,11 +140,15 @@ transport equation, whose `∂L/∂u` reads the other component — is refused.
 function check_box_density(problem::LagrangianPDEProblem{T}) where {T}
     D = components(problem)
     density = problem.density
-    params = problem.params
+    xa, xb = xspan(problem)
+    x1 = xa + (xb - xa) / T(3)
+    x2 = xa + T(2) * (xb - xa) / T(3)
+    p1 = point_parameters(problem.params, x1)
+    p2 = point_parameters(problem.params, x2)
     tol(scale) = 64 * eps(T) * max(one(T), abs(scale))
     grid(scale) = ones(T, 1, D) .* scale
-    partials(u, v, w) = point_derivatives(
-        density, grid(u), grid(v), grid(w), 1, params, Val(D))
+    partials(u, v, w, p = p1) = point_derivatives(
+        density, grid(u), grid(v), grid(w), 1, p, Val(D))
     # ∂L/∂v = λ v, with one positive λ for every component
     probe = partials(one(T), one(T), zero(T))
     λ = probe.v
@@ -187,6 +191,16 @@ function check_box_density(problem::LagrangianPDEProblem{T}) where {T}
         throw(ArgumentError("the box scheme integrates a density whose ∂L/∂u moves with u " *
                             "alone; this density's ∂L/∂u is $others at (u, v, w) = (1, 1, 1) and " *
                             "$still at (u, v, w) = (1, 0, 0)"))
+    if p2 !== p1
+        λ2 = partials(one(T), one(T), zero(T), p2).v
+        all(value -> abs(value - first(λ)) ≤ tol(first(λ)), λ2) ||
+            throw(ArgumentError("the box scheme integrates a density with spatially constant λ; " *
+                                "this density's ∂L/∂v is $λ at x = $x1 and $λ2 at x = $x2"))
+        slope2 = partials(one(T), zero(T), one(T), p2).w
+        all(value -> abs(value - first(slope)) ≤ tol(first(slope)), slope2) ||
+            throw(ArgumentError("the box scheme integrates a density with spatially constant λc²; " *
+                                "this density's ∂L/∂w is $slope at x = $x1 and $slope2 at x = $x2"))
+    end
     c² = -first(slope) / first(λ)
     c² > zero(T) ||
         throw(ArgumentError("the box scheme integrates a density λ(½|v|² − ½c²|w|² − V(u)) with " *

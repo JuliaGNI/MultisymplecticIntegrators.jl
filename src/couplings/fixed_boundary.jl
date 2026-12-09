@@ -591,25 +591,35 @@ else
     predictor on it would integrate a different equation than the slab solves: it raises
     `ArgumentError` here, when the integrator is built.
     """
-    function predictor_mass(density, params, ::Type{T}, D::Integer) where {T}
+    function predictor_mass(density, params, ::Type{T}, D::Integer, xsp = nothing) where {T}
         mass = fill(convert(T, NaN), D)
-        for (u, w) in predictor_points(T, D)
-            for v in (zero(T), one(T), T(2))
-                for d in 1:D
-                    m = velocity_derivative(density, u, fill(v, D), w, params, d)
-                    if iszero(v)
-                        abs(m) ≤ 4 * eps(T) || throw(ArgumentError(
-                            "Predictor() needs a density whose ∂L/∂v vanishes at zero velocity; " *
-                            "component $d of $(nameof(typeof(density))) gives $m there"))
-                    else
-                        ratio = convert(T, m / v)
-                        (isnan(mass[d]) || mass[d] == ratio) || throw(ArgumentError(
-                            "Predictor() needs one constant ∂L/∂v / v for each velocity of a " *
-                            "component; $(nameof(typeof(density))) gives $(mass[d]) and $ratio"))
-                        iszero(ratio) && throw(ArgumentError(
-                            "Predictor() needs a density whose ∂L/∂v is not zero; component $d " *
-                            "of $(nameof(typeof(density))) gives $m"))
-                        mass[d] = ratio
+        param_samples = if xsp === nothing
+            (params,)
+        else
+            xa, xb = xsp
+            p1 = point_parameters(params, xa + (xb - xa) / T(3))
+            p2 = point_parameters(params, xa + T(2) * (xb - xa) / T(3))
+            p2 === p1 ? (p1,) : (p1, p2)
+        end
+        for pr in param_samples
+            for (u, w) in predictor_points(T, D)
+                for v in (zero(T), one(T), T(2))
+                    for d in 1:D
+                        m = velocity_derivative(density, u, fill(v, D), w, pr, d)
+                        if iszero(v)
+                            abs(m) ≤ 4 * eps(T) || throw(ArgumentError(
+                                "Predictor() needs a density whose ∂L/∂v vanishes at zero velocity; " *
+                                "component $d of $(nameof(typeof(density))) gives $m there"))
+                        else
+                            ratio = convert(T, m / v)
+                            (isnan(mass[d]) || mass[d] == ratio) || throw(ArgumentError(
+                                "Predictor() needs one constant ∂L/∂v / v for each velocity of a " *
+                                "component; $(nameof(typeof(density))) gives $(mass[d]) and $ratio"))
+                            iszero(ratio) && throw(ArgumentError(
+                                "Predictor() needs a density whose ∂L/∂v is not zero; component $d " *
+                                "of $(nameof(typeof(density))) gives $m"))
+                            mass[d] = ratio
+                        end
                     end
                 end
             end
@@ -619,7 +629,7 @@ else
 
     function check_predictor_density(problem::LagrangianPDEProblem)
         predictor_mass(problem.density, parameters(problem), datatype(problem),
-            components(problem))
+            components(problem), xspan(problem))
         return nothing
     end
 
@@ -838,7 +848,7 @@ else
         dt = h / K
         params = parameters(problem)
         density = problem.density
-        mass = predictor_mass(density, params, ST, D)
+        mass = predictor_mass(density, params, ST, D, xspan(problem))
         φ0 = data.phi
         u = zeros(ST, NG, D)
         v = zeros(ST, NG, D)
