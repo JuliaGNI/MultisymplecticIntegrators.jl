@@ -578,8 +578,8 @@ function multisymplectic_residual(problem::LagrangianPDEProblem{T}, ::BoxScheme,
         s1 = traces[n + 1]
         _check_box_state(s1, "traces[$(n + 1)]", T, ntotal)
         δ1_next, δ2_next = box_tangent_steps(problem, λ, c², s0, s1, (δ1, δ2))
-        out[:, n] .= box_multisymplectic_form_residual(
-            problem, λ, c², δ1, δ1_next, δ2, δ2_next)
+        box_multisymplectic_form_residual!(
+            view(out, :, n), problem, λ, c², δ1, δ1_next, δ2, δ2_next)
         δ1 = δ1_next
         δ2 = δ2_next
     end

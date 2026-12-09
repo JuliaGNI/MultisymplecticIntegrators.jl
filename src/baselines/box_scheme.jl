@@ -556,7 +556,7 @@ end
 function _check_box_state(state, label::AbstractString, ::Type{T},
         ntotal::Integer) where {T <: AbstractFloat}
     for name in (:u, :v, :w)
-        hasproperty(state, name) ||
+        hasfield(typeof(state), name) ||
             throw(ArgumentError("$label must carry fields u, v and w; missing $name"))
         arr = getfield(state, name)
         arr isa AbstractVector ||
@@ -572,31 +572,72 @@ function _check_box_state(state, label::AbstractString, ::Type{T},
 end
 
 # Potential Hessian `H[d, e] = ∂²L / (∂u_d ∂u_e)` at one box centre `(u_bar, v_bar, w_bar)` with
-# parameters `box_params` (already evaluated at the box midpoint via `point_parameters`).
+# parameters `box_params` (already evaluated at the box midpoint via `point_parameters`), written
+# into `H` without heap allocations. A `LagrangianDensity` applies component-by-component so its
+# Hessian is diagonal; a general coupled density receives an `NTuple{D}` of `Dual` numbers per column.
+function box_potential_hessian!(H::Matrix{T}, density::LagrangianDensity,
+        u_bar::NTuple{D}, v_bar::NTuple{D}, w_bar::NTuple{D},
+        box_params, ::Val{D}) where {D, T}
+    fill!(H, zero(T))
+    for d in 1:D
+        u_dual = Dual{Tag{typeof(box_potential_hessian!), T}}(convert(T, u_bar[d]), one(T))
+        du = derivative_u(density, u_dual, v_bar[d], w_bar[d], box_params)
+        H[d, d] = convert(T, dual_partials(du, 1))
+    end
+    return H
+end
+
+function box_potential_hessian!(H::Matrix{T}, density,
+        u_bar::NTuple{D}, v_bar::NTuple{D}, w_bar::NTuple{D},
+        box_params, ::Val{D}) where {D, T}
+    for e in 1:D
+        u_dual = ntuple(
+            k -> Dual{Tag{typeof(box_potential_hessian!), T}}(
+                convert(T, u_bar[k]), k == e ? one(T) : zero(T)),
+            Val(D))
+        du = derivatives(density, u_dual, v_bar, w_bar, box_params).u
+        for d in 1:D
+            H[d, e] = convert(T, dual_partials(du[d], 1))
+        end
+    end
+    return H
+end
+
 function box_potential_hessian(density, u_bar::NTuple{D}, v_bar::NTuple{D},
-        w_bar::NTuple{D}, box_params, ::Val{D}) where {D}
+        w_bar::NTuple{D}, box_params, valD::Val{D}) where {D}
     T = eltype(u_bar)
-    uvec = T[u_bar[d] for d in 1:D]
-    f(z) = [potential_derivative(density, z, v_bar, w_bar, d, box_params) for d in 1:D]
-    return jacobian(f, uvec)
+    return box_potential_hessian!(
+        Matrix{T}(undef, D, D), density, u_bar, v_bar, w_bar, box_params, valD)
 end
 
 # Assemble the linearised Preissmann box Jacobian `A` (with respect to the top-level unknowns) and
 # propagate a tuple of bottom-level tangent states `δz0s` to their unique top-level tangent states
 # under homogeneous boundary perturbations `δu₁ = δuₙₓ = 0` and `δv₁ = 0`.
 function box_tangent_steps(problem::LagrangianPDEProblem{T}, λ::T, c²::T,
-        state0, state1, δz0s::Tuple) where {T}
+        state0, state1, δz0s::NTuple{K, Any}) where {T, K}
+    return box_tangent_steps(
+        problem, λ,
+        c²,
+        state0,
+        state1,
+        δz0s,
+        Val(components(problem)))::NTuple{
+        K, NamedTuple{(:u, :v, :w), NTuple{3, Vector{T}}}}
+end
+
+function box_tangent_steps(problem::LagrangianPDEProblem{T}, λ::T, c²::T,
+        state0, state1, δz0s::NTuple{K, Any}, ::Val{D}) where {T, K, D}
     grid = xgrid(problem)
     bg = box_grid(problem)
-    nx, D, nunk = bg.nx, bg.D, bg.unknowns
+    nx, nunk = bg.nx, bg.unknowns
     ntotal = D * nx
     h = timestep(problem)
     density = problem.density
     params = problem.params
     rows = 3 * (nx - 1)
     A = zeros(T, nunk, nunk)
-    K = length(δz0s)
     B = zeros(T, nunk, K)
+    H = Matrix{T}(undef, D, D)
     inv_2h = inv(2 * h)
     quarter = T(0.25)
     for j in 1:(nx - 1)
@@ -607,7 +648,7 @@ function box_tangent_steps(problem::LagrangianPDEProblem{T}, λ::T, c²::T,
         u_bar = ntuple(e -> box_corner_mean(state0.u, state1.u, e, j, nx), Val(D))
         v_bar = ntuple(e -> box_corner_mean(state0.v, state1.v, e, j, nx), Val(D))
         w_bar = ntuple(e -> box_corner_mean(state0.w, state1.w, e, j, nx), Val(D))
-        H = box_potential_hessian(density, u_bar, v_bar, w_bar, box_params, Val(D))
+        box_potential_hessian!(H, density, u_bar, v_bar, w_bar, box_params, Val(D))
         for d in 1:D
             offset = (d - 1) * rows
             r1 = offset + 3 * (j - 1) + 1
@@ -621,7 +662,7 @@ function box_tangent_steps(problem::LagrangianPDEProblem{T}, λ::T, c²::T,
             A[r1, box_w_index(d, j, nx)] += λ * c² * inv_2dx
             A[r1, box_w_index(d, j + 1, nx)] -= λ * c² * inv_2dx
             for e in 1:D
-                hde = quarter * convert(T, H[d, e])
+                hde = quarter * H[d, e]
                 j > 1 && (A[r1, box_u_index(e, j, nx)] -= hde)
                 j + 1 < nx && (A[r1, box_u_index(e, j + 1, nx)] -= hde)
             end
@@ -643,7 +684,7 @@ function box_tangent_steps(problem::LagrangianPDEProblem{T}, λ::T, c²::T,
                 hsum = zero(T)
                 for e in 1:D
                     ie0 = (e - 1) * nx + j
-                    hsum += convert(T, H[d, e]) * (δ.u[ie0] + δ.u[ie0 + 1])
+                    hsum += H[d, e] * (δ.u[ie0] + δ.u[ie0 + 1])
                 end
                 B[r1, k] = λ * inv_2h * (δ.v[i0] + δ.v[i1]) +
                            λ * c² * inv_2dx * (δ.w[i1] - δ.w[i0]) +
@@ -654,7 +695,7 @@ function box_tangent_steps(problem::LagrangianPDEProblem{T}, λ::T, c²::T,
         end
     end
     X = A \ B
-    return ntuple(K) do k
+    return ntuple(Val(K)) do k
         u1 = zeros(T, ntotal)
         v1 = zeros(T, ntotal)
         w1 = zeros(T, ntotal)
@@ -671,13 +712,13 @@ end
 
 # Local discrete multisymplectic 2-form conservation-law residual per box:
 #   (ω_{n+1, j+1/2} - ω_{n, j+1/2}) / Δt + (κ_{n+1/2, j+1} - κ_{n+1/2, j}) / Δx.
-function box_multisymplectic_form_residual(problem::LagrangianPDEProblem{T}, λ::T, c²::T,
+function box_multisymplectic_form_residual!(out::AbstractVector{T},
+        problem::LagrangianPDEProblem{T}, λ::T, c²::T,
         δz1_0, δz1_1, δz2_0, δz2_1) where {T}
     grid = xgrid(problem)
     bg = box_grid(problem)
     nx, D = bg.nx, bg.D
     dt = timestep(problem)
-    out = Vector{T}(undef, nx - 1)
     half = T(0.5)
     λc² = λ * c²
     for j in 1:(nx - 1)
@@ -716,4 +757,11 @@ function box_multisymplectic_form_residual(problem::LagrangianPDEProblem{T}, λ:
         out[j] = (ω1 - ω0) / dt + (κR - κL) / dx
     end
     return out
+end
+
+function box_multisymplectic_form_residual(problem::LagrangianPDEProblem{T}, λ::T, c²::T,
+        δz1_0, δz1_1, δz2_0, δz2_1) where {T}
+    out = Vector{T}(undef, box_grid(problem).boxes)
+    return box_multisymplectic_form_residual!(
+        out, problem, λ, c², δz1_0, δz1_1, δz2_0, δz2_1)
 end

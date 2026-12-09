@@ -60,7 +60,7 @@ end
     @testset "Wave, VectorWave, SineGordon, and LinearLayer" for T in (Float64, Float32)
         tol = T === Float64 ? T(1e-12) : T(1e-4)
 
-        # Wave with dt != dx (catches missing dt/dx scaling, MU2)
+        # Wave with dt != dx to exercise independent time and space difference scaling
         p_wave = Wave.problem(T = T, timespan = (zero(T), T(0.15)),
             timestep = T(0.03), xstep = T(0.1))
         res_wave = integrate(p_wave, BoxScheme())
@@ -77,7 +77,7 @@ end
         @test size(R_wave) == (box_grid(p_wave).boxes, length(res_wave.traces) - 1)
         @test maximum(abs, R_wave) < tol
 
-        # Verify δₜω and δₓκ are individually O(1) while their sum cancels (MU1)
+        # Verify δₜω and δₓκ are individually O(1) while their sum cancels
         λ_w, c²_w = MultisymplecticIntegrators.check_box_density(p_wave)
         δ1_1, δ2_1 = MultisymplecticIntegrators.box_tangent_steps(
             p_wave, λ_w, c²_w, res_wave.traces[1], res_wave.traces[2], (δ1, δ2))
@@ -95,6 +95,12 @@ end
                  T(0.5) * (δ2_1.u[j] + δ2_1.u[j + 1])))
         for j in 1:(nx - 1))
         @test max(ω0_max, ω1_max) / dt > T(1.0)
+
+        # Explicit top-tangent overload agrees with the single-step overload on exact tangents
+        r_explicit = multisymplectic_residual(p_wave, BoxScheme(),
+            res_wave.traces[1], res_wave.traces[2], δ1, δ1_1, δ2, δ2_1)
+        @test eltype(r_explicit) === T
+        @test r_explicit == r_wave
 
         # Negative control: perturbing δz1_1 off the tangent plane breaks conservation by > 1e-2
         δ1_bad = (u = copy(δ1_1.u), v = δ1_1.v .+ T(0.1), w = copy(δ1_1.w))
@@ -163,6 +169,16 @@ end
         δ1_lt, δ2_lt = smooth_tangents(p_lt)
         @test_throws r"^ArgumentError: the box scheme integrates .*$" multisymplectic_residual(
             p_lt, BoxScheme(), δ1_lt, δ1_lt, δ1_lt, δ2_lt)
+
+        # Missing state field
+        δ_missing = (u = copy(δ1.u), v = copy(δ1.v))
+        @test_throws r"^ArgumentError: δz1_0 must carry fields u, v and w; missing w$" multisymplectic_residual(
+            p, BoxScheme(), s0, s1, δ_missing, δ2)
+
+        # Non-vector state field
+        δ_nonvec = (u = zeros(T, ntotal, 1), v = copy(δ1.v), w = copy(δ1.w))
+        @test_throws r"^ArgumentError: δz1_0\.u must be an AbstractVector, got .*$" multisymplectic_residual(
+            p, BoxScheme(), s0, s1, δ_nonvec, δ2)
 
         # Non-finite input
         δ_nan = (u = fill(T(NaN), ntotal), v = copy(δ1.v), w = copy(δ1.w))
