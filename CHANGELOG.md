@@ -238,11 +238,13 @@ keeping.
 
 ### New Features
 
-- **1D1V (`t + x + v`) nonlinear Vlasov–Poisson Low Lagrangian flow-map variational slab
-  (`LowVlasovProblem`, `NonlinearVlasovPoisson`, `LowFlowMapAnsatz`, `LowVariationalCoupling`).**
-  Implements Low's (1958) Lagrangian action with periodic `SimpleSplines` B-spline base potential
-  (`UniformMesh` and `GeneralMesh`, degree ≥ 2), deterministic tensor-midpoint or reflection-paired
-  2D Halton (`seeding = :halton`) phase-space characteristics with optional smooth core-concentrating
+- **1D1V and 2D2V nonlinear Vlasov–Poisson Low Lagrangian flow-map variational slabs
+  (`LowVlasovProblem`, `LowVlasov2DProblem`, `NonlinearVlasovPoisson`, `LowFlowMapAnsatz`,
+  `LowFlowMap2DAnsatz`, `LowVariationalCoupling`).**
+  Implements Low's (1958) Lagrangian action with 1D and 2D tensor periodic `SimpleSplines`
+  B-spline base potentials (`UniformMesh` and `GeneralMesh`, degree ≥ 2; exact Kronecker
+  eigenbasis 2D Poisson solver), deterministic tensor-midpoint or reflection-paired 2D/4D Halton
+  (`seeding = :halton`) phase-space characteristics with optional smooth core-concentrating
   `velocity_stretch`, and three variational time schemes (`scheme = :midpoint`, exact cell-split
   Gauss–Legendre `:energy_conserving` conserving total energy and the discrete Gauss law to machine
   precision, and 2-stage 4th-order symplectic `:gauss4`) in `Float32` and `Float64`.

@@ -3,9 +3,12 @@
     vspan(ansatz::FibredSpaceTimeAnsatz)
     vspan(problem::LowVlasovProblem)
     vspan(ansatz::LowFlowMapAnsatz)
+    vspan(problem::LowVlasov2DProblem)
+    vspan(ansatz::LowFlowMap2DAnsatz)
 
-The velocity domain of a 1D1V Vlasov–Poisson problem or ansatz: `(0, Vmax)` for even-parity
-fibred problems and `(vmin, vmax)` for Low Lagrangian flow-map problems.
+The velocity domain of a Vlasov–Poisson problem or ansatz: `(0, Vmax)` for even-parity fibred
+problems, `(vmin, vmax)` for 1D1V Low flow-map problems, and `((vxmin, vxmax), (vymin, vymax))`
+for 2D2V Low flow-map problems.
 """
 function vspan end
 
