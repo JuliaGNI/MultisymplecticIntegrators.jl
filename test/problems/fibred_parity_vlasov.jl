@@ -2,7 +2,7 @@ using GeometricBase: datatype, parameters, timespan, timestep
 using JET
 using LinearAlgebra: dot, norm
 using MultisymplecticIntegrators
-using SimpleSplines: GeneralMesh, ncells as spline_ncells
+using SimpleSplines: GeneralMesh, UniformMesh, (..), ncells as spline_ncells
 using Test
 
 const M = MultisymplecticIntegrators
@@ -127,6 +127,15 @@ end
             velocity_rank = 100)
         @test_throws r"^ArgumentError: vmesh element type Float32 does not match space type Float64$" FibredSpaceTimeAnsatz(;
             degree = (3, 3), ncells = (8, 8), xspan = (0.0, 4.0), vmesh = vm32)
+
+        # Scalar ncells with one mesh sets the missing axis; with both meshes checks both
+        xm12 = UniformMesh(12, 0.0 .. 4.0 * Float64(pi))
+        a_xm = FibredSpaceTimeAnsatz(;
+            degree = (3, 3), ncells = 8, xmesh = xm12, vspan = (0.0, 6.0))
+        @test ncells(a_xm) == (12, 8)
+        @test_throws r"^ArgumentError: ncells\[2\] \(12\) does not match ncells\(vmesh\) \(24\)$" FibredSpaceTimeAnsatz(;
+            degree = (3, 3), ncells = 12, xmesh = xm12,
+            vmesh = resonant_velocity_mesh(24, 6.0; v_res = 2.83))
 
         # Integrate compatibility guards
         @test_throws r"^ArgumentError: FibredSpaceTimeAnsatz is an ansatz, not a method" integrate(
@@ -303,6 +312,11 @@ end
         m_j = SpaceTimeGalerkin(a_j)
         res_j = @inferred integrate(prob_j, m_j)
         @test length(res_j.times) == 11
+        # Non-multiple timespan/timestep takes whole steps via ntimesteps and does not overshoot t1
+        prob_nm = LinearisedParityVlasov.maxwellian(; timespan = (0.0, 1.0), timestep = 0.6)
+        res_nm = integrate(prob_nm, m_j)
+        @test length(res_nm.times) == 2
+        @test res_nm.times[end] <= timespan(prob_nm)[2]
         if isdefined(JET, :JET_AVAILABLE) && JET.JET_AVAILABLE
             @test isempty(JET.get_reports(
                 JET.report_opt(M._integrate_fibred, (typeof(prob_j), typeof(a_j));

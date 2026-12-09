@@ -5,8 +5,8 @@ CurrentModule = MultisymplecticIntegrators
 # The ansatz families
 
 The space-time ansätze: the tensor B-spline basis, the co-moving periodic B-spline basis, the
-networks and the symbolic field. Each keeps its own block in the slab cache and supplies the seam
-functions that the page *The slab seam* describes.
+fibred space-time B-spline basis, the networks and the symbolic field. Each keeps its own block in
+the slab cache and supplies the seam functions that the page *The slab seam* describes.
 
 ```@autodocs
 Modules = [MultisymplecticIntegrators]

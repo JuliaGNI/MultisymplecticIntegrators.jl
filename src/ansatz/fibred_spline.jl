@@ -20,7 +20,7 @@ function resonant_velocity_mesh(ncells::Integer, vmax::Real; v_res::Real = 2.83)
     (isfinite(vr) && vr ≥ zero(T)) ||
         throw(ArgumentError("v_res must be finite and non-negative, got $v_res"))
     n_fine = 2000
-    vf = collect(range(zero(T), vm; length = n_fine))
+    vf = range(zero(T), vm; length = n_fine)
     mon = Vector{T}(undef, n_fine)
     @inbounds for i in 1:n_fine
         v = vf[i]
@@ -55,7 +55,7 @@ The base potential `ϕ(t, x)` lives in a periodic B-spline space of degree `degr
 (or `ncells[1]` uniform cells of `xspan`). The fibre potential `π(t, x, v)` lives in the tensor
 product of that periodic spatial space with a clamped free-boundary B-spline space of degree
 `degree[2]` on `vmesh` (or `ncells[2]` uniform cells of `vspan = (0, Vmax)`), optionally reduced by
-variational Galerkin projection onto an `r`-dimensional `L²`-orthonormal even-polynomial
+variational Galerkin projection onto an `r`-dimensional orthonormal even-polynomial
 `v²`-Krylov velocity subspace when `velocity_rank = r` is set.
 
 `n` sets the Gauss–Legendre node count per cell as a scalar or `(nx_quad, nv_quad)` tuple (default
@@ -123,7 +123,7 @@ function FibredSpaceTimeAnsatz(; degree = (3, 3), ncells = nothing, xspan = noth
             (xa == xsp[1] && xb == xsp[2]) || throw(ArgumentError(
                 "xmesh span ($xa, $xb) does not match xspan $xsp"))
         end
-        if ncells !== nothing
+        if ncells !== nothing && (!(ncells isa Integer) || vmesh !== nothing)
             nc_x = ncells isa Integer ? Int(ncells) : _per_axis(ncells, :ncells)[1]
             nc_x == cx || throw(ArgumentError(
                 "ncells[1] ($nc_x) does not match ncells(xmesh) ($cx)"))
@@ -171,8 +171,8 @@ function FibredSpaceTimeAnsatz(; degree = (3, 3), ncells = nothing, xspan = noth
             (va == vsp[1] && vb == vsp[2]) || throw(ArgumentError(
                 "vmesh span ($va, $vb) does not match vspan $vsp"))
         end
-        if ncells !== nothing && !(ncells isa Integer)
-            nc_v = _per_axis(ncells, :ncells)[2]
+        if ncells !== nothing && (!(ncells isa Integer) || xmesh !== nothing)
+            nc_v = ncells isa Integer ? Int(ncells) : _per_axis(ncells, :ncells)[2]
             nc_v == cv || throw(ArgumentError(
                 "ncells[2] ($nc_v) does not match ncells(vmesh) ($cv)"))
         end

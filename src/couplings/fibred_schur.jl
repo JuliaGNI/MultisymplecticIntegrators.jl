@@ -50,9 +50,9 @@ function _check_fibred_compatibility(problem::FibredLagrangianProblem{TP},
     return nothing
 end
 
-# Build L²-orthonormal even-polynomial (v²) Krylov velocity basis V_r (Nv × r) inside the velocity
-# spline space. Uses plain v² (not v² w(v)), so the Krylov operator remains positive-definite for
-# sign-changing two-stream slope weights w(v).
+# Build an orthonormal even-polynomial (v²) Krylov velocity basis V_r (Nv × r) in the velocity
+# spline coefficient space. Uses plain v² (not v² w(v)), so the Krylov operator remains
+# positive-definite for sign-changing two-stream slope weights w(v).
 function _velocity_krylov_basis(
         Mv_id::Matrix{T}, Mv_v2_plain::Matrix{T}, r::Int) where {T <: AbstractFloat}
     nv = size(Mv_id, 1)
@@ -139,7 +139,7 @@ function _integrate_fibred(problem::FibredLagrangianProblem{T},
         a::FibredSpaceTimeAnsatz{T}) where {T <: AbstractFloat}
     t0, t1 = timespan(problem)
     h = timestep(problem)
-    nsteps = round(Int, (t1 - t0) / h)
+    nsteps = ntimesteps(t0, t1, h)
     nsteps ≥ 1 || throw(ArgumentError(
         "timespan ($t0, $t1) and timestep $h yield fewer than 1 step ($nsteps)"))
 
@@ -185,11 +185,11 @@ function _integrate_fibred(problem::FibredLagrangianProblem{T},
     vr = a.velocity_rank
     use_reduced = vr !== nothing && vr < nv_full
     r_dim = vr === nothing ? nv_full : min(vr, nv_full)
-    if vr !== nothing && vr < nv_full
+    if use_reduced
         Mv_v2_plain = Matrix{T}(Symmetric(Φv0 * Diagonal(wv2 .* (vs .^ 2)) * Φv0'))
         V_r = _velocity_krylov_basis(Mv_id, Mv_v2_plain, vr)
     else
-        V_r = Matrix{T}(I, nv_full, nv_full)
+        V_r = Matrix{T}(undef, 0, 0)
     end
 
     # Project initial data onto modal x × velocity fibre space
@@ -239,8 +239,7 @@ function _integrate_fibred(problem::FibredLagrangianProblem{T},
         K_effs[idx] = K_m
         B_step[idx] = Matrix{T}(Symmetric(inv_h .* M_m .- quarter_h .* K_m))
     end
-    F_step = [bunchkaufman(Symmetric(Matrix{T}(Symmetric(
-                  inv_h .* M_effs[idx] .+ quarter_h .* K_effs[idx]))))
+    F_step = [bunchkaufman(Symmetric(inv_h .* M_effs[idx] .+ quarter_h .* K_effs[idx]))
               for idx in 1:n_active]
     F_Meff = [bunchkaufman(Symmetric(M_effs[idx])) for idx in 1:n_active]
 

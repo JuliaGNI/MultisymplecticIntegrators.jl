@@ -1,7 +1,8 @@
 """
     vspan(problem::FibredLagrangianProblem)
+    vspan(ansatz::FibredSpaceTimeAnsatz)
 
-The half-velocity domain `(0, Vmax)` of a fibred parity Vlasov problem.
+The half-velocity domain `(0, Vmax)` of a fibred parity Vlasov problem or ansatz.
 """
 function vspan end
 

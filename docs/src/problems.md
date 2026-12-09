@@ -5,7 +5,7 @@ CurrentModule = MultisymplecticIntegrators
 # Example problems and diagnostics
 
 The problem layer: the Lagrangian density, the problem type and the data a slab of a problem hands
-out. Then the four example problems, each of which lives in its own submodule, and the figures of a
+out. Then the five example problems, each of which lives in its own submodule, and the figures of a
 run.
 
 ```@autodocs
