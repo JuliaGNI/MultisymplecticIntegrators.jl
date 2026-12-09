@@ -163,12 +163,40 @@ end
             ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0), nparticles = (0, 4))
         @test_throws r"^ArgumentError: n must be ≥ 1" LowFlowMapAnsatz(;
             ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0), nparticles = 4, n = 0)
+        @test_throws r"^ArgumentError: seeding must be :tensor or :halton" LowFlowMapAnsatz(;
+            ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0), nparticles = 4,
+            seeding = :sobol)
+        @test_throws r"^ArgumentError: nparticles must be an even integer ≥ 2 for :halton seeding" LowFlowMapAnsatz(;
+            ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0), nparticles = 5,
+            seeding = :halton)
+        @test_throws r"^ArgumentError: nparticles product must be even and ≥ 2 for :halton seeding" LowFlowMapAnsatz(;
+            ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0), nparticles = (3, 3),
+            seeding = :halton)
+        @test_throws r"^ArgumentError: velocity_stretch must be finite and non-negative" LowFlowMapAnsatz(;
+            ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0), nparticles = 4,
+            velocity_stretch = -0.5)
+
+        a_halton_int = LowFlowMapAnsatz(; ncells = 8, xspan = (0.0, 2.0),
+            vspan = (-2.0, 2.0), nparticles = 32, seeding = :halton, velocity_stretch = 2.0)
+        @test a_halton_int.seeding === :halton
+        @test a_halton_int.nparticles == (32, 1)
+        @test a_halton_int.velocity_stretch == 2.0
+        a_halton_tup = LowFlowMapAnsatz(; ncells = 8, xspan = (0.0, 2.0),
+            vspan = (-2.0, 2.0), nparticles = (8, 6), seeding = :halton)
+        @test a_halton_tup.nparticles == (8, 6)
 
         # Coupling and integration guards
         c_def = LowVariationalCoupling()
-        @test c_def.tol === nothing && c_def.max_iterations == 40
-        c_exp = LowVariationalCoupling(; tol = 1e-10, max_iterations = 25)
-        @test c_exp.tol == 1e-10 && c_exp.max_iterations == 25
+        @test c_def.scheme === :midpoint && c_def.tol === nothing &&
+              c_def.max_iterations == 40
+        c_exp = LowVariationalCoupling(;
+            scheme = :energy_conserving, tol = 1e-10, max_iterations = 25)
+        @test c_exp.scheme === :energy_conserving && c_exp.tol == 1e-10 &&
+              c_exp.max_iterations == 25
+        c_g4 = LowVariationalCoupling(; scheme = :gauss4)
+        @test c_g4.scheme === :gauss4
+        @test_throws r"^ArgumentError: scheme must be :midpoint, :energy_conserving, or :gauss4" LowVariationalCoupling(;
+            scheme = :rk4)
         @test_throws r"^ArgumentError: max_iterations must be ≥ 1" LowVariationalCoupling(;
             max_iterations = 0)
         @test_throws r"^ArgumentError: tol must be finite and positive" LowVariationalCoupling(;
@@ -374,5 +402,184 @@ end
                 target_modules = (M,))
             @test isempty(JET.get_reports(rep))
         end
+    end
+
+    @testset "Energy-conserving scheme: machine-precision energy on Landau, two-stream, and GeneralMesh" begin
+        prob_ld = NonlinearVlasovPoisson.landau_damping(;
+            k = 0.5, alpha = 0.5, vmax = 6.0, timespan = (0.0, 10.0), timestep = 0.25)
+        ans_ld = LowFlowMapAnsatz(;
+            degree = 3, ncells = 16, xspan = xspan(prob_ld), vspan = vspan(prob_ld),
+            nparticles = (24, 32))
+        c_ec = LowVariationalCoupling(; scheme = :energy_conserving)
+        res_ec = @inferred integrate(prob_ld, SpaceTimeGalerkin(ans_ld, c_ec))
+        dE_ec = maximum(abs.(res_ec.total_energy .- res_ec.total_energy[1])) /
+                abs(res_ec.total_energy[1])
+        @test res_ec.converged
+        @test dE_ec < 1e-13
+        @test maximum(res_ec.gauss_residual) < 1e-13
+        @test maximum(abs.(res_ec.momentum .- res_ec.momentum[1])) < 1e-12
+
+        # 4-level temporal order-2 convergence for :energy_conserving
+        dts = (0.4, 0.2, 0.1, 0.05)
+        mkprob(h) = NonlinearVlasovPoisson.landau_damping(;
+            k = 0.5, alpha = 0.5, vmax = 6.0, timespan = (0.0, 4.0), timestep = h)
+        meth_ec = SpaceTimeGalerkin(ans_ld, c_ec)
+        ref_ec = integrate(mkprob(0.01), meth_ec)
+        errs_ec = [abs(integrate(mkprob(hc), meth_ec).electric_energy[end] -
+                       ref_ec.electric_energy[end]) / ref_ec.electric_energy[1]
+                   for hc in dts]
+        ords_ec = [log2(errs_ec[i] / errs_ec[i + 1]) for i in 1:3]
+        @test all(o -> 1.85 < o < 2.15, ords_ec)
+
+        # Asymmetric drifting plasma on non-uniform GeneralMesh + shifted xspan + degree 2
+        k = 0.5
+        L = 2.0 * Float64(pi) / k
+        x_a = -1.2
+        x_b = x_a + L
+        u = range(0.0, 1.0; length = 15)
+        breaks = [x_a + L * (t + 0.04 * sin(2.0 * Float64(pi) * t)) for t in u]
+        breaks[1] = x_a
+        breaks[end] = x_b
+        xm = GeneralMesh(breaks)
+        f0_asym(x, v, p) = (1.0 + 0.25 * cos(p.k * (x - x_a)) +
+                            0.12 * sin(2.0 * p.k * (x - x_a))) *
+                           exp(-0.5 * (v - 0.35)^2) / sqrt(2.0 * Float64(pi))
+        prob_asym = LowVlasovProblem(;
+            initial_distribution = f0_asym, params = (k = k,),
+            timespan = (0.0, 4.0), timestep = 0.25,
+            xspan = (x_a, x_b), vspan = (-6.0, 6.0))
+        ans_asym = LowFlowMapAnsatz(; degree = 2, xmesh = xm, vspan = (-6.0, 6.0),
+            nparticles = (20, 28))
+        res_asym = integrate(prob_asym, SpaceTimeGalerkin(ans_asym, c_ec))
+        dE_asym = maximum(abs.(res_asym.total_energy .- res_asym.total_energy[1])) /
+                  abs(res_asym.total_energy[1])
+        @test res_asym.converged
+        @test dE_asym < 1e-13
+        @test maximum(res_asym.gauss_residual) < 1e-13
+        @test abs(res_asym.momentum[1]) > 1.0
+
+        # Float32 energy conservation & exact zero-displacement cell-split branch
+        prob32 = NonlinearVlasovPoisson.two_stream(;
+            T = Float32, k = 0.5f0, alpha = 0.05f0, vmax = 6.0f0,
+            timespan = (0.0f0, 2.0f0), timestep = 0.2f0)
+        ans32 = LowFlowMapAnsatz(;
+            degree = 3, ncells = 12, xspan = xspan(prob32), vspan = vspan(prob32),
+            nparticles = (16, 24))
+        res32 = @inferred integrate(prob32, SpaceTimeGalerkin(ans32, c_ec))
+        @test eltype(res32.total_energy) === Float32
+        @test res32.converged
+        @test maximum(abs.(res32.total_energy .- res32.total_energy[1])) /
+              abs(res32.total_energy[1]) < 1.0f-5
+        @test maximum(res32.gauss_residual) < 1.0f-5
+        # Stationary-particle branch (span <= tol in _low_eval_cellsplit_avg!)
+        prob_zero_v = LowVlasovProblem(;
+            initial_distribution = (x, v, ::Any) -> 1.0,
+            timespan = (0.0, 0.2), timestep = 0.1,
+            xspan = (0.0, 2.0), vspan = (-1.0, 1.0))
+        ans_zv = LowFlowMapAnsatz(; ncells = 6, xspan = (0.0, 2.0),
+            vspan = (-1.0, 1.0), nparticles = (6, 3))
+        res_zv = integrate(prob_zero_v, SpaceTimeGalerkin(ans_zv, c_ec))
+        @test res_zv.converged
+        @test maximum(res_zv.gauss_residual) < 1e-13
+
+        if isdefined(JET, :JET_AVAILABLE) && JET.JET_AVAILABLE
+            rep_ec = JET.report_opt(M._integrate_low,
+                (typeof(prob_ld), typeof(ans_ld), typeof(c_ec));
+                target_modules = (M,))
+            @test isempty(JET.get_reports(rep_ec))
+        end
+    end
+
+    @testset "Gauss-4 symplectic scheme: 4-level order-4 convergence and Float32" begin
+        dts = (0.4, 0.2, 0.1, 0.05)
+        mkprob(h) = NonlinearVlasovPoisson.landau_damping(;
+            k = 0.5, alpha = 0.5, vmax = 6.0, timespan = (0.0, 4.0), timestep = h)
+        # Degree-6 periodic B-splines ensure E = -∂ₓϕ ∈ C⁴ so Gauss-4 attains full order 4
+        ans_d6 = LowFlowMapAnsatz(;
+            degree = 6, ncells = 16, xspan = xspan(mkprob(0.1)), vspan = (-6.0, 6.0),
+            nparticles = (24, 32))
+        c_g4 = LowVariationalCoupling(; scheme = :gauss4)
+        meth_g4 = SpaceTimeGalerkin(ans_d6, c_g4)
+        ref_g4 = @inferred integrate(mkprob(0.01), meth_g4)
+        runs_g4 = [integrate(mkprob(hc), meth_g4) for hc in dts]
+        errs_g4 = [abs(r.electric_energy[end] - ref_g4.electric_energy[end]) /
+                   ref_g4.electric_energy[1] for r in runs_g4]
+        ords_g4 = [log2(errs_g4[i] / errs_g4[i + 1]) for i in 1:3]
+
+        r_mid_fine = integrate(mkprob(0.05), SpaceTimeGalerkin(ans_d6))
+        dE_mid = maximum(abs.(r_mid_fine.total_energy .- r_mid_fine.total_energy[1])) /
+                 abs(r_mid_fine.total_energy[1])
+        dE_g4 = maximum(abs.(runs_g4[end].total_energy .- runs_g4[end].total_energy[1])) /
+                abs(runs_g4[end].total_energy[1])
+
+        @test all(r -> r.converged, runs_g4)
+        @test all(o -> 3.85 < o < 4.15, ords_g4)
+        @test dE_g4 < 1e-3 * dE_mid
+        @test maximum(runs_g4[end].gauss_residual) < 1e-13
+        @test maximum(abs.(runs_g4[end].momentum .- runs_g4[end].momentum[1])) < 1e-12
+
+        prob32 = NonlinearVlasovPoisson.landau_damping(;
+            T = Float32, k = 0.5f0, alpha = 0.5f0, vmax = 6.0f0,
+            timespan = (0.0f0, 2.0f0), timestep = 0.1f0)
+        ans32 = LowFlowMapAnsatz(;
+            degree = 4, ncells = 12, xspan = xspan(prob32), vspan = vspan(prob32),
+            nparticles = (16, 20))
+        res32 = @inferred integrate(prob32, SpaceTimeGalerkin(ans32, c_g4))
+        @test eltype(res32.electric_energy) === Float32
+        @test res32.converged
+        @test maximum(res32.gauss_residual) < 1.0f-5
+
+        if isdefined(JET, :JET_AVAILABLE) && JET.JET_AVAILABLE
+            rep_g4 = JET.report_opt(M._integrate_low,
+                (typeof(mkprob(0.1)), typeof(ans_d6), typeof(c_g4));
+                target_modules = (M,))
+            @test isempty(JET.get_reports(rep_g4))
+        end
+    end
+
+    @testset "Halton QMC seeding and core-concentrated velocity stretch" begin
+        prob = NonlinearVlasovPoisson.landau_damping(;
+            k = 0.5, alpha = 0.5, vmax = 6.0, timespan = (0.0, 20.0), timestep = 0.1)
+        f0_ref(x, v) = (1.0 + 0.5 * cos(0.5 * x)) * exp(-0.5 * v^2) /
+                       sqrt(2.0 * Float64(pi))
+        ref = reference_nonlinear_vp(
+            f0_ref, xspan(prob)[2], 6.0, 20.0, 0.1; Nx = 32, Nv = 64)
+
+        ans_h = LowFlowMapAnsatz(;
+            degree = 3, ncells = 20, xspan = xspan(prob), vspan = vspan(prob),
+            nparticles = 3072, seeding = :halton, velocity_stretch = 2.2)
+        c_ec = LowVariationalCoupling(; scheme = :energy_conserving)
+        res_h = @inferred integrate(prob, SpaceTimeGalerkin(ans_h, c_ec))
+        rel_err = norm(res_h.electric_energy .- ref.E_pot) / norm(ref.E_pot)
+        dE = maximum(abs.(res_h.total_energy .- res_h.total_energy[1])) /
+             abs(res_h.total_energy[1])
+
+        @test res_h.converged
+        @test length(res_h.weights) == 3072
+        @test all(>=(0.0), res_h.weights)
+        @test rel_err < 2.5e-2
+        @test dE < 1e-13
+        @test maximum(abs.(res_h.momentum .- res_h.momentum[1])) < 1e-12
+        @test maximum(res_h.gauss_residual) < 1e-13
+
+        # Also exercise unstretched :halton tuple nparticles + negative f0 guard on :halton
+        ans_h_plain = LowFlowMapAnsatz(;
+            degree = 3, ncells = 12, xspan = xspan(prob), vspan = vspan(prob),
+            nparticles = (16, 20), seeding = :halton)
+        res_hp = integrate(
+            NonlinearVlasovPoisson.landau_damping(; timespan = (0.0, 1.0), timestep = 0.1),
+            SpaceTimeGalerkin(ans_h_plain))
+        @test res_hp.converged
+        @test length(res_hp.weights) == 320
+        @test maximum(abs.(res_hp.momentum .- res_hp.momentum[1])) < 1e-12
+
+        prob_neg = LowVlasovProblem(;
+            initial_distribution = (x, v, ::Any) -> v > 0 ? 1.0 : -1.0,
+            timespan = (0.0, 0.2), timestep = 0.1,
+            xspan = (0.0, 2.0), vspan = (-2.0, 2.0))
+        ans_neg_h = LowFlowMapAnsatz(; ncells = 6, xspan = (0.0, 2.0),
+            vspan = (-2.0, 2.0), nparticles = 8, seeding = :halton)
+        @test_throws r"^ArgumentError: initial_distribution must be finite and non-negative" integrate(
+            prob_neg, SpaceTimeGalerkin(ans_neg_h))
     end
 end

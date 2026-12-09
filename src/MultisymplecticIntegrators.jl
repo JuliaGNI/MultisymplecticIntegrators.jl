@@ -18,9 +18,9 @@ using Base: structdiff
 import SimpleSplines: SplineQuadrature, TensorProductBasis, TensorProductQuadrature,
                       BSplineBasis, Mesh, UniformMesh, evaluate,
                       evaluate! as spline_evaluate!, evaluate_all!,
-                      basis, bases, basis_index, basis_integrals, basis_values, degree,
-                      nbasis, ncells, quadrature_nodes, quadrature_weights, l2_projection!,
-                      nodes as spline_nodes
+                      basis, bases, basis_index, basis_integrals, basis_values,
+                      breakpoints, degree, mesh, nbasis, ncells, quadrature_nodes,
+                      quadrature_weights, l2_projection!, nodes as spline_nodes
 import SimpleSolvers: initial_residual, method, solve_with_status!, NonlinearSolverException
 import SimpleSolvers: config, isconverged
 import AbstractNeuralNetworks: Chain, Dense, NeuralNetwork, layers, params
