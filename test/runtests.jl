@@ -33,6 +33,7 @@ const TESTS = [
         "Benchmark matrix: failures" => "integration/benchmark_failures.jl"
     ],
     "ansatz" => [
+        "Co-moving spline ansatz" => "ansatz/comoving_spline.jl",
         "Symbolic ansatz" => "ansatz/symbolic.jl",
         "Network ansatz" => "ansatz/network.jl",
         "Network ansatz: cases" => "ansatz/network_cases.jl"

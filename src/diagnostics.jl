@@ -20,7 +20,7 @@ end
 The weights of the ansatz's space quadrature: the measure the trace `(u, v, w)` of a step is stored
 on, and the one that integrates the energy density over `x`.
 """
-function space_quadrature_weights(ansatz::TensorBSplineAnsatz)
+function space_quadrature_weights(ansatz::Union{TensorBSplineAnsatz, CoMovingSplineAnsatz})
     return quadrature_weights(quadratures(quadrature(ansatz))[2])
 end
 
@@ -77,7 +77,8 @@ end
 
 function energy_error(problem::LagrangianPDEProblem,
         ansatz::Union{
-            TensorBSplineAnsatz, SymbolicAnsatz, NetworkAnsatz, FixedBoundaryNetwork},
+            TensorBSplineAnsatz, CoMovingSplineAnsatz, SymbolicAnsatz, NetworkAnsatz,
+            FixedBoundaryNetwork},
         traces)
     return quadrature_energy_error(problem, space_quadrature_weights(ansatz), traces,
         space_quadrature_nodes(ansatz))
