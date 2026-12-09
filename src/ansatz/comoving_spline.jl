@@ -27,7 +27,9 @@ a sharp feature), `xspan` defaults to `(first(xmesh), last(xmesh))` and `ncells[
 
 `CoMovingSplineAnsatz` pairs with [`CoefficientRestriction`](@ref) and uses a truncated-SVD
 `GeometricSolvers.Newton` solver (`rtol = √eps(T)`) by default, so uniform periodic meshes with
-exact shift symmetry remain well-posed.
+exact shift symmetry remain well-posed. It supports unforced, translation-invariant periodic
+problems (densities whose parameters carry no `:x` key and `forcing = nothing`); space-dependent
+densities and forced problems are refused by [`check_ansatz`](@ref).
 """
 struct CoMovingSplineAnsatz{
     T, BT <: TensorProductBasis{T, 2}, QB <: TensorProductQuadrature} <: SpaceTimeAnsatz
@@ -129,6 +131,11 @@ function check_ansatz(problem::LagrangianPDEProblem{PT}, a::CoMovingSplineAnsatz
         "the ansatz element type $T does not match the problem's $PT"))
     xspan(a) == xspan(problem) || throw(ArgumentError(
         "the ansatz xspan $(xspan(a)) does not match the problem's $(xspan(problem))"))
+    params = parameters(problem)
+    (params isa NamedTuple && (:x in keys(params))) && throw(ArgumentError(
+        "CoMovingSplineAnsatz requires a translation-invariant density (parameters without key :x)"))
+    problem.forcing === nothing || throw(ArgumentError(
+        "CoMovingSplineAnsatz does not support forced problems (forcing !== nothing)"))
     return nothing
 end
 
@@ -177,7 +184,7 @@ The cache block of a [`CoMovingSplineAnsatz`](@ref): holds the spline coefficien
 `(Nt, Nx, D)`, collective shift coefficients `shifts` of length `Nt`, interior weak-form residuals
 `residual_c` and `residual_s`, the previous slab's top coefficients `top_c` and shift history
 `top_s` (`[s_top, s_prev_top]`), precomputed reference quadrature tables `tabulation`, spatial
-basis `xbasis`, and scratch buffers for shift values, slopes, and `w`.
+basis `xbasis`, and scratch buffers for shift slopes and `w`.
 """
 struct CoMovingSplineSlab{ST, T, XB}
     coeffs::Array{ST, 3}
@@ -186,7 +193,6 @@ struct CoMovingSplineSlab{ST, T, XB}
     residual_s::Vector{ST}
     top_c::Matrix{ST}
     top_s::Vector{ST}
-    s_val::Vector{ST}
     s_prime::Vector{ST}
     w_slab::Array{ST, 3}
     tabulation::SlabTabulation{T}
@@ -216,7 +222,6 @@ function ansatz_data(a::CoMovingSplineAnsatz{T}, problem::LagrangianPDEProblem,
         zeros(ST, nt),
         zeros(ST, nx, D),
         zeros(ST, 2),
-        zeros(ST, qt),
         zeros(ST, qt),
         zeros(ST, qt, qx, D),
         tab,
@@ -302,34 +307,11 @@ function comoving_initial_trace!(data::CoMovingRestrictionData{ST},
         ansatz::CoMovingSplineAnsatz{T}) where {ST, T}
     nx = nspace_functions(ansatz)
     D = components(problem)
+    xrule = quadratures(quadrature(ansatz))[2]
     xtab = c.ansatz.tabulation.space
     xq = collect(xtab.node)
     qx = length(xq)
     sampled = problem.ics_function(xq, parameters(problem))
-    M = zeros(T, nx, nx)
-    rhs = zeros(T, nx, D)
-    for r in 1:qx
-        wr = xtab.weight[r]
-        for l in axes(xtab.index, 2)
-            jl = xtab.index[r, l]
-            jl == 0 && continue
-            ψl = xtab.value[r, l]
-            for d in 1:D
-                rhs[jl, d] += wr * ψl * convert(T, sampled.u[r, d])
-            end
-            for m in axes(xtab.index, 2)
-                jm = xtab.index[r, m]
-                jm == 0 && continue
-                M[jl, jm] += wr * ψl * xtab.value[r, m]
-            end
-        end
-    end
-    c0 = M \ rhs
-    for d in 1:D, j in 1:nx
-
-        data.bottom_c[j, d] = convert(ST, c0[j, d])
-    end
-    data.bottom_s[1] = zero(ST)
     u0 = Matrix{T}(undef, qx, D)
     v0 = Matrix{T}(undef, qx, D)
     w0 = Matrix{T}(undef, qx, D)
@@ -339,6 +321,14 @@ function comoving_initial_trace!(data::CoMovingRestrictionData{ST},
         v0[r, d] = convert(T, sampled.v[r, d])
         w0[r, d] = convert(T, sampled.w[r, d])
     end
+    c0 = Vector{T}(undef, nx)
+    for d in 1:D
+        l2_projection!(c0, xrule, view(u0, :, d))
+        for j in 1:nx
+            data.bottom_c[j, d] = convert(ST, c0[j])
+        end
+    end
+    data.bottom_s[1] = zero(ST)
     momentum = similar(u0, ST)
     momentum_load!(momentum, problem.density, u0, v0, w0, parameters(problem); xnodes = xq)
     boundary_form!(data.flux_c, momentum, c.ansatz.tabulation)
@@ -412,15 +402,12 @@ function slab_field!(
     qt = nquadrature(t)
     qx = nquadrature(xtab)
     for q in 1:qt
-        sv = zero(ST)
         sp = zero(ST)
         for k in axes(t.index, 2)
             ik = t.index[q, k]
             ik == 0 && continue
-            sv += s.shifts[ik] * t.value[q, k]
             sp += s.shifts[ik] * t.slope[q, k]
         end
-        s.s_val[q] = sv
         s.s_prime[q] = sp
     end
     for d in 1:D, q in 1:qt
@@ -450,65 +437,6 @@ function slab_field!(
             v[q, r, d] = ut_co / hh - s_dot * grad
             w[q, r, d] = grad
             s.w_slab[q, r, d] = grad
-        end
-    end
-    return nothing
-end
-
-# Evaluate density derivatives and optional forcing at the shifted physical coordinates
-# `x_{q, r} = wrap_periodic(ξ_r + s(t̂_q), a, L)` when the problem depends on space or carries a
-# forcing; for translation-invariant unforced densities the quadrature nodes are invariant.
-function slab_residual!(
-        c::SpaceTimeGalerkinCache{ST, <:CoMovingSplineSlab}, x::AbstractVector{ST},
-        problem::LagrangianPDEProblem, nf::Integer, sol) where {ST}
-    h = timestep(problem)
-    s = c.ansatz
-    slab_field!(c.u, c.v, c.w, s, x, bottom_datum(c.coupling), nf, h)
-    tnodes, xnodes = quadrature_points(s)
-    params = parameters(problem)
-    if params isa NamedTuple && (:x in keys(params))
-        a, b = s.xspan
-        L = b - a
-        _comoving_space_derivatives!(
-            c.du, c.dv, c.dw, problem.density, c.u, c.v, c.w, params,
-            xnodes, s.s_val, a, L, Val(components(problem)))
-    else
-        density_derivatives!(c.du, c.dv, c.dw, problem.density, c.u, c.v, c.w, params)
-    end
-    if problem.forcing !== nothing
-        a, b = s.xspan
-        L = b - a
-        t₀ = slab_start(problem, sol)
-        for q in axes(c.du, 1)
-            sq = value(s.s_val[q])
-            tq = t₀ + h * tnodes[q]
-            for r in axes(c.du, 2)
-                xr = wrap_periodic(xnodes[r] + sq, a, L)
-                f = forcing_value(problem, tq, xr)
-                for d in axes(c.du, 3)
-                    c.du[q, r, d] += forcing_component(problem, f, d)
-                end
-            end
-        end
-    end
-    slab_weak_form!(s, c.du, c.dv, c.dw, h)
-    return nothing
-end
-
-function _comoving_space_derivatives!(du::AbstractArray{ST, 3}, dv::AbstractArray{ST, 3},
-        dw::AbstractArray{ST, 3}, density, u::AbstractArray{ST, 3},
-        v::AbstractArray{ST, 3}, w::AbstractArray{ST, 3}, params, xnodes, s_val,
-        a, L, ::Val{D}) where {ST, D}
-    for q in axes(u, 1)
-        sq = value(s_val[q])
-        for r in axes(u, 2)
-            pr = point_parameters(params, wrap_periodic(xnodes[r] + sq, a, L))
-            d = point_derivatives(density, u, v, w, q, r, pr, Val(D))
-            for comp in 1:D
-                du[q, r, comp] = d.u[comp]
-                dv[q, r, comp] = d.v[comp]
-                dw[q, r, comp] = d.w[comp]
-            end
         end
     end
     return nothing

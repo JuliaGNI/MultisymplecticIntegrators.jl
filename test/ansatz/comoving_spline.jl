@@ -4,6 +4,7 @@ using JET
 using LinearAlgebra: norm
 using MultisymplecticIntegrators
 using SimpleSplines
+using Symbolics
 using Test
 
 include("../helpers/testsetup.jl")
@@ -87,6 +88,32 @@ end
             prob, SpaceTimeGalerkin(a_uni, FixedBoundary()))
         @test_throws r"^ArgumentError: linear_solver = true needs an ansatz whose step is affine in its unknowns; CoMovingSplineAnsatz is not$" GeometricIntegrator(
             prob, SpaceTimeGalerkin(a_uni, CoefficientRestriction(); linear_solver = true))
+
+        # Space-dependent densities and forced problems are refused explicitly
+        u_sym = Symbolics.variable(:u)
+        v_sym = Symbolics.variable(:v)
+        w_sym = Symbolics.variable(:w)
+        x_sym = Symbolics.variable(:x)
+        sd_params = (x = zero(T),)
+        sd_dens = LagrangianDensity(
+            (v_sym^2 - w_sym^2 - (one(T) + T(0.2) * cos(x_sym)) * u_sym^2) / 2,
+            u_sym, v_sym, w_sym; params = sd_params)
+        prob_sd = LagrangianPDEProblem(sd_dens;
+            ics_function = (x, p) -> field_initial_data(sols, x, p, 1, zero(T)),
+            bcs_function = (t, p) -> field_side_data(sols, t, p, 1, (zero(T), L)),
+            timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xspan = (zero(T), L), xstep = L / 16, params = sd_params)
+        @test_throws r"^ArgumentError: CoMovingSplineAnsatz requires a translation-invariant density \(parameters without key :x\)$" GeometricIntegrator(
+            prob_sd, SpaceTimeGalerkin(a_uni, CoefficientRestriction()))
+
+        prob_forced = LagrangianPDEProblem(SineGordon.density(params = (c = one(T),));
+            ics_function = (x, p) -> field_initial_data(sols, x, p, 1, zero(T)),
+            bcs_function = (t, p) -> field_side_data(sols, t, p, 1, (zero(T), L)),
+            timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xspan = (zero(T), L), xstep = L / 16, params = (c = one(T),),
+            forcing = (t, x, p) -> T(0.1) * sin(x - t))
+        @test_throws r"^ArgumentError: CoMovingSplineAnsatz does not support forced problems \(forcing !== nothing\)$" GeometricIntegrator(
+            prob_forced, SpaceTimeGalerkin(a_uni, CoefficientRestriction()))
 
         # Uniform periodic mesh (exact shift symmetry) converges via default truncated-SVD Newton
         res_u = integrate(prob, SpaceTimeGalerkin(a_uni, CoefficientRestriction()))
