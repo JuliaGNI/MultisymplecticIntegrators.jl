@@ -114,7 +114,7 @@ end
 function _low_eval_dphi!(dphi_out::Vector{T}, d_vals::Vector{T}, xbasis,
         phi::Vector{T}, X::Vector{T}) where {T <: AbstractFloat}
     @inbounds for p in eachindex(X, dphi_out)
-        dphi_out[p] = evaluate!(d_vals, xbasis, phi, X[p], 1)
+        dphi_out[p] = spline_evaluate!(d_vals, xbasis, phi, X[p], 1)
     end
     return dphi_out
 end

@@ -16,7 +16,8 @@ using Symbolics
 using Base: structdiff
 
 import SimpleSplines: SplineQuadrature, TensorProductBasis, TensorProductQuadrature,
-                      BSplineBasis, Mesh, UniformMesh, evaluate, evaluate!, evaluate_all!,
+                      BSplineBasis, Mesh, UniformMesh, evaluate,
+                      evaluate! as spline_evaluate!, evaluate_all!,
                       basis, bases, basis_index, basis_integrals, basis_values, degree,
                       nbasis, ncells, quadrature_nodes, quadrature_weights, l2_projection!,
                       nodes as spline_nodes
