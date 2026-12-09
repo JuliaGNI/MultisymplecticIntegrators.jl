@@ -132,7 +132,7 @@ export FibredSpaceTimeAnsatz, resonant_velocity_mesh
 include("couplings/fibred_schur.jl")
 export FibredSchurCoupling
 
-# the 1D1V Low Lagrangian flow-map ansatz and implicit-midpoint variational coupling
+# the 1D1V Low Lagrangian flow-map ansatz and variational coupling
 include("ansatz/low_flowmap.jl")
 export LowFlowMapAnsatz
 
