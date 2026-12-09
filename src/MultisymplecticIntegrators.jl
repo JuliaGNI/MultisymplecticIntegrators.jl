@@ -4,8 +4,8 @@ using GeometricBase
 using GeometricEquations
 using GeometricIntegratorsBase
 using GeometricSolutions
-using LinearAlgebra: Diagonal, I, UpperTriangular, axpy!, dot, ldiv!,
-                     mul!, norm, rdiv!
+using LinearAlgebra: Diagonal, I, Symmetric, UpperTriangular, axpy!,
+                     bunchkaufman, cholesky, dot, eigen, ldiv!, mul!, norm, qr, rdiv!
 using SimpleSplines
 using SimpleSolvers
 import GeometricSolvers
@@ -62,6 +62,9 @@ export SineGordon
 include("problems/linear_transport.jl")
 export LinearTransport
 
+include("problems/fibred_problem.jl")
+export FibredLagrangianProblem, LinearisedParityVlasov, vspan
+
 # the weak form of a slab on its tensor quadrature
 include("core/weak_form.jl")
 
@@ -116,6 +119,13 @@ export HardConstraintLifting
 # the co-moving periodic spline ansatz (pairs with CoefficientRestriction)
 include("ansatz/comoving_spline.jl")
 export CoMovingSplineAnsatz
+
+# the 2+1D fibred space-time ansatz and base-potential Schur-complement coupling
+include("ansatz/fibred_spline.jl")
+export FibredSpaceTimeAnsatz, resonant_velocity_mesh
+
+include("couplings/fibred_schur.jl")
+export FibredSchurCoupling
 
 export Continuation, FitTo, Projection, InitialCondition, PreviousSlab
 export ExactSolution, TargetFunction

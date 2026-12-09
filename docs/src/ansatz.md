@@ -12,6 +12,7 @@ functions that the page *The slab seam* describes.
 Modules = [MultisymplecticIntegrators]
 Pages = [
     "src/ansatz/comoving_spline.jl",
+    "src/ansatz/fibred_spline.jl",
     "src/ansatz/network.jl",
     "src/ansatz/symbolic.jl",
     "src/ansatz/tensor_bspline.jl"

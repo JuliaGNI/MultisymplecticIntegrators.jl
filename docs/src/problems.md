@@ -10,11 +10,16 @@ run.
 
 ```@autodocs
 Modules = [MultisymplecticIntegrators]
-Pages = ["src/problems/lagrangian_density.jl", "src/problems/lagrangian_problem.jl"]
+Pages = [
+    "src/problems/fibred_problem.jl",
+    "src/problems/lagrangian_density.jl",
+    "src/problems/lagrangian_problem.jl"
+]
 ```
 
 ```@autodocs
 Modules = [MultisymplecticIntegrators.Wave, MultisymplecticIntegrators.VectorWave,
     MultisymplecticIntegrators.SineGordon, MultisymplecticIntegrators.LinearTransport,
+    MultisymplecticIntegrators.LinearisedParityVlasov,
     MultisymplecticIntegrators.Diagnostics]
 ```
