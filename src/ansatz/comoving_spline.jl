@@ -23,7 +23,8 @@ knot-crossing discontinuities and the physical time derivative is
 
 When `xmesh` is provided (for example a `SimpleSplines.GeneralMesh` or `GradedMesh` concentrated on
 a sharp feature), `xspan` defaults to `(first(xmesh), last(xmesh))` and `ncells[2]` to
-`ncells(xmesh)`. Both degrees must be at least 1, `ncells[1] ≥ 1`, and `ncells[2] ≥ 4`.
+`ncells(xmesh)`. `n` sets the Gauss–Legendre node count per cell in each direction (default
+`p + 1` for degree `p`). Both degrees must be at least 1, `ncells[1] ≥ 1`, and `ncells[2] ≥ 4`.
 
 `CoMovingSplineAnsatz` pairs with [`CoefficientRestriction`](@ref) and uses a truncated-SVD
 `GeometricSolvers.Newton` solver (`rtol = √eps(T)`) by default, so uniform periodic meshes with
