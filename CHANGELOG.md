@@ -238,6 +238,14 @@ keeping.
 
 ### New Features
 
+- **1D1V (`t + x + v`) nonlinear Vlasov–Poisson Low Lagrangian flow-map variational slab
+  (`LowVlasovProblem`, `NonlinearVlasovPoisson`, `LowFlowMapAnsatz`, `LowVariationalCoupling`).**
+  Implements the implicit-midpoint discrete Euler–Lagrange slab of Low's (1958) Lagrangian action
+  with periodic `SimpleSplines` B-spline base potential (`UniformMesh` and `GeneralMesh`, degree ≥
+  2) and deterministic tensor-midpoint phase-space characteristics, preserving non-negativity of
+  phase-space weights, exact discrete Gauss law to machine precision, and bounded `O(h²)` total
+  energy oscillation on strong nonlinear Landau damping and nonlinear two-stream saturation in
+  `Float32` and `Float64`.
 - **2+1D (`t + x + v`) fibred variational slab for linearised split-parity Vlasov–Poisson
   (`FibredLagrangianProblem`, `LinearisedParityVlasov`, `FibredSpaceTimeAnsatz`,
   `FibredSchurCoupling`, `resonant_velocity_mesh`, `vspan`).** Implements periodic-in-`x` ×

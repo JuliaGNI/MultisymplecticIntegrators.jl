@@ -16,9 +16,10 @@ using Symbolics
 using Base: structdiff
 
 import SimpleSplines: SplineQuadrature, TensorProductBasis, TensorProductQuadrature,
-                      BSplineBasis, Mesh, UniformMesh, evaluate, basis, bases,
-                      basis_values, degree, nbasis, ncells, quadrature_nodes,
-                      quadrature_weights, l2_projection!, nodes as spline_nodes
+                      BSplineBasis, Mesh, UniformMesh, evaluate, evaluate!, evaluate_all!,
+                      basis, bases, basis_index, basis_integrals, basis_values, degree,
+                      nbasis, ncells, quadrature_nodes, quadrature_weights, l2_projection!,
+                      nodes as spline_nodes
 import SimpleSolvers: initial_residual, method, solve_with_status!, NonlinearSolverException
 import SimpleSolvers: config, isconverged
 import AbstractNeuralNetworks: Chain, Dense, NeuralNetwork, layers, params
@@ -64,6 +65,9 @@ export LinearTransport
 
 include("problems/fibred_problem.jl")
 export FibredLagrangianProblem, LinearisedParityVlasov, vspan
+
+include("problems/low_vlasov_problem.jl")
+export LowVlasovProblem, NonlinearVlasovPoisson
 
 # the weak form of a slab on its tensor quadrature
 include("core/weak_form.jl")
@@ -126,6 +130,13 @@ export FibredSpaceTimeAnsatz, resonant_velocity_mesh
 
 include("couplings/fibred_schur.jl")
 export FibredSchurCoupling
+
+# the 1D1V Low Lagrangian flow-map ansatz and implicit-midpoint variational coupling
+include("ansatz/low_flowmap.jl")
+export LowFlowMapAnsatz
+
+include("couplings/low_variational.jl")
+export LowVariationalCoupling
 
 export Continuation, FitTo, Projection, InitialCondition, PreviousSlab
 export ExactSolution, TargetFunction
