@@ -713,7 +713,7 @@ function slab_residual!(
     tnodes, xnodes = quadrature_points(c.ansatz)
     transform_field!(c.u, c.v, c.w, c.coupling, c.ansatz, tnodes, xnodes, h, problem)
     density_derivatives!(c.du, c.dv, c.dw, problem.density, c.u, c.v, c.w,
-        parameters(problem))
+        parameters(problem); xnodes = xnodes)
     if problem.forcing !== nothing
         add_forcing!(c.du, problem, slab_start(problem, sol), tnodes, xnodes)
     end

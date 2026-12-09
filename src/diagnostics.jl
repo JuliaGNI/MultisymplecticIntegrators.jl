@@ -42,6 +42,12 @@ cells, which is the rule its slab stores the trace on.
 """
 space_quadrature_weights(ansatz::FixedBoundaryNetwork) = ansatz.tabulation.xweight
 
+function space_quadrature_nodes(ansatz::Union{SymbolicAnsatz, NetworkAnsatz})
+    return space_quadrature_nodes(ansatz.trace)
+end
+
+space_quadrature_nodes(ansatz::FixedBoundaryNetwork) = ansatz.tabulation.xnode
+
 """
     energy_error(problem, method, traces)
     energy_error(problem, ansatz, traces)
@@ -73,13 +79,14 @@ function energy_error(problem::LagrangianPDEProblem,
         ansatz::Union{
             TensorBSplineAnsatz, SymbolicAnsatz, NetworkAnsatz, FixedBoundaryNetwork},
         traces)
-    return quadrature_energy_error(problem, space_quadrature_weights(ansatz), traces)
+    return quadrature_energy_error(problem, space_quadrature_weights(ansatz), traces,
+        space_quadrature_nodes(ansatz))
 end
 
 # The energy deviation of a run whose traces are stored at the nodes of a space rule with these
 # weights, one weight per node.
 function quadrature_energy_error(problem::LagrangianPDEProblem{T}, weights::AbstractVector,
-        traces) where {T}
+        traces, nodes = nothing) where {T}
     isempty(traces) &&
         throw(ArgumentError("the run stored no trace, so it has no energy; `integrate` returns " *
                             "an empty `traces` for a run that took no step"))
@@ -89,7 +96,7 @@ function quadrature_energy_error(problem::LagrangianPDEProblem{T}, weights::Abst
     # barrier is given the density and the parameters rather than the problem: a call whose `Val` is
     # built from a runtime `Int` is dynamic, and boxing the problem in it costs more than it saves.
     step_energies!(
-        energies, problem.density, problem.params, weights, traces, Val(problem.D))
+        energies, problem.density, problem.params, weights, traces, Val(problem.D), nodes)
     return relative_deviation(energies)
 end
 
@@ -311,9 +318,9 @@ end
 
 # The energy of every trace of a run, one `step_energy` each.
 function step_energies!(energies::AbstractVector, density, params, weights::AbstractVector,
-        traces, ::Val{D}) where {D}
+        traces, ::Val{D}, nodes = nothing) where {D}
     for (n, trace) in enumerate(traces)
-        energies[n] = step_energy(density, params, weights, trace, n, Val(D))
+        energies[n] = step_energy(density, params, weights, trace, n, Val(D), nodes)
     end
     return energies
 end
@@ -321,14 +328,15 @@ end
 # The energy of one trace, as the quadrature sum of the energy density at its nodes, one weight per
 # node.
 function step_energy(density, params, weights::AbstractVector, trace, n::Integer,
-        ::Val{D}) where {D}
+        ::Val{D}, nodes = nothing) where {D}
     nq = trace_node_count(trace, n, Val(D))
     length(weights) == nq ||
         throw(ArgumentError("the trace holds $(nq) nodes per component and the quadrature " *
                             "$(length(weights))"))
     energy = zero(eltype(trace.u))
     for j in 1:nq
-        energy += weights[j] * node_energy_density(density, trace, j, nq, Val(D), params)
+        pr = nodes === nothing ? params : point_parameters(params, nodes[j])
+        energy += weights[j] * node_energy_density(density, trace, j, nq, Val(D), pr)
     end
     return energy
 end
@@ -405,16 +413,16 @@ function box_energies(problem::LagrangianPDEProblem{T}, traces) where {T}
                             "an empty `traces` for a run that took no step"))
     energies = Vector{T}(undef, length(traces))
     box_step_energies!(energies, problem.density, problem.params,
-        box_quadrature_weights(problem), traces, Val(problem.D))
+        box_quadrature_weights(problem), traces, Val(problem.D), xgrid(problem))
     return energies
 end
 
 # The energy of every trace of a run under the midpoint rule over the boxes of the output grid.
 function box_step_energies!(
         energies::AbstractVector, density, params, weights::AbstractVector,
-        traces, ::Val{D}) where {D}
+        traces, ::Val{D}, grid = nothing) where {D}
     for (n, trace) in enumerate(traces)
-        energies[n] = box_step_energy(density, params, weights, trace, n, Val(D))
+        energies[n] = box_step_energy(density, params, weights, trace, n, Val(D), grid)
     end
     return energies
 end
@@ -423,14 +431,16 @@ end
 # the box's two nodes, which is a state the nodes themselves do not hold on a density that is not
 # linear in `(u, v, w)`.
 function box_step_energy(density, params, weights::AbstractVector, trace, n::Integer,
-        ::Val{D}) where {D}
+        ::Val{D}, grid = nothing) where {D}
     nq = trace_node_count(trace, n, Val(D))
     length(weights) == nq - 1 ||
         throw(ArgumentError("the trace holds $(nq) nodes per component and the box quadrature " *
                             "$(length(weights)) boxes"))
     energy = zero(eltype(trace.u))
     for j in 1:(nq - 1)
-        energy += weights[j] * box_energy_density(density, trace, j, nq, Val(D), params)
+        pr = grid === nothing ? params :
+             point_parameters(params, box_mean(grid[j], grid[j + 1]))
+        energy += weights[j] * box_energy_density(density, trace, j, nq, Val(D), pr)
     end
     return energy
 end

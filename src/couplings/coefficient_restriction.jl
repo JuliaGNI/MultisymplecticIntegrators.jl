@@ -117,30 +117,33 @@ function initial_trace!(data::RestrictionData{ST}, c::SpaceTimeGalerkinCache{ST}
     v0 = [sampled.v[r, d] for r in eachindex(xq), d in 1:D]
     w0 = [sampled.w[r, d] for r in eachindex(xq), d in 1:D]
     momentum = similar(u0, ST)
-    momentum_load!(momentum, problem.density, u0, v0, w0, parameters(problem))
+    momentum_load!(momentum, problem.density, u0, v0, w0, parameters(problem); xnodes = xq)
     boundary_form!(data.flux, momentum, c.ansatz.tabulation)
     return nothing
 end
 
 """The momentum `∂L/∂v` of a trace at the quadrature nodes."""
 function momentum_load!(load::AbstractMatrix{ST}, density, u::AbstractMatrix,
-        v::AbstractMatrix, w::AbstractMatrix, params) where {ST}
+        v::AbstractMatrix, w::AbstractMatrix, params; xnodes = nothing) where {ST}
     D = size(u, 2)
     if D == 1
         for r in axes(u, 1)
-            d = point_derivatives(density, u, v, w, r, params, Val(1))
+            pr = xnodes === nothing ? params : point_parameters(params, xnodes[r])
+            d = point_derivatives(density, u, v, w, r, pr, Val(1))
             load[r, 1] = d.v[1]
         end
     elseif D == 2
         for r in axes(u, 1)
-            d = point_derivatives(density, u, v, w, r, params, Val(2))
+            pr = xnodes === nothing ? params : point_parameters(params, xnodes[r])
+            d = point_derivatives(density, u, v, w, r, pr, Val(2))
             for c in 1:2
                 load[r, c] = d.v[c]
             end
         end
     elseif D == 3
         for r in axes(u, 1)
-            d = point_derivatives(density, u, v, w, r, params, Val(3))
+            pr = xnodes === nothing ? params : point_parameters(params, xnodes[r])
+            d = point_derivatives(density, u, v, w, r, pr, Val(3))
             for c in 1:3
                 load[r, c] = d.v[c]
             end
@@ -149,19 +152,21 @@ function momentum_load!(load::AbstractMatrix{ST}, density, u::AbstractMatrix,
         # the components of a scalar density are independent: each is the case `D == 1`
         for c in 1:D
             momentum_load!(view(load, :, c:c), density, view(u, :, c:c), view(v, :, c:c),
-                view(w, :, c:c), params)
+                view(w, :, c:c), params; xnodes = xnodes)
         end
     else
-        _momentum_load!(load, density, u, v, w, params, Val(D))
+        _momentum_load!(load, density, u, v, w, params, Val(D); xnodes = xnodes)
     end
     return nothing
 end
 
 # The function barrier of `momentum_load!` for a coupled density with `D > 3`, as
 # `_density_derivatives!` is.
-function _momentum_load!(load, density, u, v, w, params, ::Val{D}) where {D}
+function _momentum_load!(
+        load, density, u, v, w, params, ::Val{D}; xnodes = nothing) where {D}
     for r in axes(u, 1)
-        d = point_derivatives(density, u, v, w, r, params, Val(D))
+        pr = xnodes === nothing ? params : point_parameters(params, xnodes[r])
+        d = point_derivatives(density, u, v, w, r, pr, Val(D))
         for c in 1:D
             load[r, c] = d.v[c]
         end

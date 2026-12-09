@@ -691,8 +691,9 @@ else
             u = Tuple(initial.u[r, :])
             v = Tuple(initial.v[r, :])
             w = Tuple(initial.w[r, :])
+            pr = point_parameters(params, nodes[r])
             g = gradient(
-                z -> sum(velocity_derivative(problem.density, u, v, w, params, d) *
+                z -> sum(velocity_derivative(problem.density, u, v, w, pr, d) *
                          spatial_network(a, z, nodes[r], ga0[d], gb0[d], d) for d in 1:D),
                 φ)
             for (k, i) in enumerate(free)
@@ -760,7 +761,7 @@ else
     end
 
     @doc """
-        predictor_force!(acc, u, v, w, du, dw, density, params, dx, mass, D)
+        predictor_force!(acc, u, v, w, du, dw, density, params, dx, mass, D, grid)
 
     The predictor's acceleration at the grid points, `(∂L/∂u − ∂ₓ(∂L/∂w)) / m`: the slope in space by
     central differences of the field, and the divergence of the density's flux by central differences
@@ -770,7 +771,7 @@ else
     """
     function predictor_force!(acc::AbstractMatrix, u::AbstractMatrix, v::AbstractMatrix,
             w::AbstractMatrix, du::AbstractMatrix, dw::AbstractMatrix, density, params, dx,
-            mass, D::Integer)
+            mass, D::Integer, grid = nothing)
         n = size(u, 1)
         T = eltype(u)
         for r in 1:n
@@ -792,9 +793,10 @@ else
             point_u = ntuple(d -> u[r, d], D)
             point_v = ntuple(d -> v[r, d], D)
             point_w = ntuple(d -> w[r, d], D)
+            pr = grid === nothing ? params : point_parameters(params, grid[r])
             for d in 1:D
-                du[r, d] = field_derivative_u(density, point_u, point_v, point_w, params, d)
-                dw[r, d] = field_derivative_w(density, point_u, point_v, point_w, params, d)
+                du[r, d] = field_derivative_u(density, point_u, point_v, point_w, pr, d)
+                dw[r, d] = field_derivative_w(density, point_u, point_v, point_w, pr, d)
             end
         end
         for d in 1:D
@@ -859,7 +861,7 @@ else
         dw = zeros(ST, NG, D)
         history = zeros(ST, K + 1, NG, D)
         copyto!(view(history, 1, :, :), u)
-        predictor_force!(acc, u, v, w, du, dw, density, params, dx, mass, D)
+        predictor_force!(acc, u, v, w, du, dw, density, params, dx, mass, D, grid)
         for k in 1:K
             for r in 1:NG, d in 1:D
 
@@ -871,7 +873,7 @@ else
                 u[1, d] = ST(bcs.left.u[d])
                 u[NG, d] = ST(bcs.right.u[d])
             end
-            predictor_force!(acc, u, v, w, du, dw, density, params, dx, mass, D)
+            predictor_force!(acc, u, v, w, du, dw, density, params, dx, mass, D, grid)
             for r in 1:NG, d in 1:D
 
                 v[r, d] += dt / 2 * acc[r, d]

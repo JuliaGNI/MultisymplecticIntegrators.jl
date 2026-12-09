@@ -372,9 +372,10 @@ function box_residual!(b::AbstractVector, x::AbstractVector, c::BoxSchemeCache,
     rows = 3 * (nx - 1)
     assemble_new!(c, x, problem)
     for j in 1:(nx - 1)
+        x_mid = (grid[j] + grid[j + 1]) / 2
+        box_params = point_parameters(params, x_mid)
         # the forcing at the box's centre, one call for every component
-        f = problem.forcing === nothing ? nothing :
-            forcing_value(problem, tc, (grid[j] + grid[j + 1]) / 2)
+        f = problem.forcing === nothing ? nothing : forcing_value(problem, tc, x_mid)
         for d in 1:D
             offset = (d - 1) * rows
             i0 = (d - 1) * nx + j
@@ -392,7 +393,7 @@ function box_residual!(b::AbstractVector, x::AbstractVector, c::BoxSchemeCache,
             wb = c.new_w[i0]
             wc = c.w[i1]
             wd = c.new_w[i1]
-            potential = box_centre_potential(density, c, j, d, nx, params, Val(D))
+            potential = box_centre_potential(density, c, j, d, nx, box_params, Val(D))
             row = ((vb + vd) - (va + vc)) / (2h) - c² * ((wc + wd) - (wa + wb)) / (2dx) -
                   potential / λ
             if f !== nothing

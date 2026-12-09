@@ -16,7 +16,7 @@ using Symbolics
 using Base: structdiff
 
 import SimpleSplines: SplineQuadrature, TensorProductBasis, TensorProductQuadrature,
-                      BSplineBasis, UniformMesh, evaluate, basis, bases,
+                      BSplineBasis, Mesh, UniformMesh, evaluate, basis, bases,
                       basis_values, degree, nbasis, ncells, quadrature_nodes,
                       quadrature_weights, l2_projection!, nodes as spline_nodes
 import SimpleSolvers: initial_residual, method, solve_with_status!, NonlinearSolverException
@@ -46,7 +46,8 @@ export SpaceTimeAnsatz, SpaceTimeMethod, SlabCoupling, SlabInitialGuess, SlabTar
 
 # problems
 include("problems/lagrangian_density.jl")
-export LagrangianDensity, derivative_u, derivative_v, derivative_w, derivatives
+export LagrangianDensity, derivative_u, derivative_v, derivative_w, derivatives,
+       point_parameters
 
 include("problems/lagrangian_problem.jl")
 export LagrangianEquation, LagrangianPDEProblem, xspan, xstep, xgrid, components,
