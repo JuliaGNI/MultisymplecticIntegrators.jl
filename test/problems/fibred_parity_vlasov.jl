@@ -116,6 +116,44 @@ end
         @test ncells(a) == (12, 12)
         @test xspan(a) == xspan(prob64)
         @test vspan(a) == vspan(prob64)
+        @test M.nspace_functions(a) == 12
+        @test M.nvelocity_functions(a) == 15
+        @test M.space_basis(a) === a.xbasis
+        @test M.velocity_basis(a) === a.vbasis
+
+        # Explicit xmesh (with and without xspan/vspan/n) covers every constructor branch
+        xm64 = UniformMesh(12, xspan(prob64)[1] .. xspan(prob64)[2])
+        a_xm = FibredSpaceTimeAnsatz(; xmesh = xm64, vmesh = vm64, n = (4, 6))
+        @test xspan(a_xm) == xspan(prob64)
+        @test vspan(a_xm) == vspan(prob64)
+        a_xm2 = FibredSpaceTimeAnsatz(;
+            xmesh = xm64, xspan = xspan(prob64), vmesh = vm64, vspan = vspan(prob64),
+            ncells = 12)
+        @test ncells(a_xm2) == (12, 12)
+        a_xm_vunif = FibredSpaceTimeAnsatz(; xmesh = xm64, ncells = 8, vspan = (0.0, 6.0))
+        @test ncells(a_xm_vunif) == (12, 8)
+        @test_throws r"^ArgumentError: ncells must be given when xmesh is not provided$" FibredSpaceTimeAnsatz(;
+            xspan = (0.0, 4.0), vspan = (0.0, 6.0))
+        @test_throws r"^ArgumentError: xspan must be given when xmesh is not provided$" FibredSpaceTimeAnsatz(;
+            ncells = (8, 8), vspan = (0.0, 6.0))
+        @test_throws r"^ArgumentError: xmesh must have ≥ 4 cells" FibredSpaceTimeAnsatz(;
+            xmesh = UniformMesh(3, 0.0 .. 4.0), vmesh = vm64)
+        @test_throws r"^ArgumentError: xmesh element type Float32 does not match xspan type Float64$" FibredSpaceTimeAnsatz(;
+            xmesh = UniformMesh(8, 0.0f0 .. 4.0f0), xspan = (0.0, 4.0), vmesh = vm64)
+        @test_throws r"^ArgumentError: xmesh span .* does not match xspan" FibredSpaceTimeAnsatz(;
+            xmesh = xm64, xspan = (0.0, 2.0), vmesh = vm64)
+        @test_throws r"^ArgumentError: ncells must be given when vmesh is not provided$" FibredSpaceTimeAnsatz(;
+            xmesh = xm64, vspan = (0.0, 6.0))
+        @test_throws r"^ArgumentError: vspan must be given when vmesh is not provided$" FibredSpaceTimeAnsatz(;
+            xmesh = xm64, ncells = 8)
+        @test_throws r"^ArgumentError: vspan element type Float32 does not match xspan element type Float64$" FibredSpaceTimeAnsatz(;
+            ncells = (8, 8), xspan = (0.0, 4.0), vspan = (0.0f0, 6.0f0))
+        @test_throws r"^ArgumentError: vmesh must start at 0" FibredSpaceTimeAnsatz(;
+            xmesh = xm64, vmesh = UniformMesh(8, 1.0 .. 6.0))
+        @test_throws r"^ArgumentError: vmesh span .* does not match vspan" FibredSpaceTimeAnsatz(;
+            xmesh = xm64, vmesh = vm64, vspan = (0.0, 4.0))
+        @test_throws r"^ArgumentError: n must be ≥ 1" FibredSpaceTimeAnsatz(;
+            xmesh = xm64, vmesh = vm64, n = (0, 6))
         @test_throws r"^ArgumentError: degree\[1\] must be ≥ 1" FibredSpaceTimeAnsatz(;
             degree = (0, 3), ncells = (12, 8), xspan = (0.0, 4.0), vspan = (0.0, 6.0))
         @test_throws r"^ArgumentError: ncells\[1\] must be ≥ 4" FibredSpaceTimeAnsatz(;
