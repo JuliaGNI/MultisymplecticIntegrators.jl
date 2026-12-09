@@ -73,14 +73,15 @@ function _check_low_compatibility(problem::LowVlasovProblem{TP},
     return nothing
 end
 
-# Radical-inverse Halton coordinate in `base` computed in Float64 and rounded to `T`.
+# Radical-inverse Halton coordinate in `base` computed in at least Float64 and rounded to `T`.
 @inline function _radical_inverse(n::Int, base::Int, ::Type{T}) where {T <: AbstractFloat}
-    inv_b = inv(float(base))
+    R = promote_type(Float64, T)
+    inv_b = inv(convert(R, base))
     f = inv_b
-    r = 0.0
+    r = zero(R)
     k = n
     while k > 0
-        r += f * (k % base)
+        r += f * convert(R, k % base)
         k ÷= base
         f *= inv_b
     end
