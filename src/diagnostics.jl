@@ -502,3 +502,86 @@ function solution_data(problem::LagrangianPDEProblem{T}, result) where {T}
     u = [T[solution.u[n][(d - 1) * nx + j] for n in 0:steps, j in 1:nx] for d in 1:D]
     return t, x, u
 end
+
+"""
+    multisymplectic_residual(problem, method::BoxScheme, state0, state1, δz1_0, δz2_0) -> Vector
+    multisymplectic_residual(problem, method::BoxScheme, state0, state1, δz1_0, δz1_1, δz2_0, δz2_1) -> Vector
+    multisymplectic_residual(problem, method::BoxScheme, traces, δz1_0, δz2_0) -> Matrix
+
+The local discrete multisymplectic 2-form conservation-law residual per space-time box of a
+[`BoxScheme`](@ref) step:
+
+```math
+r_{n+1/2, j+1/2} = \\frac{\\omega_{n+1, j+1/2} - \\omega_{n, j+1/2}}{\\Delta t}
+                 + \\frac{\\kappa_{n+1/2, j+1} - \\kappa_{n+1/2, j}}{\\Delta x},
+```
+
+where `ω = λ ∑_d (δu_d^{(1)} δv_d^{(2)} - δv_d^{(1)} δu_d^{(2)})` and
+`κ = -λ c² ∑_d (δu_d^{(1)} δw_d^{(2)} - δw_d^{(1)} δu_d^{(2)})` are evaluated at the box edge
+midpoints for two tangent solutions `δz1`, `δz2` of the linearised Preissmann box scheme.
+
+In the 6-argument form, `δz1_0` and `δz2_0` are bottom-level tangent states `(u, v, w)` propagated
+through the linearised box step from `state0` to `state1` (with space-dependent densities evaluated
+at each box midpoint via [`point_parameters`](@ref)). In the 8-argument form, both bottom and top
+tangent states are supplied explicitly, allowing verification of arbitrary or perturbed tangent
+pairs. In the 5-argument form over a `BoxScheme` run's `traces`, both initial tangent states are
+propagated across every consecutive pair of stored traces, returning an
+`(nx - 1) × (length(traces) - 1)` matrix.
+
+Throws `ArgumentError` if the problem's density is outside the box scheme's class, if any input
+carries a mismatched element type or non-finite values, or if fewer than two traces are given;
+throws `DimensionMismatch` if any state vector has the wrong length.
+"""
+function multisymplectic_residual(problem::LagrangianPDEProblem{T}, ::BoxScheme,
+        state0, state1, δz1_0, δz2_0) where {T}
+    λ, c² = check_box_density(problem)
+    bg = box_grid(problem)
+    ntotal = bg.D * bg.nx
+    _check_box_state(state0, "state0", T, ntotal)
+    _check_box_state(state1, "state1", T, ntotal)
+    _check_box_state(δz1_0, "δz1_0", T, ntotal)
+    _check_box_state(δz2_0, "δz2_0", T, ntotal)
+    δz1_1, δz2_1 = box_tangent_steps(problem, λ, c², state0, state1, (δz1_0, δz2_0))
+    return box_multisymplectic_form_residual(problem, λ, c², δz1_0, δz1_1, δz2_0, δz2_1)
+end
+
+function multisymplectic_residual(problem::LagrangianPDEProblem{T}, ::BoxScheme,
+        state0, state1, δz1_0, δz1_1, δz2_0, δz2_1) where {T}
+    λ, c² = check_box_density(problem)
+    bg = box_grid(problem)
+    ntotal = bg.D * bg.nx
+    _check_box_state(state0, "state0", T, ntotal)
+    _check_box_state(state1, "state1", T, ntotal)
+    _check_box_state(δz1_0, "δz1_0", T, ntotal)
+    _check_box_state(δz1_1, "δz1_1", T, ntotal)
+    _check_box_state(δz2_0, "δz2_0", T, ntotal)
+    _check_box_state(δz2_1, "δz2_1", T, ntotal)
+    return box_multisymplectic_form_residual(problem, λ, c², δz1_0, δz1_1, δz2_0, δz2_1)
+end
+
+function multisymplectic_residual(problem::LagrangianPDEProblem{T}, ::BoxScheme,
+        traces::AbstractVector, δz1_0, δz2_0) where {T}
+    length(traces) ≥ 2 ||
+        throw(ArgumentError("multisymplectic_residual needs at least 2 traces, got $(length(traces))"))
+    λ, c² = check_box_density(problem)
+    bg = box_grid(problem)
+    ntotal = bg.D * bg.nx
+    _check_box_state(δz1_0, "δz1_0", T, ntotal)
+    _check_box_state(δz2_0, "δz2_0", T, ntotal)
+    nsteps = length(traces) - 1
+    out = Matrix{T}(undef, bg.boxes, nsteps)
+    δ1 = δz1_0
+    δ2 = δz2_0
+    _check_box_state(traces[1], "traces[1]", T, ntotal)
+    for n in 1:nsteps
+        s0 = traces[n]
+        s1 = traces[n + 1]
+        _check_box_state(s1, "traces[$(n + 1)]", T, ntotal)
+        δ1_next, δ2_next = box_tangent_steps(problem, λ, c², s0, s1, (δ1, δ2))
+        out[:, n] .= box_multisymplectic_form_residual(
+            problem, λ, c², δ1, δ1_next, δ2, δ2_next)
+        δ1 = δ1_next
+        δ2 = δ2_next
+    end
+    return out
+end

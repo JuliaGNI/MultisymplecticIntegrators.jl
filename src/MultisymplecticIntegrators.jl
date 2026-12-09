@@ -128,7 +128,7 @@ export BoxScheme, box_grid, box_quadrature_weights
 # the diagnostics
 include("diagnostics.jl")
 export energy_density, energy_error, solution_error, solution_data, noether_charge,
-       benchmark_panels
+       benchmark_panels, multisymplectic_residual
 
 # the plotting API, implemented in the `MultisymplecticIntegratorsPlots` extension
 include("plots.jl")

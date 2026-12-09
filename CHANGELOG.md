@@ -238,6 +238,10 @@ keeping.
 
 ### New Features
 
+- **Local discrete multisymplectic 2-form residual diagnostic (`multisymplectic_residual`).**
+  Computes the per-box conservation-law residual `δₜω + δₓκ` for two tangent solutions of the
+  linearised `BoxScheme` step (single-step, explicit top-tangent, and multi-step `traces`
+  overloads), supporting scalar, coupled vector, and space-dependent Lagrangian densities.
 - **Space-dependent Lagrangian densities via `point_parameters(params, x)`.** Densities whose
   parameter `NamedTuple` carries key `:x` receive the local quadrature or box coordinate across
   `density_derivatives!`, `momentum_load!`, `flux_load!`, `box_residual!`, `energy_error`, and

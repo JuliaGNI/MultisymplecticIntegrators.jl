@@ -550,3 +550,170 @@ function update!(sol, params, x::AbstractVector{ST},
     c.steps += 1
     return nothing
 end
+
+# Validate a trace or tangent state `(u, v, w)` for a box scheme run of element type `T` and total
+# nodal count `ntotal = D * nx`.
+function _check_box_state(state, label::AbstractString, ::Type{T},
+        ntotal::Integer) where {T <: AbstractFloat}
+    for name in (:u, :v, :w)
+        hasproperty(state, name) ||
+            throw(ArgumentError("$label must carry fields u, v and w; missing $name"))
+        arr = getfield(state, name)
+        arr isa AbstractVector ||
+            throw(ArgumentError("$label.$name must be an AbstractVector, got $(typeof(arr))"))
+        eltype(arr) === T ||
+            throw(ArgumentError("$label.$name has element type $(eltype(arr)), expected $T"))
+        length(arr) == ntotal ||
+            throw(DimensionMismatch("$label.$name has length $(length(arr)), expected $ntotal"))
+        all(isfinite, arr) ||
+            throw(ArgumentError("$label.$name contains non-finite values"))
+    end
+    return nothing
+end
+
+# Potential Hessian `H[d, e] = ∂²L / (∂u_d ∂u_e)` at one box centre `(u_bar, v_bar, w_bar)` with
+# parameters `box_params` (already evaluated at the box midpoint via `point_parameters`).
+function box_potential_hessian(density, u_bar::NTuple{D}, v_bar::NTuple{D},
+        w_bar::NTuple{D}, box_params, ::Val{D}) where {D}
+    T = eltype(u_bar)
+    uvec = T[u_bar[d] for d in 1:D]
+    f(z) = [potential_derivative(density, z, v_bar, w_bar, d, box_params) for d in 1:D]
+    return jacobian(f, uvec)
+end
+
+# Assemble the linearised Preissmann box Jacobian `A` (with respect to the top-level unknowns) and
+# propagate a tuple of bottom-level tangent states `δz0s` to their unique top-level tangent states
+# under homogeneous boundary perturbations `δu₁ = δuₙₓ = 0` and `δv₁ = 0`.
+function box_tangent_steps(problem::LagrangianPDEProblem{T}, λ::T, c²::T,
+        state0, state1, δz0s::Tuple) where {T}
+    grid = xgrid(problem)
+    bg = box_grid(problem)
+    nx, D, nunk = bg.nx, bg.D, bg.unknowns
+    ntotal = D * nx
+    h = timestep(problem)
+    density = problem.density
+    params = problem.params
+    rows = 3 * (nx - 1)
+    A = zeros(T, nunk, nunk)
+    K = length(δz0s)
+    B = zeros(T, nunk, K)
+    inv_2h = inv(2 * h)
+    quarter = T(0.25)
+    for j in 1:(nx - 1)
+        dx = grid[j + 1] - grid[j]
+        inv_2dx = inv(2 * dx)
+        x_mid = (grid[j] + grid[j + 1]) / 2
+        box_params = point_parameters(params, x_mid)
+        u_bar = ntuple(e -> box_corner_mean(state0.u, state1.u, e, j, nx), Val(D))
+        v_bar = ntuple(e -> box_corner_mean(state0.v, state1.v, e, j, nx), Val(D))
+        w_bar = ntuple(e -> box_corner_mean(state0.w, state1.w, e, j, nx), Val(D))
+        H = box_potential_hessian(density, u_bar, v_bar, w_bar, box_params, Val(D))
+        for d in 1:D
+            offset = (d - 1) * rows
+            r1 = offset + 3 * (j - 1) + 1
+            r2 = r1 + 1
+            r3 = r1 + 2
+            # Row 1: λ (v_j¹ + v_{j+1}¹ - v_j⁰ - v_{j+1}⁰)/(2h)
+            #        - λc² (w_{j+1}⁰ + w_{j+1}¹ - w_j⁰ - w_j¹)/(2dx)
+            #        - ¼ Σ_e H[d, e] (u_j⁰ + u_j¹ + u_{j+1}⁰ + u_{j+1}¹) = 0
+            j > 1 && (A[r1, box_v_index(d, j, nx)] += λ * inv_2h)
+            A[r1, box_v_index(d, j + 1, nx)] += λ * inv_2h
+            A[r1, box_w_index(d, j, nx)] += λ * c² * inv_2dx
+            A[r1, box_w_index(d, j + 1, nx)] -= λ * c² * inv_2dx
+            for e in 1:D
+                hde = quarter * convert(T, H[d, e])
+                j > 1 && (A[r1, box_u_index(e, j, nx)] -= hde)
+                j + 1 < nx && (A[r1, box_u_index(e, j + 1, nx)] -= hde)
+            end
+            # Row 2: (u_j¹ + u_{j+1}¹ - u_j⁰ - u_{j+1}⁰)/(2h) - ¼(v_j⁰ + v_j¹ + v_{j+1}⁰ + v_{j+1}¹) = 0
+            j > 1 && (A[r2, box_u_index(d, j, nx)] += inv_2h)
+            j + 1 < nx && (A[r2, box_u_index(d, j + 1, nx)] += inv_2h)
+            j > 1 && (A[r2, box_v_index(d, j, nx)] -= quarter)
+            A[r2, box_v_index(d, j + 1, nx)] -= quarter
+            # Row 3: (u_{j+1}⁰ + u_{j+1}¹ - u_j⁰ - u_j¹)/(2dx) - ¼(w_j⁰ + w_j¹ + w_{j+1}⁰ + w_{j+1}¹) = 0
+            j > 1 && (A[r3, box_u_index(d, j, nx)] -= inv_2dx)
+            j + 1 < nx && (A[r3, box_u_index(d, j + 1, nx)] += inv_2dx)
+            A[r3, box_w_index(d, j, nx)] -= quarter
+            A[r3, box_w_index(d, j + 1, nx)] -= quarter
+
+            i0 = (d - 1) * nx + j
+            i1 = i0 + 1
+            for k in 1:K
+                δ = δz0s[k]
+                hsum = zero(T)
+                for e in 1:D
+                    ie0 = (e - 1) * nx + j
+                    hsum += convert(T, H[d, e]) * (δ.u[ie0] + δ.u[ie0 + 1])
+                end
+                B[r1, k] = λ * inv_2h * (δ.v[i0] + δ.v[i1]) +
+                           λ * c² * inv_2dx * (δ.w[i1] - δ.w[i0]) +
+                           quarter * hsum
+                B[r2, k] = inv_2h * (δ.u[i0] + δ.u[i1]) + quarter * (δ.v[i0] + δ.v[i1])
+                B[r3, k] = inv_2dx * (δ.u[i0] - δ.u[i1]) + quarter * (δ.w[i0] + δ.w[i1])
+            end
+        end
+    end
+    X = A \ B
+    return ntuple(K) do k
+        u1 = zeros(T, ntotal)
+        v1 = zeros(T, ntotal)
+        w1 = zeros(T, ntotal)
+        for d in 1:D, j in 1:nx
+
+            idx = (d - 1) * nx + j
+            (j > 1 && j < nx) && (u1[idx] = X[box_u_index(d, j, nx), k])
+            j > 1 && (v1[idx] = X[box_v_index(d, j, nx), k])
+            w1[idx] = X[box_w_index(d, j, nx), k]
+        end
+        (u = u1, v = v1, w = w1)
+    end
+end
+
+# Local discrete multisymplectic 2-form conservation-law residual per box:
+#   (ω_{n+1, j+1/2} - ω_{n, j+1/2}) / Δt + (κ_{n+1/2, j+1} - κ_{n+1/2, j}) / Δx.
+function box_multisymplectic_form_residual(problem::LagrangianPDEProblem{T}, λ::T, c²::T,
+        δz1_0, δz1_1, δz2_0, δz2_1) where {T}
+    grid = xgrid(problem)
+    bg = box_grid(problem)
+    nx, D = bg.nx, bg.D
+    dt = timestep(problem)
+    out = Vector{T}(undef, nx - 1)
+    half = T(0.5)
+    λc² = λ * c²
+    for j in 1:(nx - 1)
+        dx = grid[j + 1] - grid[j]
+        ω0 = zero(T)
+        ω1 = zero(T)
+        κL = zero(T)
+        κR = zero(T)
+        for d in 1:D
+            i0 = (d - 1) * nx + j
+            i1 = i0 + 1
+            u1_0 = half * (δz1_0.u[i0] + δz1_0.u[i1])
+            v1_0 = half * (δz1_0.v[i0] + δz1_0.v[i1])
+            u2_0 = half * (δz2_0.u[i0] + δz2_0.u[i1])
+            v2_0 = half * (δz2_0.v[i0] + δz2_0.v[i1])
+            ω0 += λ * (u1_0 * v2_0 - v1_0 * u2_0)
+
+            u1_1 = half * (δz1_1.u[i0] + δz1_1.u[i1])
+            v1_1 = half * (δz1_1.v[i0] + δz1_1.v[i1])
+            u2_1 = half * (δz2_1.u[i0] + δz2_1.u[i1])
+            v2_1 = half * (δz2_1.v[i0] + δz2_1.v[i1])
+            ω1 += λ * (u1_1 * v2_1 - v1_1 * u2_1)
+
+            u1_L = half * (δz1_0.u[i0] + δz1_1.u[i0])
+            w1_L = half * (δz1_0.w[i0] + δz1_1.w[i0])
+            u2_L = half * (δz2_0.u[i0] + δz2_1.u[i0])
+            w2_L = half * (δz2_0.w[i0] + δz2_1.w[i0])
+            κL -= λc² * (u1_L * w2_L - w1_L * u2_L)
+
+            u1_R = half * (δz1_0.u[i1] + δz1_1.u[i1])
+            w1_R = half * (δz1_0.w[i1] + δz1_1.w[i1])
+            u2_R = half * (δz2_0.u[i1] + δz2_1.u[i1])
+            w2_R = half * (δz2_0.w[i1] + δz2_1.w[i1])
+            κR -= λc² * (u1_R * w2_R - w1_R * u2_R)
+        end
+        out[j] = (ω1 - ω0) / dt + (κR - κL) / dx
+    end
+    return out
+end
