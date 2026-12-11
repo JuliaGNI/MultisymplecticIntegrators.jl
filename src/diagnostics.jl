@@ -523,11 +523,18 @@ midpoints for two tangent solutions `δz1`, `δz2` of the linearised Preissmann 
 
 In the 6-argument form, `δz1_0` and `δz2_0` are bottom-level tangent states `(u, v, w)` propagated
 through the linearised box step from `state0` to `state1` (with space-dependent densities evaluated
-at each box midpoint via [`point_parameters`](@ref)). In the 8-argument form, both bottom and top
+at each box midpoint via [`point_parameters`](@ref)). The propagation holds the boundary
+perturbations of the new level at zero: `δu` at both end nodes and `δv` at the first node. A
+problem whose side data carry no `v` takes the first node's `v` from the old level, so its step has
+`δv₁¹ = δv₁⁰`, which the propagation does not follow. In the 8-argument form, both bottom and top
 tangent states are supplied explicitly, allowing verification of arbitrary or perturbed tangent
-pairs. In the 5-argument form over a `BoxScheme` run's `traces`, both initial tangent states are
-propagated across every consecutive pair of stored traces, returning an
-`(nx - 1) × (length(traces) - 1)` matrix.
+pairs; `state0` and `state1` are validated and not read. In the 5-argument form over a `BoxScheme`
+run's `traces`, both initial tangent states are propagated across every consecutive pair of stored
+traces, returning an `(nx - 1) × (length(traces) - 1)` matrix.
+
+The linearised step conserves the 2-form at every base point, so the 6-argument and the `traces`
+forms return a residual at round-off for any `state0` and `state1`: they check the linearisation of
+the box scheme, not that `state1` solves the step.
 
 Throws `ArgumentError` if the problem's density is outside the box scheme's class, if any input
 carries a mismatched element type or non-finite values, or if fewer than two traces are given;

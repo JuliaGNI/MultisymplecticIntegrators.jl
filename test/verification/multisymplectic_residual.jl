@@ -1,4 +1,6 @@
+using ForwardDiff
 using GeometricBase: parameters, timespan, timestep
+using LinearAlgebra: cond
 using MultisymplecticIntegrators
 using Symbolics
 using Test
@@ -54,6 +56,62 @@ function box_linear_layer_problem(::Type{T}; timespan = (zero(T), T(0.16)),
         xspan = (zero(T), one(T)),
         xstep = xstep,
         params = params)
+end
+
+# The unknowns of the box scheme's level being solved, packed from a state `(u, v, w)`.
+function box_unknowns(problem, s)
+    bg = box_grid(problem)
+    nx = bg.nx
+    x = zeros(eltype(s.u), bg.unknowns)
+    for d in 1:(bg.D), j in 1:nx
+
+        i = (d - 1) * nx + j
+        (j > 1 && j < nx) && (x[MultisymplecticIntegrators.box_u_index(d, j, nx)] = s.u[i])
+        j > 1 && (x[MultisymplecticIntegrators.box_v_index(d, j, nx)] = s.v[i])
+        x[MultisymplecticIntegrators.box_w_index(d, j, nx)] = s.w[i]
+    end
+    return x
+end
+
+# The integrated scheme's own residual `box_residual!` at the old level `s0 + ε δ` and the unknowns
+# `x`, with the boundary data of the new level held at those of `s1`.
+function box_scheme_residual(problem, s0, s1, δ, ε, x)
+    S = promote_type(eltype(x), typeof(ε))
+    c = MultisymplecticIntegrators.Cache{S}(problem, BoxScheme())
+    bg = box_grid(problem)
+    nx = bg.nx
+    c.u .= s0.u .+ ε .* δ.u
+    c.v .= s0.v .+ ε .* δ.v
+    c.w .= s0.w .+ ε .* δ.w
+    for d in 1:(bg.D)
+        c.left_u[d] = s1.u[(d - 1) * nx + 1]
+        c.right_u[d] = s1.u[d * nx]
+        c.left_v[d] = s1.v[(d - 1) * nx + 1]
+    end
+    b = zeros(S, bg.unknowns)
+    MultisymplecticIntegrators.box_residual!(
+        b, S.(x), c, problem, Val(bg.D), zero(timestep(problem)))
+    return b
+end
+
+# The tangent of the step `s0 → s1` along `δ`, from ForwardDiff Jacobians of `box_residual!`,
+# unpacked to a state `(u, v, w)`, and the condition number of the Jacobian it solves with.
+function box_scheme_tangent(problem::LagrangianPDEProblem{T}, s0, s1, δ) where {T}
+    x1 = box_unknowns(problem, s1)
+    Jx = ForwardDiff.jacobian(x -> box_scheme_residual(problem, s0, s1, δ, zero(T), x), x1)
+    Jo = ForwardDiff.derivative(ε -> box_scheme_residual(problem, s0, s1, δ, ε, x1), zero(T))
+    X = -(Jx \ Jo)
+    bg = box_grid(problem)
+    nx = bg.nx
+    u, v, w = zeros(T, bg.D * nx), zeros(T, bg.D * nx), zeros(T, bg.D * nx)
+    for d in 1:(bg.D), j in 1:nx
+
+        i = (d - 1) * nx + j
+        (j > 1 && j < nx) && (u[i] = X[MultisymplecticIntegrators.box_u_index(d, j, nx)])
+        j > 1 && (v[i] = X[MultisymplecticIntegrators.box_v_index(d, j, nx)])
+        w[i] = X[MultisymplecticIntegrators.box_w_index(d, j, nx)]
+    end
+    return (u = u, v = v, w = w), cond(Jx)
 end
 
 @testset "Local discrete multisymplectic 2-form residual" begin
@@ -139,7 +197,7 @@ end
         @test eltype(R_sg) === T
         @test maximum(abs, R_sg) < tol
 
-        # Space-dependent LinearLayer (uses point_parameters inside box_potential_hessian)
+        # Space-dependent LinearLayer (uses point_parameters inside box_potential_hessian!)
         p_ll = box_linear_layer_problem(T)
         res_ll = integrate(p_ll, BoxScheme())
         @test all(res_ll.stats.converged)
@@ -147,6 +205,34 @@ end
         R_ll = multisymplectic_residual(p_ll, BoxScheme(), res_ll.traces, δ1_ll, δ2_ll)
         @test eltype(R_ll) === T
         @test maximum(abs, R_ll) < tol
+    end
+
+    # The tangent step against the one the integrated scheme defines, from ForwardDiff Jacobians of
+    # `box_residual!`; an `xstep` that does not divide the span gives a grid step other than `xstep`
+    @testset "Tangent step of the integrated scheme: $label" for (label, problem) in (
+        "SineGordon, xstep 0.2" => SineGordon.problem(T = Float64, timespan = (0.0, 0.2),
+        timestep = 0.05, xstep = 0.2),
+        "SineGordon, xstep 0.3, grid step 1/3" => SineGordon.problem(T = Float64,
+        timespan = (0.0, 0.2), timestep = 0.05, xstep = 0.3),
+        "LinearLayer, xstep 0.15, grid step 1/7" => box_linear_layer_problem(
+        Float64; xstep = 0.15))
+        res = integrate(problem, BoxScheme())
+        @test all(res.stats.converged)
+        s0, s1 = res.traces[1], res.traces[2]
+        δ1, δ2 = smooth_tangents(problem)
+        λ, c² = MultisymplecticIntegrators.check_box_density(problem)
+        δ1_1, δ2_1 = MultisymplecticIntegrators.box_tangent_steps(
+            problem, λ, c², s0, s1, (δ1, δ2))
+        ref1, κ1 = box_scheme_tangent(problem, s0, s1, δ1)
+        ref2, κ2 = box_scheme_tangent(problem, s0, s1, δ2)
+        # the rounding of a linear solve, relative to the solution's size
+        for (δ_1, ref, κ) in ((δ1_1, ref1, κ1), (δ2_1, ref2, κ2)), f in (:u, :v, :w)
+
+            @test maximum(abs, getfield(δ_1, f) - getfield(ref, f)) ≤
+                  10 * κ * eps() * maximum(abs, getfield(ref, f))
+        end
+        r = multisymplectic_residual(problem, BoxScheme(), s0, s1, δ1, ref1, δ2, ref2)
+        @test maximum(abs, r) < 1e-12
     end
 
     @testset "Edge cases and input validation" for T in (Float64, Float32)
