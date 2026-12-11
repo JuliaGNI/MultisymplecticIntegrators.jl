@@ -346,8 +346,9 @@ function edge_flux!(data::MultiplierData{ST}, c::SpaceTimeGalerkinCache{ST},
             tr.t_u[rt, d], tr.t_v[rt, d], tr.t_w[rt, d] = u, v / hh, w
         end
     end
-    return flux_load!(
-        tr.t_load, problem.density, tr.t_u, tr.t_v, tr.t_w, parameters(problem))
+    x_end = edge == 1 ? xspan(problem)[1] : xspan(problem)[2]
+    return flux_load!(tr.t_load, problem.density, tr.t_u, tr.t_v, tr.t_w,
+        point_parameters(parameters(problem), x_end))
 end
 function flux_load!(load::AbstractMatrix{ST}, density, u::AbstractMatrix,
         v::AbstractMatrix, w::AbstractMatrix, params) where {ST}
@@ -386,9 +387,10 @@ function _flux_load!(load, density, u, v, w, params, ::Val{D}) where {D}
     return nothing
 end
 function project_momentum!(dest::AbstractMatrix{ST}, data::MultiplierData{ST},
-        problem::LagrangianPDEProblem) where {ST}
+        problem::LagrangianPDEProblem, xnodes = nothing) where {ST}
     tr = data.traces
-    momentum_load!(tr.x_load, problem.density, tr.x_u, tr.x_v, tr.x_w, parameters(problem))
+    momentum_load!(tr.x_load, problem.density, tr.x_u, tr.x_v, tr.x_w, parameters(problem);
+        xnodes = xnodes)
     return project!(dest, 1, data.projection, tr.x_load)
 end
 function coupling_guess!(data::MultiplierData{ST}, c::SpaceTimeGalerkinCache{ST},
@@ -398,7 +400,8 @@ function coupling_guess!(data::MultiplierData{ST}, c::SpaceTimeGalerkinCache{ST}
     h, nf, tr = timestep(problem), nt * nx * D, data.traces
     scatter!(c.ansatz.coeffs, c.x, nothing, nt)
     top_values!(tr.x_u, tr.x_v, tr.x_w, c.ansatz, trace_evaluation(c.ansatz), h)
-    project_momentum!(data.work.guess_multiplier, data, problem)
+    project_momentum!(data.work.guess_multiplier, data, problem,
+        c.ansatz.tabulation.space.node)
     for d in 1:D, p in 1:nλ
 
         c.x[multiplier_index(nf, D, nλ, nμ, :top, d, p)] = data.work.guess_multiplier[p, d]
@@ -425,7 +428,8 @@ function slab_bottom!(c::SpaceTimeGalerkinCache{ST}, data::MultiplierData{ST},
         tr.x_u .= ics.u
         tr.x_v .= ics.v
         tr.x_w .= ics.w
-        project_momentum!(data.initial_multiplier, data, problem)
+        project_momentum!(data.initial_multiplier, data, problem,
+            c.ansatz.tabulation.space.node)
     else
         w.target .= c.trace_u
         copyto!(data.initial_multiplier, data.top_multiplier)
@@ -612,7 +616,7 @@ function coupling_guess!(data::MultiplierData{ST}, c::SpaceTimeGalerkinCache{ST}
     hh, tr = convert(ST, timestep(problem)), data.traces
     s.params .= view(c.x, 1:np)
     top_values!(tr.x_u, tr.x_v, tr.x_w, s, trace_evaluation(s), hh)
-    project_momentum!(data.work.guess_multiplier, data, problem)
+    project_momentum!(data.work.guess_multiplier, data, problem, s.tabulation.space.node)
     for d in 1:D, p in 1:nλ
 
         c.x[multiplier_index(np, D, nλ, nμ, :top, d, p)] = data.work.guess_multiplier[p, d]
@@ -629,7 +633,7 @@ function coupling_guess!(data::MultiplierData{ST}, c::SpaceTimeGalerkinCache{ST}
             end
         end
         flux_load!(tr.t_load, problem.density, tr.t_u, tr.t_v, tr.t_w,
-            parameters(problem))
+            point_parameters(parameters(problem), end_of_span))
         offset = (eidx - 1) * nμ
         project!(data.boundary_multiplier, offset + 1, data.boundary_projection, tr.t_load)
         for d in 1:D, p in 1:nμ
@@ -723,7 +727,7 @@ function slab_bottom!(c::SpaceTimeGalerkinCache{ST}, data::MultiplierData{ST},
         tr.x_u .= ics.u
         tr.x_v .= ics.v
         tr.x_w .= ics.w
-        project_momentum!(data.initial_multiplier, data, problem)
+        project_momentum!(data.initial_multiplier, data, problem, xt.node)
     else
         w.target .= c.trace_u
         copyto!(data.initial_multiplier, data.top_multiplier)
@@ -811,7 +815,8 @@ function coupling_guess!(data::MultiplierData{ST}, c::SpaceTimeGalerkinCache{ST}
     nλ, nμ = size(data.initial_multiplier, 1), size(data.boundary_basis, 1)
     hh, tr = convert(ST, timestep(problem)), data.traces
     top_values!(tr.x_u, tr.x_v, tr.x_w, s, trace_evaluation(s), hh)
-    project_momentum!(data.work.guess_multiplier, data, problem)
+    project_momentum!(data.work.guess_multiplier, data, problem,
+        s.trace_tabulation.space.node)
     for d in 1:D, p in 1:nλ
 
         c.x[multiplier_index(nf, D, nλ, nμ, :top, d, p)] = data.work.guess_multiplier[p, d]
@@ -829,7 +834,8 @@ function coupling_guess!(data::MultiplierData{ST}, c::SpaceTimeGalerkinCache{ST}
             end
         end
         flux_load!(
-            tr.t_load, problem.density, tr.t_u, tr.t_v, tr.t_w, parameters(problem))
+            tr.t_load, problem.density, tr.t_u, tr.t_v, tr.t_w,
+            point_parameters(parameters(problem), end_of_span))
         offset = (eidx - 1) * nμ
         project!(data.boundary_multiplier, offset + 1, data.boundary_projection, tr.t_load)
         for d in 1:D, p in 1:nμ

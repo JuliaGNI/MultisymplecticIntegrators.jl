@@ -6,6 +6,7 @@ const TESTS = [
         "Lagrangian density" => "problems/lagrangian_density.jl",
         "Lagrangian problem" => "problems/lagrangian_problem.jl",
         "Linear transport" => "problems/linear_transport.jl",
+        "Space-dependent and periodic" => "problems/space_dependent_and_periodic.jl",
         "Vector wave" => "problems/vector_wave.jl",
         "Tensor B-spline ansatz" => "ansatz/tensor_bspline.jl",
         "Coefficient restriction" => "couplings/coefficient_restriction.jl",

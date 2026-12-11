@@ -238,6 +238,18 @@ keeping.
 
 ### New Features
 
+- **Space-dependent Lagrangian densities via `point_parameters(params, x)`.** Densities whose
+  parameter `NamedTuple` carries key `:x` receive the local quadrature or box coordinate across
+  `density_derivatives!`, `momentum_load!`, `flux_load!`, `box_residual!`, `energy_error`, and
+  `FixedBoundary`, with zero overhead when `:x` is absent. The box scheme takes a space-dependent
+  potential `V(u, x)` but not a space-dependent kinetic part: when the parameters read `x`, its
+  class check runs every shape probe of the density at every box centre, and refuses a density whose
+  `λ` or `λc²` differs between centres, or whose `∂L/∂v` or `∂L/∂w` leaves the class at any one of
+  them, with an `ArgumentError` that names the centre.
+- **Arbitrary spatial `SimpleSplines.Mesh` on `TensorBSplineAnsatz`.** `TensorBSplineAnsatz` accepts
+  an optional `xmesh::Union{Nothing, SimpleSplines.Mesh}` keyword (`UniformMesh`, `GeneralMesh`,
+  `GradedMesh`), validates its endpoints and cell count against `xspan` and `ncells`, and supports
+  `x_boundary = Periodic()` end-to-end with `CoefficientRestriction()`.
 - **A GeometricSolvers method solves the steps of every family.** `integrate(problem, method;
   solver = GeometricSolvers.Newton())`, or any other `GeometricSolvers.NonlinearMethod`, solves each
   step through the GeometricSolvers extension of GeometricIntegratorsBase, so the bounds rise to

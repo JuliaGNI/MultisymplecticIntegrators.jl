@@ -88,6 +88,25 @@ end
     return map(name -> getfield(params, name), density.names)
 end
 
+"""
+    point_parameters(params, x)
+
+The parameter container `params` evaluated at the spatial coordinate `x`.
+
+When `params` is a `NamedTuple` carrying the key `:x`, its `:x` entry is replaced by
+`convert(typeof(params.x), x)` so that space-dependent Lagrangian densities read the local
+quadrature or grid coordinate without changing the parameter type or field order. When `:x` is
+absent, `params` is returned unchanged with zero overhead.
+"""
+@inline function point_parameters(params::NamedTuple{K}, x) where {K}
+    if :x in K
+        return merge(params, (; x = convert(typeof(getfield(params, :x)), x)))
+    end
+    return params
+end
+
+@inline point_parameters(params, x) = params
+
 function (density::LagrangianDensity)(u, v, w, params = density.params)
     density.L(u, v, w, parameter_values(density, params)...)
 end

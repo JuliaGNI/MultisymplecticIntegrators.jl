@@ -581,35 +581,49 @@ else
     end
 
     @doc """
-        predictor_mass(density, params, T, D)
+        predictor_mass(density, params, T, D, xspan = nothing)
 
     The constant `m` of a density whose velocity derivative is `∂L/∂v = m v`, one per component:
-    the ratio `∂L/∂v / v`, read at two seeded points and at two nonzero velocities.
+    the ratio `∂L/∂v / v`, read at two seeded points and at two nonzero velocities. Given an
+    `xspan`, it is read at every node of the predictor's grid on that span as well, so that a
+    space-dependent density has one `m` wherever the predictor divides by it.
 
     A density whose `∂L/∂v` does not vanish at zero velocity, whose ratio is zero, or whose ratio
     is not the same at the two velocities — as `m v³` or `m v²` give — has no such constant, and a
     predictor on it would integrate a different equation than the slab solves: it raises
     `ArgumentError` here, when the integrator is built.
     """
-    function predictor_mass(density, params, ::Type{T}, D::Integer) where {T}
+    function predictor_mass(density, params, ::Type{T}, D::Integer, xsp = nothing) where {T}
         mass = fill(convert(T, NaN), D)
-        for (u, w) in predictor_points(T, D)
-            for v in (zero(T), one(T), T(2))
-                for d in 1:D
-                    m = velocity_derivative(density, u, fill(v, D), w, params, d)
-                    if iszero(v)
-                        abs(m) ≤ 4 * eps(T) || throw(ArgumentError(
-                            "Predictor() needs a density whose ∂L/∂v vanishes at zero velocity; " *
-                            "component $d of $(nameof(typeof(density))) gives $m there"))
-                    else
-                        ratio = convert(T, m / v)
-                        (isnan(mass[d]) || mass[d] == ratio) || throw(ArgumentError(
-                            "Predictor() needs one constant ∂L/∂v / v for each velocity of a " *
-                            "component; $(nameof(typeof(density))) gives $(mass[d]) and $ratio"))
-                        iszero(ratio) && throw(ArgumentError(
-                            "Predictor() needs a density whose ∂L/∂v is not zero; component $d " *
-                            "of $(nameof(typeof(density))) gives $m"))
-                        mass[d] = ratio
+        # with a span, the parameters at every node of the predictor's grid, or once when they do
+        # not read x
+        param_samples = if xsp === nothing
+            (params,)
+        else
+            xs = range(T(xsp[1]), T(xsp[2]); length = PREDICTOR_POINTS)
+            p1 = point_parameters(params, first(xs))
+            point_parameters(params, last(xs)) === p1 ? (p1,) :
+            (point_parameters(params, x) for x in xs)
+        end
+        for pr in param_samples
+            for (u, w) in predictor_points(T, D)
+                for v in (zero(T), one(T), T(2))
+                    for d in 1:D
+                        m = velocity_derivative(density, u, fill(v, D), w, pr, d)
+                        if iszero(v)
+                            abs(m) ≤ 4 * eps(T) || throw(ArgumentError(
+                                "Predictor() needs a density whose ∂L/∂v vanishes at zero velocity; " *
+                                "component $d of $(nameof(typeof(density))) gives $m there"))
+                        else
+                            ratio = convert(T, m / v)
+                            (isnan(mass[d]) || mass[d] == ratio) || throw(ArgumentError(
+                                "Predictor() needs one constant ∂L/∂v / v for each velocity of a " *
+                                "component; $(nameof(typeof(density))) gives $(mass[d]) and $ratio"))
+                            iszero(ratio) && throw(ArgumentError(
+                                "Predictor() needs a density whose ∂L/∂v is not zero; component $d " *
+                                "of $(nameof(typeof(density))) gives $m"))
+                            mass[d] = ratio
+                        end
                     end
                 end
             end
@@ -619,7 +633,7 @@ else
 
     function check_predictor_density(problem::LagrangianPDEProblem)
         predictor_mass(problem.density, parameters(problem), datatype(problem),
-            components(problem))
+            components(problem), xspan(problem))
         return nothing
     end
 
@@ -691,8 +705,9 @@ else
             u = Tuple(initial.u[r, :])
             v = Tuple(initial.v[r, :])
             w = Tuple(initial.w[r, :])
+            pr = point_parameters(params, nodes[r])
             g = gradient(
-                z -> sum(velocity_derivative(problem.density, u, v, w, params, d) *
+                z -> sum(velocity_derivative(problem.density, u, v, w, pr, d) *
                          spatial_network(a, z, nodes[r], ga0[d], gb0[d], d) for d in 1:D),
                 φ)
             for (k, i) in enumerate(free)
@@ -760,7 +775,7 @@ else
     end
 
     @doc """
-        predictor_force!(acc, u, v, w, du, dw, density, params, dx, mass, D)
+        predictor_force!(acc, u, v, w, du, dw, density, params, dx, mass, D, grid)
 
     The predictor's acceleration at the grid points, `(∂L/∂u − ∂ₓ(∂L/∂w)) / m`: the slope in space by
     central differences of the field, and the divergence of the density's flux by central differences
@@ -770,7 +785,7 @@ else
     """
     function predictor_force!(acc::AbstractMatrix, u::AbstractMatrix, v::AbstractMatrix,
             w::AbstractMatrix, du::AbstractMatrix, dw::AbstractMatrix, density, params, dx,
-            mass, D::Integer)
+            mass, D::Integer, grid = nothing)
         n = size(u, 1)
         T = eltype(u)
         for r in 1:n
@@ -792,9 +807,10 @@ else
             point_u = ntuple(d -> u[r, d], D)
             point_v = ntuple(d -> v[r, d], D)
             point_w = ntuple(d -> w[r, d], D)
+            pr = grid === nothing ? params : point_parameters(params, grid[r])
             for d in 1:D
-                du[r, d] = field_derivative_u(density, point_u, point_v, point_w, params, d)
-                dw[r, d] = field_derivative_w(density, point_u, point_v, point_w, params, d)
+                du[r, d] = field_derivative_u(density, point_u, point_v, point_w, pr, d)
+                dw[r, d] = field_derivative_w(density, point_u, point_v, point_w, pr, d)
             end
         end
         for d in 1:D
@@ -836,7 +852,7 @@ else
         dt = h / K
         params = parameters(problem)
         density = problem.density
-        mass = predictor_mass(density, params, ST, D)
+        mass = predictor_mass(density, params, ST, D, xspan(problem))
         φ0 = data.phi
         u = zeros(ST, NG, D)
         v = zeros(ST, NG, D)
@@ -859,7 +875,7 @@ else
         dw = zeros(ST, NG, D)
         history = zeros(ST, K + 1, NG, D)
         copyto!(view(history, 1, :, :), u)
-        predictor_force!(acc, u, v, w, du, dw, density, params, dx, mass, D)
+        predictor_force!(acc, u, v, w, du, dw, density, params, dx, mass, D, grid)
         for k in 1:K
             for r in 1:NG, d in 1:D
 
@@ -871,7 +887,7 @@ else
                 u[1, d] = ST(bcs.left.u[d])
                 u[NG, d] = ST(bcs.right.u[d])
             end
-            predictor_force!(acc, u, v, w, du, dw, density, params, dx, mass, D)
+            predictor_force!(acc, u, v, w, du, dw, density, params, dx, mass, D, grid)
             for r in 1:NG, d in 1:D
 
                 v[r, d] += dt / 2 * acc[r, d]

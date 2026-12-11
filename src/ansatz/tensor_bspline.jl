@@ -1,5 +1,6 @@
 """
-    TensorBSplineAnsatz(; degree, ncells, xspan, x_boundary = Dirichlet(), n = nothing)
+    TensorBSplineAnsatz(; degree, ncells = nothing, xspan = nothing, xmesh = nothing,
+        x_boundary = Dirichlet(), n = nothing)
 
 A tensor B-spline ansatz of one space-time slab, on `SimpleSplines`.
 
@@ -11,14 +12,19 @@ u_h(t̂, x) = \\sum_{i,j} \\hat{u}_{ij} \\, B_i(t̂) \\, B_j(x),
 ```
 
 with a clamped B-spline basis of degree `degree[1]` on `ncells[1]` uniform cells of `[0, 1]` and a
-B-spline basis of degree `degree[2]` on `ncells[2]` uniform cells of `xspan`. `degree` and
-`ncells` are given per direction, as a number for both or as a `(time, space)` tuple, so that the
-two directions may differ in degree and in cell count.
+B-spline basis of degree `degree[2]` on `ncells[2]` cells of `xspan` (uniform by default, or the
+given `xmesh::SimpleSplines.Mesh`, such as `GeneralMesh` or `GradedMesh`). `degree` and `ncells`
+are given per direction, as a number for both or as a `(time, space)` tuple, so that the two
+directions may differ in degree and in cell count.
+
+When `xmesh` is provided, `xspan` defaults to `(first(xmesh), last(xmesh))` and `ncells[2]`
+defaults to `ncells(xmesh)` (with `ncells = nothing` taking 1 time cell and a scalar `ncells`
+setting the time cell count); any explicitly provided `xspan` or `ncells[2]` must match `xmesh`.
 
 `x_boundary` is the boundary condition the space basis is built with: `Dirichlet()` recombines the
-basis at both ends of `xspan`, so that every function vanishes there, and `Free()` keeps the natural
-condition. The ansatz carries a homogeneous `Dirichlet` value in `x` only; an inhomogeneous value is
-a coupling's business.
+basis at both ends of `xspan`, so that every function vanishes there, `Free()` keeps the natural
+condition, and `Periodic()` builds a periodic B-spline basis on `xspan`. The ansatz carries a
+homogeneous `Dirichlet` value in `x` only; an inhomogeneous value is a coupling's business.
 
 `n` is the number of Gauss–Legendre nodes per cell in each direction, again a number or a
 `(time, space)` tuple; the default integrates the products of the basis functions and of their first
@@ -46,17 +52,60 @@ struct TensorBSplineAnsatz{
     quadrature::QB
 end
 
-function TensorBSplineAnsatz(; degree, ncells, xspan,
+function TensorBSplineAnsatz(; degree, ncells = nothing, xspan = nothing,
+        xmesh::Union{Nothing, Mesh} = nothing,
         x_boundary::BoundaryCondition = Dirichlet(), n = nothing)
     d = _per_axis(degree, :degree)
-    c = _per_axis(ncells, :ncells)
     _check_degree(d)
-    all(>=(1), c) || throw(ArgumentError("ncells must be ≥ 1, got $c"))
-    T = _coordinate_type(xspan)
-    xsp = (convert(T, xspan[1]), convert(T, xspan[2]))
-    xsp[1] < xsp[2] || throw(ArgumentError("xspan must increase, got $xsp"))
+    if xmesh === nothing
+        ncells === nothing &&
+            throw(ArgumentError("ncells must be given when xmesh is not provided"))
+        xspan === nothing &&
+            throw(ArgumentError("xspan must be given when xmesh is not provided"))
+        c = _per_axis(ncells, :ncells)
+        all(>=(1), c) || throw(ArgumentError("ncells must be ≥ 1, got $c"))
+        T = _coordinate_type(xspan)
+        xsp = (convert(T, xspan[1]), convert(T, xspan[2]))
+        (isfinite(xsp[1]) && isfinite(xsp[2])) ||
+            throw(ArgumentError("xspan must be finite, got $xsp"))
+        xsp[1] < xsp[2] || throw(ArgumentError("xspan must increase, got $xsp"))
+        mesh_x = UniformMesh(c[2], xsp[1] .. xsp[2])
+    else
+        xm_cells = SimpleSplines.ncells(xmesh)
+        xm_cells ≥ 1 || throw(ArgumentError("xmesh must have ≥ 1 cell, got $xm_cells"))
+        xm_a, xm_b = first(xmesh), last(xmesh)
+        (isfinite(xm_a) && isfinite(xm_b)) ||
+            throw(ArgumentError("xmesh endpoints must be finite, got ($xm_a, $xm_b)"))
+        xm_a < xm_b ||
+            throw(ArgumentError("xmesh must have increasing endpoints, got ($xm_a, $xm_b)"))
+        if xspan === nothing
+            T = _coordinate_type((xm_a, xm_b))
+            xsp = (convert(T, xm_a), convert(T, xm_b))
+        else
+            T = _coordinate_type(xspan)
+            xsp = (convert(T, xspan[1]), convert(T, xspan[2]))
+            (isfinite(xsp[1]) && isfinite(xsp[2])) ||
+                throw(ArgumentError("xspan must be finite, got $xsp"))
+            xsp[1] < xsp[2] || throw(ArgumentError("xspan must increase, got $xsp"))
+            eltype(xmesh) === T || throw(ArgumentError(
+                "xmesh element type $(eltype(xmesh)) does not match xspan type $T"))
+            (xm_a == xsp[1] && xm_b == xsp[2]) || throw(ArgumentError(
+                "xmesh span ($xm_a, $xm_b) does not match xspan $xsp"))
+        end
+        if ncells === nothing
+            c = (1, Int(xm_cells))
+        elseif ncells isa Integer
+            c = (Int(ncells), Int(xm_cells))
+        else
+            c = _per_axis(ncells, :ncells)
+            c[2] == xm_cells || throw(ArgumentError(
+                "ncells[2] ($(c[2])) does not match ncells(xmesh) ($xm_cells)"))
+        end
+        all(>=(1), c) || throw(ArgumentError("ncells must be ≥ 1, got $c"))
+        mesh_x = xmesh
+    end
     tbasis = BSplineBasis(UniformMesh(c[1], zero(T) .. one(T)), d[1])
-    xbasis = BSplineBasis(UniformMesh(c[2], xsp[1] .. xsp[2]), d[2], x_boundary)
+    xbasis = BSplineBasis(mesh_x, d[2], x_boundary)
     basis = TensorProductBasis(tbasis, xbasis)
     order = n === nothing ? map(_default_quadrature_order, d) : _per_axis(n, :n)
     all(>=(1), order) || throw(ArgumentError("n must be ≥ 1, got $order"))
