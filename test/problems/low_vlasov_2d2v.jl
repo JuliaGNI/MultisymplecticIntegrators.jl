@@ -463,6 +463,10 @@ end
             timespan = (0.0, 1.0), timestep = 0.1,
             xspan = ((0.0, 2.0), (0.0, 2.0)), vspan = ((-1.0, 1.0), (-1.0, 1.0)),
             B0 = Inf)
+        @test Base.ispublic(NonlinearVlasovPoisson, :bernstein_2d)
+        @test NonlinearVlasovPoisson.landau_damping_2d(; B0 = 0.8).B0 == 0.8
+        @test NonlinearVlasovPoisson.oblique_landau_2d(; B0 = -1.2).B0 == -1.2
+        @test NonlinearVlasovPoisson.two_stream_2d(; B0 = 0.5).B0 == 0.5
 
         # Cyclotron rotation of a spatially uniform drifting distribution (ϕ ≡ 0) across two B0 values
         f0_drift(x, y, vx, vy, ::Any) = exp(-0.5 * ((vx - 1.1)^2 + (vy - 0.35)^2)) /
@@ -487,7 +491,7 @@ end
                     r_c = integrate(p_c, SpaceTimeGalerkin(ans_c, LowVariationalCoupling(;
                         scheme = sc)))
                     @test r_c.converged
-                    # Exact rotation: P(t) = R(-B0 t) P(0) (q = -1 -> dPx/dt = -B0 Py, dPy/dt = +B0 Px)
+                    # Exact rotation: P(t) = R(B0 t) P(0) (q = -1 -> dPx/dt = -B0 Py, dPy/dt = +B0 Px)
                     θ = B0_val * T_end
                     px_ex = r_c.momentum_x[1] * cos(θ) - r_c.momentum_y[1] * sin(θ)
                     py_ex = r_c.momentum_x[1] * sin(θ) + r_c.momentum_y[1] * cos(θ)

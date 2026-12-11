@@ -58,26 +58,30 @@ parameters(problem::LowVlasovProblem) = problem.params
 
 """
     LowVlasov2DProblem(; initial_distribution, timespan, timestep, xspan, vspan,
-        params = NamedTuple())
+        params = NamedTuple(), B0 = 0)
 
 A 2D2V (`t + x + y + vₓ + v_y`) doubly periodic in space, bounded-in-velocity nonlinear
-Vlasov–Poisson problem in Low's (1958) Lagrangian flow-map formulation (F. E. Low,
+Vlasov–Poisson problem with optional uniform external out-of-plane magnetic field `B0 * e_z`
+in Low's (1958) Lagrangian flow-map formulation (F. E. Low,
 *Proc. R. Soc. Lond. A* 248, 282–287, doi:10.1098/rspa.1958.0244):
 
 ```math
 \\mathcal{L}_{\\mathrm{Low}}[\\mathbf{X}, \\phi] =
     \\iint f_0(\\mathbf{x}_0, \\mathbf{v}_0)
     \\left[\\frac{1}{2}\\,\\|\\dot{\\mathbf{X}}(t; \\mathbf{x}_0, \\mathbf{v}_0)\\|^2
+    - \\mathbf{A}_0(\\mathbf{X}(t; \\mathbf{x}_0, \\mathbf{v}_0)) \\cdot \\dot{\\mathbf{X}}(t; \\mathbf{x}_0, \\mathbf{v}_0)
     + \\phi(t, \\mathbf{X}(t; \\mathbf{x}_0, \\mathbf{v}_0))\\right]
     \\mathrm{d}\\mathbf{v}_0\\,\\mathrm{d}\\mathbf{x}_0
     + \\frac{1}{2}\\int \\|\\nabla \\phi\\|^2\\,\\mathrm{d}\\mathbf{x}
-    - \\int \\phi\\,\\mathrm{d}\\mathbf{x}.
+    - \\int \\phi\\,\\mathrm{d}\\mathbf{x},
 ```
 
-`xspan = ((x_a, x_b), (y_a, y_b))` and `vspan = ((vx_a, vx_b), (vy_a, vy_b))` specify the periodic
-spatial rectangle and bounded velocity box, converted to the floating-point element type `T` of
-`timespan`. `initial_distribution(x, y, vx, vy, params) ≥ 0` returns the initial 4D phase-space
-density.
+where ``\\mathbf{A}_0(x, y) = \\frac{1}{2} B_0 (-y, x)`` yields the Lorentz force
+``q(\\dot{\\mathbf{X}} \\times B_0 \\hat{\\mathbf{e}}_z) = (-B_0 \\dot{Y}, B_0 \\dot{X})`` for electron charge
+``q = -1``. `xspan = ((x_a, x_b), (y_a, y_b))` and `vspan = ((vx_a, vx_b), (vy_a, vy_b))` specify
+the periodic spatial rectangle and bounded velocity box, converted (along with `B0`) to the
+floating-point element type `T` of `timespan`. `initial_distribution(x, y, vx, vy, params) ≥ 0`
+returns the initial 4D phase-space density.
 """
 struct LowVlasov2DProblem{T <: AbstractFloat, F0, PT}
     initial_distribution::F0
@@ -141,10 +145,13 @@ nonlinear Vlasov–Poisson benchmarks:
   `f₀(x, y, vₓ, v_y) = (1 + α cos(kₓ x + k_y y)) exp(-(vₓ² + v_y²)/2) / (2π)`.
 - [`NonlinearVlasovPoisson.two_stream_2d`](@ref): 2D2V nonlinear two-stream instability
   `f₀(x, y, vₓ, v_y) = (1 + αₓ cos(kₓ x) + α_y cos(k_y y)) vₓ² exp(-(vₓ² + v_y²)/2) / (2π)`.
+- [`NonlinearVlasovPoisson.bernstein_2d`](@ref): 2D2V perpendicular electron Bernstein waves in a
+  uniform out-of-plane magnetic field `B0 * e_z`.
 """
 module NonlinearVlasovPoisson
 
-export landau_damping, two_stream, landau_damping_2d, oblique_landau_2d, two_stream_2d
+export landau_damping, two_stream, landau_damping_2d, oblique_landau_2d, two_stream_2d,
+       bernstein_2d
 
 using MultisymplecticIntegrators: LowVlasovProblem, LowVlasov2DProblem
 
@@ -258,10 +265,11 @@ end
 """
     NonlinearVlasovPoisson.landau_damping_2d(; T = Float64, k = (T(0.5), T(0.5)),
         alpha = (T(0.25), T(0.25)), vmax = T(5.5),
-        timespan = (zero(T), T(20.0)), timestep = T(0.1))
+        timespan = (zero(T), T(20.0)), timestep = T(0.1), B0 = zero(T))
 
 Build a [`LowVlasov2DProblem`](@ref) for coupled 2D2V nonlinear Maxwellian Landau damping on
-`[0, 2π / k[1]] × [0, 2π / k[2]]` and `[-vmax, vmax]²` with initial density
+`[0, 2π / k[1]] × [0, 2π / k[2]]` and `[-vmax, vmax]²` with optional uniform out-of-plane magnetic
+field `B0` and initial density
 `f₀(x, y, vₓ, v_y) = (1 + alpha[1] * cos(k[1] * x) + alpha[2] * cos(k[2] * y)) * exp(-(vₓ² + v_y²)/2) / (2π)`.
 """
 function landau_damping_2d(; T::Type{<:AbstractFloat} = Float64, k = (T(0.5), T(0.5)),
