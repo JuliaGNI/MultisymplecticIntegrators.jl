@@ -249,24 +249,14 @@ function _low2d_eval_grad_cellsplit!(
         cur_x = xa
     end
     ix = clamp(searchsortedlast(breaks_x, cur_x), 1, ncx)
-    if dx < zero(T) && cur_x ≤ breaks_x[ix]
-        ix = ix == 1 ? ncx : ix - 1
-        if ix == ncx && cur_x == xa
-            cur_x = xb
-        end
-    end
 
     cur_y = ya + mod(y0 - ya, Ly)
     if cur_y ≥ yb
         cur_y = ya
     end
     iy = clamp(searchsortedlast(breaks_y, cur_y), 1, ncy)
-    if dy < zero(T) && cur_y ≤ breaks_y[iy]
-        iy = iy == 1 ? ncy : iy - 1
-        if iy == ncy && cur_y == ya
-            cur_y = yb
-        end
-    end
+    # A start on a break with a negative direction enters the loop below with a zero-length first
+    # sub-segment, which steps into the cell on the left.
 
     tau = zero(T)
     acc_x = zero(T)
@@ -378,7 +368,7 @@ end
 
 function _low2d_step_midpoint!(
         X::Vector{T}, Y::Vector{T}, Vx::Vector{T}, Vy::Vector{T},
-        Xb::Vector{T}, Yb::Vector{T},
+        Xb::Vector{T}, Yb::Vector{T}, Fx::Vector{T}, Fy::Vector{T},
         Phi::Matrix{T}, R::Matrix{T}, G::Matrix{T}, Tmp::Matrix{T}, Hat::Matrix{T},
         bx_vals::Vector{T}, dbx_vals::Vector{T}, by_vals::Vector{T}, dby_vals::Vector{T},
         xbasis, ybasis, Mx::Matrix{T}, Kx::Matrix{T}, My::Matrix{T}, Ky::Matrix{T},
@@ -387,51 +377,54 @@ function _low2d_step_midpoint!(
         xa::T, Lx::T, ya::T, Ly::T, h::T, tol::T, max_iters::Int,
         B0::T = zero(T)) where {T <: AbstractFloat}
     half_h = T(0.5) * h
+    quarter_h2 = T(0.25) * h * h
     # Electron charge q = -1: v̇_x = ∂_x ϕ - B0 v_y, v̇_y = ∂_y ϕ + B0 v_x.
     # Midpoint Lorentz solve: (I - α J) v̄ = v₀ + (h/2) f with α = -(h/2) B0, J = [0 1; -1 0].
     α = -half_h * B0
     c_rot = inv(one(T) + α * α)
-    @inbounds for p in eachindex(X, Y, Vx, Vy, Xb, Yb)
+    @inbounds for p in eachindex(X, Y, Vx, Vy, Xb, Yb, Fx, Fy)
         vbx0 = c_rot * (Vx[p] + α * Vy[p])
         vby0 = c_rot * (Vy[p] - α * Vx[p])
         Xb[p] = X[p] + half_h * vbx0
         Yb[p] = Y[p] + half_h * vby0
+        Fx[p] = zero(T)
+        Fy[p] = zero(T)
     end
     iters = 0
     step_conv = false
-    step_g = zero(T)
     for k in 1:max_iters
         iters = k
-        _, gr = _low2d_deposit_and_poisson!(
+        _low2d_deposit_and_poisson!(
             Phi, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
             Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, Xb, Yb, w)
+        # The change of the displacement X̄ - X is `h²/4` times the change of ∇ϕ̄ passed through
+        # the Lorentz solve, which carries no rounding of `|X|`, so the test stays meaningful far
+        # from the origin.
         max_diff = zero(T)
-        @inbounds for p in eachindex(X, Y, Vx, Vy, Xb, Yb)
+        @inbounds for p in eachindex(X, Y, Vx, Vy, Xb, Yb, Fx, Fy)
             fx, fy = _low2d_eval_grad_point!(
                 bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi, Xb[p], Yb[p])
-            rx = Vx[p] + half_h * fx
-            ry = Vy[p] + half_h * fy
-            vbx = c_rot * (rx + α * ry)
-            vby = c_rot * (ry - α * rx)
-            xn = X[p] + half_h * vbx
-            yn = Y[p] + half_h * vby
-            d = max(abs(xn - Xb[p]), abs(yn - Yb[p]))
+            dfx = fx - Fx[p]
+            dfy = fy - Fy[p]
+            d = quarter_h2 * c_rot * max(abs(dfx + α * dfy), abs(dfy - α * dfx))
             if d > max_diff
                 max_diff = d
             end
-            Xb[p] = xn
-            Yb[p] = yn
+            Fx[p] = fx
+            Fy[p] = fy
+            rx = Vx[p] + half_h * fx
+            ry = Vy[p] + half_h * fy
+            Xb[p] = X[p] + half_h * c_rot * (rx + α * ry)
+            Yb[p] = Y[p] + half_h * c_rot * (ry - α * rx)
         end
         if max_diff ≤ tol
             step_conv = true
-            step_g = max(step_g, gr)
             break
         end
     end
-    _, gm = _low2d_deposit_and_poisson!(
+    _, step_g = _low2d_deposit_and_poisson!(
         Phi, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
         Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, Xb, Yb, w)
-    step_g = max(step_g, gm)
     @inbounds for p in eachindex(X, Y, Vx, Vy, Xb, Yb)
         fx, fy = _low2d_eval_grad_point!(
             bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi, Xb[p], Yb[p])
@@ -454,7 +447,7 @@ end
 
 function _low2d_step_energy_conserving!(
         X::Vector{T}, Y::Vector{T}, Vx::Vector{T}, Vy::Vector{T},
-        X1::Vector{T}, Y1::Vector{T},
+        X1::Vector{T}, Y1::Vector{T}, Fx::Vector{T}, Fy::Vector{T},
         Phi0::Matrix{T}, Phi1::Matrix{T}, Phi_avg::Matrix{T},
         R::Matrix{T}, G::Matrix{T}, Tmp::Matrix{T}, Hat::Matrix{T},
         bx_vals::Vector{T}, dbx_vals::Vector{T}, by_vals::Vector{T}, dby_vals::Vector{T},
@@ -467,11 +460,14 @@ function _low2d_step_energy_conserving!(
         h::T, tol::T, max_iters::Int,
         B0::T = zero(T)) where {T <: AbstractFloat}
     half_h = T(0.5) * h
+    half_h2 = T(0.5) * h * h
     α = -half_h * B0
     c_rot = inv(one(T) + α * α)
-    @inbounds for p in eachindex(X, Y, Vx, Vy, X1, Y1)
+    @inbounds for p in eachindex(X, Y, Vx, Vy, X1, Y1, Fx, Fy)
         fx0, fy0 = _low2d_eval_grad_point!(
             bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi0, X[p], Y[p])
+        Fx[p] = fx0
+        Fy[p] = fy0
         rx0 = Vx[p] + half_h * fx0
         ry0 = Vy[p] + half_h * fy0
         vbx0 = c_rot * (rx0 + α * ry0)
@@ -481,44 +477,44 @@ function _low2d_step_energy_conserving!(
     end
     iters = 0
     step_conv = false
-    step_g = zero(T)
     for k in 1:max_iters
         iters = k
-        _, gr = _low2d_deposit_and_poisson!(
+        _low2d_deposit_and_poisson!(
             Phi1, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
             Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X1, Y1, w)
         @inbounds for i in eachindex(Phi0, Phi1, Phi_avg)
             Phi_avg[i] = T(0.5) * (Phi0[i] + Phi1[i])
         end
+        # The change of the displacement X₁ - X is `h²/2` times the change of the path average
+        # passed through the Lorentz solve, which carries no rounding of `|X|`, so the test stays
+        # meaningful far from the origin.
         max_diff = zero(T)
-        @inbounds for p in eachindex(X, Y, Vx, Vy, X1, Y1)
+        @inbounds for p in eachindex(X, Y, Vx, Vy, X1, Y1, Fx, Fy)
             fx, fy = _low2d_eval_grad_cellsplit!(
                 bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis,
                 breaks_x, breaks_y, gl_xi, gl_w, Phi_avg,
                 X[p], Y[p], X1[p], Y1[p], xa, xb, Lx, ya, yb, Ly)
-            rx = Vx[p] + half_h * fx
-            ry = Vy[p] + half_h * fy
-            vbx = c_rot * (rx + α * ry)
-            vby = c_rot * (ry - α * rx)
-            xn = X[p] + h * vbx
-            yn = Y[p] + h * vby
-            d = max(abs(xn - X1[p]), abs(yn - Y1[p]))
+            dfx = fx - Fx[p]
+            dfy = fy - Fy[p]
+            d = half_h2 * c_rot * max(abs(dfx + α * dfy), abs(dfy - α * dfx))
             if d > max_diff
                 max_diff = d
             end
-            X1[p] = xn
-            Y1[p] = yn
+            Fx[p] = fx
+            Fy[p] = fy
+            rx = Vx[p] + half_h * fx
+            ry = Vy[p] + half_h * fy
+            X1[p] = X[p] + h * c_rot * (rx + α * ry)
+            Y1[p] = Y[p] + h * c_rot * (ry - α * rx)
         end
         if max_diff ≤ tol
             step_conv = true
-            step_g = max(step_g, gr)
             break
         end
     end
-    ep, gp = _low2d_deposit_and_poisson!(
+    ep, step_g = _low2d_deposit_and_poisson!(
         Phi1, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
         Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X1, Y1, w)
-    step_g = max(step_g, gp)
     @inbounds for i in eachindex(Phi0, Phi1, Phi_avg)
         Phi_avg[i] = T(0.5) * (Phi0[i] + Phi1[i])
     end
@@ -544,6 +540,7 @@ end
 function _low2d_step_gauss4!(
         X::Vector{T}, Y::Vector{T}, Vx::Vector{T}, Vy::Vector{T},
         X1::Vector{T}, Y1::Vector{T}, X2::Vector{T}, Y2::Vector{T},
+        Fx1::Vector{T}, Fy1::Vector{T}, Fx2::Vector{T}, Fy2::Vector{T},
         Phi::Matrix{T}, Phi1::Matrix{T}, Phi2::Matrix{T},
         R::Matrix{T}, G::Matrix{T}, Tmp::Matrix{T}, Hat::Matrix{T},
         bx_vals::Vector{T}, dbx_vals::Vector{T}, by_vals::Vector{T}, dby_vals::Vector{T},
@@ -576,7 +573,7 @@ function _low2d_step_gauss4!(
     ha21 = h * a21
     ha22 = h * a22
 
-    @inbounds for p in eachindex(X, Y, Vx, Vy, X1, Y1, X2, Y2)
+    @inbounds for p in eachindex(X, Y, Vx, Vy, X1, Y1, X2, Y2, Fx1, Fy1, Fx2, Fy2)
         v0 = Complex{T}(Vx[p], Vy[p])
         V1 = (m11 + m12) * v0
         V2 = (m21 + m22) * v0
@@ -584,47 +581,60 @@ function _low2d_step_gauss4!(
         Y1[p] = Y[p] + ha11 * imag(V1) + ha12 * imag(V2)
         X2[p] = X[p] + ha21 * real(V1) + ha22 * real(V2)
         Y2[p] = Y[p] + ha21 * imag(V1) + ha22 * imag(V2)
+        Fx1[p] = zero(T)
+        Fy1[p] = zero(T)
+        Fx2[p] = zero(T)
+        Fy2[p] = zero(T)
     end
     iters = 0
     step_conv = false
-    step_g = zero(T)
     for k in 1:max_iters
         iters = k
-        _, g1 = _low2d_deposit_and_poisson!(
+        _low2d_deposit_and_poisson!(
             Phi1, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
             Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X1, Y1, w)
-        _, g2 = _low2d_deposit_and_poisson!(
+        _low2d_deposit_and_poisson!(
             Phi2, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
             Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X2, Y2, w)
+        # The change of each stage displacement Xᵢ - X is `h A` times the change of the stage
+        # velocities, which the Lorentz solve takes from the change of `h A F` alone; it carries no
+        # rounding of `|X|`, so the test stays meaningful far from the origin.
         max_diff = zero(T)
-        @inbounds for p in eachindex(X, Y, Vx, Vy, X1, Y1, X2, Y2)
+        @inbounds for p in eachindex(X, Y, Vx, Vy, X1, Y1, X2, Y2, Fx1, Fy1, Fx2, Fy2)
             fx1, fy1 = _low2d_eval_grad_point!(
                 bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi1, X1[p], Y1[p])
             fx2, fy2 = _low2d_eval_grad_point!(
                 bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi2, X2[p], Y2[p])
             f1 = Complex{T}(fx1, fy1)
             f2 = Complex{T}(fx2, fy2)
+            df1 = f1 - Complex{T}(Fx1[p], Fy1[p])
+            df2 = f2 - Complex{T}(Fx2[p], Fy2[p])
+            dr1 = ha11 * df1 + ha12 * df2
+            dr2 = ha21 * df1 + ha22 * df2
+            dV1 = m11 * dr1 + m12 * dr2
+            dV2 = m21 * dr1 + m22 * dr2
+            dX1 = ha11 * dV1 + ha12 * dV2
+            dX2 = ha21 * dV1 + ha22 * dV2
+            d = max(abs(real(dX1)), abs(imag(dX1)), abs(real(dX2)), abs(imag(dX2)))
+            if d > max_diff
+                max_diff = d
+            end
+            Fx1[p] = fx1
+            Fy1[p] = fy1
+            Fx2[p] = fx2
+            Fy2[p] = fy2
             v0 = Complex{T}(Vx[p], Vy[p])
             r1 = v0 + ha11 * f1 + ha12 * f2
             r2 = v0 + ha21 * f1 + ha22 * f2
             V1 = m11 * r1 + m12 * r2
             V2 = m21 * r1 + m22 * r2
-            x1n = X[p] + ha11 * real(V1) + ha12 * real(V2)
-            y1n = Y[p] + ha11 * imag(V1) + ha12 * imag(V2)
-            x2n = X[p] + ha21 * real(V1) + ha22 * real(V2)
-            y2n = Y[p] + ha21 * imag(V1) + ha22 * imag(V2)
-            d = max(abs(x1n - X1[p]), abs(y1n - Y1[p]), abs(x2n - X2[p]), abs(y2n - Y2[p]))
-            if d > max_diff
-                max_diff = d
-            end
-            X1[p] = x1n
-            Y1[p] = y1n
-            X2[p] = x2n
-            Y2[p] = y2n
+            X1[p] = X[p] + ha11 * real(V1) + ha12 * real(V2)
+            Y1[p] = Y[p] + ha11 * imag(V1) + ha12 * imag(V2)
+            X2[p] = X[p] + ha21 * real(V1) + ha22 * real(V2)
+            Y2[p] = Y[p] + ha21 * imag(V1) + ha22 * imag(V2)
         end
         if max_diff ≤ tol
             step_conv = true
-            step_g = max(step_g, g1, g2)
             break
         end
     end
@@ -634,7 +644,7 @@ function _low2d_step_gauss4!(
     _, g2 = _low2d_deposit_and_poisson!(
         Phi2, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
         Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X2, Y2, w)
-    step_g = max(step_g, g1, g2)
+    step_g = max(g1, g2)
     @inbounds for p in eachindex(X, Y, Vx, Vy, X1, Y1, X2, Y2)
         fx1, fy1 = _low2d_eval_grad_point!(
             bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi1, X1[p], Y1[p])
@@ -686,7 +696,22 @@ eigenbasis 2D periodic Poisson solver and the selected variational time scheme (
 
 Returns a named tuple `(; times, electric_energy, kinetic_energy, total_energy, momentum_x,
 momentum_y, gauss_residual, positions_x, positions_y, velocities_x, velocities_y, weights,
-phi_coeffs, max_iterations, converged)`.
+phi_coeffs, max_iterations, converged)`:
+
+- `times`: step timestamps from `timespan(problem)[1]` to `timespan(problem)[2]`.
+- `electric_energy`: electrostatic field energy `½ ∫ |∇ϕ|² dx dy` at each step.
+- `kinetic_energy`: characteristic kinetic energy `½ ∑ w_p (Vx_p² + Vy_p²)` at each step.
+- `total_energy`: `kinetic_energy .+ electric_energy` at each step.
+- `momentum_x`, `momentum_y`: total characteristic momenta `∑ w_p Vx_p` and `∑ w_p Vy_p` at each
+  step.
+- `gauss_residual`: maximum discrete Gauss law residual `‖K_x Φ M_y + M_x Φ K_y - (b_1 - ρ)‖_∞`
+  at each step.
+- `positions_x`, `positions_y`, `velocities_x`, `velocities_y`, `weights`: final characteristic
+  positions (wrapped into `xspan`), velocities, and non-negative normalised Liouville weights.
+- `phi_coeffs`: final tensor B-spline coefficient matrix `Φ` of the zero-mean doubly periodic
+  base potential `ϕ`.
+- `max_iterations`: maximum fixed-point iteration count reached across all steps.
+- `converged`: `true` if every step satisfied the fixed-point tolerance within `max_iterations`.
 """
 function integrate(problem::LowVlasov2DProblem,
         method::SpaceTimeGalerkin{<:LowFlowMap2DAnsatz, <:LowVariationalCoupling})
@@ -767,9 +792,11 @@ function _integrate_low_2d(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DAnsatz
     if scheme === :midpoint
         Xb = similar(X)
         Yb = similar(Y)
+        Fx = similar(X)
+        Fy = similar(Y)
         @inbounds for step in 1:nsteps
             ep, ek, px, py, step_g, iters, step_conv = _low2d_step_midpoint!(
-                X, Y, Vx, Vy, Xb, Yb, Phi, R, G, Tmp, Hat,
+                X, Y, Vx, Vy, Xb, Yb, Fx, Fy, Phi, R, G, Tmp, Hat,
                 bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis,
                 Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, w,
                 xa, Lx, ya, Ly, h, tol, max_iters, B0)
@@ -788,6 +815,8 @@ function _integrate_low_2d(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DAnsatz
     elseif scheme === :energy_conserving
         X1 = similar(X)
         Y1 = similar(Y)
+        Fx = similar(X)
+        Fy = similar(Y)
         Phi1 = zeros(T, nx, ny)
         Phi_avg = zeros(T, nx, ny)
         breaks_x = Vector{T}(breakpoints(mesh(xbasis)))
@@ -799,7 +828,7 @@ function _integrate_low_2d(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DAnsatz
         gl_w = Vector{T}(quadrature_weights(ref_quad))
         @inbounds for step in 1:nsteps
             ep, ek, px, py, step_g, iters, step_conv = _low2d_step_energy_conserving!(
-                X, Y, Vx, Vy, X1, Y1, Phi, Phi1, Phi_avg, R, G, Tmp, Hat,
+                X, Y, Vx, Vy, X1, Y1, Fx, Fy, Phi, Phi1, Phi_avg, R, G, Tmp, Hat,
                 bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis,
                 breaks_x, breaks_y, gl_xi, gl_w,
                 Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, w,
@@ -821,11 +850,16 @@ function _integrate_low_2d(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DAnsatz
         Y1 = similar(Y)
         X2 = similar(X)
         Y2 = similar(Y)
+        Fx1 = similar(X)
+        Fy1 = similar(Y)
+        Fx2 = similar(X)
+        Fy2 = similar(Y)
         Phi1 = zeros(T, nx, ny)
         Phi2 = zeros(T, nx, ny)
         @inbounds for step in 1:nsteps
             ep, ek, px, py, step_g, iters, step_conv = _low2d_step_gauss4!(
-                X, Y, Vx, Vy, X1, Y1, X2, Y2, Phi, Phi1, Phi2, R, G, Tmp, Hat,
+                X, Y, Vx, Vy, X1, Y1, X2, Y2, Fx1, Fy1, Fx2, Fy2,
+                Phi, Phi1, Phi2, R, G, Tmp, Hat,
                 bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis,
                 Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, w,
                 xa, Lx, ya, Ly, h, tol, max_iters, B0)

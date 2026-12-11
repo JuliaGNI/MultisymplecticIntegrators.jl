@@ -2,24 +2,39 @@
     LowVariationalCoupling(; scheme = :midpoint, tol = nothing, max_iterations = 40)
 
 Implicit variational slab coupling for a 1D1V (`t + x + v`) [`LowFlowMapAnsatz`](@ref)
-on a [`LowVlasovProblem`](@ref).
+on a [`LowVlasovProblem`](@ref), and for a 2D2V [`LowFlowMap2DAnsatz`](@ref) on a
+[`LowVlasov2DProblem`](@ref). The schemes below are written for 1D1V; in 2D2V each position and
+velocity equation holds for both components, with `∇ϕ` in place of `ϕ'`, and the Poisson equation
+is `K_x Φ M_y + M_x Φ K_y = b_1 - ∑ w_p B(X_p, Y_p)`.
 
 Three discrete time-integration schemes are supported, each enforcing the exact zero-mean periodic
 discrete Poisson equation `K_x ϕ = b_1 - ∑ w_p B(X_p)` and preserving non-negative Liouville
 weights `w_p ≥ 0`:
 
 - `:midpoint` (default): 2nd-order symplectic implicit-midpoint discrete Euler–Lagrange slab with
-  bounded `O(h²)` total energy oscillation.
-- `:energy_conserving`: 2nd-order time-reversible discrete-gradient slab evaluating the exact
-  cell-split Gauss–Legendre path average `∫₀¹ ϕ̄'(X_0 + τ(X_1 - X_0)) dτ` across periodic mesh
-  cells for `ϕ̄ = ½(ϕ_0 + ϕ_1)`. Conserves total discrete energy `E_kin + E_pot` and the discrete
-  Gauss law to machine precision at any spline `degree ≥ 2` and any time step `h`.
-- `:gauss4`: 2-stage 4th-order symplectic Gauss–Legendre variational slab. Achieves full 4th-order
-  temporal convergence and `O(h⁴)` energy oscillation when `degree ≥ 5` (so `E = -∂ₓϕ` is at least
-  `C³` across mesh knots); lower spline degrees exhibit knot-crossing order reduction.
+  bounded `O(h²)` total energy oscillation. It solves
+  `X̄_p = X_{p,n} + (h/2) V_{p,n} + (h²/4) ϕ̄'(X̄_p)` with `ϕ̄` the potential of the charges at
+  `X̄`, then updates `X_{p,n+1} = X_{p,n} + h (V_{p,n} + ½ h ϕ̄'(X̄_p))` and
+  `V_{p,n+1} = V_{p,n} + h ϕ̄'(X̄_p)`.
+- `:energy_conserving`: 2nd-order time-reversible discrete-gradient slab. It solves
+  `X_{p,n+1} = X_{p,n} + h V_{p,n} + (h²/2) F̄_p` and updates `V_{p,n+1} = V_{p,n} + h F̄_p`, with
+  the exact cell-split Gauss–Legendre path average
+  `F̄_p = ∫₀¹ ϕ̄'(X_{p,n} + τ(X_{p,n+1} - X_{p,n})) dτ` across periodic mesh cells for
+  `ϕ̄ = ½(ϕ_n + ϕ_{n+1})`. Once the fixed-point iteration converges, it conserves total discrete
+  energy `E_kin + E_pot` and the discrete Gauss law to machine precision at any spline
+  `degree ≥ 2`; a large time step `h` can keep the iteration from converging.
+- `:gauss4`: 2-stage 4th-order symplectic Gauss–Legendre variational slab with stage positions
+  `X_{p,i} = X_{p,n} + c_i h V_{p,n} + h² ∑_j (A²)_{ij} ϕ_j'(X_{p,j})`, where `ϕ_j` is the
+  potential of the charges at stage `j`, followed by
+  `X_{p,n+1} = X_{p,n} + h V_{p,n} + h² ∑_j b_j (1 - c_j) ϕ_j'(X_{p,j})` and
+  `V_{p,n+1} = V_{p,n} + h ∑_j b_j ϕ_j'(X_{p,j})`. Achieves full 4th-order temporal convergence
+  and `O(h⁴)` energy oscillation when `degree ≥ 5` (so `E = -∂ₓϕ` is at least `C³` across mesh
+  knots); lower spline degrees exhibit knot-crossing order reduction.
 
-`tol` sets the `L^∞` stopping tolerance on the per-step fixed-point iteration (default
-`100 * eps(T)` for problem element type `T`), and `max_iterations` caps the iterations per step.
+`tol` sets the `L^∞` stopping tolerance on the change, between two fixed-point iterations, of the
+displacements from `X_{p,n}`: of `X̄_p` for `:midpoint`, of `X_{p,n+1}` for `:energy_conserving`,
+and of both stage positions for `:gauss4` (default `100 * eps(T)` for problem element type `T`).
+`max_iterations` caps the iterations per step.
 """
 struct LowVariationalCoupling{TT <: Union{Nothing, AbstractFloat}} <: SlabCoupling
     scheme::Symbol
@@ -291,35 +306,36 @@ function _low_step!(X::Vector{T}, V::Vector{T}, X_bar::Vector{T}, dphi_bar::Vect
         max_iters::Int) where {T <: AbstractFloat, BK}
     half_h = T(0.5) * h
     quarter_h2 = T(0.25) * h * h
-    @inbounds for p in eachindex(X, V, X_bar)
+    @inbounds for p in eachindex(X, V, X_bar, dphi_bar)
         X_bar[p] = X[p] + half_h * V[p]
+        dphi_bar[p] = zero(T)
     end
     iters = 0
     step_conv = false
-    step_g = zero(T)
     for k in 1:max_iters
         iters = k
-        _, g_res = _low_deposit_and_poisson!(
+        _low_deposit_and_poisson!(
             phi, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X_bar, w)
-        _low_eval_dphi!(dphi_bar, d_vals, xbasis, phi, X_bar)
+        # The change of the displacement X̄ - X is `h²/4` times the change of ϕ̄', which carries
+        # no rounding of `|X|`, so the test stays meaningful far from the origin.
         max_diff = zero(T)
         @inbounds for p in eachindex(X, V, X_bar, dphi_bar)
-            xn = X[p] + half_h * V[p] + quarter_h2 * dphi_bar[p]
-            d = abs(xn - X_bar[p])
-            if d > max_diff
-                max_diff = d
+            dp = spline_evaluate!(d_vals, xbasis, phi, X_bar[p], 1)
+            change = quarter_h2 * abs(dp - dphi_bar[p])
+            if change > max_diff
+                max_diff = change
             end
-            X_bar[p] = xn
+            dphi_bar[p] = dp
+            X_bar[p] = X[p] + half_h * V[p] + quarter_h2 * dp
         end
         if max_diff ≤ tol
             step_conv = true
-            step_g = max(step_g, g_res)
             break
         end
     end
-    _, g_mid = _low_deposit_and_poisson!(
+    # Re-evaluate final ϕ̄ and ϕ̄' at the converged midpoint X̄ for the exact variational update
+    _, step_g = _low_deposit_and_poisson!(
         phi, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X_bar, w)
-    step_g = max(step_g, g_mid)
     _low_eval_dphi!(dphi_bar, d_vals, xbasis, phi, X_bar)
     @inbounds for p in eachindex(X, V, dphi_bar)
         dp = dphi_bar[p]
@@ -336,47 +352,47 @@ end
 
 # Single-step exact energy-conserving discrete-gradient update using cell-split Gauss–Legendre.
 function _low_step_energy_conserving!(X::Vector{T}, V::Vector{T}, X1::Vector{T},
-        phi0::Vector{T}, phi1::Vector{T}, phi_avg::Vector{T},
+        F_avg::Vector{T}, phi0::Vector{T}, phi1::Vector{T}, phi_avg::Vector{T},
         rho_buf::Vector{T}, rhs_aug::Vector{T}, kphi_buf::Vector{T},
         b_vals::Vector{T}, d_vals::Vector{T}, xbasis, breaks::Vector{T},
         gl_xi::Vector{T}, gl_w::Vector{T}, Kx::Matrix{T}, bx_one::Vector{T},
         F_poisson::BK, w::Vector{T}, x_a::T, x_b::T, L::T, h::T, tol::T,
         max_iters::Int) where {T <: AbstractFloat, BK}
     half_h2 = T(0.5) * h * h
-    @inbounds for p in eachindex(X, V, X1)
+    @inbounds for p in eachindex(X, V, X1, F_avg)
         fp0 = spline_evaluate!(d_vals, xbasis, phi0, X[p], 1)
+        F_avg[p] = fp0
         X1[p] = X[p] + h * V[p] + half_h2 * fp0
     end
     iters = 0
     step_conv = false
-    step_g = zero(T)
     for k in 1:max_iters
         iters = k
-        _, g_res = _low_deposit_and_poisson!(
+        _low_deposit_and_poisson!(
             phi1, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X1, w)
         @inbounds for i in eachindex(phi0, phi1, phi_avg)
             phi_avg[i] = T(0.5) * (phi0[i] + phi1[i])
         end
+        # The change of the displacement X₁ - X is `h²/2` times the change of the path average,
+        # which carries no rounding of `|X|`, so the test stays meaningful far from the origin.
         max_diff = zero(T)
-        @inbounds for p in eachindex(X, V, X1)
+        @inbounds for p in eachindex(X, V, X1, F_avg)
             fp = _low_eval_cellsplit_avg!(
                 d_vals, xbasis, breaks, gl_xi, gl_w, phi_avg, X[p], X1[p], x_a, x_b, L)
-            xn = X[p] + h * V[p] + half_h2 * fp
-            d = abs(xn - X1[p])
+            d = half_h2 * abs(fp - F_avg[p])
             if d > max_diff
                 max_diff = d
             end
-            X1[p] = xn
+            F_avg[p] = fp
+            X1[p] = X[p] + h * V[p] + half_h2 * fp
         end
         if max_diff ≤ tol
             step_conv = true
-            step_g = max(step_g, g_res)
             break
         end
     end
-    ep, g_post = _low_deposit_and_poisson!(
+    ep, step_g = _low_deposit_and_poisson!(
         phi1, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X1, w)
-    step_g = max(step_g, g_post)
     @inbounds for i in eachindex(phi0, phi1, phi_avg)
         phi_avg[i] = T(0.5) * (phi0[i] + phi1[i])
     end
@@ -412,35 +428,39 @@ function _low_step_gauss4!(X::Vector{T}, V::Vector{T}, X1::Vector{T}, X2::Vector
     h2 = h * h
     half_h = T(0.5) * h
 
-    @inbounds for p in eachindex(X, V, X1, X2)
+    @inbounds for p in eachindex(X, V, X1, X2, F1, F2)
         X1[p] = X[p] + c1h * V[p]
         X2[p] = X[p] + c2h * V[p]
+        F1[p] = zero(T)
+        F2[p] = zero(T)
     end
     iters = 0
     step_conv = false
-    step_g = zero(T)
     for k in 1:max_iters
         iters = k
-        _, g1 = _low_deposit_and_poisson!(
+        _low_deposit_and_poisson!(
             phi1, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X1, w)
-        _, g2 = _low_deposit_and_poisson!(
+        _low_deposit_and_poisson!(
             phi2, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X2, w)
-        _low_eval_dphi!(F1, d_vals, xbasis, phi1, X1)
-        _low_eval_dphi!(F2, d_vals, xbasis, phi2, X2)
+        # The change of each stage displacement Xᵢ - X is `h²` times the change of `A² F`,
+        # which carries no rounding of `|X|`, so the test stays meaningful far from the origin.
         max_diff = zero(T)
         @inbounds for p in eachindex(X, V, X1, X2, F1, F2)
-            x1n = X[p] + c1h * V[p] + h2 * (a2_11 * F1[p] + a2_12 * F2[p])
-            x2n = X[p] + c2h * V[p] + h2 * (a2_21 * F1[p] + a2_22 * F2[p])
-            d = max(abs(x1n - X1[p]), abs(x2n - X2[p]))
+            f1 = spline_evaluate!(d_vals, xbasis, phi1, X1[p], 1)
+            f2 = spline_evaluate!(d_vals, xbasis, phi2, X2[p], 1)
+            df1 = f1 - F1[p]
+            df2 = f2 - F2[p]
+            d = h2 * max(abs(a2_11 * df1 + a2_12 * df2), abs(a2_21 * df1 + a2_22 * df2))
             if d > max_diff
                 max_diff = d
             end
-            X1[p] = x1n
-            X2[p] = x2n
+            F1[p] = f1
+            F2[p] = f2
+            X1[p] = X[p] + c1h * V[p] + h2 * (a2_11 * f1 + a2_12 * f2)
+            X2[p] = X[p] + c2h * V[p] + h2 * (a2_21 * f1 + a2_22 * f2)
         end
         if max_diff ≤ tol
             step_conv = true
-            step_g = max(step_g, g1, g2)
             break
         end
     end
@@ -448,7 +468,7 @@ function _low_step_gauss4!(X::Vector{T}, V::Vector{T}, X1::Vector{T}, X2::Vector
         phi1, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X1, w)
     _, g2 = _low_deposit_and_poisson!(
         phi2, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X2, w)
-    step_g = max(step_g, g1, g2)
+    step_g = max(g1, g2)
     _low_eval_dphi!(F1, d_vals, xbasis, phi1, X1)
     _low_eval_dphi!(F2, d_vals, xbasis, phi2, X2)
     @inbounds for p in eachindex(X, V, F1, F2)
@@ -514,15 +534,7 @@ function _integrate_low(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T},
     Kx = Matrix{T}(Symmetric(Φx1 * Diagonal(wx) * Φx1'))
     bx_one = Vector{T}(basis_integrals(xq))
     nx = nbasis(xbasis)
-    K_aug = zeros(T, nx + 1, nx + 1)
-    @inbounds for j in 1:nx, i in 1:nx
-
-        K_aug[i, j] = Kx[i, j]
-    end
-    @inbounds for i in 1:nx
-        K_aug[i, nx + 1] = bx_one[i]
-        K_aug[nx + 1, i] = bx_one[i]
-    end
+    K_aug = [Kx bx_one; bx_one' zero(T)]
     F_poisson = bunchkaufman(Symmetric(K_aug))
 
     x_a, x_b = xspan(problem)
@@ -577,6 +589,7 @@ function _integrate_low(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T},
         end
     elseif scheme === :energy_conserving
         X1 = similar(X)
+        F_avg = similar(X)
         phi1 = zeros(T, nx)
         phi_avg = zeros(T, nx)
         breaks = Vector{T}(breakpoints(mesh(xbasis)))
@@ -587,7 +600,8 @@ function _integrate_low(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T},
         gl_w = Vector{T}(quadrature_weights(ref_quad))
         @inbounds for step in 1:nsteps
             ep, ek, mom, step_g, iters, step_conv = _low_step_energy_conserving!(
-                X, V, X1, phi, phi1, phi_avg, rho_buf, rhs_aug, kphi_buf, b_vals, d_vals,
+                X, V, X1, F_avg, phi, phi1, phi_avg, rho_buf,
+                rhs_aug, kphi_buf, b_vals, d_vals,
                 xbasis, breaks, gl_xi, gl_w, Kx, bx_one, F_poisson, w, x_a, x_b, L, h, tol,
                 max_iters)
             if iters > max_it_used

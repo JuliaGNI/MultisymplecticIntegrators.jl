@@ -7,67 +7,8 @@ using Test
 
 const M = MultisymplecticIntegrators
 
-# Independent Fourier–Fourier Strang splitting reference for 1D1V nonlinear Vlasov–Poisson
-# on [0, L] × [-Vmax, Vmax]. Uses DFT matrices so the reference is 100% independent of
-# `SimpleSplines` and Low's Lagrangian flow-map discretisation.
-function _dft_matrix(N::Int)
-    twopi = 2.0 * Float64(pi)
-    F = Matrix{ComplexF64}(undef, N, N)
-    for k in 0:(N - 1), j in 0:(N - 1)
-
-        F[k + 1, j + 1] = exp(-im * twopi * k * j / N)
-    end
-    return F
-end
-
-function reference_nonlinear_vp(f0_fn, L::Float64, Vmax::Float64, T::Float64, dt::Float64;
-        Nx::Int = 32, Nv::Int = 64)
-    twopi = 2.0 * Float64(pi)
-    dx = L / Nx
-    dv = 2.0 * Vmax / Nv
-    xs = [j * dx for j in 0:(Nx - 1)]
-    vs = [-Vmax + j * dv for j in 0:(Nv - 1)]
-    kx = [j <= Nx ÷ 2 ? j * twopi / L : (j - Nx) * twopi / L for j in 0:(Nx - 1)]
-    kv = [j <= Nv ÷ 2 ? j * twopi / (2.0 * Vmax) : (j - Nv) * twopi / (2.0 * Vmax)
-          for j in 0:(Nv - 1)]
-
-    Fx = _dft_matrix(Nx)
-    IFx = adjoint(Fx) ./ Nx
-    Fv = _dft_matrix(Nv)
-    IFv = adjoint(Fv) ./ Nv
-
-    f = [f0_fn(x, v) for x in xs, v in vs]
-    phase_x_half = [exp(-im * kx[a] * vs[j] * (0.5 * dt)) for a in 1:Nx, j in 1:Nv]
-
-    function field_and_energy(fmat::Matrix{Float64})
-        rho = vec(sum(fmat; dims = 2)) .* dv
-        rho_hat = Fx * (rho .- 1.0)
-        E_hat = zeros(ComplexF64, Nx)
-        for a in 2:Nx
-            if abs(kx[a]) > 1e-12
-                E_hat[a] = im * rho_hat[a] / kx[a]
-            end
-        end
-        E = real.(IFx * E_hat)
-        epot = 0.5 * dx * sum(abs2, E)
-        return E, epot
-    end
-
-    nsteps = round(Int, T / dt)
-    ts = collect(0:nsteps) .* dt
-    E_pot = Vector{Float64}(undef, nsteps + 1)
-    _, E_pot[1] = field_and_energy(f)
-
-    for step in 1:nsteps
-        f = real.(IFx * ((Fx * f) .* phase_x_half))
-        E, _ = field_and_energy(f)
-        phase_v = [exp(im * kv[j] * E[i] * dt) for i in 1:Nx, j in 1:Nv]
-        f = real.(((f * transpose(Fv)) .* phase_v) * transpose(IFv))
-        f = real.(IFx * ((Fx * f) .* phase_x_half))
-        _, E_pot[step + 1] = field_and_energy(f)
-    end
-    return (; ts, E_pot)
-end
+include("../helpers/nonlinear_vp_reference.jl")
+include("../helpers/low_landau_reference.jl")
 
 @testset "Low Vlasov 1D1V (nonlinear flow-map variational slab)" begin
     @testset "Constructors, accessors, and validation guards" begin
@@ -161,8 +102,11 @@ end
             ncells = 8, xspan = (0.0, 2.0), vspan = (2.0, -2.0), nparticles = 4)
         @test_throws r"^ArgumentError: nparticles entries must be ≥ 1" LowFlowMapAnsatz(;
             ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0), nparticles = (0, 4))
-        @test_throws r"^ArgumentError: n must be ≥ 1" LowFlowMapAnsatz(;
-            ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0), nparticles = 4, n = 0)
+        @test_throws r"^ArgumentError: n must be ≥ degree = 3, got 2$" LowFlowMapAnsatz(;
+            ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0), nparticles = 4, n = 2)
+        @test ncells(LowFlowMapAnsatz(;
+            ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0),
+            nparticles = 4, n = 3)) == 8
         @test_throws r"^ArgumentError: seeding must be :tensor or :halton" LowFlowMapAnsatz(;
             ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0), nparticles = 4,
             seeding = :sobol)
@@ -175,6 +119,15 @@ end
         @test_throws r"^ArgumentError: velocity_stretch must be finite and non-negative" LowFlowMapAnsatz(;
             ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0), nparticles = 4,
             velocity_stretch = -0.5)
+        @test_throws r"^ArgumentError: velocity_stretch = 800.0 overflows sinh" LowFlowMapAnsatz(;
+            ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0), nparticles = 4,
+            velocity_stretch = 800.0)
+        @test_throws r"^ArgumentError: velocity_stretch = 100.0 overflows sinh" LowFlowMapAnsatz(;
+            ncells = 8, xspan = (0.0f0, 2.0f0), vspan = (-2.0f0, 2.0f0), nparticles = 4,
+            velocity_stretch = 100.0f0)
+        @test LowFlowMapAnsatz(;
+            ncells = 8, xspan = (0.0f0, 2.0f0), vspan = (-2.0f0, 2.0f0),
+            nparticles = 4, velocity_stretch = 80.0f0).velocity_stretch == 80.0f0
 
         a_halton_int = LowFlowMapAnsatz(; ncells = 8, xspan = (0.0, 2.0),
             vspan = (-2.0, 2.0), nparticles = 32, seeding = :halton, velocity_stretch = 2.0)
@@ -249,19 +202,21 @@ end
             k = 0.5, alpha = 0.5, vmax = 6.0, timespan = (0.0, 35.0), timestep = 0.1)
         ans = LowFlowMapAnsatz(;
             degree = 3, ncells = 24, xspan = xspan(prob), vspan = vspan(prob),
-            nparticles = (48, 80))
+            nparticles = (64, 640))
         res = integrate(prob, SpaceTimeGalerkin(ans))
 
-        f0_ref(x, v) = (1.0 + 0.5 * cos(0.5 * x)) * exp(-0.5 * v^2) /
-                       sqrt(2.0 * Float64(pi))
-        ref = reference_nonlinear_vp(
-            f0_ref, xspan(prob)[2], 6.0, 35.0, 0.1; Nx = 48, Nv = 96)
+        # The converged Fourier reference at the test's times, from
+        # `scripts/low_landau_reference.jl reference`; its own error is below 5e-5.
+        ref = LOW_LANDAU_REFERENCE.electric_energy
+        @test LOW_LANDAU_REFERENCE.timestep == timestep(prob)
+        @test length(ref) == length(res.times)
 
-        rel_err = norm(res.electric_energy .- ref.E_pot) / norm(ref.E_pot)
+        rel_err = norm(res.electric_energy .- ref) / norm(ref)
         idx_damp = findall(t -> 12.0 <= t <= 18.0, res.times)
         idx_reb = findall(t -> 24.0 <= t <= 35.0, res.times)
-        trap_ref = maximum(ref.E_pot[idx_reb])
+        trap_ref = maximum(ref[idx_reb])
         trap_low = maximum(res.electric_energy[idx_reb])
+        trap_err = (trap_low - trap_ref) / trap_ref
         rebound_low = trap_low / maximum(res.electric_energy[idx_damp])
 
         dE = maximum(abs.(res.total_energy .- res.total_energy[1])) /
@@ -273,10 +228,20 @@ end
         @test res.max_iterations <= 10
         @test all(>=(0.0), res.weights)
         @test isapprox(sum(res.weights), xspan(prob)[2]; rtol = 8 * eps(Float64))
-        @test rel_err < 3e-2
-        @test abs(trap_low - trap_ref) / trap_ref < 2e-2
+        # The bounds come from `scripts/low_landau_reference.jl errors`. The trace error is
+        # 1.08e-3 to 1.13e-3 on every grid of ≥ 480 velocity particles at h = 0.1: it is
+        # temporal error, and the bound is about twice that. At h = 0.1 the rebound peak lies
+        # 1.79 % below the reference on 768 × 1280 particles. This is the temporal error of
+        # the midpoint: −1.63 %, −0.29 % and +0.04 % at h = 0.1, 0.05 and 0.025 on 128 × 640
+        # particles. The other grids move it by at most 0.45 %, and the band is
+        # −1.79 % ± 2 × 0.45 %. Explicit position Verlet, the midpoint without its h²/4 term,
+        # is also of second order, but its peak lies 1.6 % above the reference.
+        @test rel_err < 2e-3
+        @test -2.68e-2 < trap_err < -0.9e-2
         @test rebound_low > 2.5
         @test dE < 1e-3
+        # The scheme does not conserve momentum in general; the preset is symmetric under
+        # (x, v) ↦ (-x, -v), and the quadrature grid with it, so the momentum stays zero.
         @test dP < 1e-12
         @test max_gauss < 1e-13
         @test all(x -> xspan(prob)[1] <= x <= xspan(prob)[2], res.positions)
@@ -309,6 +274,7 @@ end
         @test abs(sat_low - sat_ref) / sat_ref < 5e-2
         @test rel_err < 5e-2
         @test dE < 1e-3
+        # Zero momentum by the (x, v) ↦ (-x, -v) symmetry of the preset, not by the scheme.
         @test dP < 1e-12
         @test max_gauss < 1e-13
     end
@@ -366,6 +332,33 @@ end
         @test res_cap.max_iterations == 1
     end
 
+    @testset "Default tolerance far from the origin" begin
+        # The same Landau problem on [s, s + 4π]: one ulp of a position there exceeds the
+        # default tolerance 100 eps(T), which an absolute test on positions never meets.
+        f0_s(x, v, p) = (1 + p.α * cos(p.k * (x - p.s))) * exp(-v^2 / 2) /
+                        sqrt(2 * oftype(x, π))
+        function shifted_run(s::T, scheme) where {T}
+            L = T(4) * T(π)
+            prob = LowVlasovProblem(; initial_distribution = f0_s,
+                params = (s = s, k = T(0.5), α = T(0.5)), timespan = (zero(T), T(2)),
+                timestep = T(0.1), xspan = (s, s + L), vspan = (-T(6), T(6)))
+            ans = LowFlowMapAnsatz(; degree = 3, ncells = 16, xspan = (s, s + L),
+                vspan = (-T(6), T(6)), nparticles = (24, 32))
+            return integrate(prob, SpaceTimeGalerkin(ans, LowVariationalCoupling(; scheme)))
+        end
+        # The shifted run moves each position by its rounding at |x| ≈ s, ulp(s) / L relative.
+        @testset "$scheme, $(typeof(s))" for scheme in (:midpoint, :energy_conserving, :gauss4),
+            (s, rtol) in ((1000.0, 1e-10), (200.0f0, 1.0f-4))
+
+            res_0 = shifted_run(zero(s), scheme)
+            res_s = shifted_run(s, scheme)
+            @test res_s.converged
+            @test res_0.max_iterations <= 10
+            @test res_s.max_iterations <= 10
+            @test isapprox(res_s.electric_energy, res_0.electric_energy; rtol)
+        end
+    end
+
     @testset "Float32 precision, inference, and JET" begin
         prob32 = NonlinearVlasovPoisson.landau_damping(;
             T = Float32, k = 0.5f0, alpha = 0.5f0, vmax = 6.0f0,
@@ -383,6 +376,7 @@ end
         @test eltype(res32.phi_coeffs) === Float32
         @test res32.converged
         @test maximum(res32.gauss_residual) < 1.0f-5
+        # Zero momentum by the (x, v) ↦ (-x, -v) symmetry of the preset, not by the scheme.
         @test maximum(abs.(res32.momentum .- res32.momentum[1])) < 1.0f-4
         @test maximum(abs.(res32.total_energy .- res32.total_energy[1])) /
               abs(res32.total_energy[1]) < 2.0f-3
@@ -581,5 +575,32 @@ end
             vspan = (-2.0, 2.0), nparticles = 8, seeding = :halton)
         @test_throws r"^ArgumentError: initial_distribution must be finite and non-negative" integrate(
             prob_neg, SpaceTimeGalerkin(ans_neg_h))
+
+        # Second velocity moment 2 E_kin / L of a Maxwellian truncated to [-6, 6], whose exact
+        # value is 1 - 12 φ(6) up to a relative 2e-9, on the stretched tensor and Halton paths.
+        maxw(x, v, ::Any) = exp(-v^2 / 2) / sqrt(2 * oftype(v, π))
+        function seeded(::Type{T}, seeding, np) where {T}
+            L = T(4) * T(π)
+            prob = LowVlasovProblem(; initial_distribution = maxw,
+                timespan = (zero(T), T(0.1)), timestep = T(0.1), xspan = (zero(T), L),
+                vspan = (-T(6), T(6)))
+            ans = LowFlowMapAnsatz(; degree = 3, ncells = 8, xspan = (zero(T), L),
+                vspan = (-T(6), T(6)), nparticles = np, seeding,
+                velocity_stretch = T(2.2))
+            return integrate(prob, SpaceTimeGalerkin(ans)), L
+        end
+        m2_ref = 1 - 12 * exp(-18.0) / sqrt(2 * Float64(pi))
+        # Midpoint rule in the stretched coordinate on an integrand whose ends vanish to all
+        # orders: measured 1.6e-8 relative at 64 velocity markers.
+        res_t, L_t = seeded(Float64, :tensor, (4, 64))
+        @test isapprox(sum(res_t.weights), L_t; rtol = 8 * eps(Float64))
+        @test isapprox(2 * res_t.kinetic_energy[1] / L_t, m2_ref; rtol = 1e-6)
+        # Halton in Float32: the quasi-Monte Carlo error sits below log(N)² / N.
+        res_h32, L_h32 = seeded(Float32, :halton, 4096)
+        @test eltype(res_h32.weights) === Float32
+        @test res_h32.converged
+        @test isapprox(sum(res_h32.weights), L_h32; rtol = 8 * eps(Float32))
+        @test isapprox(2 * res_h32.kinetic_energy[1] / L_h32, m2_ref;
+            rtol = log(4096)^2 / 4096)
     end
 end

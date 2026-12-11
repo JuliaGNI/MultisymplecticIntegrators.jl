@@ -220,6 +220,39 @@ function _pair_real(::Type{T}, val, name::Symbol) where {T <: AbstractFloat}
     return (convert(T, val[1]), convert(T, val[2]))
 end
 
+function _preset(f0, ::Type{T}, k, alpha, vmax, timespan, timestep) where {T}
+    kT, alphaT, vmaxT = _check_vlasov_params(T, k, alpha, vmax)
+    return LowVlasovProblem(;
+        initial_distribution = f0,
+        params = (k = kT, alpha = alphaT),
+        timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
+        timestep = convert(T, timestep),
+        xspan = (zero(T), T(2) * T(π) / kT),
+        vspan = (-vmaxT, vmaxT))
+end
+
+# The 2D2V presets whose density perturbation is `alpha[1] cos(k[1] x) + alpha[2] cos(k[2] y)`.
+function _preset_2d(f0, ::Type{T}, k, alpha, vmax, timespan, timestep, B0) where {T}
+    kx, ky = _pair_real(T, k, :k)
+    ax, ay = _pair_real(T, alpha, :alpha)
+    vmx, vmy = _pair_real(T, vmax, :vmax)
+    (isfinite(kx) && kx > zero(T) && isfinite(ky) && ky > zero(T)) ||
+        throw(ArgumentError("wavenumbers k must be finite and positive, got $k"))
+    (isfinite(ax) && isfinite(ay) && abs(ax) + abs(ay) < one(T)) ||
+        throw(ArgumentError(
+            "perturbation amplitudes alpha must satisfy |alpha[1]| + |alpha[2]| < 1, got $alpha"))
+    (isfinite(vmx) && vmx > zero(T) && isfinite(vmy) && vmy > zero(T)) ||
+        throw(ArgumentError("vmax must be finite and positive, got $vmax"))
+    return LowVlasov2DProblem(;
+        initial_distribution = f0,
+        params = (kx = kx, ky = ky, ax = ax, ay = ay),
+        timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
+        timestep = convert(T, timestep),
+        xspan = ((zero(T), T(2) * T(π) / kx), (zero(T), T(2) * T(π) / ky)),
+        vspan = ((-vmx, vmx), (-vmy, vmy)),
+        B0 = B0)
+end
+
 """
     NonlinearVlasovPoisson.landau_damping(; T = Float64, k = T(0.5), alpha = T(0.5),
         vmax = T(6.0), timespan = (zero(T), T(35.0)), timestep = T(0.1))
@@ -230,15 +263,7 @@ Build a [`LowVlasovProblem`](@ref) for 1D1V nonlinear Maxwellian Landau damping 
 """
 function landau_damping(; T::Type{<:AbstractFloat} = Float64, k = T(0.5), alpha = T(0.5),
         vmax = T(6.0), timespan = (zero(T), T(35.0)), timestep = T(0.1))
-    kT, alphaT, vmaxT = _check_vlasov_params(T, k, alpha, vmax)
-    L = T(2) * T(π) / kT
-    return LowVlasovProblem(;
-        initial_distribution = _landau_f0,
-        params = (k = kT, alpha = alphaT),
-        timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
-        timestep = convert(T, timestep),
-        xspan = (zero(T), L),
-        vspan = (-vmaxT, vmaxT))
+    return _preset(_landau_f0, T, k, alpha, vmax, timespan, timestep)
 end
 
 """
@@ -251,15 +276,7 @@ Build a [`LowVlasovProblem`](@ref) for the 1D1V nonlinear symmetric two-stream i
 """
 function two_stream(; T::Type{<:AbstractFloat} = Float64, k = T(0.5), alpha = T(0.05),
         vmax = T(6.0), timespan = (zero(T), T(25.0)), timestep = T(0.1))
-    kT, alphaT, vmaxT = _check_vlasov_params(T, k, alpha, vmax)
-    L = T(2) * T(π) / kT
-    return LowVlasovProblem(;
-        initial_distribution = _two_stream_f0,
-        params = (k = kT, alpha = alphaT),
-        timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
-        timestep = convert(T, timestep),
-        xspan = (zero(T), L),
-        vspan = (-vmaxT, vmaxT))
+    return _preset(_two_stream_f0, T, k, alpha, vmax, timespan, timestep)
 end
 
 """
@@ -275,26 +292,7 @@ field `B0` and initial density
 function landau_damping_2d(; T::Type{<:AbstractFloat} = Float64, k = (T(0.5), T(0.5)),
         alpha = (T(0.25), T(0.25)), vmax = T(5.5),
         timespan = (zero(T), T(20.0)), timestep = T(0.1), B0::Real = zero(T))
-    kx, ky = _pair_real(T, k, :k)
-    ax, ay = _pair_real(T, alpha, :alpha)
-    vmx, vmy = _pair_real(T, vmax, :vmax)
-    (isfinite(kx) && kx > zero(T) && isfinite(ky) && ky > zero(T)) ||
-        throw(ArgumentError("wavenumbers k must be finite and positive, got $k"))
-    (isfinite(ax) && isfinite(ay) && abs(ax) + abs(ay) < one(T)) ||
-        throw(ArgumentError(
-            "perturbation amplitudes alpha must satisfy |alpha[1]| + |alpha[2]| < 1, got $alpha"))
-    (isfinite(vmx) && vmx > zero(T) && isfinite(vmy) && vmy > zero(T)) ||
-        throw(ArgumentError("vmax must be finite and positive, got $vmax"))
-    Lx = T(2) * T(π) / kx
-    Ly = T(2) * T(π) / ky
-    return LowVlasov2DProblem(;
-        initial_distribution = _landau_2d_f0,
-        params = (kx = kx, ky = ky, ax = ax, ay = ay),
-        timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
-        timestep = convert(T, timestep),
-        xspan = ((zero(T), Lx), (zero(T), Ly)),
-        vspan = ((-vmx, vmx), (-vmy, vmy)),
-        B0 = B0)
+    return _preset_2d(_landau_2d_f0, T, k, alpha, vmax, timespan, timestep, B0)
 end
 
 """
@@ -345,26 +343,7 @@ field `B0` and initial density
 function two_stream_2d(; T::Type{<:AbstractFloat} = Float64, k = (T(0.5), T(0.5)),
         alpha = (T(0.05), T(0.02)), vmax = T(5.5),
         timespan = (zero(T), T(20.0)), timestep = T(0.2), B0::Real = zero(T))
-    kx, ky = _pair_real(T, k, :k)
-    ax, ay = _pair_real(T, alpha, :alpha)
-    vmx, vmy = _pair_real(T, vmax, :vmax)
-    (isfinite(kx) && kx > zero(T) && isfinite(ky) && ky > zero(T)) ||
-        throw(ArgumentError("wavenumbers k must be finite and positive, got $k"))
-    (isfinite(ax) && isfinite(ay) && abs(ax) + abs(ay) < one(T)) ||
-        throw(ArgumentError(
-            "perturbation amplitudes alpha must satisfy |alpha[1]| + |alpha[2]| < 1, got $alpha"))
-    (isfinite(vmx) && vmx > zero(T) && isfinite(vmy) && vmy > zero(T)) ||
-        throw(ArgumentError("vmax must be finite and positive, got $vmax"))
-    Lx = T(2) * T(π) / kx
-    Ly = T(2) * T(π) / ky
-    return LowVlasov2DProblem(;
-        initial_distribution = _two_stream_2d_f0,
-        params = (kx = kx, ky = ky, ax = ax, ay = ay),
-        timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
-        timestep = convert(T, timestep),
-        xspan = ((zero(T), Lx), (zero(T), Ly)),
-        vspan = ((-vmx, vmx), (-vmy, vmy)),
-        B0 = B0)
+    return _preset_2d(_two_stream_2d_f0, T, k, alpha, vmax, timespan, timestep, B0)
 end
 
 """
