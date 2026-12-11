@@ -7,58 +7,10 @@ using Test
 
 const M = MultisymplecticIntegrators
 
-# Independent 1D1V Fourier–Fourier Strang splitting reference returning electric energy density
-# `E_pot / L`. By rotational invariance of 2D2V Vlasov–Poisson, an oblique 2D wave with wavevector
-# `k = (kx, ky)` matches the 1D1V electric energy density at wavenumber `‖k‖₂`.
-function _dft_matrix_2dtest(N::Int)
-    twopi = 2.0 * Float64(pi)
-    F = Matrix{ComplexF64}(undef, N, N)
-    for k in 0:(N - 1), j in 0:(N - 1)
-
-        F[k + 1, j + 1] = exp(-im * twopi * k * j / N)
-    end
-    return F
-end
-
-function _ref_1d_energy_density(f0_1d, L::Float64, Vmax::Float64, T::Float64, dt::Float64;
-        Nx::Int = 48, Nv::Int = 96)
-    twopi = 2.0 * Float64(pi)
-    dx = L / Nx
-    dv = 2.0 * Vmax / Nv
-    xs = [j * dx for j in 0:(Nx - 1)]
-    vs = [-Vmax + j * dv for j in 0:(Nv - 1)]
-    kx = [j <= Nx ÷ 2 ? j * twopi / L : (j - Nx) * twopi / L for j in 0:(Nx - 1)]
-    kv = [j <= Nv ÷ 2 ? j * twopi / (2.0 * Vmax) : (j - Nv) * twopi / (2.0 * Vmax)
-          for j in 0:(Nv - 1)]
-    Fx = _dft_matrix_2dtest(Nx)
-    IFx = adjoint(Fx) ./ Nx
-    Fv = _dft_matrix_2dtest(Nv)
-    IFv = adjoint(Fv) ./ Nv
-    f = [f0_1d(x, v) for x in xs, v in vs]
-    px = [exp(-im * kx[a] * vs[j] * (0.5 * dt)) for a in 1:Nx, j in 1:Nv]
-    function fe(fm)
-        rho = vec(sum(fm; dims = 2)) .* dv
-        rh = Fx * (rho .- 1.0)
-        Eh = zeros(ComplexF64, Nx)
-        for a in 2:Nx
-            abs(kx[a]) > 1e-12 && (Eh[a] = im * rh[a] / kx[a])
-        end
-        E = real.(IFx * Eh)
-        return E, 0.5 * dx * sum(abs2, E) / L
-    end
-    ns = round(Int, T / dt)
-    ed = Vector{Float64}(undef, ns + 1)
-    _, ed[1] = fe(f)
-    for s in 1:ns
-        f = real.(IFx * ((Fx * f) .* px))
-        E, _ = fe(f)
-        pv = [exp(im * kv[j] * E[i] * dt) for i in 1:Nx, j in 1:Nv]
-        f = real.(((f * transpose(Fv)) .* pv) * transpose(IFv))
-        f = real.(IFx * ((Fx * f) .* px))
-        _, ed[s + 1] = fe(f)
-    end
-    return ed
-end
+# The 1D1V Fourier–Fourier Strang splitting reference. By rotational invariance of 2D2V
+# Vlasov–Poisson, an oblique 2D wave with wavevector `k = (kx, ky)` matches the 1D1V electric
+# energy density `E_pot / L` at wavenumber `‖k‖₂`.
+include("../helpers/nonlinear_vp_reference.jl")
 
 @testset "Low Vlasov 2D2V (4D flow-map variational slab)" begin
     @testset "Constructors, accessors, and validation guards" begin
@@ -285,8 +237,9 @@ end
         Lx = xspan(prob)[1][2] - xspan(prob)[1][1]
         Ly = xspan(prob)[2][2] - xspan(prob)[2][1]
         f0_1d(x, v) = (1.0 + 0.5 * cos(0.5 * x)) * exp(-0.5 * v^2) / sqrt(2.0 * Float64(pi))
-        ed_ref = _ref_1d_energy_density(
-            f0_1d, 4.0 * Float64(pi), 6.0, 8.0, 0.1; Nx = 48, Nv = 96)
+        L_ref = 4.0 * Float64(pi)
+        ed_ref = reference_nonlinear_vp(f0_1d, L_ref, 6.0, 8.0, 0.1; Nx = 48, Nv = 96).E_pot ./
+                 L_ref
 
         c_ec = LowVariationalCoupling(; scheme = :energy_conserving)
         ans_t = LowFlowMap2DAnsatz(; degree = (3, 3), ncells = (8, 8),
