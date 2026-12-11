@@ -218,6 +218,16 @@ end
         @test_throws r"^ArgumentError: velocity_stretch must be finite and non-negative" LowFlowMap2DAnsatz(;
             ncells = 6, xspan = ((0.0, 2.0), (0.0, 2.0)),
             vspan = ((-2.0, 2.0), (-2.0, 2.0)), nparticles = 16, velocity_stretch = -1.0)
+        @test_throws r"^ArgumentError: velocity_stretch = 800.0 overflows sinh" LowFlowMap2DAnsatz(;
+            ncells = 6, xspan = ((0.0, 2.0), (0.0, 2.0)),
+            vspan = ((-2.0, 2.0), (-2.0, 2.0)), nparticles = 16, velocity_stretch = 800.0)
+        @test_throws r"^ArgumentError: velocity_stretch = 100.0 overflows sinh" LowFlowMap2DAnsatz(;
+            ncells = 6, xspan = ((0.0f0, 2.0f0), (0.0f0, 2.0f0)),
+            vspan = ((-2.0f0, 2.0f0), (-2.0f0, 2.0f0)), nparticles = 16,
+            velocity_stretch = 100.0f0)
+        @test LowFlowMap2DAnsatz(; ncells = 6, xspan = ((0.0f0, 2.0f0), (0.0f0, 2.0f0)),
+            vspan = ((-2.0f0, 2.0f0), (-2.0f0, 2.0f0)), nparticles = 16,
+            velocity_stretch = 80.0f0).velocity_stretch == 80.0f0
         @test_throws r"^ArgumentError: n must be ≥ 1" LowFlowMap2DAnsatz(;
             ncells = 6, xspan = ((0.0, 2.0), (0.0, 2.0)),
             vspan = ((-2.0, 2.0), (-2.0, 2.0)), nparticles = 16, n = 0)
@@ -360,6 +370,36 @@ end
         @test dE_ec_max < 1e-13
         @test dE_g4_fine < 1e-3 * dE_mid_fine
         @test maximum(runs_g4[end].gauss_residual) < 1e-12
+    end
+
+    @testset "Default tolerance far from the origin" begin
+        # The same Landau problem on [s, s + 4π]²: one ulp of a position there exceeds the
+        # default tolerance 100 eps(T), which an absolute test on positions never meets.
+        f0_s(x, y, vx, vy, p) = (1 + p.α * cos(p.k * (x - p.s)) +
+                                 p.α * cos(p.k * (y - p.s))) *
+                                exp(-(vx^2 + vy^2) / 2) / (2 * oftype(x, π))
+        function shifted_run(s::T, scheme) where {T}
+            L = T(4) * T(π)
+            xs = ((s, s + L), (s, s + L))
+            vs = ((-T(5), T(5)), (-T(5), T(5)))
+            prob = LowVlasov2DProblem(; initial_distribution = f0_s,
+                params = (s = s, k = T(0.5), α = T(0.2)), timespan = (zero(T), T(1)),
+                timestep = T(0.1), xspan = xs, vspan = vs)
+            ans = LowFlowMap2DAnsatz(; degree = (3, 3), ncells = (8, 8), xspan = xs,
+                vspan = vs, nparticles = 512, seeding = :halton)
+            return integrate(prob, SpaceTimeGalerkin(ans, LowVariationalCoupling(; scheme)))
+        end
+        # The shifted run moves each position by its rounding at |x| ≈ s, ulp(s) / L relative.
+        @testset "$scheme, $(typeof(s))" for scheme in (:midpoint, :energy_conserving, :gauss4),
+            (s, rtol) in ((1000.0, 1e-10), (200.0f0, 1.0f-4))
+
+            res_0 = shifted_run(zero(s), scheme)
+            res_s = shifted_run(s, scheme)
+            @test res_s.converged
+            @test res_0.max_iterations <= 10
+            @test res_s.max_iterations <= 10
+            @test isapprox(res_s.electric_energy, res_0.electric_energy; rtol)
+        end
     end
 
     @testset "Coupled 2D2V two-stream, GeneralMesh asymmetric plasma, Float32, and JET" begin

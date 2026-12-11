@@ -158,6 +158,8 @@ function LowFlowMap2DAnsatz(; degree = (3, 3), ncells = nothing, xspan = nothing
     beta = convert(Tx, velocity_stretch)
     (isfinite(beta) && beta ≥ zero(Tx)) || throw(ArgumentError(
         "velocity_stretch must be finite and non-negative, got $velocity_stretch"))
+    isfinite(sinh(beta)) || throw(ArgumentError(
+        "velocity_stretch = $velocity_stretch overflows sinh(velocity_stretch) in $Tx"))
 
     q_order = n === nothing ? (d[1] + 1, d[2] + 1) : _per_axis(n, :n)
     all(>=(1), q_order) || throw(ArgumentError("n must be ≥ 1, got $q_order"))
