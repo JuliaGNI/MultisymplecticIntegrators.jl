@@ -133,83 +133,92 @@ part of the class the density misses.
 The class is `λ(½|v|² − ½c²|w|² − V(u))` with `λ > 0`, `c² > 0` and `V` a function of `u` alone, and
 it is decided by probing the partial derivatives the density itself supplies: `∂L/∂v` must be `λ v`
 with one positive `λ` for every component, `∂L/∂w` must be `−λc² w` with the same `λ` and one
-positive `c²`, and `∂L/∂u` must move with `u` alone. For parameters that read `x`, `λ` and `λc²`
-must be the same at every box centre, where the residual reads the density. A probe compares values
-the density computes, so a density whose text resembles the class and whose partials are not in it —
-the doubled field of a transport equation, whose `∂L/∂u` reads the other component — is refused.
+positive `c²`, and `∂L/∂u` must move with `u` alone. For parameters that read `x`, every probe runs
+at every box centre, where the residual reads the density, and `λ` and `λc²` must be the same at all
+of them; `V` may vary with `x`. A probe compares values the density computes, so a density whose
+text resembles the class and whose partials are not in it — the doubled field of a transport
+equation, whose `∂L/∂u` reads the other component — is refused.
 """
 function check_box_density(problem::LagrangianPDEProblem{T}) where {T}
     D = components(problem)
-    density = problem.density
-    # the box residual reads the density at the centre of each box
+    # the box residual reads the density at the centre of each box, so each centre is probed;
+    # parameters that do not read x are the same at every centre and are probed once
     nodes = xgrid(problem)
     centres = [(nodes[j] + nodes[j + 1]) / 2 for j in 1:(length(nodes) - 1)]
+    at(x) = point_parameters(problem.params, x)
+    site(x) = at(x) === problem.params ? "" : " at x = $x"
+    # the scale of a density is free, so λ and λc² are compared relative to their own size; a unit
+    # floor would accept a coefficient of size eps(T) that varies across the centres
+    tol(scale) = 64 * eps(T) * abs(scale)
     x1 = first(centres)
-    p1 = point_parameters(problem.params, x1)
+    λ, slope = box_coefficients(problem.density, at(x1), T, Val(D), site(x1))::NTuple{2, T}
+    for x2 in centres
+        at(x2) === at(x1) && continue
+        λ2, slope2 = box_coefficients(
+            problem.density, at(x2), T, Val(D), site(x2))::NTuple{2, T}
+        abs(λ2 - λ) ≤ tol(λ) ||
+            throw(ArgumentError("the box scheme integrates a density with spatially constant λ; " *
+                                "this density's ∂L/∂v is $λ at x = $x1 and $λ2 at x = $x2"))
+        abs(slope2 - slope) ≤ tol(slope) ||
+            throw(ArgumentError("the box scheme integrates a density with spatially constant λc²; " *
+                                "this density's ∂L/∂w is $slope at x = $x1 and $slope2 at x = $x2"))
+    end
+    c² = -slope / λ
+    c² > zero(T) ||
+        throw(ArgumentError("the box scheme integrates a density λ(½|v|² − ½c²|w|² − V(u)) with " *
+                            "c² > 0; this density's −(∂L/∂w)/(∂L/∂v) is $c²"))
+    return λ, c²
+end
+
+# `λ` and `λc²` of the density's first-order form at the parameters `p`, once the probes of
+# `check_box_density` find the density in the class there; `site` names the point in a refusal.
+function box_coefficients(density, p, ::Type{T}, ::Val{D}, site) where {T, D}
     tol(scale) = 64 * eps(T) * max(one(T), abs(scale))
     grid(scale) = ones(T, 1, D) .* scale
-    partials(u, v, w, p = p1) = point_derivatives(
-        density, grid(u), grid(v), grid(w), 1, p, Val(D))
+    partials(u, v, w) = point_derivatives(density, grid(u), grid(v), grid(w), 1, p, Val(D))
     # ∂L/∂v = λ v, with one positive λ for every component
     probe = partials(one(T), one(T), zero(T))
     λ = probe.v
     first(λ) > zero(T) ||
         throw(ArgumentError("the box scheme integrates a density λ(½|v|² − ½c²|w|² − V(u)) with " *
-                            "λ > 0; this density's ∂L/∂v is $(first(λ)) at v = 1"))
+                            "λ > 0; this density's ∂L/∂v is $(first(λ)) at v = 1$site"))
     all(value -> abs(value - first(λ)) ≤ tol(first(λ)), λ) ||
         throw(ArgumentError("the box scheme integrates one λ for every component of the field; " *
-                            "this density's ∂L/∂v is $λ at v = 1"))
+                            "this density's ∂L/∂v is $λ at v = 1$site"))
     doubled = partials(one(T), T(2), zero(T))
     all(value -> abs(value - 2 * first(λ)) ≤ tol(4 * first(λ)), doubled.v) ||
         throw(ArgumentError("the box scheme integrates a density whose ∂L/∂v is λ v, linear in " *
-                            "v; this density's ∂L/∂v is $(doubled.v) at v = 2 and $λ at v = 1"))
+                            "v; this density's ∂L/∂v is $(doubled.v) at v = 2 and $λ at v = 1$site"))
     moved = partials(T(2), one(T), T(2))
     all(value -> abs(value - first(λ)) ≤ tol(first(λ)), moved.v) ||
         throw(ArgumentError("the box scheme integrates a density whose ∂L/∂v does not move with " *
                             "u or w; this density's ∂L/∂v is $(moved.v) at (u, v, w) = (2, 1, 2) " *
-                            "and $λ at (u, v, w) = (1, 1, 0)"))
+                            "and $λ at (u, v, w) = (1, 1, 0)$site"))
     # ∂L/∂w = −λ c² w, with one positive λ c² for every component
     slope = partials(one(T), zero(T), one(T)).w
     all(value -> abs(value - first(slope)) ≤ tol(first(slope)), slope) ||
         throw(ArgumentError("the box scheme integrates one λc² for every component of the " *
-                            "field; this density's ∂L/∂w is $slope at w = 1"))
+                            "field; this density's ∂L/∂w is $slope at w = 1$site"))
     first(slope) < zero(T) ||
         throw(ArgumentError("the box scheme integrates a density λ(½|v|² − ½c²|w|² − V(u)) with " *
-                            "c² > 0; this density's ∂L/∂w is $slope at w = 1"))
+                            "c² > 0; this density's ∂L/∂w is $slope at w = 1$site"))
     steeper = partials(one(T), zero(T), T(2)).w
     all(value -> abs(value - 2 * first(slope)) ≤ tol(4 * first(slope)), steeper) ||
         throw(ArgumentError("the box scheme integrates a density whose ∂L/∂w is −λc² w, linear " *
-                            "in w; this density's ∂L/∂w is $steeper at w = 2 and $slope at w = 1"))
+                            "in w; this density's ∂L/∂w is $steeper at w = 2 and $slope at w = 1$site"))
     held = partials(T(2), one(T), one(T)).w
     all(value -> abs(value - first(slope)) ≤ tol(first(slope)), held) ||
         throw(ArgumentError("the box scheme integrates a density whose ∂L/∂w does not move with " *
                             "u or v; this density's ∂L/∂w is $held at (u, v, w) = (2, 1, 1) and " *
-                            "$slope at (u, v, w) = (1, 0, 1)"))
+                            "$slope at (u, v, w) = (1, 0, 1)$site"))
     # ∂L/∂u moves with u alone
     still = partials(one(T), zero(T), zero(T)).u
     others = partials(one(T), one(T), one(T)).u
     all(d -> abs(others[d] - still[d]) ≤ tol(abs(still[d]) + first(λ)), 1:D) ||
         throw(ArgumentError("the box scheme integrates a density whose ∂L/∂u moves with u " *
                             "alone; this density's ∂L/∂u is $others at (u, v, w) = (1, 1, 1) and " *
-                            "$still at (u, v, w) = (1, 0, 0)"))
-    # λ and λc² are the same at every box centre; parameters that do not read x are skipped
-    for x2 in centres
-        p2 = point_parameters(problem.params, x2)
-        p2 === p1 && continue
-        λ2 = partials(one(T), one(T), zero(T), p2).v
-        all(value -> abs(value - first(λ)) ≤ tol(first(λ)), λ2) ||
-            throw(ArgumentError("the box scheme integrates a density with spatially constant λ; " *
-                                "this density's ∂L/∂v is $λ at x = $x1 and $λ2 at x = $x2"))
-        slope2 = partials(one(T), zero(T), one(T), p2).w
-        all(value -> abs(value - first(slope)) ≤ tol(first(slope)), slope2) ||
-            throw(ArgumentError("the box scheme integrates a density with spatially constant λc²; " *
-                                "this density's ∂L/∂w is $slope at x = $x1 and $slope2 at x = $x2"))
-    end
-    c² = -first(slope) / first(λ)
-    c² > zero(T) ||
-        throw(ArgumentError("the box scheme integrates a density λ(½|v|² − ½c²|w|² − V(u)) with " *
-                            "c² > 0; this density's −(∂L/∂w)/(∂L/∂v) is $c²"))
-    return first(λ), c²
+                            "$still at (u, v, w) = (1, 0, 0)$site"))
+    return convert(T, first(λ)), convert(T, first(slope))
 end
 
 # The boundary data of the level being solved: `u` at both end nodes and `v` at the first, the three

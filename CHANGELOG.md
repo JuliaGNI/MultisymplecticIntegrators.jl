@@ -245,7 +245,11 @@ keeping.
 - **Space-dependent Lagrangian densities via `point_parameters(params, x)`.** Densities whose
   parameter `NamedTuple` carries key `:x` receive the local quadrature or box coordinate across
   `density_derivatives!`, `momentum_load!`, `flux_load!`, `box_residual!`, `energy_error`, and
-  `FixedBoundary`, with zero overhead when `:x` is absent.
+  `FixedBoundary`, with zero overhead when `:x` is absent. The box scheme takes a space-dependent
+  potential `V(u, x)` but not a space-dependent kinetic part: when the parameters read `x`, its
+  class check runs every shape probe of the density at every box centre, and refuses a density whose
+  `λ` or `λc²` differs between centres, or whose `∂L/∂v` or `∂L/∂w` leaves the class at any one of
+  them, with an `ArgumentError` that names the centre.
 - **Arbitrary spatial `SimpleSplines.Mesh` on `TensorBSplineAnsatz`.** `TensorBSplineAnsatz` accepts
   an optional `xmesh::Union{Nothing, SimpleSplines.Mesh}` keyword (`UniformMesh`, `GeneralMesh`,
   `GradedMesh`), validates its endpoints and cell count against `xspan` and `ncells`, and supports
