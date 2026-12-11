@@ -475,6 +475,11 @@ include("../helpers/nonlinear_vp_reference.jl")
         ans32 = LowFlowMap3DAnsatz(; degree = (2, 2, 2), ncells = (5, 5, 5),
             xspan = xspan(prob32), vspan = vspan(prob32),
             nparticles = 64, seeding = :halton, velocity_stretch = 1.4f0)
+        # The eigenbasis Poisson solve leaves a Gauss residual of order eps(T) times the charge
+        # it balances. The background b₁ and the deposit ρ each sum to Lx Ly Lz, which bounds
+        # every entry of b₁ - ρ. The residual stays below eps(T) Lx Ly Lz / 2 in Float32 and
+        # Float64 for 4 to 8 cells per axis and 64 to 512 markers; the bound is four times that.
+        vol32 = prod(hi - lo for (lo, hi) in xspan(prob32))
         for sc in (:midpoint, :energy_conserving, :gauss4)
             c32 = LowVariationalCoupling(; scheme = sc)
             r32 = @inferred integrate(prob32, SpaceTimeGalerkin(ans32, c32))
@@ -483,7 +488,7 @@ include("../helpers/nonlinear_vp_reference.jl")
             @test eltype(r32.total_energy) === Float32
             @test eltype(r32.phi_coeffs) === Float32
             @test r32.converged
-            @test maximum(r32.gauss_residual) < 1.0f-4
+            @test maximum(r32.gauss_residual) < 2 * eps(Float32) * vol32
         end
 
         if isdefined(JET, :JET_AVAILABLE) && JET.JET_AVAILABLE
