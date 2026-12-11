@@ -334,7 +334,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K56 · The box scheme copies the initial level into its cache twice on the first step.
 
-- location: `src/baselines/box_scheme.jl:491` (`initial_guess!`) and `:539` (`read_initial_level!`)
+- location: `src/baselines/box_scheme.jl:492` (`initial_guess!`) and `:540` (`read_initial_level!`)
 - evidence: `initial_guess!` copies `sol.u`, `sol.v` and `sol.w` into the cache when `c.steps == 0`,
   and `integrate_step!` then calls `read_initial_level!` (`:526`), which copies the same three
   arrays again. Removing the second copy makes a bare `integrate_step!` start from a zero cache, so
@@ -784,7 +784,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K98 · A step on a GeometricSolvers method dispatches `check_solver_status` and `record_step!` at run time, because the seam's status infers the abstract `SolverStatus`.
 
-- location: `src/core/slab_integrator.jl:970-972`, `src/baselines/box_scheme.jl:531-533`;
+- location: `src/core/slab_integrator.jl:970-972`, `src/baselines/box_scheme.jl:532-534`;
   GeometricIntegratorsBase 0.7.3, `ext/GeometricIntegratorsBaseGeometricSolversExt.jl:28`,
   `:77-79`
 - evidence: the extension holds the built solver as `held::Base.RefValue{Any}`, so

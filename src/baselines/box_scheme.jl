@@ -391,7 +391,6 @@ function box_residual!(b::AbstractVector, x::AbstractVector, c::BoxSchemeCache,
     grid = xgrid(problem)
     nx = box_grid(problem).nx
     h = timestep(problem)
-    dx = xstep(problem)
     λ = c.λ
     c² = c.c²
     density = problem.density
@@ -399,6 +398,8 @@ function box_residual!(b::AbstractVector, x::AbstractVector, c::BoxSchemeCache,
     rows = 3 * (nx - 1)
     assemble_new!(c, x, problem)
     for j in 1:(nx - 1)
+        # the width of the box on the grid, which is `xstep` only where `xstep` divides the span
+        dx = grid[j + 1] - grid[j]
         x_mid = (grid[j] + grid[j + 1]) / 2
         box_params = point_parameters(params, x_mid)
         # the forcing at the box's centre, one call for every component
@@ -614,13 +615,6 @@ function box_potential_hessian!(H::Matrix{T}, density,
         end
     end
     return H
-end
-
-function box_potential_hessian(density, u_bar::NTuple{D}, v_bar::NTuple{D},
-        w_bar::NTuple{D}, box_params, valD::Val{D}) where {D}
-    T = eltype(u_bar)
-    return box_potential_hessian!(
-        Matrix{T}(undef, D, D), density, u_bar, v_bar, w_bar, box_params, valD)
 end
 
 # Assemble the linearised Preissmann box Jacobian `A` (with respect to the top-level unknowns) and
