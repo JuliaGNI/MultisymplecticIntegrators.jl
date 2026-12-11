@@ -133,18 +133,19 @@ part of the class the density misses.
 The class is `λ(½|v|² − ½c²|w|² − V(u))` with `λ > 0`, `c² > 0` and `V` a function of `u` alone, and
 it is decided by probing the partial derivatives the density itself supplies: `∂L/∂v` must be `λ v`
 with one positive `λ` for every component, `∂L/∂w` must be `−λc² w` with the same `λ` and one
-positive `c²`, and `∂L/∂u` must move with `u` alone. A probe compares values the density computes,
-so a density whose text resembles the class and whose partials are not in it — the doubled field of a
-transport equation, whose `∂L/∂u` reads the other component — is refused.
+positive `c²`, and `∂L/∂u` must move with `u` alone. For parameters that read `x`, `λ` and `λc²`
+must be the same at every box centre, where the residual reads the density. A probe compares values
+the density computes, so a density whose text resembles the class and whose partials are not in it —
+the doubled field of a transport equation, whose `∂L/∂u` reads the other component — is refused.
 """
 function check_box_density(problem::LagrangianPDEProblem{T}) where {T}
     D = components(problem)
     density = problem.density
-    xa, xb = xspan(problem)
-    x1 = xa + (xb - xa) / T(3)
-    x2 = xa + T(2) * (xb - xa) / T(3)
+    # the box residual reads the density at the centre of each box
+    nodes = xgrid(problem)
+    centres = [(nodes[j] + nodes[j + 1]) / 2 for j in 1:(length(nodes) - 1)]
+    x1 = first(centres)
     p1 = point_parameters(problem.params, x1)
-    p2 = point_parameters(problem.params, x2)
     tol(scale) = 64 * eps(T) * max(one(T), abs(scale))
     grid(scale) = ones(T, 1, D) .* scale
     partials(u, v, w, p = p1) = point_derivatives(
@@ -191,7 +192,10 @@ function check_box_density(problem::LagrangianPDEProblem{T}) where {T}
         throw(ArgumentError("the box scheme integrates a density whose ∂L/∂u moves with u " *
                             "alone; this density's ∂L/∂u is $others at (u, v, w) = (1, 1, 1) and " *
                             "$still at (u, v, w) = (1, 0, 0)"))
-    if p2 !== p1
+    # λ and λc² are the same at every box centre; parameters that do not read x are skipped
+    for x2 in centres
+        p2 = point_parameters(problem.params, x2)
+        p2 === p1 && continue
         λ2 = partials(one(T), one(T), zero(T), p2).v
         all(value -> abs(value - first(λ)) ≤ tol(first(λ)), λ2) ||
             throw(ArgumentError("the box scheme integrates a density with spatially constant λ; " *
