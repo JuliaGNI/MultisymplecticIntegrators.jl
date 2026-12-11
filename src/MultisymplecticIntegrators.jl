@@ -113,6 +113,10 @@ export WeakInitialCondition, WeakInitialAndBoundaryConditions
 include("couplings/hard_constraint_lifting.jl")
 export HardConstraintLifting
 
+# the co-moving periodic spline ansatz (pairs with CoefficientRestriction)
+include("ansatz/comoving_spline.jl")
+export CoMovingSplineAnsatz
+
 export Continuation, FitTo, Projection, InitialCondition, PreviousSlab
 export ExactSolution, TargetFunction
 export default_fit

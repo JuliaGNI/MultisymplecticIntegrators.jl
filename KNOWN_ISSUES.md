@@ -348,8 +348,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `scripts/trialnn_model.jl:80`
 - evidence: a network family solves at `f_abstol = 0` and a relative `f_reltol` that it measures
   on its affine control. The network family measured
-  `network_f_reltol(Float64) = 1.0e-4` (`test/helpers/testsetup.jl:59`) and the ELM family
-  `trained_f_reltol(Float64) = 1.0e-2` (`test/helpers/testsetup.jl:44`); no test of
+  `network_f_reltol(Float64) = 1.0e-4` (`test/helpers/testsetup.jl:66`) and the ELM family
+  `trained_f_reltol(Float64) = 1.0e-2` (`test/helpers/testsetup.jl:51`); no test of
   `HardConstraintLifting` names an `f_reltol`, so the TrialNN rows take the network family's value.
   The run families call `integrate(problem, method)` with no solver keywords, so their steps solve
   at `f_abstol = 8 eps = 1.78e-15` and `f_reltol = √eps = 1.49e-8`, and their archives' convergence
@@ -977,7 +977,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K110 · On Julia 1.14 and later, a Newton solve of a periodic B-spline slab on a uniform mesh throws a `MethodError` from GeometricSolvers 0.1.6's dual-type walk.
 
-- location: `test/problems/space_dependent_and_periodic.jl:279`
+- location: `test/problems/space_dependent_and_periodic.jl:291`, `test/ansatz/comoving_spline.jl:142`,
+  `:161` and `:211`; the gate `PERIODIC_NEWTON_BROKEN` at `test/helpers/testsetup.jl:8`
 - evidence: a periodic basis on a `UniformMesh` caches its mass as a `SimpleSplines.CirculantMass`,
   which holds an `AbstractFFTs.ScaledPlan`; on any other mesh it does not (SimpleSplines 0.5.0,
   `src/mass.jl:579`). GeometricSolvers 0.1.6 walks the type of the solve's arguments for
@@ -992,8 +993,12 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   periodic `SineGordon` run of the same testset, on a `GradedMesh`, converges on 1.15.0-DEV.1245.
   GeometricSolvers' pull request #186 fixes the walk on its `main`, where the same call returns
   `false` on 1.15.0-DEV.1245, and no registered release holds that fix:
-  JuliaGNI/GeometricSolvers.jl#189. The `LinearTransport` run is `@test_broken` where
-  `VERSION ≥ v"1.14.0-"` and GeometricSolvers is older than 0.1.7, and runs in full on every other
+  JuliaGNI/GeometricSolvers.jl#189. The same `MethodError` fails CI's `Julia pre` job in
+  `test/ansatz/comoving_spline.jl`, at the runs of a `CoMovingSplineAnsatz` and of a periodic
+  `TensorBSplineAnsatz` on a `UniformMesh`, and these runs fail on 1.15.0-DEV.1245 too; the
+  file's runs on a `GeneralMesh` converge. The
+  `LinearTransport` run and these three uniform-mesh runs are `@test_broken` where
+  `VERSION ≥ v"1.14.0-"` and GeometricSolvers is older than 0.1.7, and run in full on every other
   version.
 - kind: upstream
-- found: #102
+- found: #102; the runs of `test/ansatz/comoving_spline.jl`: #104

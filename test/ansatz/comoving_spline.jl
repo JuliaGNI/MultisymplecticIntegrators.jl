@@ -1,0 +1,317 @@
+using GeometricBase: parameters
+using GeometricIntegratorsBase: GeometricIntegrator, cache, nlsolution, residual!
+using JET
+using LinearAlgebra: norm
+using MultisymplecticIntegrators
+using SimpleSplines
+using Symbolics
+using Test
+
+include("../helpers/testsetup.jl")
+
+# Smooth graded periodic mesh on `[0, 2π]` concentrating cells near `x_center` with strength `beta`.
+function graded_periodic_mesh(::Type{T}, ncells_x::Integer, x_center::T;
+        beta::T = T(0.68)) where {T <: AbstractFloat}
+    L = T(2π)
+    pts = Vector{T}(undef, ncells_x + 1)
+    for i in 0:ncells_x
+        s = T(i) / T(ncells_x)
+        pts[i + 1] = L * (s - beta * sin(2 * T(π) * (s - x_center / L)) / (2 * T(π)))
+    end
+    pts[1] = zero(T)
+    pts[end] = L
+    return GeneralMesh(pts)
+end
+
+@testset "Co-moving periodic B-spline ansatz" begin
+    @testset "Construction, defaults, and edge guards" for T in (Float64, Float32)
+        L = T(2π)
+        gmesh = graded_periodic_mesh(T, 12, T(π))
+        a_def = CoMovingSplineAnsatz(degree = 2, xmesh = gmesh)
+        @test xspan(a_def) === (zero(T), L)
+        @test ncells(a_def) == (1, 12)
+        @test degree(a_def) == (2, 2)
+        @test !is_linear_in_coefficients(a_def)
+        @test eltype(space_quadrature_nodes(a_def)) === T
+
+        a_sc = CoMovingSplineAnsatz(degree = (1, 3), ncells = 2, xmesh = gmesh)
+        @test ncells(a_sc) == (2, 12)
+
+        a_uni = CoMovingSplineAnsatz(degree = (1, 2), ncells = (1, 8),
+            xspan = (zero(T), L))
+        @test ncells(a_uni) == (1, 8)
+
+        # Degree, cell count, span, and mesh guards
+        @test_throws r"^ArgumentError: degree must be ≥ 1 in the time direction, got \(0, 2\)$" CoMovingSplineAnsatz(
+            degree = (0, 2), ncells = (1, 8), xspan = (zero(T), L))
+        @test_throws r"^ArgumentError: degree must be ≥ 1 in the space direction, got \(2, 0\)$" CoMovingSplineAnsatz(
+            degree = (2, 0), ncells = (1, 8), xspan = (zero(T), L))
+        @test_throws r"^ArgumentError: ncells\[2\] must be ≥ 4 for periodic splines, got 3$" CoMovingSplineAnsatz(
+            degree = 2, ncells = (1, 3), xspan = (zero(T), L))
+        small_mesh = UniformMesh(3, zero(T) .. L)
+        @test_throws r"^ArgumentError: xmesh must have ≥ 4 cells for periodic splines, got 3$" CoMovingSplineAnsatz(
+            degree = 2, xmesh = small_mesh)
+        @test_throws r"^ArgumentError: xspan must increase, got .*$" CoMovingSplineAnsatz(
+            degree = 2, ncells = (1, 8), xspan = (L, zero(T)))
+        @test_throws r"^ArgumentError: xspan must be finite, got .*$" CoMovingSplineAnsatz(
+            degree = 2, ncells = (1, 8), xspan = (T(NaN), L))
+        @test_throws r"^ArgumentError: xmesh span .* does not match xspan .*$" CoMovingSplineAnsatz(
+            degree = 2, ncells = (1, 12), xspan = (zero(T), T(1)), xmesh = gmesh)
+        @test_throws r"^ArgumentError: ncells\[2\] \(10\) does not match ncells\(xmesh\) \(12\)$" CoMovingSplineAnsatz(
+            degree = 2, ncells = (1, 10), xspan = (zero(T), L), xmesh = gmesh)
+        O = T === Float64 ? Float32 : Float64
+        nd_mesh = UniformMesh(6, O(0.1) .. O(1.0))
+        @test_throws r"^ArgumentError: xmesh element type .* does not match xspan type .*$" CoMovingSplineAnsatz(
+            degree = 2, ncells = (1, 6), xspan = (T(0.1), one(T)), xmesh = nd_mesh)
+        @test_throws r"^ArgumentError: ncells must be given when xmesh is not provided$" CoMovingSplineAnsatz(
+            degree = 2, xspan = (zero(T), L))
+        @test_throws r"^ArgumentError: xspan must be given when xmesh is not provided$" CoMovingSplineAnsatz(
+            degree = 2, ncells = (1, 8))
+        @test_throws r"^ArgumentError: ncells\[1\] must be ≥ 1, got 0$" CoMovingSplineAnsatz(
+            degree = 2, ncells = (0, 8), xspan = (zero(T), L))
+        @test_throws r"^ArgumentError: ncells\[1\] must be ≥ 1, got 0$" CoMovingSplineAnsatz(
+            degree = 2, ncells = 0, xmesh = gmesh)
+        @test_throws r"^ArgumentError: n must be ≥ 1, got \(0, 0\)$" CoMovingSplineAnsatz(
+            degree = 2, ncells = (1, 8), xspan = (zero(T), L), n = 0)
+
+        # `n` sets the Gauss–Legendre node count per cell in each direction
+        a_n = CoMovingSplineAnsatz(degree = (1, 2), ncells = (1, 8), xspan = (zero(T), L),
+            n = (2, 4))
+        @test length(space_quadrature_nodes(a_n)) == 4 * 8
+        @test length(space_quadrature_nodes(a_uni)) == 3 * 8
+
+        # Coupling and linear_solver guards
+        u0(t, x, p) = T(0.3) * cos(x)
+        v0(t, x, p) = zero(T)
+        w0(t, x, p) = -T(0.3) * sin(x)
+        sols = (u = field_exact(u0, 1), v = field_exact(v0, 1), w = field_exact(w0, 1))
+        prob = LagrangianPDEProblem(SineGordon.density(params = (c = one(T),));
+            ics_function = (x, p) -> field_initial_data(sols, x, p, 1, zero(T)),
+            bcs_function = (t, p) -> field_side_data(sols, t, p, 1, (zero(T), L)),
+            timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xspan = (zero(T), L), xstep = L / 16, params = (c = one(T),))
+        for bad_c in (WeakInitialCondition(), WeakInitialAndBoundaryConditions())
+            @test_throws r"^ArgumentError: .* cannot pair with a CoMovingSplineAnsatz; a CoMovingSplineAnsatz takes CoefficientRestriction$" GeometricIntegrator(
+                prob, SpaceTimeGalerkin(a_uni, bad_c))
+        end
+        @test_throws r"^ArgumentError: HardConstraintLifting cannot pair with a CoMovingSplineAnsatz.*$" GeometricIntegrator(
+            prob, SpaceTimeGalerkin(a_uni, HardConstraintLifting()))
+        @test_throws r"^ArgumentError: FixedBoundary takes a FixedBoundaryNetwork, got CoMovingSplineAnsatz$" GeometricIntegrator(
+            prob, SpaceTimeGalerkin(a_uni, FixedBoundary()))
+        @test_throws r"^ArgumentError: linear_solver = true needs an ansatz whose step is affine in its unknowns; CoMovingSplineAnsatz is not$" GeometricIntegrator(
+            prob, SpaceTimeGalerkin(a_uni, CoefficientRestriction(); linear_solver = true))
+
+        # Space-dependent densities and forced problems are refused explicitly
+        u_sym = Symbolics.variable(:u)
+        v_sym = Symbolics.variable(:v)
+        w_sym = Symbolics.variable(:w)
+        x_sym = Symbolics.variable(:x)
+        sd_params = (x = zero(T),)
+        sd_dens = LagrangianDensity(
+            (v_sym^2 - w_sym^2 - (one(T) + T(0.2) * cos(x_sym)) * u_sym^2) / 2,
+            u_sym, v_sym, w_sym; params = sd_params)
+        prob_sd = LagrangianPDEProblem(sd_dens;
+            ics_function = (x, p) -> field_initial_data(sols, x, p, 1, zero(T)),
+            bcs_function = (t, p) -> field_side_data(sols, t, p, 1, (zero(T), L)),
+            timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xspan = (zero(T), L), xstep = L / 16, params = sd_params)
+        @test_throws r"^ArgumentError: CoMovingSplineAnsatz requires a translation-invariant density \(parameters without key :x\)$" GeometricIntegrator(
+            prob_sd, SpaceTimeGalerkin(a_uni, CoefficientRestriction()))
+
+        prob_forced = LagrangianPDEProblem(SineGordon.density(params = (c = one(T),));
+            ics_function = (x, p) -> field_initial_data(sols, x, p, 1, zero(T)),
+            bcs_function = (t, p) -> field_side_data(sols, t, p, 1, (zero(T), L)),
+            timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xspan = (zero(T), L), xstep = L / 16, params = (c = one(T),),
+            forcing = (t, x, p) -> T(0.1) * sin(x - t))
+        @test_throws r"^ArgumentError: CoMovingSplineAnsatz does not support forced problems \(forcing !== nothing\)$" GeometricIntegrator(
+            prob_forced, SpaceTimeGalerkin(a_uni, CoefficientRestriction()))
+
+        # A wrong element type or span is refused when the integrator is built
+        a_32_64 = CoMovingSplineAnsatz(degree = (1, 2), ncells = (1, 8),
+            xspan = (zero(O), O(2π)))
+        @test_throws r"^ArgumentError: the ansatz element type .* does not match the problem's .*$" GeometricIntegrator(
+            prob, SpaceTimeGalerkin(a_32_64, CoefficientRestriction()))
+        a_half = CoMovingSplineAnsatz(degree = (1, 2), ncells = (1, 8),
+            xspan = (zero(T), L / 2))
+        @test_throws r"^ArgumentError: the ansatz xspan .* does not match the problem's .*$" GeometricIntegrator(
+            prob, SpaceTimeGalerkin(a_half, CoefficientRestriction()))
+
+        # Uniform periodic mesh converges via default truncated-SVD Newton
+        m_uni = SpaceTimeGalerkin(a_uni, CoefficientRestriction())
+        if PERIODIC_NEWTON_BROKEN
+            @test_broken all(integrate(prob, m_uni).stats.converged)  # JuliaGNI/GeometricSolvers.jl#189
+        else
+            res_u = integrate(prob, m_uni)
+            @test all(res_u.stats.converged)
+            assert_no_upcast(res_u.solution.u[end], T)
+        end
+
+        # A field with no slope leaves the shift out of the field, so the shift columns of the
+        # Jacobian vanish; the default truncated SVD solves the slab, where an LU stops in Float64
+        u_c(t, x, p) = T(0.3)
+        v_c(t, x, p) = T(0.1)
+        w_c(t, x, p) = zero(T)
+        sols_c = (u = field_exact(u_c, 1), v = field_exact(v_c, 1), w = field_exact(w_c, 1))
+        prob_c = LagrangianPDEProblem(SineGordon.density(params = (c = one(T),));
+            ics_function = (x, p) -> field_initial_data(sols_c, x, p, 1, zero(T)),
+            bcs_function = (t, p) -> field_side_data(sols_c, t, p, 1, (zero(T), L)),
+            timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xspan = (zero(T), L), xstep = L / 16, params = (c = one(T),))
+        if PERIODIC_NEWTON_BROKEN
+            @test_broken all(integrate(prob_c, m_uni).stats.converged)  # JuliaGNI/GeometricSolvers.jl#189
+        else
+            res_c = integrate(prob_c, m_uni)
+            @test all(res_c.stats.converged)
+            @test maximum(res_c.stats.residuals) < (T === Float64 ? T(1e-10) : T(5e-3))
+        end
+    end
+
+    @testset "Periodic LinearTransport sharp pulse beats equal-DOF uniform B-splines" for T in (
+        Float64, Float32)
+        L = T(2π)
+        c_vel = one(T)
+        tend = T(2.0)
+        h = T(0.1)
+        # Sharp two-peak periodic pulse centred near π
+        f_pulse(x) = exp(T(-22) * (one(T) - cos(x - T(π)))) +
+                     T(0.6) * exp(T(-35) * (one(T) - cos(x - (T(π) + T(0.35)))))
+        df_pulse(x) = T(-22) * sin(x - T(π)) * exp(T(-22) * (one(T) - cos(x - T(π)))) +
+                      T(0.6) * T(-35) * sin(x - (T(π) + T(0.35))) *
+                      exp(T(-35) * (one(T) - cos(x - (T(π) + T(0.35)))))
+        u_ex(t, x, p) = (f_pulse(x - p.c * t), zero(T))
+        v_ex(t, x, p) = (-p.c * df_pulse(x - p.c * t), zero(T))
+        w_ex(t, x, p) = (df_pulse(x - p.c * t), zero(T))
+        sols = (
+            u = field_exact(u_ex, 2), v = field_exact(v_ex, 2), w = field_exact(w_ex, 2))
+        prob = LagrangianPDEProblem(LinearTransport.density();
+            D = 2,
+            ics_function = (x, p) -> field_initial_data(sols, x, p, 2, zero(T)),
+            bcs_function = (t, p) -> field_side_data(sols, t, p, 2, (zero(T), L)),
+            solutions = sols,
+            timespan = (zero(T), tend),
+            timestep = h,
+            xspan = (zero(T), L),
+            xstep = L / 256,
+            params = (c = c_vel,))
+
+        Nb = 18
+        gmesh = graded_periodic_mesh(T, Nb, T(π); beta = T(0.72))
+        a_cm = CoMovingSplineAnsatz(degree = (1, 3), ncells = 1, xmesh = gmesh)
+        m_cm = SpaceTimeGalerkin(a_cm, CoefficientRestriction())
+        res_cm = integrate(prob, m_cm)
+        @test all(res_cm.stats.converged)
+        assert_no_upcast(res_cm.solution.u[end], T)
+        @test maximum(res_cm.stats.residuals) < (T === Float64 ? T(1e-10) : T(5e-3))
+
+        # Equal-DOF uniform periodic TensorBSplineAnsatz (Nb + 1 spatial cells)
+        a_uni = TensorBSplineAnsatz(degree = (1, 3), ncells = (1, Nb + 1),
+            xspan = (zero(T), L), x_boundary = Periodic())
+        m_uni = SpaceTimeGalerkin(a_uni, CoefficientRestriction())
+        if PERIODIC_NEWTON_BROKEN
+            @test_broken all(integrate(prob, m_uni).stats.converged)  # JuliaGNI/GeometricSolvers.jl#189
+        else
+            res_uni = integrate(prob, m_uni)
+            @test all(res_uni.stats.converged)
+
+            grid = collect(xgrid(prob))
+            nx_eval = length(grid) - 1
+            exact_end = T[f_pulse(grid[i] - c_vel * tend) for i in 1:nx_eval]
+            l2_cm = norm(res_cm.solution.u[end][1:nx_eval] .- exact_end) * sqrt(L / nx_eval)
+            l2_uni = norm(res_uni.solution.u[end][1:nx_eval] .- exact_end) *
+                     sqrt(L / nx_eval)
+            @test l2_uni / l2_cm > T(4.0)
+        end
+    end
+
+    @testset "Periodic SineGordon energy conservation and order-2 convergence" for T in (
+        Float64, Float32)
+        L = T(2π)
+        f_sg(x) = T(0.8) * exp(T(-8) * (one(T) - cos(x - T(π))))
+        df_sg(x) = T(-6.4) * sin(x - T(π)) * exp(T(-8) * (one(T) - cos(x - T(π))))
+        u_sg(t, x, p) = f_sg(x)
+        v_sg(t, x, p) = -T(0.4) * df_sg(x)
+        w_sg(t, x, p) = df_sg(x)
+        sols = (
+            u = field_exact(u_sg, 1), v = field_exact(v_sg, 1), w = field_exact(w_sg, 1))
+        prob = LagrangianPDEProblem(SineGordon.density(params = (c = one(T),));
+            ics_function = (x, p) -> field_initial_data(sols, x, p, 1, zero(T)),
+            bcs_function = (t, p) -> field_side_data(sols, t, p, 1, (zero(T), L)),
+            timespan = (zero(T), T(0.8)),
+            timestep = T(0.04),
+            xspan = (zero(T), L),
+            xstep = L / 64,
+            params = (c = one(T),))
+
+        gmesh = graded_periodic_mesh(T, 10, T(π); beta = T(0.5))
+        a_sg = CoMovingSplineAnsatz(degree = (2, 2), ncells = 1, xmesh = gmesh)
+        m_sg = SpaceTimeGalerkin(a_sg, CoefficientRestriction())
+        res_sg = integrate(prob, m_sg)
+        @test all(res_sg.stats.converged)
+        assert_no_upcast(res_sg.solution.u[end], T)
+        @test maximum(res_sg.stats.residuals) < (T === Float64 ? T(1e-8) : T(1e-3))
+        eerr = energy_error(prob, m_sg, res_sg.traces)
+        @test eltype(eerr) === T
+        @test maximum(eerr) < T(1e-3)
+
+        # 4-level asymptotic order-2 temporal refinement in Float64
+        if T === Float64
+            tend_conv = 0.24
+            dts = (0.02, 0.01, 0.005, 0.0025)
+            a_conv = CoMovingSplineAnsatz(degree = (1, 2), ncells = 1, xmesh = gmesh)
+            m_conv = SpaceTimeGalerkin(a_conv, CoefficientRestriction())
+            p_ref = LagrangianPDEProblem(SineGordon.density(params = (c = 1.0,));
+                ics_function = (x, p) -> field_initial_data(sols, x, p, 1, 0.0),
+                bcs_function = (t, p) -> field_side_data(sols, t, p, 1, (0.0, L)),
+                timespan = (0.0, tend_conv), timestep = 0.000625,
+                xspan = (0.0, L), xstep = L / 64, params = (c = 1.0,))
+            r_ref = integrate(p_ref, m_conv; f_abstol = 1e-12, f_reltol = 1e-12)
+            @test all(r_ref.stats.converged)
+            @test maximum(r_ref.stats.residuals) < 1e-11
+            u_ref = r_ref.solution.u[end]
+            errs = Float64[]
+            for dt in dts
+                p_dt = LagrangianPDEProblem(SineGordon.density(params = (c = 1.0,));
+                    ics_function = (x, p) -> field_initial_data(sols, x, p, 1, 0.0),
+                    bcs_function = (t, p) -> field_side_data(sols, t, p, 1, (0.0, L)),
+                    timespan = (0.0, tend_conv), timestep = dt,
+                    xspan = (0.0, L), xstep = L / 64, params = (c = 1.0,))
+                r_dt = integrate(p_dt, m_conv; f_abstol = 1e-12, f_reltol = 1e-12)
+                @test all(r_dt.stats.converged)
+                @test maximum(r_dt.stats.residuals) < 1e-11
+                push!(errs, maximum(abs, r_dt.solution.u[end] .- u_ref))
+            end
+            for k in 1:3
+                order = log2(errs[k] / errs[k + 1])
+                @test 1.85 < order < 2.15
+            end
+        end
+    end
+
+    @testset "Inference and JET on CoMovingSplineAnsatz" for T in (Float64, Float32)
+        L = T(2π)
+        gmesh = graded_periodic_mesh(T, 8, T(π); beta = T(0.4))
+        a = CoMovingSplineAnsatz(degree = (1, 2), ncells = 1, xmesh = gmesh)
+        u0(t, x, p) = T(0.3) * cos(x)
+        v0(t, x, p) = zero(T)
+        w0(t, x, p) = -T(0.3) * sin(x)
+        sols = (u = field_exact(u0, 1), v = field_exact(v0, 1), w = field_exact(w0, 1))
+        prob = LagrangianPDEProblem(SineGordon.density(params = (c = one(T),));
+            ics_function = (x, p) -> field_initial_data(sols, x, p, 1, zero(T)),
+            bcs_function = (t, p) -> field_side_data(sols, t, p, 1, (zero(T), L)),
+            timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xspan = (zero(T), L), xstep = L / 16, params = (c = one(T),))
+        int = GeometricIntegrator(prob, SpaceTimeGalerkin(a, CoefficientRestriction()))
+        c = cache(int)
+        x = copy(nlsolution(c))
+        b = similar(x)
+        args = (b, x, nothing, parameters(prob), int)
+        @test (@inferred residual!(args...)) === nothing
+        @test (@inferred cache(int, T)) === c
+        if JET.JET_AVAILABLE
+            reports = JET.get_reports(JET.report_opt(residual!, typeof.(args);
+                target_modules = (MultisymplecticIntegrators,)))
+            @test isempty(reports)
+        end
+    end
+end
