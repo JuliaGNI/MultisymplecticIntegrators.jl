@@ -17,8 +17,9 @@ K_x \\bar{\\phi} = b_1 - \\sum_p w_p B(\\bar{X}_p),
 followed by the symplectic midpoint update `X_{p,n+1} = X_{p,n} + h (V_{p,n} + ½ h ϕ̄'(X̄_p))`
 (wrapped periodically on `xspan`) and `V_{p,n+1} = V_{p,n} + h ϕ̄'(X̄_p)`.
 
-`tol` sets the `L^∞` stopping tolerance on the midpoint position fixed-point iteration (default
-`100 * eps(T)` for problem element type `T`), and `max_iterations` caps the iterations per step.
+`tol` sets the `L^∞` stopping tolerance on the change of the midpoint displacements
+`X̄_p - X_{p,n}` between two fixed-point iterations (default `100 * eps(T)` for problem element
+type `T`), and `max_iterations` caps the iterations per step.
 Because the particle weights `w_p ≥ 0` stay fixed along characteristics and the Poisson equation is
 solved exactly in the periodic B-spline space, every step preserves non-negativity of the phase
 density, exact Liouville weights, the discrete Gauss law to machine precision, and the symplectic
@@ -141,36 +142,36 @@ function _low_step!(X::Vector{T}, V::Vector{T}, X_bar::Vector{T}, dphi_bar::Vect
         max_iters::Int) where {T <: AbstractFloat, BK}
     half_h = T(0.5) * h
     quarter_h2 = T(0.25) * h * h
-    @inbounds for p in eachindex(X, V, X_bar)
+    @inbounds for p in eachindex(X, V, X_bar, dphi_bar)
         X_bar[p] = X[p] + half_h * V[p]
+        dphi_bar[p] = zero(T)
     end
     iters = 0
     step_conv = false
-    step_g = zero(T)
     for k in 1:max_iters
         iters = k
-        _, g_res = _low_deposit_and_poisson!(
+        _low_deposit_and_poisson!(
             phi, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X_bar, w)
-        _low_eval_dphi!(dphi_bar, d_vals, xbasis, phi, X_bar)
+        # The change of the displacement X̄ - X is `h²/4` times the change of ϕ̄', which carries
+        # no rounding of `|X|`, so the test stays meaningful far from the origin.
         max_diff = zero(T)
         @inbounds for p in eachindex(X, V, X_bar, dphi_bar)
-            xn = X[p] + half_h * V[p] + quarter_h2 * dphi_bar[p]
-            d = abs(xn - X_bar[p])
-            if d > max_diff
-                max_diff = d
+            dp = spline_evaluate!(d_vals, xbasis, phi, X_bar[p], 1)
+            change = quarter_h2 * abs(dp - dphi_bar[p])
+            if change > max_diff
+                max_diff = change
             end
-            X_bar[p] = xn
+            dphi_bar[p] = dp
+            X_bar[p] = X[p] + half_h * V[p] + quarter_h2 * dp
         end
         if max_diff ≤ tol
             step_conv = true
-            step_g = max(step_g, g_res)
             break
         end
     end
     # Re-evaluate final ϕ̄ and ϕ̄' at the converged midpoint X̄ for the exact variational update
-    _, g_mid = _low_deposit_and_poisson!(
+    _, step_g = _low_deposit_and_poisson!(
         phi, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X_bar, w)
-    step_g = max(step_g, g_mid)
     _low_eval_dphi!(dphi_bar, d_vals, xbasis, phi, X_bar)
     @inbounds for p in eachindex(X, V, dphi_bar)
         dp = dphi_bar[p]
@@ -233,15 +234,7 @@ function _integrate_low(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T},
     Kx = Matrix{T}(Symmetric(Φx1 * Diagonal(wx) * Φx1'))
     bx_one = Vector{T}(basis_integrals(xq))
     nx = nbasis(xbasis)
-    K_aug = zeros(T, nx + 1, nx + 1)
-    @inbounds for j in 1:nx, i in 1:nx
-
-        K_aug[i, j] = Kx[i, j]
-    end
-    @inbounds for i in 1:nx
-        K_aug[i, nx + 1] = bx_one[i]
-        K_aug[nx + 1, i] = bx_one[i]
-    end
+    K_aug = [Kx bx_one; bx_one' zero(T)]
     F_poisson = bunchkaufman(Symmetric(K_aug))
 
     # Quiet deterministic tensor-midpoint phase-space quadrature on xspan × vspan

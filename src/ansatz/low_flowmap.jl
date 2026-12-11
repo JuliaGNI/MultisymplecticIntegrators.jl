@@ -11,7 +11,9 @@ on `xmesh` (or `ncells ≥ 4` uniform cells of `xspan`). Characteristics `(X_p(t
 seeded on a deterministic tensor-midpoint phase-space quadrature grid of `nparticles = (Npx, Npv)`
 markers (or a scalar `Np` for `(Np, Np)`) over `xspan × vspan`.
 
-`n` sets the Gauss–Legendre quadrature node count per spatial cell (default `degree + 1`).
+`n` sets the Gauss–Legendre quadrature node count per spatial cell (default `degree + 1`). It must
+be at least `degree`, so that the stiffness matrix, and with it the electric field energy
+`½ ∫ (∂ₓϕ)² dx`, is integrated exactly.
 """
 struct LowFlowMapAnsatz{
     T <: AbstractFloat, XB, XQ <: SplineQuadrature{T}} <: SpaceTimeAnsatz
@@ -89,7 +91,7 @@ function LowFlowMapAnsatz(; degree::Integer = 3, ncells::Union{Nothing, Integer}
         throw(ArgumentError("nparticles entries must be ≥ 1, got $np"))
 
     q_order = n === nothing ? d + 1 : Int(n)
-    q_order ≥ 1 || throw(ArgumentError("n must be ≥ 1, got $q_order"))
+    q_order ≥ d || throw(ArgumentError("n must be ≥ degree = $d, got $q_order"))
 
     xbasis = BSplineBasis(mesh_x, d, Periodic())
     xquad = SplineQuadrature(xbasis; nq = q_order)
