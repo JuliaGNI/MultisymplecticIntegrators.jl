@@ -249,24 +249,14 @@ function _low2d_eval_grad_cellsplit!(
         cur_x = xa
     end
     ix = clamp(searchsortedlast(breaks_x, cur_x), 1, ncx)
-    if dx < zero(T) && cur_x ≤ breaks_x[ix]
-        ix = ix == 1 ? ncx : ix - 1
-        if ix == ncx && cur_x == xa
-            cur_x = xb
-        end
-    end
 
     cur_y = ya + mod(y0 - ya, Ly)
     if cur_y ≥ yb
         cur_y = ya
     end
     iy = clamp(searchsortedlast(breaks_y, cur_y), 1, ncy)
-    if dy < zero(T) && cur_y ≤ breaks_y[iy]
-        iy = iy == 1 ? ncy : iy - 1
-        if iy == ncy && cur_y == ya
-            cur_y = yb
-        end
-    end
+    # A start on a break with a negative direction enters the loop below with a zero-length first
+    # sub-segment, which steps into the cell on the left.
 
     tau = zero(T)
     acc_x = zero(T)
@@ -640,7 +630,22 @@ eigenbasis 2D periodic Poisson solver and the selected variational time scheme (
 
 Returns a named tuple `(; times, electric_energy, kinetic_energy, total_energy, momentum_x,
 momentum_y, gauss_residual, positions_x, positions_y, velocities_x, velocities_y, weights,
-phi_coeffs, max_iterations, converged)`.
+phi_coeffs, max_iterations, converged)`:
+
+- `times`: step timestamps from `timespan(problem)[1]` to `timespan(problem)[2]`.
+- `electric_energy`: electrostatic field energy `½ ∫ |∇ϕ|² dx dy` at each step.
+- `kinetic_energy`: characteristic kinetic energy `½ ∑ w_p (Vx_p² + Vy_p²)` at each step.
+- `total_energy`: `kinetic_energy .+ electric_energy` at each step.
+- `momentum_x`, `momentum_y`: total characteristic momenta `∑ w_p Vx_p` and `∑ w_p Vy_p` at each
+  step.
+- `gauss_residual`: maximum discrete Gauss law residual `‖K_x Φ M_y + M_x Φ K_y - (b_1 - ρ)‖_∞`
+  at each step.
+- `positions_x`, `positions_y`, `velocities_x`, `velocities_y`, `weights`: final characteristic
+  positions (wrapped into `xspan`), velocities, and non-negative normalised Liouville weights.
+- `phi_coeffs`: final tensor B-spline coefficient matrix `Φ` of the zero-mean doubly periodic
+  base potential `ϕ`.
+- `max_iterations`: maximum fixed-point iteration count reached across all steps.
+- `converged`: `true` if every step satisfied the fixed-point tolerance within `max_iterations`.
 """
 function integrate(problem::LowVlasov2DProblem,
         method::SpaceTimeGalerkin{<:LowFlowMap2DAnsatz, <:LowVariationalCoupling})

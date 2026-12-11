@@ -23,8 +23,12 @@ Characteristics `(X_p, Y_p, Vx_p, Vy_p)` are initialised over `xspan × vspan` a
 
 When `velocity_stretch > 0` (parameter `β`), both velocity coordinates apply the smooth odd
 core-concentrating coordinate `v(u) = v_mid + v_half * sinh(β (2u - 1)) / sinh(β)` with its exact
-2D Jacobian weight. `n` sets the Gauss–Legendre node count per spatial cell (scalar or `(nqx, nqy)`,
-default `(dₓ + 1, d_y + 1)`).
+2D Jacobian weight.
+
+`n` sets the Gauss–Legendre node count per spatial cell (scalar or `(nqx, nqy)`, default
+`(dₓ + 1, d_y + 1)`). Each entry must be at least its axis's degree plus one, so that the mass and
+stiffness matrices of both axes, and with them the electric field energy `½ ∫ |∇ϕ|² dx dy`, are
+integrated exactly.
 """
 struct LowFlowMap2DAnsatz{
     T <: AbstractFloat, XB, YB,
@@ -162,7 +166,8 @@ function LowFlowMap2DAnsatz(; degree = (3, 3), ncells = nothing, xspan = nothing
         "velocity_stretch = $velocity_stretch overflows sinh(velocity_stretch) in $Tx"))
 
     q_order = n === nothing ? (d[1] + 1, d[2] + 1) : _per_axis(n, :n)
-    all(>=(1), q_order) || throw(ArgumentError("n must be ≥ 1, got $q_order"))
+    (q_order[1] > d[1] && q_order[2] > d[2]) ||
+        throw(ArgumentError("n must be ≥ degree + 1 = $(d .+ 1) per axis, got $q_order"))
 
     xbasis = BSplineBasis(mesh_x, d[1], Periodic())
     ybasis = BSplineBasis(mesh_y, d[2], Periodic())

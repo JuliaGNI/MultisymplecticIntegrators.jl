@@ -228,9 +228,15 @@ end
         @test LowFlowMap2DAnsatz(; ncells = 6, xspan = ((0.0f0, 2.0f0), (0.0f0, 2.0f0)),
             vspan = ((-2.0f0, 2.0f0), (-2.0f0, 2.0f0)), nparticles = 16,
             velocity_stretch = 80.0f0).velocity_stretch == 80.0f0
-        @test_throws r"^ArgumentError: n must be ≥ 1" LowFlowMap2DAnsatz(;
+        @test_throws r"^ArgumentError: n must be ≥ degree \+ 1 = \(4, 3\) per axis, got \(4, 2\)$" LowFlowMap2DAnsatz(;
+            degree = (3, 2), ncells = 6, xspan = ((0.0, 2.0), (0.0, 2.0)),
+            vspan = ((-2.0, 2.0), (-2.0, 2.0)), nparticles = 16, n = (4, 2))
+        @test_throws r"^ArgumentError: n must be ≥ degree \+ 1 = \(4, 4\) per axis, got \(3, 3\)$" LowFlowMap2DAnsatz(;
             ncells = 6, xspan = ((0.0, 2.0), (0.0, 2.0)),
-            vspan = ((-2.0, 2.0), (-2.0, 2.0)), nparticles = 16, n = 0)
+            vspan = ((-2.0, 2.0), (-2.0, 2.0)), nparticles = 16, n = 3)
+        @test LowFlowMap2DAnsatz(; degree = (3, 2), ncells = 6,
+            xspan = ((0.0, 2.0), (0.0, 2.0)), vspan = ((-2.0, 2.0), (-2.0, 2.0)),
+            nparticles = 16, n = (4, 3)).degree == (3, 2)
 
         # Coupling and integration compatibility guards
         @test_throws r"^ArgumentError: LowFlowMap2DAnsatz is an ansatz, not a method" integrate(
@@ -452,16 +458,19 @@ end
         @test all(x -> xa <= x <= xa + Lx, res_asym.positions_x)
         @test all(y -> ya <= y <= ya + Ly, res_asym.positions_y)
 
-        # Stationary-particle branch (dx == 0 && dy == 0 in _low2d_eval_grad_cellsplit!)
+        # Stationary-particle branch (dx == 0 && dy == 0 in _low2d_eval_grad_cellsplit!): a
+        # uniform 10 × 10 tensor load at rest balances the background, so no marker moves.
         prob_stat = LowVlasov2DProblem(;
             initial_distribution = (x, y, vx, vy, ::Any) -> 1.0,
             timespan = (0.0, 0.2), timestep = 0.1,
             xspan = ((0.0, 2.0), (0.0, 2.0)), vspan = ((-1.0, 1.0), (-1.0, 1.0)))
         ans_stat = LowFlowMap2DAnsatz(; ncells = 5, xspan = ((0.0, 2.0), (0.0, 2.0)),
-            vspan = ((-1.0, 1.0), (-1.0, 1.0)), nparticles = (2, 2, 3, 3), seeding = :tensor)
+            vspan = ((-1.0, 1.0), (-1.0, 1.0)), nparticles = (10, 10, 1, 1), seeding = :tensor)
         res_stat = integrate(prob_stat, SpaceTimeGalerkin(ans_stat, c_ec))
         @test res_stat.converged
         @test maximum(res_stat.gauss_residual) < 1e-13
+        @test maximum(abs, res_stat.velocities_x) < 1e-13
+        @test maximum(abs, res_stat.velocities_y) < 1e-13
 
         # Float32 across all three schemes + @inferred + JET.report_opt
         prob32 = NonlinearVlasovPoisson.landau_damping_2d(;
