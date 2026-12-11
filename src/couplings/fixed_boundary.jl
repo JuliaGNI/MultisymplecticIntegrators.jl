@@ -581,10 +581,12 @@ else
     end
 
     @doc """
-        predictor_mass(density, params, T, D)
+        predictor_mass(density, params, T, D, xspan = nothing)
 
     The constant `m` of a density whose velocity derivative is `∂L/∂v = m v`, one per component:
-    the ratio `∂L/∂v / v`, read at two seeded points and at two nonzero velocities.
+    the ratio `∂L/∂v / v`, read at two seeded points and at two nonzero velocities. Given an
+    `xspan`, it is read at every node of the predictor's grid on that span as well, so that a
+    space-dependent density has one `m` wherever the predictor divides by it.
 
     A density whose `∂L/∂v` does not vanish at zero velocity, whose ratio is zero, or whose ratio
     is not the same at the two velocities — as `m v³` or `m v²` give — has no such constant, and a
@@ -593,13 +595,15 @@ else
     """
     function predictor_mass(density, params, ::Type{T}, D::Integer, xsp = nothing) where {T}
         mass = fill(convert(T, NaN), D)
+        # with a span, the parameters at every node of the predictor's grid, or once when they do
+        # not read x
         param_samples = if xsp === nothing
             (params,)
         else
-            xa, xb = xsp
-            p1 = point_parameters(params, xa + (xb - xa) / T(3))
-            p2 = point_parameters(params, xa + T(2) * (xb - xa) / T(3))
-            p2 === p1 ? (p1,) : (p1, p2)
+            xs = range(T(xsp[1]), T(xsp[2]); length = PREDICTOR_POINTS)
+            p1 = point_parameters(params, first(xs))
+            point_parameters(params, last(xs)) === p1 ? (p1,) :
+            (point_parameters(params, x) for x in xs)
         end
         for pr in param_samples
             for (u, w) in predictor_points(T, D)

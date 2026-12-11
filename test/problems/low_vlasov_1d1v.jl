@@ -161,8 +161,11 @@ end
             ncells = 8, xspan = (0.0, 2.0), vspan = (2.0, -2.0), nparticles = 4)
         @test_throws r"^ArgumentError: nparticles entries must be ≥ 1" LowFlowMapAnsatz(;
             ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0), nparticles = (0, 4))
-        @test_throws r"^ArgumentError: n must be ≥ 1" LowFlowMapAnsatz(;
-            ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0), nparticles = 4, n = 0)
+        @test_throws r"^ArgumentError: n must be ≥ degree = 3, got 2$" LowFlowMapAnsatz(;
+            ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0), nparticles = 4, n = 2)
+        @test ncells(LowFlowMapAnsatz(;
+            ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0),
+            nparticles = 4, n = 3)) == 8
         @test_throws r"^ArgumentError: seeding must be :tensor or :halton" LowFlowMapAnsatz(;
             ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0), nparticles = 4,
             seeding = :sobol)
@@ -277,6 +280,8 @@ end
         @test abs(trap_low - trap_ref) / trap_ref < 2e-2
         @test rebound_low > 2.5
         @test dE < 1e-3
+        # The scheme does not conserve momentum in general; the preset is symmetric under
+        # (x, v) ↦ (-x, -v), and the quadrature grid with it, so the momentum stays zero.
         @test dP < 1e-12
         @test max_gauss < 1e-13
         @test all(x -> xspan(prob)[1] <= x <= xspan(prob)[2], res.positions)
@@ -309,6 +314,7 @@ end
         @test abs(sat_low - sat_ref) / sat_ref < 5e-2
         @test rel_err < 5e-2
         @test dE < 1e-3
+        # Zero momentum by the (x, v) ↦ (-x, -v) symmetry of the preset, not by the scheme.
         @test dP < 1e-12
         @test max_gauss < 1e-13
     end
@@ -366,6 +372,31 @@ end
         @test res_cap.max_iterations == 1
     end
 
+    @testset "Default tolerance far from the origin" begin
+        # The same Landau problem on [s, s + 4π]: one ulp of a position there exceeds the
+        # default tolerance 100 eps(T), which an absolute test on positions never meets.
+        f0_s(x, v, p) = (1 + p.α * cos(p.k * (x - p.s))) * exp(-v^2 / 2) /
+                        sqrt(2 * oftype(x, π))
+        function shifted_run(s::T) where {T}
+            L = T(4) * T(π)
+            prob = LowVlasovProblem(; initial_distribution = f0_s,
+                params = (s = s, k = T(0.5), α = T(0.5)), timespan = (zero(T), T(2)),
+                timestep = T(0.1), xspan = (s, s + L), vspan = (-T(6), T(6)))
+            ans = LowFlowMapAnsatz(; degree = 3, ncells = 16, xspan = (s, s + L),
+                vspan = (-T(6), T(6)), nparticles = (24, 32))
+            return integrate(prob, SpaceTimeGalerkin(ans))
+        end
+        # The shifted run moves each position by its rounding at |x| ≈ s, ulp(s) / L relative.
+        for (s, rtol) in ((1000.0, 1e-10), (200.0f0, 1.0f-4))
+            res_0 = shifted_run(zero(s))
+            res_s = shifted_run(s)
+            @test res_s.converged
+            @test res_0.max_iterations <= 10
+            @test res_s.max_iterations <= 10
+            @test isapprox(res_s.electric_energy, res_0.electric_energy; rtol)
+        end
+    end
+
     @testset "Float32 precision, inference, and JET" begin
         prob32 = NonlinearVlasovPoisson.landau_damping(;
             T = Float32, k = 0.5f0, alpha = 0.5f0, vmax = 6.0f0,
@@ -383,6 +414,7 @@ end
         @test eltype(res32.phi_coeffs) === Float32
         @test res32.converged
         @test maximum(res32.gauss_residual) < 1.0f-5
+        # Zero momentum by the (x, v) ↦ (-x, -v) symmetry of the preset, not by the scheme.
         @test maximum(abs.(res32.momentum .- res32.momentum[1])) < 1.0f-4
         @test maximum(abs.(res32.total_energy .- res32.total_energy[1])) /
               abs(res32.total_energy[1]) < 2.0f-3
