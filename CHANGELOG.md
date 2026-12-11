@@ -240,8 +240,14 @@ keeping.
 
 - **Co-moving periodic B-spline ansatz (`CoMovingSplineAnsatz`).** Implements a variational
   co-moving periodic B-spline slab `u(t̂, x) = ∑ c_{k,j} φ_k(t̂) B_j(x - s(t̂))` with collective
-  translation `s(t̂)` and knot-aligned periodic Gauss quadrature, pairing with
-  `CoefficientRestriction()` and truncated-SVD `Newton` in `Float32` and `Float64`.
+  translation `s(t̂)` and knot-aligned periodic Gauss quadrature, solved by truncated-SVD `Newton`
+  in `Float32` and `Float64`. It pairs only with `CoefficientRestriction()`; the weak couplings,
+  `HardConstraintLifting` and `FixedBoundary` are refused. It supports only unforced problems with
+  translation-invariant densities (parameters without an `:x` key); `check_ansatz` refuses
+  space-dependent densities and forced problems. The solution on `xgrid(problem)` is the physical
+  field, but the trace of a step (the `traces` of `integrate`) is stored in the co-moving frame: its
+  value at a node ξ of `space_quadrature_nodes` belongs to the physical point ξ + s_top (mod L),
+  where `s_top` is the shift at the top of the slab, and the run does not record it.
 - **Local discrete multisymplectic 2-form residual diagnostic (`multisymplectic_residual`).**
   Computes the per-box conservation-law residual `δₜω + δₓκ` for two tangent solutions of the
   linearised `BoxScheme` step (single-step, explicit top-tangent, and multi-step `traces`
