@@ -27,8 +27,12 @@ to `seeding`:
 
 When `velocity_stretch > 0` (parameter `β`), all three velocity coordinates apply the smooth odd
 core-concentrating map `v(u) = v_mid + v_half * sinh(β (2u - 1)) / sinh(β)` with its exact 3D
-Jacobian weight. `n` sets the Gauss–Legendre node count per spatial cell (scalar or 3-tuple,
-default `(dₓ + 1, d_y + 1, d_z + 1)`).
+Jacobian weight.
+
+`n` sets the Gauss–Legendre node count per spatial cell (scalar or 3-tuple, default
+`(dₓ + 1, d_y + 1, d_z + 1)`). Each entry must be at least its axis's degree plus one, so that the
+mass and stiffness matrices of all three axes, and with them the electric field energy
+`½ ∫ |∇ϕ|² dx dy dz`, are integrated exactly.
 """
 struct LowFlowMap3DAnsatz{
     T <: AbstractFloat, XB, YB, ZB,
@@ -151,9 +155,12 @@ function LowFlowMap3DAnsatz(; degree = (3, 3, 3), ncells = nothing, xspan = noth
     beta = convert(Tx, velocity_stretch)
     (isfinite(beta) && beta ≥ zero(Tx)) || throw(ArgumentError(
         "velocity_stretch must be finite and non-negative, got $velocity_stretch"))
+    isfinite(sinh(beta)) || throw(ArgumentError(
+        "velocity_stretch = $velocity_stretch overflows sinh(velocity_stretch) in $Tx"))
 
     q_order = n === nothing ? (d[1] + 1, d[2] + 1, d[3] + 1) : _per_axis_3d(n, :n)
-    all(>=(1), q_order) || throw(ArgumentError("n must be ≥ 1, got $q_order"))
+    all(q_order .> d) ||
+        throw(ArgumentError("n must be ≥ degree + 1 = $(d .+ 1) per axis, got $q_order"))
 
     xbasis = BSplineBasis(mesh_x, d[1], Periodic())
     ybasis = BSplineBasis(mesh_y, d[2], Periodic())

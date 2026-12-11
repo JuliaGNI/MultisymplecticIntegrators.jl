@@ -375,21 +375,16 @@ end
     return gx, gy, gz
 end
 
+# A start on a break with a negative direction enters the cell-split loop with a zero-length first
+# sub-segment, which steps into the cell on the left.
 @inline function _low3d_init_axis(
-        x0::T, d::T, breaks::Vector{T}, a::T, b::T, L::T) where {T <: AbstractFloat}
+        x0::T, breaks::Vector{T}, a::T, b::T, L::T) where {T <: AbstractFloat}
     nc = length(breaks) - 1
     cur = a + mod(x0 - a, L)
     if cur ≥ b
         cur = a
     end
-    ic = clamp(searchsortedlast(breaks, cur), 1, nc)
-    @inbounds if d < zero(T) && cur ≤ breaks[ic]
-        ic = ic == 1 ? nc : ic - 1
-        if ic == nc && cur == a
-            cur = b
-        end
-    end
-    return cur, ic
+    return cur, clamp(searchsortedlast(breaks, cur), 1, nc)
 end
 
 @inline function _low3d_step_axis(cur::T, ic::Int, d::T, dtau::T, hit::Bool,
@@ -436,9 +431,9 @@ function _low3d_eval_grad_cellsplit!(
             xbasis, ybasis, zbasis, Phi,
             T(0.5) * (x0 + x1), T(0.5) * (y0 + y1), T(0.5) * (z0 + z1))
     end
-    cur_x, ix = _low3d_init_axis(x0, dx, breaks_x, xa, xb, Lx)
-    cur_y, iy = _low3d_init_axis(y0, dy, breaks_y, ya, yb, Ly)
-    cur_z, iz = _low3d_init_axis(z0, dz, breaks_z, za, zb, Lz)
+    cur_x, ix = _low3d_init_axis(x0, breaks_x, xa, xb, Lx)
+    cur_y, iy = _low3d_init_axis(y0, breaks_y, ya, yb, Ly)
+    cur_z, iz = _low3d_init_axis(z0, breaks_z, za, zb, Lz)
 
     tau = zero(T)
     acc_x = zero(T)
@@ -511,6 +506,7 @@ function _low3d_step_midpoint!(
         X::Vector{T}, Y::Vector{T}, Z::Vector{T},
         Vx::Vector{T}, Vy::Vector{T}, Vz::Vector{T},
         Xb::Vector{T}, Yb::Vector{T}, Zb::Vector{T},
+        Fx::Vector{T}, Fy::Vector{T}, Fz::Vector{T},
         Phi::Array{T, 3}, R::Array{T, 3}, G::Array{T, 3},
         Tmp1::Array{T, 3}, Tmp2::Array{T, 3}, Hat::Array{T, 3},
         bx_vals::Vector{T}, dbx_vals::Vector{T},
@@ -527,47 +523,49 @@ function _low3d_step_midpoint!(
         h::T, tol::T, max_iters::Int) where {T <: AbstractFloat}
     half_h = T(0.5) * h
     quarter_h2 = T(0.25) * h * h
-    @inbounds for p in eachindex(X, Y, Z, Vx, Vy, Vz, Xb, Yb, Zb)
+    @inbounds for p in eachindex(X, Y, Z, Vx, Vy, Vz, Xb, Yb, Zb, Fx, Fy, Fz)
         Xb[p] = X[p] + half_h * Vx[p]
         Yb[p] = Y[p] + half_h * Vy[p]
         Zb[p] = Z[p] + half_h * Vz[p]
+        Fx[p] = zero(T)
+        Fy[p] = zero(T)
+        Fz[p] = zero(T)
     end
     iters = 0
     step_conv = false
-    step_g = zero(T)
     for k in 1:max_iters
         iters = k
-        _, gr = _low3d_deposit_and_poisson!(
+        _low3d_deposit_and_poisson!(
             Phi, R, G, Tmp1, Tmp2, Hat, bx_vals, by_vals, bz_vals,
             xbasis, ybasis, zbasis, Mx, Kx, My, Ky, Mz, Kz,
             Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam, Xb, Yb, Zb, w)
+        # The change of the displacement X̄ - X is `h²/4` times the change of ∇ϕ̄, which carries
+        # no rounding of `|X|`, so the test stays meaningful far from the origin.
         max_diff = zero(T)
-        @inbounds for p in eachindex(X, Y, Z, Vx, Vy, Vz, Xb, Yb, Zb)
+        @inbounds for p in eachindex(X, Y, Z, Vx, Vy, Vz, Xb, Yb, Zb, Fx, Fy, Fz)
             fx, fy, fz = _low3d_eval_grad_point!(
                 bx_vals, dbx_vals, by_vals, dby_vals, bz_vals, dbz_vals,
                 xbasis, ybasis, zbasis, Phi, Xb[p], Yb[p], Zb[p])
-            xn = X[p] + half_h * Vx[p] + quarter_h2 * fx
-            yn = Y[p] + half_h * Vy[p] + quarter_h2 * fy
-            zn = Z[p] + half_h * Vz[p] + quarter_h2 * fz
-            d = max(abs(xn - Xb[p]), abs(yn - Yb[p]), abs(zn - Zb[p]))
+            d = quarter_h2 * max(abs(fx - Fx[p]), abs(fy - Fy[p]), abs(fz - Fz[p]))
             if d > max_diff
                 max_diff = d
             end
-            Xb[p] = xn
-            Yb[p] = yn
-            Zb[p] = zn
+            Fx[p] = fx
+            Fy[p] = fy
+            Fz[p] = fz
+            Xb[p] = X[p] + half_h * Vx[p] + quarter_h2 * fx
+            Yb[p] = Y[p] + half_h * Vy[p] + quarter_h2 * fy
+            Zb[p] = Z[p] + half_h * Vz[p] + quarter_h2 * fz
         end
         if max_diff ≤ tol
             step_conv = true
-            step_g = max(step_g, gr)
             break
         end
     end
-    _, gm = _low3d_deposit_and_poisson!(
+    _, step_g = _low3d_deposit_and_poisson!(
         Phi, R, G, Tmp1, Tmp2, Hat, bx_vals, by_vals, bz_vals,
         xbasis, ybasis, zbasis, Mx, Kx, My, Ky, Mz, Kz,
         Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam, Xb, Yb, Zb, w)
-    step_g = max(step_g, gm)
     @inbounds for p in eachindex(X, Y, Z, Vx, Vy, Vz, Xb, Yb, Zb)
         fx, fy, fz = _low3d_eval_grad_point!(
             bx_vals, dbx_vals, by_vals, dby_vals, bz_vals, dbz_vals,
@@ -592,6 +590,7 @@ function _low3d_step_energy_conserving!(
         X::Vector{T}, Y::Vector{T}, Z::Vector{T},
         Vx::Vector{T}, Vy::Vector{T}, Vz::Vector{T},
         X1::Vector{T}, Y1::Vector{T}, Z1::Vector{T},
+        Fx::Vector{T}, Fy::Vector{T}, Fz::Vector{T},
         Phi0::Array{T, 3}, Phi1::Array{T, 3}, Phi_avg::Array{T, 3},
         R::Array{T, 3}, G::Array{T, 3},
         Tmp1::Array{T, 3}, Tmp2::Array{T, 3}, Hat::Array{T, 3},
@@ -610,55 +609,57 @@ function _low3d_step_energy_conserving!(
         xa::T, xb::T, Lx::T, ya::T, yb::T, Ly::T, za::T, zb::T, Lz::T,
         h::T, tol::T, max_iters::Int) where {T <: AbstractFloat}
     half_h2 = T(0.5) * h * h
-    @inbounds for p in eachindex(X, Y, Z, Vx, Vy, Vz, X1, Y1, Z1)
+    @inbounds for p in eachindex(X, Y, Z, Vx, Vy, Vz, X1, Y1, Z1, Fx, Fy, Fz)
         fx0, fy0, fz0 = _low3d_eval_grad_point!(
             bx_vals, dbx_vals, by_vals, dby_vals, bz_vals, dbz_vals,
             xbasis, ybasis, zbasis, Phi0, X[p], Y[p], Z[p])
+        Fx[p] = fx0
+        Fy[p] = fy0
+        Fz[p] = fz0
         X1[p] = X[p] + h * Vx[p] + half_h2 * fx0
         Y1[p] = Y[p] + h * Vy[p] + half_h2 * fy0
         Z1[p] = Z[p] + h * Vz[p] + half_h2 * fz0
     end
     iters = 0
     step_conv = false
-    step_g = zero(T)
     for k in 1:max_iters
         iters = k
-        _, gr = _low3d_deposit_and_poisson!(
+        _low3d_deposit_and_poisson!(
             Phi1, R, G, Tmp1, Tmp2, Hat, bx_vals, by_vals, bz_vals,
             xbasis, ybasis, zbasis, Mx, Kx, My, Ky, Mz, Kz,
             Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam, X1, Y1, Z1, w)
         @inbounds for idx in eachindex(Phi0, Phi1, Phi_avg)
             Phi_avg[idx] = T(0.5) * (Phi0[idx] + Phi1[idx])
         end
+        # The change of the displacement X₁ - X is `h²/2` times the change of the path average,
+        # which carries no rounding of `|X|`, so the test stays meaningful far from the origin.
         max_diff = zero(T)
-        @inbounds for p in eachindex(X, Y, Z, Vx, Vy, Vz, X1, Y1, Z1)
+        @inbounds for p in eachindex(X, Y, Z, Vx, Vy, Vz, X1, Y1, Z1, Fx, Fy, Fz)
             fx, fy, fz = _low3d_eval_grad_cellsplit!(
                 bx_vals, dbx_vals, by_vals, dby_vals, bz_vals, dbz_vals,
                 xbasis, ybasis, zbasis, breaks_x, breaks_y, breaks_z,
                 gl_xi, gl_w, Phi_avg, X[p], Y[p], Z[p], X1[p], Y1[p], Z1[p],
                 xa, xb, Lx, ya, yb, Ly, za, zb, Lz)
-            xn = X[p] + h * Vx[p] + half_h2 * fx
-            yn = Y[p] + h * Vy[p] + half_h2 * fy
-            zn = Z[p] + h * Vz[p] + half_h2 * fz
-            d = max(abs(xn - X1[p]), abs(yn - Y1[p]), abs(zn - Z1[p]))
+            d = half_h2 * max(abs(fx - Fx[p]), abs(fy - Fy[p]), abs(fz - Fz[p]))
             if d > max_diff
                 max_diff = d
             end
-            X1[p] = xn
-            Y1[p] = yn
-            Z1[p] = zn
+            Fx[p] = fx
+            Fy[p] = fy
+            Fz[p] = fz
+            X1[p] = X[p] + h * Vx[p] + half_h2 * fx
+            Y1[p] = Y[p] + h * Vy[p] + half_h2 * fy
+            Z1[p] = Z[p] + h * Vz[p] + half_h2 * fz
         end
         if max_diff ≤ tol
             step_conv = true
-            step_g = max(step_g, gr)
             break
         end
     end
-    ep, gp = _low3d_deposit_and_poisson!(
+    ep, step_g = _low3d_deposit_and_poisson!(
         Phi1, R, G, Tmp1, Tmp2, Hat, bx_vals, by_vals, bz_vals,
         xbasis, ybasis, zbasis, Mx, Kx, My, Ky, Mz, Kz,
         Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam, X1, Y1, Z1, w)
-    step_g = max(step_g, gp)
     @inbounds for idx in eachindex(Phi0, Phi1, Phi_avg)
         Phi_avg[idx] = T(0.5) * (Phi0[idx] + Phi1[idx])
     end
@@ -685,6 +686,8 @@ function _low3d_step_gauss4!(
         Vx::Vector{T}, Vy::Vector{T}, Vz::Vector{T},
         X1::Vector{T}, Y1::Vector{T}, Z1::Vector{T},
         X2::Vector{T}, Y2::Vector{T}, Z2::Vector{T},
+        Fx1::Vector{T}, Fy1::Vector{T}, Fz1::Vector{T},
+        Fx2::Vector{T}, Fy2::Vector{T}, Fz2::Vector{T},
         Phi::Array{T, 3}, Phi1::Array{T, 3}, Phi2::Array{T, 3},
         R::Array{T, 3}, G::Array{T, 3},
         Tmp1::Array{T, 3}, Tmp2::Array{T, 3}, Hat::Array{T, 3},
@@ -714,56 +717,72 @@ function _low3d_step_gauss4!(
     h2 = h * h
     half_h = T(0.5) * h
 
-    @inbounds for p in eachindex(X, Y, Z, Vx, Vy, Vz, X1, Y1, Z1, X2, Y2, Z2)
+    @inbounds for p in eachindex(X, Y, Z, Vx, Vy, Vz, X1, Y1, Z1, X2, Y2, Z2,
+        Fx1, Fy1, Fz1, Fx2, Fy2, Fz2)
         X1[p] = X[p] + c1h * Vx[p]
         Y1[p] = Y[p] + c1h * Vy[p]
         Z1[p] = Z[p] + c1h * Vz[p]
         X2[p] = X[p] + c2h * Vx[p]
         Y2[p] = Y[p] + c2h * Vy[p]
         Z2[p] = Z[p] + c2h * Vz[p]
+        Fx1[p] = zero(T)
+        Fy1[p] = zero(T)
+        Fz1[p] = zero(T)
+        Fx2[p] = zero(T)
+        Fy2[p] = zero(T)
+        Fz2[p] = zero(T)
     end
     iters = 0
     step_conv = false
-    step_g = zero(T)
     for k in 1:max_iters
         iters = k
-        _, g1 = _low3d_deposit_and_poisson!(
+        _low3d_deposit_and_poisson!(
             Phi1, R, G, Tmp1, Tmp2, Hat, bx_vals, by_vals, bz_vals,
             xbasis, ybasis, zbasis, Mx, Kx, My, Ky, Mz, Kz,
             Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam, X1, Y1, Z1, w)
-        _, g2 = _low3d_deposit_and_poisson!(
+        _low3d_deposit_and_poisson!(
             Phi2, R, G, Tmp1, Tmp2, Hat, bx_vals, by_vals, bz_vals,
             xbasis, ybasis, zbasis, Mx, Kx, My, Ky, Mz, Kz,
             Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam, X2, Y2, Z2, w)
+        # The change of each stage displacement Xᵢ - X is `h²` times the change of `A² F`,
+        # which carries no rounding of `|X|`, so the test stays meaningful far from the origin.
         max_diff = zero(T)
-        @inbounds for p in eachindex(X, Y, Z, Vx, Vy, Vz, X1, Y1, Z1, X2, Y2, Z2)
+        @inbounds for p in eachindex(X, Y, Z, Vx, Vy, Vz, X1, Y1, Z1, X2, Y2, Z2,
+            Fx1, Fy1, Fz1, Fx2, Fy2, Fz2)
             fx1, fy1, fz1 = _low3d_eval_grad_point!(
                 bx_vals, dbx_vals, by_vals, dby_vals, bz_vals, dbz_vals,
                 xbasis, ybasis, zbasis, Phi1, X1[p], Y1[p], Z1[p])
             fx2, fy2, fz2 = _low3d_eval_grad_point!(
                 bx_vals, dbx_vals, by_vals, dby_vals, bz_vals, dbz_vals,
                 xbasis, ybasis, zbasis, Phi2, X2[p], Y2[p], Z2[p])
-            x1n = X[p] + c1h * Vx[p] + h2 * (a2_11 * fx1 + a2_12 * fx2)
-            y1n = Y[p] + c1h * Vy[p] + h2 * (a2_11 * fy1 + a2_12 * fy2)
-            z1n = Z[p] + c1h * Vz[p] + h2 * (a2_11 * fz1 + a2_12 * fz2)
-            x2n = X[p] + c2h * Vx[p] + h2 * (a2_21 * fx1 + a2_22 * fx2)
-            y2n = Y[p] + c2h * Vy[p] + h2 * (a2_21 * fy1 + a2_22 * fy2)
-            z2n = Z[p] + c2h * Vz[p] + h2 * (a2_21 * fz1 + a2_22 * fz2)
-            d = max(abs(x1n - X1[p]), abs(y1n - Y1[p]), abs(z1n - Z1[p]),
-                abs(x2n - X2[p]), abs(y2n - Y2[p]), abs(z2n - Z2[p]))
+            dfx1 = fx1 - Fx1[p]
+            dfy1 = fy1 - Fy1[p]
+            dfz1 = fz1 - Fz1[p]
+            dfx2 = fx2 - Fx2[p]
+            dfy2 = fy2 - Fy2[p]
+            dfz2 = fz2 - Fz2[p]
+            d = h2 *
+                max(abs(a2_11 * dfx1 + a2_12 * dfx2), abs(a2_11 * dfy1 + a2_12 * dfy2),
+                abs(a2_11 * dfz1 + a2_12 * dfz2), abs(a2_21 * dfx1 + a2_22 * dfx2),
+                abs(a2_21 * dfy1 + a2_22 * dfy2), abs(a2_21 * dfz1 + a2_22 * dfz2))
             if d > max_diff
                 max_diff = d
             end
-            X1[p] = x1n
-            Y1[p] = y1n
-            Z1[p] = z1n
-            X2[p] = x2n
-            Y2[p] = y2n
-            Z2[p] = z2n
+            Fx1[p] = fx1
+            Fy1[p] = fy1
+            Fz1[p] = fz1
+            Fx2[p] = fx2
+            Fy2[p] = fy2
+            Fz2[p] = fz2
+            X1[p] = X[p] + c1h * Vx[p] + h2 * (a2_11 * fx1 + a2_12 * fx2)
+            Y1[p] = Y[p] + c1h * Vy[p] + h2 * (a2_11 * fy1 + a2_12 * fy2)
+            Z1[p] = Z[p] + c1h * Vz[p] + h2 * (a2_11 * fz1 + a2_12 * fz2)
+            X2[p] = X[p] + c2h * Vx[p] + h2 * (a2_21 * fx1 + a2_22 * fx2)
+            Y2[p] = Y[p] + c2h * Vy[p] + h2 * (a2_21 * fy1 + a2_22 * fy2)
+            Z2[p] = Z[p] + c2h * Vz[p] + h2 * (a2_21 * fz1 + a2_22 * fz2)
         end
         if max_diff ≤ tol
             step_conv = true
-            step_g = max(step_g, g1, g2)
             break
         end
     end
@@ -775,7 +794,7 @@ function _low3d_step_gauss4!(
         Phi2, R, G, Tmp1, Tmp2, Hat, bx_vals, by_vals, bz_vals,
         xbasis, ybasis, zbasis, Mx, Kx, My, Ky, Mz, Kz,
         Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam, X2, Y2, Z2, w)
-    step_g = max(step_g, g1, g2)
+    step_g = max(g1, g2)
     @inbounds for p in eachindex(X, Y, Z, Vx, Vy, Vz, X1, Y1, Z1, X2, Y2, Z2)
         fx1, fy1, fz1 = _low3d_eval_grad_point!(
             bx_vals, dbx_vals, by_vals, dby_vals, bz_vals, dbz_vals,
@@ -810,7 +829,23 @@ eigenbasis periodic Poisson solver and the selected variational time scheme (`:m
 
 Returns a named tuple `(; times, electric_energy, kinetic_energy, total_energy, momentum_x,
 momentum_y, momentum_z, gauss_residual, positions_x, positions_y, positions_z, velocities_x,
-velocities_y, velocities_z, weights, phi_coeffs, max_iterations, converged)`.
+velocities_y, velocities_z, weights, phi_coeffs, max_iterations, converged)`:
+
+- `times`: step timestamps from `timespan(problem)[1]` to `timespan(problem)[2]`.
+- `electric_energy`: electrostatic field energy `½ ∫ |∇ϕ|² dx dy dz` at each step.
+- `kinetic_energy`: characteristic kinetic energy `½ ∑ w_p (Vx_p² + Vy_p² + Vz_p²)` at each step.
+- `total_energy`: `kinetic_energy .+ electric_energy` at each step.
+- `momentum_x`, `momentum_y`, `momentum_z`: total characteristic momenta `∑ w_p Vx_p`,
+  `∑ w_p Vy_p`, and `∑ w_p Vz_p` at each step.
+- `gauss_residual`: maximum discrete Gauss law residual
+  `‖(K_x ⊗ M_y ⊗ M_z + M_x ⊗ K_y ⊗ M_z + M_x ⊗ M_y ⊗ K_z) Φ - (b_1 - ρ)‖_∞` at each step.
+- `positions_x`, `positions_y`, `positions_z`, `velocities_x`, `velocities_y`, `velocities_z`,
+  `weights`: final characteristic positions (wrapped into `xspan`), velocities, and non-negative
+  normalised Liouville weights.
+- `phi_coeffs`: final tensor B-spline coefficient array `Φ` of the zero-mean triply periodic base
+  potential `ϕ`.
+- `max_iterations`: maximum fixed-point iteration count reached across all steps.
+- `converged`: `true` if every step satisfied the fixed-point tolerance within `max_iterations`.
 """
 function integrate(problem::LowVlasov3DProblem,
         method::SpaceTimeGalerkin{<:LowFlowMap3DAnsatz, <:LowVariationalCoupling})
@@ -906,9 +941,12 @@ function _integrate_low_3d(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DAnsatz
         Xb = similar(X)
         Yb = similar(Y)
         Zb = similar(Z)
+        Fx = similar(X)
+        Fy = similar(Y)
+        Fz = similar(Z)
         @inbounds for step in 1:nsteps
             ep, ek, px, py, pz, step_g, iters, step_conv = _low3d_step_midpoint!(
-                X, Y, Z, Vx, Vy, Vz, Xb, Yb, Zb, Phi, R, G, Tmp1, Tmp2, Hat,
+                X, Y, Z, Vx, Vy, Vz, Xb, Yb, Zb, Fx, Fy, Fz, Phi, R, G, Tmp1, Tmp2, Hat,
                 bx_vals, dbx_vals, by_vals, dby_vals, bz_vals, dbz_vals,
                 xbasis, ybasis, zbasis, Mx, Kx, My, Ky, Mz, Kz,
                 Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam, w,
@@ -930,6 +968,9 @@ function _integrate_low_3d(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DAnsatz
         X1 = similar(X)
         Y1 = similar(Y)
         Z1 = similar(Z)
+        Fx = similar(X)
+        Fy = similar(Y)
+        Fz = similar(Z)
         Phi1 = zeros(T, nx, ny, nz)
         Phi_avg = zeros(T, nx, ny, nz)
         breaks_x = Vector{T}(breakpoints(mesh(xbasis)))
@@ -942,7 +983,7 @@ function _integrate_low_3d(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DAnsatz
         gl_w = Vector{T}(quadrature_weights(ref_quad))
         @inbounds for step in 1:nsteps
             ep, ek, px, py, pz, step_g, iters, step_conv = _low3d_step_energy_conserving!(
-                X, Y, Z, Vx, Vy, Vz, X1, Y1, Z1, Phi, Phi1, Phi_avg,
+                X, Y, Z, Vx, Vy, Vz, X1, Y1, Z1, Fx, Fy, Fz, Phi, Phi1, Phi_avg,
                 R, G, Tmp1, Tmp2, Hat,
                 bx_vals, dbx_vals, by_vals, dby_vals, bz_vals, dbz_vals,
                 xbasis, ybasis, zbasis, breaks_x, breaks_y, breaks_z, gl_xi, gl_w,
@@ -969,11 +1010,18 @@ function _integrate_low_3d(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DAnsatz
         X2 = similar(X)
         Y2 = similar(Y)
         Z2 = similar(Z)
+        Fx1 = similar(X)
+        Fy1 = similar(Y)
+        Fz1 = similar(Z)
+        Fx2 = similar(X)
+        Fy2 = similar(Y)
+        Fz2 = similar(Z)
         Phi1 = zeros(T, nx, ny, nz)
         Phi2 = zeros(T, nx, ny, nz)
         @inbounds for step in 1:nsteps
             ep, ek, px, py, pz, step_g, iters, step_conv = _low3d_step_gauss4!(
                 X, Y, Z, Vx, Vy, Vz, X1, Y1, Z1, X2, Y2, Z2,
+                Fx1, Fy1, Fz1, Fx2, Fy2, Fz2,
                 Phi, Phi1, Phi2, R, G, Tmp1, Tmp2, Hat,
                 bx_vals, dbx_vals, by_vals, dby_vals, bz_vals, dbz_vals,
                 xbasis, ybasis, zbasis, Mx, Kx, My, Ky, Mz, Kz,

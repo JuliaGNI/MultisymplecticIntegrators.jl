@@ -7,58 +7,7 @@ using Test
 
 const M = MultisymplecticIntegrators
 
-# Independent 1D1V Fourier–Fourier Strang splitting reference returning electric energy density
-# `E_pot / L`. By rotational invariance of 3D3V Vlasov–Poisson, an oblique 3D wave with wavevector
-# `k = (kx, ky, kz)` matches the 1D1V electric energy density at wavenumber `‖k‖₂`.
-function _dft_matrix_3dtest(N::Int)
-    twopi = 2.0 * Float64(pi)
-    F = Matrix{ComplexF64}(undef, N, N)
-    for k in 0:(N - 1), j in 0:(N - 1)
-
-        F[k + 1, j + 1] = exp(-im * twopi * k * j / N)
-    end
-    return F
-end
-
-function _ref_1d_energy_density_3d(f0_1d, L::Float64, Vmax::Float64, T::Float64,
-        dt::Float64; Nx::Int = 48, Nv::Int = 96)
-    twopi = 2.0 * Float64(pi)
-    dx = L / Nx
-    dv = 2.0 * Vmax / Nv
-    xs = [j * dx for j in 0:(Nx - 1)]
-    vs = [-Vmax + j * dv for j in 0:(Nv - 1)]
-    kx = [j <= Nx ÷ 2 ? j * twopi / L : (j - Nx) * twopi / L for j in 0:(Nx - 1)]
-    kv = [j <= Nv ÷ 2 ? j * twopi / (2.0 * Vmax) : (j - Nv) * twopi / (2.0 * Vmax)
-          for j in 0:(Nv - 1)]
-    Fx = _dft_matrix_3dtest(Nx)
-    IFx = adjoint(Fx) ./ Nx
-    Fv = _dft_matrix_3dtest(Nv)
-    IFv = adjoint(Fv) ./ Nv
-    f = [f0_1d(x, v) for x in xs, v in vs]
-    px = [exp(-im * kx[a] * vs[j] * (0.5 * dt)) for a in 1:Nx, j in 1:Nv]
-    function fe(fm)
-        rho = vec(sum(fm; dims = 2)) .* dv
-        rh = Fx * (rho .- 1.0)
-        Eh = zeros(ComplexF64, Nx)
-        for a in 2:Nx
-            abs(kx[a]) > 1e-12 && (Eh[a] = im * rh[a] / kx[a])
-        end
-        E = real.(IFx * Eh)
-        return E, 0.5 * dx * sum(abs2, E) / L
-    end
-    ns = round(Int, T / dt)
-    ed = Vector{Float64}(undef, ns + 1)
-    _, ed[1] = fe(f)
-    for s in 1:ns
-        f = real.(IFx * ((Fx * f) .* px))
-        E, _ = fe(f)
-        pv = [exp(im * kv[j] * E[i] * dt) for i in 1:Nx, j in 1:Nv]
-        f = real.(((f * transpose(Fv)) .* pv) * transpose(IFv))
-        f = real.(IFx * ((Fx * f) .* px))
-        _, ed[s + 1] = fe(f)
-    end
-    return ed
-end
+include("../helpers/nonlinear_vp_reference.jl")
 
 @testset "Low Vlasov 3D3V (6D flow-map variational slab)" begin
     @testset "Constructors, accessors, and validation guards" begin
@@ -223,8 +172,26 @@ end
             nparticles = (2, 0, 2, 2, 2, 2), seeding = :tensor)
         @test_throws r"^ArgumentError: velocity_stretch must be finite and non-negative" LowFlowMap3DAnsatz(;
             ncells = 4, xspan = x3, vspan = v3, nparticles = 8, velocity_stretch = -1.0)
-        @test_throws r"^ArgumentError: n must be ≥ 1" LowFlowMap3DAnsatz(;
-            ncells = 4, xspan = x3, vspan = v3, nparticles = 8, n = 0)
+        @test_throws r"^ArgumentError: velocity_stretch = 800.0 overflows sinh" LowFlowMap3DAnsatz(;
+            ncells = 4, xspan = x3, vspan = v3, nparticles = 8, velocity_stretch = 800.0)
+        x3_f32 = ((0.0f0, 2.0f0), (0.0f0, 2.0f0), (0.0f0, 2.0f0))
+        v3_f32 = ((-2.0f0, 2.0f0), (-2.0f0, 2.0f0), (-2.0f0, 2.0f0))
+        @test_throws r"^ArgumentError: velocity_stretch = 100.0 overflows sinh" LowFlowMap3DAnsatz(;
+            ncells = 4, xspan = x3_f32, vspan = v3_f32, nparticles = 8,
+            velocity_stretch = 100.0f0)
+        @test LowFlowMap3DAnsatz(;
+            ncells = 4, xspan = x3_f32, vspan = v3_f32, nparticles = 8,
+            velocity_stretch = 80.0f0).velocity_stretch == 80.0f0
+        @test_throws r"^ArgumentError: n must be ≥ degree \+ 1 = \(4, 3, 5\) per axis, got \(4, 3, 4\)$" LowFlowMap3DAnsatz(;
+            degree = (3, 2, 4), ncells = 6, xspan = x3, vspan = v3, nparticles = 8,
+            n = (4, 3, 4))
+        @test_throws r"^ArgumentError: n must be ≥ degree \+ 1 = \(4, 3, 5\) per axis, got \(4, 2, 5\)$" LowFlowMap3DAnsatz(;
+            degree = (3, 2, 4), ncells = 6, xspan = x3, vspan = v3, nparticles = 8,
+            n = (4, 2, 5))
+        @test_throws r"^ArgumentError: n must be ≥ degree \+ 1 = \(4, 4, 4\) per axis, got \(3, 3, 3\)$" LowFlowMap3DAnsatz(;
+            ncells = 4, xspan = x3, vspan = v3, nparticles = 8, n = 3)
+        @test LowFlowMap3DAnsatz(; degree = (3, 2, 4), ncells = 6, xspan = x3, vspan = v3,
+            nparticles = 8, n = (4, 3, 5)).degree == (3, 2, 4)
 
         # Coupling and integration compatibility guards
         @test_throws r"^ArgumentError: LowFlowMap3DAnsatz is an ansatz, not a method" integrate(
@@ -273,9 +240,12 @@ end
         Ly = xspan(prob)[2][2] - xspan(prob)[2][1]
         Lz = xspan(prob)[3][2] - xspan(prob)[3][1]
         vol3 = Lx * Ly * Lz
+        # By rotational invariance, an oblique 3D wave with wavevector `k` matches the 1D1V
+        # electric energy density `E_pot / L` at wavenumber `‖k‖₂ = 0.5`.
         f0_1d(x, v) = (1.0 + 0.5 * cos(0.5 * x)) * exp(-0.5 * v^2) / sqrt(2.0 * Float64(pi))
-        ed_ref = _ref_1d_energy_density_3d(
-            f0_1d, 4.0 * Float64(pi), 5.5, 5.0, 0.1; Nx = 48, Nv = 96)
+        L_ref = 4.0 * Float64(pi)
+        ed_ref = reference_nonlinear_vp(f0_1d, L_ref, 5.5, 5.0, 0.1; Nx = 48, Nv = 96).E_pot ./
+                 L_ref
 
         c_ec = LowVariationalCoupling(; scheme = :energy_conserving)
         ans_hyb = LowFlowMap3DAnsatz(; degree = (2, 2, 2), ncells = (6, 6, 6),
@@ -371,6 +341,37 @@ end
         @test maximum(runs_g4[end].gauss_residual) < 1e-12
     end
 
+    @testset "Default tolerance far from the origin" begin
+        # The same Landau problem on [s, s + 4π]³: one ulp of a position there exceeds the
+        # default tolerance 100 eps(T), which an absolute test on positions never meets.
+        f0_s(x, y, z, vx, vy, vz, p) = (1 + p.α * cos(p.k * (x - p.s)) +
+                                        p.α * cos(p.k * (y - p.s)) +
+                                        p.α * cos(p.k * (z - p.s))) *
+                                       exp(-(vx^2 + vy^2 + vz^2) / 2)
+        function shifted_run(s::T, scheme) where {T}
+            L = T(4) * T(π)
+            xs = ((s, s + L), (s, s + L), (s, s + L))
+            vs = ((-T(5), T(5)), (-T(5), T(5)), (-T(5), T(5)))
+            prob = LowVlasov3DProblem(; initial_distribution = f0_s,
+                params = (s = s, k = T(0.5), α = T(0.2)), timespan = (zero(T), T(0.5)),
+                timestep = T(0.1), xspan = xs, vspan = vs)
+            ans = LowFlowMap3DAnsatz(; degree = (2, 2, 2), ncells = (4, 4, 4), xspan = xs,
+                vspan = vs, nparticles = 256, seeding = :halton)
+            return integrate(prob, SpaceTimeGalerkin(ans, LowVariationalCoupling(; scheme)))
+        end
+        # The shifted run moves each position by its rounding at |x| ≈ s, ulp(s) / L relative.
+        @testset "$scheme, $(typeof(s))" for scheme in (:midpoint, :energy_conserving, :gauss4),
+            (s, rtol) in ((1000.0, 1e-10), (200.0f0, 1.0f-4))
+
+            res_0 = shifted_run(zero(s), scheme)
+            res_s = shifted_run(s, scheme)
+            @test res_s.converged
+            @test res_0.max_iterations <= 10
+            @test res_s.max_iterations <= 10
+            @test isapprox(res_s.electric_energy, res_0.electric_energy; rtol)
+        end
+    end
+
     @testset "Coupled 3D3V two-stream, GeneralMesh asymmetric plasma, Float32, and JET" begin
         prob_ts = NonlinearVlasovPoisson.two_stream_3d(;
             k = (0.5, 0.5, 0.5), alpha = (0.05, 0.02, 0.02), vmax = 5.0,
@@ -450,6 +451,23 @@ end
         res_stat = integrate(prob_stat, SpaceTimeGalerkin(ans_stat, c_ec))
         @test res_stat.converged
         @test maximum(res_stat.gauss_residual) < 1e-12
+
+        # A uniform 4 × 4 × 4 tensor load at rest, one marker per cell midpoint, balances the
+        # background, so no marker moves.
+        ans_rest = LowFlowMap3DAnsatz(; degree = (2, 2, 2), ncells = 4,
+            xspan = ((0.0, 2.0), (0.0, 2.0), (0.0, 2.0)),
+            vspan = ((-1.0, 1.0), (-1.0, 1.0), (-1.0, 1.0)),
+            nparticles = (4, 4, 4, 1, 1, 1), seeding = :tensor)
+        res_rest = integrate(prob_stat, SpaceTimeGalerkin(ans_rest, c_ec))
+        @test res_rest.converged
+        @test maximum(res_rest.gauss_residual) < 1e-13
+        @test maximum(abs, res_rest.velocities_x) < 1e-13
+        @test maximum(abs, res_rest.velocities_y) < 1e-13
+        @test maximum(abs, res_rest.velocities_z) < 1e-13
+        at_midpoint(x) = abs(mod(x, 0.5) - 0.25) < 1e-13
+        @test all(at_midpoint, res_rest.positions_x)
+        @test all(at_midpoint, res_rest.positions_y)
+        @test all(at_midpoint, res_rest.positions_z)
 
         # Float32 across all three schemes + @inferred + JET.report_opt
         prob32 = NonlinearVlasovPoisson.landau_damping_3d(;

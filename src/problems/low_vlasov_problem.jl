@@ -391,6 +391,32 @@ function _triple_real(::Type{T}, val, name::Symbol) where {T <: AbstractFloat}
     return (convert(T, val[1]), convert(T, val[2]), convert(T, val[3]))
 end
 
+# The 3D3V presets whose density perturbation is
+# `alpha[1] cos(k[1] x) + alpha[2] cos(k[2] y) + alpha[3] cos(k[3] z)`.
+function _preset_3d(f0, ::Type{T}, k, alpha, vmax, timespan, timestep) where {T}
+    kx, ky, kz = _triple_real(T, k, :k)
+    ax, ay, az = _triple_real(T, alpha, :alpha)
+    vmx, vmy, vmz = _triple_real(T, vmax, :vmax)
+    (isfinite(kx) && kx > zero(T) && isfinite(ky) && ky > zero(T) &&
+     isfinite(kz) && kz > zero(T)) ||
+        throw(ArgumentError("wavenumbers k must be finite and positive, got $k"))
+    (isfinite(ax) && isfinite(ay) && isfinite(az) &&
+     abs(ax) + abs(ay) + abs(az) < one(T)) ||
+        throw(ArgumentError(
+            "perturbation amplitudes alpha must satisfy sum(abs, alpha) < 1, got $alpha"))
+    (isfinite(vmx) && vmx > zero(T) && isfinite(vmy) && vmy > zero(T) &&
+     isfinite(vmz) && vmz > zero(T)) ||
+        throw(ArgumentError("vmax must be finite and positive, got $vmax"))
+    return LowVlasov3DProblem(;
+        initial_distribution = f0,
+        params = (kx = kx, ky = ky, kz = kz, ax = ax, ay = ay, az = az),
+        timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
+        timestep = convert(T, timestep),
+        xspan = ((zero(T), T(2) * T(π) / kx), (zero(T), T(2) * T(π) / ky),
+            (zero(T), T(2) * T(π) / kz)),
+        vspan = ((-vmx, vmx), (-vmy, vmy), (-vmz, vmz)))
+end
+
 function _landau_3d_f0(x, y, z, vx, vy, vz, params)
     T = float(promote_type(
         typeof(x), typeof(y), typeof(z), typeof(vx), typeof(vy), typeof(vz)))
@@ -442,29 +468,7 @@ Build a [`LowVlasov3DProblem`](@ref) for coupled 3D3V nonlinear Maxwellian Landa
 function landau_damping_3d(; T::Type{<:AbstractFloat} = Float64,
         k = (T(0.5), T(0.5), T(0.5)), alpha = (T(0.2), T(0.2), T(0.2)),
         vmax = T(5.0), timespan = (zero(T), T(10.0)), timestep = T(0.1))
-    kx, ky, kz = _triple_real(T, k, :k)
-    ax, ay, az = _triple_real(T, alpha, :alpha)
-    vmx, vmy, vmz = _triple_real(T, vmax, :vmax)
-    (isfinite(kx) && kx > zero(T) && isfinite(ky) && ky > zero(T) &&
-     isfinite(kz) && kz > zero(T)) ||
-        throw(ArgumentError("wavenumbers k must be finite and positive, got $k"))
-    (isfinite(ax) && isfinite(ay) && isfinite(az) &&
-     abs(ax) + abs(ay) + abs(az) < one(T)) ||
-        throw(ArgumentError(
-            "perturbation amplitudes alpha must satisfy sum(abs, alpha) < 1, got $alpha"))
-    (isfinite(vmx) && vmx > zero(T) && isfinite(vmy) && vmy > zero(T) &&
-     isfinite(vmz) && vmz > zero(T)) ||
-        throw(ArgumentError("vmax must be finite and positive, got $vmax"))
-    Lx = T(2) * T(π) / kx
-    Ly = T(2) * T(π) / ky
-    Lz = T(2) * T(π) / kz
-    return LowVlasov3DProblem(;
-        initial_distribution = _landau_3d_f0,
-        params = (kx = kx, ky = ky, kz = kz, ax = ax, ay = ay, az = az),
-        timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
-        timestep = convert(T, timestep),
-        xspan = ((zero(T), Lx), (zero(T), Ly), (zero(T), Lz)),
-        vspan = ((-vmx, vmx), (-vmy, vmy), (-vmz, vmz)))
+    return _preset_3d(_landau_3d_f0, T, k, alpha, vmax, timespan, timestep)
 end
 
 """
@@ -514,29 +518,7 @@ Build a [`LowVlasov3DProblem`](@ref) for the coupled 3D3V nonlinear two-stream i
 function two_stream_3d(; T::Type{<:AbstractFloat} = Float64,
         k = (T(0.5), T(0.5), T(0.5)), alpha = (T(0.05), T(0.02), T(0.02)),
         vmax = T(5.0), timespan = (zero(T), T(18.0)), timestep = T(0.2))
-    kx, ky, kz = _triple_real(T, k, :k)
-    ax, ay, az = _triple_real(T, alpha, :alpha)
-    vmx, vmy, vmz = _triple_real(T, vmax, :vmax)
-    (isfinite(kx) && kx > zero(T) && isfinite(ky) && ky > zero(T) &&
-     isfinite(kz) && kz > zero(T)) ||
-        throw(ArgumentError("wavenumbers k must be finite and positive, got $k"))
-    (isfinite(ax) && isfinite(ay) && isfinite(az) &&
-     abs(ax) + abs(ay) + abs(az) < one(T)) ||
-        throw(ArgumentError(
-            "perturbation amplitudes alpha must satisfy sum(abs, alpha) < 1, got $alpha"))
-    (isfinite(vmx) && vmx > zero(T) && isfinite(vmy) && vmy > zero(T) &&
-     isfinite(vmz) && vmz > zero(T)) ||
-        throw(ArgumentError("vmax must be finite and positive, got $vmax"))
-    Lx = T(2) * T(π) / kx
-    Ly = T(2) * T(π) / ky
-    Lz = T(2) * T(π) / kz
-    return LowVlasov3DProblem(;
-        initial_distribution = _two_stream_3d_f0,
-        params = (kx = kx, ky = ky, kz = kz, ax = ax, ay = ay, az = az),
-        timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
-        timestep = convert(T, timestep),
-        xspan = ((zero(T), Lx), (zero(T), Ly), (zero(T), Lz)),
-        vspan = ((-vmx, vmx), (-vmy, vmy), (-vmz, vmz)))
+    return _preset_3d(_two_stream_3d_f0, T, k, alpha, vmax, timespan, timestep)
 end
 
 end

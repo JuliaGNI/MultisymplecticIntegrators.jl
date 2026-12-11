@@ -247,20 +247,20 @@ keeping.
   2D/4D/6D Halton (`seeding = :halton`), and 3D3V quiet-start hybrid (`seeding = :hybrid`,
   deterministic 3D spatial midpoint × reflection-paired 3D Halton velocity) phase-space
   characteristics with optional smooth core-concentrating `velocity_stretch`, and three
-  variational time schemes in `Float32` and `Float64`. On the 1D1V and 2D2V slabs a
-  `velocity_stretch` whose `sinh` overflows the element type is rejected with an `ArgumentError`.
+  variational time schemes in `Float32` and `Float64`. On all three slabs a `velocity_stretch`
+  whose `sinh` overflows the element type is rejected with an `ArgumentError`.
   The quadrature node count `n` defaults to `degree + 1` on all three slabs. The 1D1V slab requires
   `n ≥ degree`, so that the stiffness matrix and the electric field energy are integrated exactly;
-  the 2D2V slab requires `n ≥ degree + 1` per axis, because its field energy also uses the mass
-  matrices, whose degree-2d integrand is exact only for `n ≥ d + 1`. The schemes are
+  the 2D2V and 3D3V slabs require `n ≥ degree + 1` per axis, because their field energy also uses
+  the mass matrices, whose degree-2d integrand is exact only for `n ≥ d + 1`. The schemes are
   `scheme = :midpoint`; exact cell-split Gauss–Legendre `:energy_conserving`, which
   conserves total energy and the discrete Gauss law to machine precision once its per-step
   fixed-point iteration converges, at any spline `degree ≥ 2`, though a large time step can keep
   the iteration from converging; and 2-stage symplectic `:gauss4`, which is 4th-order only for
-  spline `degree ≥ 5` (lower degrees show knot-crossing order reduction). On the 1D1V and 2D2V
-  slabs all three schemes stop their fixed-point iteration on the change of the displacement from
-  the step's start position, so the default `tol = 100 * eps(T)` is also met on an `xspan` far
-  from the origin.
+  spline `degree ≥ 5` (lower degrees show knot-crossing order reduction). On every slab,
+  all three schemes stop their fixed-point iteration on the change of the displacement from the
+  step's start position, so the default `tol = 100 * eps(T)` is also met on an `xspan` far from
+  the origin.
 - **2+1D (`t + x + v`) fibred variational slab for linearised split-parity Vlasov–Poisson
   (`FibredLagrangianProblem`, `LinearisedParityVlasov`, `FibredSpaceTimeAnsatz`,
   `FibredSchurCoupling`, `resonant_velocity_mesh`, `vspan`).** Implements periodic-in-`x` ×
