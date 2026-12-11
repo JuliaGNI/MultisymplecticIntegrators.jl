@@ -2,7 +2,10 @@
     LowVariationalCoupling(; scheme = :midpoint, tol = nothing, max_iterations = 40)
 
 Implicit variational slab coupling for a 1D1V (`t + x + v`) [`LowFlowMapAnsatz`](@ref)
-on a [`LowVlasovProblem`](@ref).
+on a [`LowVlasovProblem`](@ref), and for a 2D2V [`LowFlowMap2DAnsatz`](@ref) on a
+[`LowVlasov2DProblem`](@ref). The schemes below are written for 1D1V; in 2D2V each position and
+velocity equation holds for both components, with `∇ϕ` in place of `ϕ'`, and the Poisson equation
+is `K_x Φ M_y + M_x Φ K_y = b_1 - ∑ w_p B(X_p, Y_p)`.
 
 Three discrete time-integration schemes are supported, each enforcing the exact zero-mean periodic
 discrete Poisson equation `K_x ϕ = b_1 - ∑ w_p B(X_p)` and preserving non-negative Liouville

@@ -57,21 +57,89 @@ vspan(problem::LowVlasovProblem) = problem.vspan
 parameters(problem::LowVlasovProblem) = problem.params
 
 """
+    LowVlasov2DProblem(; initial_distribution, timespan, timestep, xspan, vspan,
+        params = NamedTuple())
+
+A 2D2V (`t + x + y + vₓ + v_y`) doubly periodic in space, bounded-in-velocity nonlinear
+Vlasov–Poisson problem in Low's (1958) Lagrangian flow-map formulation (F. E. Low,
+*Proc. R. Soc. Lond. A* 248, 282–287, doi:10.1098/rspa.1958.0244):
+
+```math
+\\mathcal{L}_{\\mathrm{Low}}[\\mathbf{X}, \\phi] =
+    \\iint f_0(\\mathbf{x}_0, \\mathbf{v}_0)
+    \\left[\\frac{1}{2}\\,\\|\\dot{\\mathbf{X}}(t; \\mathbf{x}_0, \\mathbf{v}_0)\\|^2
+    + \\phi(t, \\mathbf{X}(t; \\mathbf{x}_0, \\mathbf{v}_0))\\right]
+    \\mathrm{d}\\mathbf{v}_0\\,\\mathrm{d}\\mathbf{x}_0
+    + \\frac{1}{2}\\int \\|\\nabla \\phi\\|^2\\,\\mathrm{d}\\mathbf{x}
+    - \\int \\phi\\,\\mathrm{d}\\mathbf{x}.
+```
+
+`xspan = ((x_a, x_b), (y_a, y_b))` and `vspan = ((vx_a, vx_b), (vy_a, vy_b))` specify the periodic
+spatial rectangle and bounded velocity box, converted to the floating-point element type `T` of
+`timespan`. `initial_distribution(x, y, vx, vy, params) ≥ 0` returns the initial 4D phase-space
+density.
+"""
+struct LowVlasov2DProblem{T <: AbstractFloat, F0, PT}
+    initial_distribution::F0
+    params::PT
+    timespan::NTuple{2, T}
+    timestep::T
+    xspan::NTuple{2, NTuple{2, T}}
+    vspan::NTuple{2, NTuple{2, T}}
+end
+
+function _interval_2d(::Type{T}, spans, name::Symbol) where {T <: AbstractFloat}
+    length(spans) == 2 || throw(ArgumentError("$name must hold 2 intervals, got $spans"))
+    return (_interval(T, spans[1], name), _interval(T, spans[2], name))
+end
+
+function LowVlasov2DProblem(;
+        initial_distribution,
+        timespan,
+        timestep,
+        xspan,
+        vspan,
+        params = NamedTuple())
+    T = eltype(timespan)
+    T <: AbstractFloat || throw(ArgumentError("the element type must be a float, got $T"))
+    T === Float16 && throw(ArgumentError("Float16 problems are not supported"))
+    tspan = _interval(T, timespan, :timespan)
+    xsp = _interval_2d(T, xspan, :xspan)
+    vsp = _interval_2d(T, vspan, :vspan)
+    h = convert(T, timestep)
+    (isfinite(h) && h > zero(T)) ||
+        throw(ArgumentError("timestep must be finite and positive, got $h"))
+    return LowVlasov2DProblem{T, typeof(initial_distribution), typeof(params)}(
+        initial_distribution, params, tspan, h, xsp, vsp)
+end
+
+datatype(::LowVlasov2DProblem{T}) where {T} = T
+timespan(problem::LowVlasov2DProblem) = problem.timespan
+timestep(problem::LowVlasov2DProblem) = problem.timestep
+xspan(problem::LowVlasov2DProblem) = problem.xspan
+vspan(problem::LowVlasov2DProblem) = problem.vspan
+parameters(problem::LowVlasov2DProblem) = problem.params
+
+"""
     NonlinearVlasovPoisson
 
-Preset 1D1V (`t + x + v`) [`LowVlasovProblem`](@ref) constructors for nonlinear Vlasov–Poisson
-benchmarks:
+Preset 1D1V and 2D2V [`LowVlasovProblem`](@ref) / [`LowVlasov2DProblem`](@ref) constructors for
+nonlinear Vlasov–Poisson benchmarks:
 
-- [`NonlinearVlasovPoisson.landau_damping`](@ref): strong nonlinear Maxwellian Landau damping
-  `f₀(x, v) = (1 + α cos(k x)) exp(-v² / 2) / √(2π)`.
-- [`NonlinearVlasovPoisson.two_stream`](@ref): nonlinear symmetric two-stream instability
-  `f₀(x, v) = (1 + α cos(k x)) v² exp(-v² / 2) / √(2π)`.
+- [`NonlinearVlasovPoisson.landau_damping`](@ref): 1D1V strong nonlinear Maxwellian Landau damping.
+- [`NonlinearVlasovPoisson.two_stream`](@ref): 1D1V nonlinear symmetric two-stream instability.
+- [`NonlinearVlasovPoisson.landau_damping_2d`](@ref): 2D2V coupled nonlinear Maxwellian Landau
+  damping `f₀(x, y, vₓ, v_y) = (1 + αₓ cos(kₓ x) + α_y cos(k_y y)) exp(-(vₓ² + v_y²)/2) / (2π)`.
+- [`NonlinearVlasovPoisson.oblique_landau_2d`](@ref): 2D2V oblique nonlinear Landau damping
+  `f₀(x, y, vₓ, v_y) = (1 + α cos(kₓ x + k_y y)) exp(-(vₓ² + v_y²)/2) / (2π)`.
+- [`NonlinearVlasovPoisson.two_stream_2d`](@ref): 2D2V nonlinear two-stream instability
+  `f₀(x, y, vₓ, v_y) = (1 + αₓ cos(kₓ x) + α_y cos(k_y y)) vₓ² exp(-(vₓ² + v_y²)/2) / (2π)`.
 """
 module NonlinearVlasovPoisson
 
-export landau_damping, two_stream
+export landau_damping, two_stream, landau_damping_2d, oblique_landau_2d, two_stream_2d
 
-using MultisymplecticIntegrators: LowVlasovProblem
+using MultisymplecticIntegrators: LowVlasovProblem, LowVlasov2DProblem
 
 function _landau_f0(x, v, params)
     T = float(promote_type(typeof(x), typeof(v)))
@@ -87,6 +155,35 @@ function _two_stream_f0(x, v, params)
     return (one(T) + alpha * cos(k * x)) * (v^2) * exp(-T(0.5) * v^2) / sqrt(T(2) * T(π))
 end
 
+function _landau_2d_f0(x, y, vx, vy, params)
+    T = float(promote_type(typeof(x), typeof(y), typeof(vx), typeof(vy)))
+    kx = convert(T, params.kx)
+    ky = convert(T, params.ky)
+    ax = convert(T, params.ax)
+    ay = convert(T, params.ay)
+    return (one(T) + ax * cos(kx * x) + ay * cos(ky * y)) *
+           exp(-T(0.5) * (vx^2 + vy^2)) / (T(2) * T(π))
+end
+
+function _oblique_landau_2d_f0(x, y, vx, vy, params)
+    T = float(promote_type(typeof(x), typeof(y), typeof(vx), typeof(vy)))
+    kx = convert(T, params.kx)
+    ky = convert(T, params.ky)
+    alpha = convert(T, params.alpha)
+    return (one(T) + alpha * cos(kx * x + ky * y)) *
+           exp(-T(0.5) * (vx^2 + vy^2)) / (T(2) * T(π))
+end
+
+function _two_stream_2d_f0(x, y, vx, vy, params)
+    T = float(promote_type(typeof(x), typeof(y), typeof(vx), typeof(vy)))
+    kx = convert(T, params.kx)
+    ky = convert(T, params.ky)
+    ax = convert(T, params.ax)
+    ay = convert(T, params.ay)
+    return (one(T) + ax * cos(kx * x) + ay * cos(ky * y)) *
+           (vx^2) * exp(-T(0.5) * (vx^2 + vy^2)) / (T(2) * T(π))
+end
+
 function _check_vlasov_params(::Type{T}, k, alpha, vmax) where {T <: AbstractFloat}
     kT = convert(T, k)
     alphaT = convert(T, alpha)
@@ -100,6 +197,15 @@ function _check_vlasov_params(::Type{T}, k, alpha, vmax) where {T <: AbstractFlo
     return kT, alphaT, vmaxT
 end
 
+function _pair_real(::Type{T}, val, name::Symbol) where {T <: AbstractFloat}
+    if val isa Real
+        v = convert(T, val)
+        return (v, v)
+    end
+    length(val) == 2 || throw(ArgumentError("$name must be a scalar or 2-tuple, got $val"))
+    return (convert(T, val[1]), convert(T, val[2]))
+end
+
 function _preset(f0, ::Type{T}, k, alpha, vmax, timespan, timestep) where {T}
     kT, alphaT, vmaxT = _check_vlasov_params(T, k, alpha, vmax)
     return LowVlasovProblem(;
@@ -109,6 +215,27 @@ function _preset(f0, ::Type{T}, k, alpha, vmax, timespan, timestep) where {T}
         timestep = convert(T, timestep),
         xspan = (zero(T), T(2) * T(π) / kT),
         vspan = (-vmaxT, vmaxT))
+end
+
+# The 2D2V presets whose density perturbation is `alpha[1] cos(k[1] x) + alpha[2] cos(k[2] y)`.
+function _preset_2d(f0, ::Type{T}, k, alpha, vmax, timespan, timestep) where {T}
+    kx, ky = _pair_real(T, k, :k)
+    ax, ay = _pair_real(T, alpha, :alpha)
+    vmx, vmy = _pair_real(T, vmax, :vmax)
+    (isfinite(kx) && kx > zero(T) && isfinite(ky) && ky > zero(T)) ||
+        throw(ArgumentError("wavenumbers k must be finite and positive, got $k"))
+    (isfinite(ax) && isfinite(ay) && abs(ax) + abs(ay) < one(T)) ||
+        throw(ArgumentError(
+            "perturbation amplitudes alpha must satisfy |alpha[1]| + |alpha[2]| < 1, got $alpha"))
+    (isfinite(vmx) && vmx > zero(T) && isfinite(vmy) && vmy > zero(T)) ||
+        throw(ArgumentError("vmax must be finite and positive, got $vmax"))
+    return LowVlasov2DProblem(;
+        initial_distribution = f0,
+        params = (kx = kx, ky = ky, ax = ax, ay = ay),
+        timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
+        timestep = convert(T, timestep),
+        xspan = ((zero(T), T(2) * T(π) / kx), (zero(T), T(2) * T(π) / ky)),
+        vspan = ((-vmx, vmx), (-vmy, vmy)))
 end
 
 """
@@ -135,6 +262,70 @@ Build a [`LowVlasovProblem`](@ref) for the 1D1V nonlinear symmetric two-stream i
 function two_stream(; T::Type{<:AbstractFloat} = Float64, k = T(0.5), alpha = T(0.05),
         vmax = T(6.0), timespan = (zero(T), T(25.0)), timestep = T(0.1))
     return _preset(_two_stream_f0, T, k, alpha, vmax, timespan, timestep)
+end
+
+"""
+    NonlinearVlasovPoisson.landau_damping_2d(; T = Float64, k = (T(0.5), T(0.5)),
+        alpha = (T(0.25), T(0.25)), vmax = T(5.5),
+        timespan = (zero(T), T(20.0)), timestep = T(0.1))
+
+Build a [`LowVlasov2DProblem`](@ref) for coupled 2D2V nonlinear Maxwellian Landau damping on
+`[0, 2π / k[1]] × [0, 2π / k[2]]` and `[-vmax, vmax]²` with initial density
+`f₀(x, y, vₓ, v_y) = (1 + alpha[1] * cos(k[1] * x) + alpha[2] * cos(k[2] * y)) * exp(-(vₓ² + v_y²)/2) / (2π)`.
+"""
+function landau_damping_2d(; T::Type{<:AbstractFloat} = Float64, k = (T(0.5), T(0.5)),
+        alpha = (T(0.25), T(0.25)), vmax = T(5.5),
+        timespan = (zero(T), T(20.0)), timestep = T(0.1))
+    return _preset_2d(_landau_2d_f0, T, k, alpha, vmax, timespan, timestep)
+end
+
+"""
+    NonlinearVlasovPoisson.oblique_landau_2d(; T = Float64, k = (T(0.3), T(0.4)),
+        alpha = T(0.5), vmax = T(5.5),
+        timespan = (zero(T), T(20.0)), timestep = T(0.1))
+
+Build a [`LowVlasov2DProblem`](@ref) for 2D2V oblique nonlinear Landau damping with wavevector
+`k = (kₓ, k_y)` and initial density
+`f₀(x, y, vₓ, v_y) = (1 + alpha * cos(kₓ * x + k_y * y)) * exp(-(vₓ² + v_y²)/2) / (2π)`.
+By rotational invariance, its electrostatic energy density `E_pot / (Lₓ L_y)` matches 1D1V Landau
+damping at wavenumber `‖k‖₂`.
+"""
+function oblique_landau_2d(; T::Type{<:AbstractFloat} = Float64, k = (T(0.3), T(0.4)),
+        alpha = T(0.5), vmax = T(5.5),
+        timespan = (zero(T), T(20.0)), timestep = T(0.1))
+    kx, ky = _pair_real(T, k, :k)
+    aT = convert(T, alpha)
+    vmx, vmy = _pair_real(T, vmax, :vmax)
+    (isfinite(kx) && kx > zero(T) && isfinite(ky) && ky > zero(T)) ||
+        throw(ArgumentError("wavenumbers k must be finite and positive, got $k"))
+    (isfinite(aT) && abs(aT) < one(T)) ||
+        throw(ArgumentError("perturbation amplitude alpha must satisfy |alpha| < 1, got $alpha"))
+    (isfinite(vmx) && vmx > zero(T) && isfinite(vmy) && vmy > zero(T)) ||
+        throw(ArgumentError("vmax must be finite and positive, got $vmax"))
+    Lx = T(2) * T(π) / kx
+    Ly = T(2) * T(π) / ky
+    return LowVlasov2DProblem(;
+        initial_distribution = _oblique_landau_2d_f0,
+        params = (kx = kx, ky = ky, alpha = aT),
+        timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
+        timestep = convert(T, timestep),
+        xspan = ((zero(T), Lx), (zero(T), Ly)),
+        vspan = ((-vmx, vmx), (-vmy, vmy)))
+end
+
+"""
+    NonlinearVlasovPoisson.two_stream_2d(; T = Float64, k = (T(0.5), T(0.5)),
+        alpha = (T(0.05), T(0.02)), vmax = T(5.5),
+        timespan = (zero(T), T(20.0)), timestep = T(0.2))
+
+Build a [`LowVlasov2DProblem`](@ref) for the coupled 2D2V nonlinear two-stream instability on
+`[0, 2π / k[1]] × [0, 2π / k[2]]` and `[-vmax, vmax]²` with initial density
+`f₀(x, y, vₓ, v_y) = (1 + alpha[1] * cos(k[1] * x) + alpha[2] * cos(k[2] * y)) * vₓ² * exp(-(vₓ² + v_y²)/2) / (2π)`.
+"""
+function two_stream_2d(; T::Type{<:AbstractFloat} = Float64, k = (T(0.5), T(0.5)),
+        alpha = (T(0.05), T(0.02)), vmax = T(5.5),
+        timespan = (zero(T), T(20.0)), timestep = T(0.2))
+    return _preset_2d(_two_stream_2d_f0, T, k, alpha, vmax, timespan, timestep)
 end
 
 end

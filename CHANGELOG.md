@@ -238,20 +238,26 @@ keeping.
 
 ### New Features
 
-- **1D1V (`t + x + v`) nonlinear Vlasov–Poisson Low Lagrangian flow-map variational slab
-  (`LowVlasovProblem`, `NonlinearVlasovPoisson`, `LowFlowMapAnsatz`, `LowVariationalCoupling`).**
-  Implements Low's (1958) Lagrangian action with periodic `SimpleSplines` B-spline base potential
-  (`UniformMesh` and `GeneralMesh`, degree ≥ 2), deterministic tensor-midpoint or reflection-paired
-  2D Halton (`seeding = :halton`) phase-space characteristics with optional smooth core-concentrating
-  `velocity_stretch` (a value whose `sinh` overflows the element type is rejected with an
-  `ArgumentError`), and three variational time schemes in `Float32` and `Float64`:
-  `scheme = :midpoint`; exact cell-split Gauss–Legendre `:energy_conserving`, which conserves total
-  energy and the discrete Gauss law to machine precision once its per-step fixed-point iteration
-  converges, at any spline `degree ≥ 2`, though a large time step can keep the iteration from
-  converging; and 2-stage symplectic `:gauss4`, which is 4th-order only for spline `degree ≥ 5`
-  (lower degrees show knot-crossing order reduction). All three schemes stop their fixed-point
-  iteration on the change of the displacement from the step's start position, so the default
-  `tol = 100 * eps(T)` is also met on an `xspan` far from the origin.
+- **1D1V and 2D2V nonlinear Vlasov–Poisson Low Lagrangian flow-map variational slabs
+  (`LowVlasovProblem`, `LowVlasov2DProblem`, `NonlinearVlasovPoisson`, `LowFlowMapAnsatz`,
+  `LowFlowMap2DAnsatz`, `LowVariationalCoupling`).**
+  Implements Low's (1958) Lagrangian action with 1D and 2D tensor periodic `SimpleSplines`
+  B-spline base potentials (`UniformMesh` and `GeneralMesh`, degree ≥ 2; exact Kronecker
+  eigenbasis 2D Poisson solver), deterministic tensor-midpoint or reflection-paired 2D/4D Halton
+  (`seeding = :halton`) phase-space characteristics with optional smooth core-concentrating
+  `velocity_stretch`, and three variational time schemes in `Float32` and `Float64`. On both slabs
+  a `velocity_stretch` whose `sinh` overflows the element type is rejected with an `ArgumentError`.
+  The quadrature node count `n` defaults to `degree + 1` on both slabs. The 1D1V slab requires
+  `n ≥ degree`, so that the stiffness matrix and the electric field energy are integrated exactly;
+  the 2D2V slab requires `n ≥ degree + 1` per axis, because its field energy also uses the mass
+  matrices, whose degree-2d integrand is exact only for `n ≥ d + 1`. The schemes are
+  `scheme = :midpoint`; exact cell-split Gauss–Legendre `:energy_conserving`, which
+  conserves total energy and the discrete Gauss law to machine precision once its per-step
+  fixed-point iteration converges, at any spline `degree ≥ 2`, though a large time step can keep
+  the iteration from converging; and 2-stage symplectic `:gauss4`, which is 4th-order only for
+  spline `degree ≥ 5` (lower degrees show knot-crossing order reduction). On both slabs all three
+  schemes stop their fixed-point iteration on the change of the displacement from the step's start
+  position, so the default `tol = 100 * eps(T)` is also met on an `xspan` far from the origin.
 - **2+1D (`t + x + v`) fibred variational slab for linearised split-parity Vlasov–Poisson
   (`FibredLagrangianProblem`, `LinearisedParityVlasov`, `FibredSpaceTimeAnsatz`,
   `FibredSchurCoupling`, `resonant_velocity_mesh`, `vspan`).** Implements periodic-in-`x` ×
