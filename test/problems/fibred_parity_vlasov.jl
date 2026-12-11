@@ -307,6 +307,39 @@ end
         @test all(o -> 1.90 < o < 2.15, orders)
     end
 
+    @testset "Constant spatial mode streams freely and reports its net charge" begin
+        # q_init with a spatial mean gives the constant mode (row 1, λ = 0) a momentum p̂₁ ≠ 0.
+        # With ϕ̂₁ = 0, its fibre moves linearly in time, and the Gauss residual is the net charge
+        # |⟨1, p̂₁⟩| = (1/√L) |∫ Q₀ dx| W₀ = 0.01 √L, with U₁ = 1/√L and W₀ = 2 ∫₀⁶ w dv ≈ 1.
+        L = 4.0 * Float64(pi)
+        vm12 = resonant_velocity_mesh(12, 6.0; v_res = 2.83)
+        for rank in (nothing, 8)
+            a_c = FibredSpaceTimeAnsatz(;
+                degree = (3, 3), ncells = (12, 12), xspan = (0.0, L), vmesh = vm12,
+                velocity_rank = rank)
+            run_to(t1) = integrate(
+                FibredLagrangianProblem(;
+                    weight = (v, p) -> exp(-0.5 * v^2) / sqrt(2.0 * Float64(pi)),
+                    pi_init = (x, v, p) -> 0.0,
+                    q_init = (x, v, p) -> -0.01 * (1.0 + cos(0.5 * x)),
+                    timespan = (0.0, t1), timestep = 0.05,
+                    xspan = (0.0, L), vspan = (0.0, 6.0)),
+                SpaceTimeGalerkin(a_c))
+            r05, r1, r2 = run_to(0.5), run_to(1.0), run_to(2.0)
+            d1 = r1.pi_coeffs[1, :] .- r05.pi_coeffs[1, :]
+            d2 = r2.pi_coeffs[1, :] .- r1.pi_coeffs[1, :]
+            @test norm(d2) > 1e-3
+            # Each step solves (M/h) \ ((M/h) P0 + p0), losing cond(M) eps; cond(M) < 1e7 here
+            @test isapprox(d2, 2 .* d1; rtol = 10 * 40 * 1e7 * eps())
+            @test r2.momentum_coeffs[1, :] ≈ r05.momentum_coeffs[1, :] rtol = 1e-12
+            @test isapprox(r2.gauss_residual[1], 0.01 * sqrt(L); rtol = 1e-8)
+            @test all(g -> isapprox(g, r2.gauss_residual[1]; rtol = 1e-12), r2.gauss_residual)
+            dFKO = maximum(abs.(r2.free_energy .- r2.free_energy[1])) /
+                   abs(r2.free_energy[1])
+            @test dFKO < 1e-10
+        end
+    end
+
     @testset "Float32 support, non-zero pi_init, inference, and JET" begin
         prob32 = LinearisedParityVlasov.maxwellian(;
             T = Float32, timespan = (0.0f0, 4.0f0), timestep = 0.05f0)

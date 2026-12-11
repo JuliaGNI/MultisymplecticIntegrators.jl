@@ -201,6 +201,22 @@ end
             params = (x = zero(T),))
         @test_throws r"^ArgumentError: Predictor\(\) needs one constant ∂L/∂v / v" MultisymplecticIntegrators.predictor_mass(
             mvar_density, (x = zero(T),), T, 1, (zero(T), one(T)))
+        # λ(x) = 1 + (x − 3/2)² on [0, 3] takes one value at x = 1 and x = 2 and another at the box
+        # centre x = 3/2 and on the predictor's grid, so both refuse it
+        sym_density = LagrangianDensity(
+            (1 + (x_s - 3 // 2)^2) * (v_s^2 - w_s^2 - u_s^2) / 2, u_s, v_s, w_s;
+            params = (x = zero(T),))
+        sym_prob = LagrangianPDEProblem(sym_density;
+            ics_function = prob.ics_function, bcs_function = prob.bcs_function,
+            timespan = prob.timespan, timestep = prob.timestep,
+            xspan = (zero(T), T(3)), xstep = one(T), params = prob.params)
+        @test_throws r"^ArgumentError: the box scheme integrates a density with spatially constant λ;" integrate(
+            sym_prob, BoxScheme())
+        @test_throws r"^ArgumentError: Predictor\(\) needs one constant ∂L/∂v / v" MultisymplecticIntegrators.predictor_mass(
+            sym_density, (x = zero(T),), T, 1, (zero(T), T(3)))
+        # a space-dependent potential with a constant mass keeps its predictor
+        @test MultisymplecticIntegrators.predictor_mass(
+            prob.density, prob.params, T, 1, (zero(T), one(T))) == [one(T)]
 
         # Temporal 2nd-order refinement on degree-1 time slab (Float64)
         if T === Float64

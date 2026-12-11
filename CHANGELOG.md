@@ -245,21 +245,39 @@ keeping.
   B-spline base potentials (`UniformMesh` and `GeneralMesh`, degree ≥ 2; exact Kronecker
   eigenbasis 2D Poisson solver), deterministic tensor-midpoint or reflection-paired 2D/4D Halton
   (`seeding = :halton`) phase-space characteristics with optional smooth core-concentrating
-  `velocity_stretch`, and three variational time schemes (`scheme = :midpoint`, exact cell-split
-  Gauss–Legendre `:energy_conserving` conserving total energy and the discrete Gauss law to machine
-  precision, and 2-stage 4th-order symplectic `:gauss4`) in `Float32` and `Float64`.
+  `velocity_stretch`, and three variational time schemes in `Float32` and `Float64`. On both slabs
+  a `velocity_stretch` whose `sinh` overflows the element type is rejected with an `ArgumentError`,
+  and the quadrature node count `n` must be at least the spline degree (per axis in 2D). The
+  schemes are `scheme = :midpoint`; exact cell-split Gauss–Legendre `:energy_conserving`, which
+  conserves total energy and the discrete Gauss law to machine precision once its per-step
+  fixed-point iteration converges, at any spline `degree ≥ 2`, though a large time step can keep
+  the iteration from converging; and 2-stage symplectic `:gauss4`, which is 4th-order only for
+  spline `degree ≥ 5` (lower degrees show knot-crossing order reduction). On both slabs all three
+  schemes stop their fixed-point iteration on the change of the displacement from the step's start
+  position, so the default `tol = 100 * eps(T)` is also met on an `xspan` far from the origin.
 - **2+1D (`t + x + v`) fibred variational slab for linearised split-parity Vlasov–Poisson
   (`FibredLagrangianProblem`, `LinearisedParityVlasov`, `FibredSpaceTimeAnsatz`,
   `FibredSchurCoupling`, `resonant_velocity_mesh`, `vspan`).** Implements periodic-in-`x` ×
   velocity-fibre B-spline discretisations (uniform, resonant-graded via `GeneralMesh`, and
   low-rank `v²`-Krylov Galerkin subspaces) with exact base-potential Poisson Schur elimination,
-  machine-precision discrete Gauss law, and discrete Fowler–Kruskal–Oberman free-energy
-  conservation for both monotone Maxwellian Landau damping and pole-free indefinite two-stream
-  equilibria in `Float32` and `Float64`.
+  machine-precision discrete Gauss law on neutral data, and discrete Fowler–Kruskal–Oberman
+  free-energy conservation for both monotone Maxwellian Landau damping and pole-free indefinite
+  two-stream equilibria in `Float32` and `Float64`. The constant spatial mode (`λ = 0`) is part of
+  the time step: its potential is zero by the zero-mean condition, its fibre streams freely, and
+  its kinetic part enters `free_energy`. The reported `gauss_residual` is the Poisson residual
+  `|λ_m ϕ̂_m + ⟨1, p̂_m⟩|` evaluated from the momentum over all modes, not a re-evaluation of the
+  equation that defines `ϕ̂`; on the constant mode it is the net charge `|⟨1, p̂⟩|`, so non-neutral
+  data shows up in it instead of being hidden.
 - **Co-moving periodic B-spline ansatz (`CoMovingSplineAnsatz`).** Implements a variational
   co-moving periodic B-spline slab `u(t̂, x) = ∑ c_{k,j} φ_k(t̂) B_j(x - s(t̂))` with collective
-  translation `s(t̂)` and knot-aligned periodic Gauss quadrature, pairing with
-  `CoefficientRestriction()` and truncated-SVD `Newton` in `Float32` and `Float64`.
+  translation `s(t̂)` and knot-aligned periodic Gauss quadrature, solved by truncated-SVD `Newton`
+  in `Float32` and `Float64`. It pairs only with `CoefficientRestriction()`; the weak couplings,
+  `HardConstraintLifting` and `FixedBoundary` are refused. It supports only unforced problems with
+  translation-invariant densities (parameters without an `:x` key); `check_ansatz` refuses
+  space-dependent densities and forced problems. The solution on `xgrid(problem)` is the physical
+  field, but the trace of a step (the `traces` of `integrate`) is stored in the co-moving frame: its
+  value at a node ξ of `space_quadrature_nodes` belongs to the physical point ξ + s_top (mod L),
+  where `s_top` is the shift at the top of the slab, and the run does not record it.
 - **Local discrete multisymplectic 2-form residual diagnostic (`multisymplectic_residual`).**
   Computes the per-box conservation-law residual `δₜω + δₓκ` for two tangent solutions of the
   linearised `BoxScheme` step (single-step, explicit top-tangent, and multi-step `traces`

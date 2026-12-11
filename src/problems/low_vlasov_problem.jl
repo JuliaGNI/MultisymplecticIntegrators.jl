@@ -206,6 +206,17 @@ function _pair_real(::Type{T}, val, name::Symbol) where {T <: AbstractFloat}
     return (convert(T, val[1]), convert(T, val[2]))
 end
 
+function _preset(f0, ::Type{T}, k, alpha, vmax, timespan, timestep) where {T}
+    kT, alphaT, vmaxT = _check_vlasov_params(T, k, alpha, vmax)
+    return LowVlasovProblem(;
+        initial_distribution = f0,
+        params = (k = kT, alpha = alphaT),
+        timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
+        timestep = convert(T, timestep),
+        xspan = (zero(T), T(2) * T(π) / kT),
+        vspan = (-vmaxT, vmaxT))
+end
+
 """
     NonlinearVlasovPoisson.landau_damping(; T = Float64, k = T(0.5), alpha = T(0.5),
         vmax = T(6.0), timespan = (zero(T), T(35.0)), timestep = T(0.1))
@@ -216,15 +227,7 @@ Build a [`LowVlasovProblem`](@ref) for 1D1V nonlinear Maxwellian Landau damping 
 """
 function landau_damping(; T::Type{<:AbstractFloat} = Float64, k = T(0.5), alpha = T(0.5),
         vmax = T(6.0), timespan = (zero(T), T(35.0)), timestep = T(0.1))
-    kT, alphaT, vmaxT = _check_vlasov_params(T, k, alpha, vmax)
-    L = T(2) * T(π) / kT
-    return LowVlasovProblem(;
-        initial_distribution = _landau_f0,
-        params = (k = kT, alpha = alphaT),
-        timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
-        timestep = convert(T, timestep),
-        xspan = (zero(T), L),
-        vspan = (-vmaxT, vmaxT))
+    return _preset(_landau_f0, T, k, alpha, vmax, timespan, timestep)
 end
 
 """
@@ -237,15 +240,7 @@ Build a [`LowVlasovProblem`](@ref) for the 1D1V nonlinear symmetric two-stream i
 """
 function two_stream(; T::Type{<:AbstractFloat} = Float64, k = T(0.5), alpha = T(0.05),
         vmax = T(6.0), timespan = (zero(T), T(25.0)), timestep = T(0.1))
-    kT, alphaT, vmaxT = _check_vlasov_params(T, k, alpha, vmax)
-    L = T(2) * T(π) / kT
-    return LowVlasovProblem(;
-        initial_distribution = _two_stream_f0,
-        params = (k = kT, alpha = alphaT),
-        timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
-        timestep = convert(T, timestep),
-        xspan = (zero(T), L),
-        vspan = (-vmaxT, vmaxT))
+    return _preset(_two_stream_f0, T, k, alpha, vmax, timespan, timestep)
 end
 
 """
