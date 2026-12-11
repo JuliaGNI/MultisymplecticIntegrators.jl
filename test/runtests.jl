@@ -54,6 +54,7 @@ const TESTS = [
         "Property: Noether charge" => "verification/properties/noether.jl",
         "Property: symmetry" => "verification/properties/symmetry.jl",
         "Manufactured solutions" => "verification/manufactured.jl",
+        "Multisymplectic residual" => "verification/multisymplectic_residual.jl",
         "Long-time energy" => "verification/long_time_energy.jl"
     ],
     "fixedboundary" => [

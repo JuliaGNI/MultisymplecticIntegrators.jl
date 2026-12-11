@@ -9,7 +9,7 @@ using LinearAlgebra: Diagonal, I, UpperTriangular, axpy!, dot, ldiv!,
 using SimpleSplines
 using SimpleSolvers
 import GeometricSolvers
-import ForwardDiff: gradient, jacobian, value
+import ForwardDiff: Dual, Tag, gradient, jacobian, partials as dual_partials, value
 using SparseArrays
 using Random: AbstractRNG, Xoshiro
 using Symbolics
@@ -128,7 +128,7 @@ export BoxScheme, box_grid, box_quadrature_weights
 # the diagnostics
 include("diagnostics.jl")
 export energy_density, energy_error, solution_error, solution_data, noether_charge,
-       benchmark_panels
+       benchmark_panels, multisymplectic_residual
 
 # the plotting API, implemented in the `MultisymplecticIntegratorsPlots` extension
 include("plots.jl")
