@@ -247,9 +247,11 @@ keeping.
   (`seeding = :halton`) phase-space characteristics with optional smooth core-concentrating
   `velocity_stretch`, and three variational time schemes in `Float32` and `Float64`. On both slabs
   a `velocity_stretch` whose `sinh` overflows the element type is rejected with an `ArgumentError`.
-  On the 1D1V slab only, the quadrature node count `n` must also be at least the spline degree,
-  so that the stiffness matrix and the electric field energy are integrated exactly. The schemes
-  are `scheme = :midpoint`; exact cell-split Gauss–Legendre `:energy_conserving`, which
+  The quadrature node count `n` defaults to `degree + 1` on both slabs. The 1D1V slab requires
+  `n ≥ degree`, so that the stiffness matrix and the electric field energy are integrated exactly;
+  the 2D2V slab requires `n ≥ degree + 1` per axis, because its field energy also uses the mass
+  matrices, whose degree-2d integrand is exact only for `n ≥ d + 1`. The schemes are
+  `scheme = :midpoint`; exact cell-split Gauss–Legendre `:energy_conserving`, which
   conserves total energy and the discrete Gauss law to machine precision once its per-step
   fixed-point iteration converges, at any spline `degree ≥ 2`, though a large time step can keep
   the iteration from converging; and 2-stage symplectic `:gauss4`, which is 4th-order only for
