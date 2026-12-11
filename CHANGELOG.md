@@ -245,9 +245,11 @@ keeping.
   B-spline base potentials (`UniformMesh` and `GeneralMesh`, degree ≥ 2; exact Kronecker
   eigenbasis 2D Poisson solver), deterministic tensor-midpoint or reflection-paired 2D/4D Halton
   (`seeding = :halton`) phase-space characteristics with optional smooth core-concentrating
-  `velocity_stretch`, and three variational time schemes (`scheme = :midpoint`, exact cell-split
-  Gauss–Legendre `:energy_conserving` conserving total energy and the discrete Gauss law to machine
-  precision, and 2-stage 4th-order symplectic `:gauss4`) in `Float32` and `Float64`.
+  `velocity_stretch`, uniform external out-of-plane magnetic field `B0` (with exact closed-form
+  Cayley/Gauss Lorentz velocity updates and `NonlinearVlasovPoisson.bernstein_2d`), and three
+  variational time schemes (`scheme = :midpoint`, exact cell-split Gauss–Legendre
+  `:energy_conserving` conserving total energy and the discrete Gauss law to machine precision for
+  arbitrary `B0`, and 2-stage 4th-order symplectic `:gauss4`) in `Float32` and `Float64`.
 - **2+1D (`t + x + v`) fibred variational slab for linearised split-parity Vlasov–Poisson
   (`FibredLagrangianProblem`, `LinearisedParityVlasov`, `FibredSpaceTimeAnsatz`,
   `FibredSchurCoupling`, `resonant_velocity_mesh`, `vspan`).** Implements periodic-in-`x` ×

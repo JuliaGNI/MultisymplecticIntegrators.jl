@@ -86,6 +86,7 @@ struct LowVlasov2DProblem{T <: AbstractFloat, F0, PT}
     timestep::T
     xspan::NTuple{2, NTuple{2, T}}
     vspan::NTuple{2, NTuple{2, T}}
+    B0::T
 end
 
 function _interval_2d(::Type{T}, spans, name::Symbol) where {T <: AbstractFloat}
@@ -99,7 +100,8 @@ function LowVlasov2DProblem(;
         timestep,
         xspan,
         vspan,
-        params = NamedTuple())
+        params = NamedTuple(),
+        B0::Real = 0)
     T = eltype(timespan)
     T <: AbstractFloat || throw(ArgumentError("the element type must be a float, got $T"))
     T === Float16 && throw(ArgumentError("Float16 problems are not supported"))
@@ -109,8 +111,13 @@ function LowVlasov2DProblem(;
     h = convert(T, timestep)
     (isfinite(h) && h > zero(T)) ||
         throw(ArgumentError("timestep must be finite and positive, got $h"))
+    !(B0 isa Bool) ||
+        throw(ArgumentError("external magnetic field B0 must be a real number, got Bool $B0"))
+    B0_T = convert(T, B0)
+    isfinite(B0_T) ||
+        throw(ArgumentError("external magnetic field B0 must be finite, got $B0"))
     return LowVlasov2DProblem{T, typeof(initial_distribution), typeof(params)}(
-        initial_distribution, params, tspan, h, xsp, vsp)
+        initial_distribution, params, tspan, h, xsp, vsp, B0_T)
 end
 
 datatype(::LowVlasov2DProblem{T}) where {T} = T
@@ -259,7 +266,7 @@ Build a [`LowVlasov2DProblem`](@ref) for coupled 2D2V nonlinear Maxwellian Landa
 """
 function landau_damping_2d(; T::Type{<:AbstractFloat} = Float64, k = (T(0.5), T(0.5)),
         alpha = (T(0.25), T(0.25)), vmax = T(5.5),
-        timespan = (zero(T), T(20.0)), timestep = T(0.1))
+        timespan = (zero(T), T(20.0)), timestep = T(0.1), B0::Real = zero(T))
     kx, ky = _pair_real(T, k, :k)
     ax, ay = _pair_real(T, alpha, :alpha)
     vmx, vmy = _pair_real(T, vmax, :vmax)
@@ -278,23 +285,24 @@ function landau_damping_2d(; T::Type{<:AbstractFloat} = Float64, k = (T(0.5), T(
         timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
         timestep = convert(T, timestep),
         xspan = ((zero(T), Lx), (zero(T), Ly)),
-        vspan = ((-vmx, vmx), (-vmy, vmy)))
+        vspan = ((-vmx, vmx), (-vmy, vmy)),
+        B0 = B0)
 end
 
 """
     NonlinearVlasovPoisson.oblique_landau_2d(; T = Float64, k = (T(0.3), T(0.4)),
         alpha = T(0.5), vmax = T(5.5),
-        timespan = (zero(T), T(20.0)), timestep = T(0.1))
+        timespan = (zero(T), T(20.0)), timestep = T(0.1), B0 = zero(T))
 
 Build a [`LowVlasov2DProblem`](@ref) for 2D2V oblique nonlinear Landau damping with wavevector
-`k = (kₓ, k_y)` and initial density
+`k = (kₓ, k_y)`, optional uniform out-of-plane magnetic field `B0`, and initial density
 `f₀(x, y, vₓ, v_y) = (1 + alpha * cos(kₓ * x + k_y * y)) * exp(-(vₓ² + v_y²)/2) / (2π)`.
-By rotational invariance, its electrostatic energy density `E_pot / (Lₓ L_y)` matches 1D1V Landau
-damping at wavenumber `‖k‖₂`.
+For `B0 == 0`, rotational invariance matches 1D1V Landau damping at wavenumber `‖k‖₂`; for
+`B0 != 0`, perpendicular propagation excites undamped electron Bernstein harmonics.
 """
 function oblique_landau_2d(; T::Type{<:AbstractFloat} = Float64, k = (T(0.3), T(0.4)),
         alpha = T(0.5), vmax = T(5.5),
-        timespan = (zero(T), T(20.0)), timestep = T(0.1))
+        timespan = (zero(T), T(20.0)), timestep = T(0.1), B0::Real = zero(T))
     kx, ky = _pair_real(T, k, :k)
     aT = convert(T, alpha)
     vmx, vmy = _pair_real(T, vmax, :vmax)
@@ -312,21 +320,23 @@ function oblique_landau_2d(; T::Type{<:AbstractFloat} = Float64, k = (T(0.3), T(
         timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
         timestep = convert(T, timestep),
         xspan = ((zero(T), Lx), (zero(T), Ly)),
-        vspan = ((-vmx, vmx), (-vmy, vmy)))
+        vspan = ((-vmx, vmx), (-vmy, vmy)),
+        B0 = B0)
 end
 
 """
     NonlinearVlasovPoisson.two_stream_2d(; T = Float64, k = (T(0.5), T(0.5)),
         alpha = (T(0.05), T(0.02)), vmax = T(5.5),
-        timespan = (zero(T), T(20.0)), timestep = T(0.2))
+        timespan = (zero(T), T(20.0)), timestep = T(0.2), B0 = zero(T))
 
 Build a [`LowVlasov2DProblem`](@ref) for the coupled 2D2V nonlinear two-stream instability on
-`[0, 2π / k[1]] × [0, 2π / k[2]]` and `[-vmax, vmax]²` with initial density
+`[0, 2π / k[1]] × [0, 2π / k[2]]` and `[-vmax, vmax]²` with optional uniform out-of-plane magnetic
+field `B0` and initial density
 `f₀(x, y, vₓ, v_y) = (1 + alpha[1] * cos(k[1] * x) + alpha[2] * cos(k[2] * y)) * vₓ² * exp(-(vₓ² + v_y²)/2) / (2π)`.
 """
 function two_stream_2d(; T::Type{<:AbstractFloat} = Float64, k = (T(0.5), T(0.5)),
         alpha = (T(0.05), T(0.02)), vmax = T(5.5),
-        timespan = (zero(T), T(20.0)), timestep = T(0.2))
+        timespan = (zero(T), T(20.0)), timestep = T(0.2), B0::Real = zero(T))
     kx, ky = _pair_real(T, k, :k)
     ax, ay = _pair_real(T, alpha, :alpha)
     vmx, vmy = _pair_real(T, vmax, :vmax)
@@ -345,7 +355,23 @@ function two_stream_2d(; T::Type{<:AbstractFloat} = Float64, k = (T(0.5), T(0.5)
         timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
         timestep = convert(T, timestep),
         xspan = ((zero(T), Lx), (zero(T), Ly)),
-        vspan = ((-vmx, vmx), (-vmy, vmy)))
+        vspan = ((-vmx, vmx), (-vmy, vmy)),
+        B0 = B0)
+end
+
+"""
+    NonlinearVlasovPoisson.bernstein_2d(; T = Float64, k = (T(0.5), T(0.5)),
+        alpha = (T(0.05), zero(T)), B0 = one(T), vmax = T(5.5),
+        timespan = (zero(T), T(40.0)), timestep = T(0.1))
+
+Build a [`LowVlasov2DProblem`](@ref) for 2D2V perpendicular electron Bernstein waves in a uniform
+out-of-plane magnetic field `B0 * e_z`.
+"""
+function bernstein_2d(; T::Type{<:AbstractFloat} = Float64, k = (T(0.5), T(0.5)),
+        alpha = (T(0.05), zero(T)), B0::Real = one(T), vmax = T(5.5),
+        timespan = (zero(T), T(40.0)), timestep = T(0.1))
+    return landau_damping_2d(; T = T, k = k, alpha = alpha, vmax = vmax,
+        timespan = timespan, timestep = timestep, B0 = B0)
 end
 
 end

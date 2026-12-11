@@ -384,12 +384,18 @@ function _low2d_step_midpoint!(
         xbasis, ybasis, Mx::Matrix{T}, Kx::Matrix{T}, My::Matrix{T}, Ky::Matrix{T},
         Ux::Matrix{T}, Uy::Matrix{T}, lam_x::Vector{T}, lam_y::Vector{T},
         b1_2d::Matrix{T}, inv_lam::Matrix{T}, w::Vector{T},
-        xa::T, Lx::T, ya::T, Ly::T, h::T, tol::T, max_iters::Int) where {T <: AbstractFloat}
+        xa::T, Lx::T, ya::T, Ly::T, h::T, tol::T, max_iters::Int,
+        B0::T = zero(T)) where {T <: AbstractFloat}
     half_h = T(0.5) * h
-    quarter_h2 = T(0.25) * h * h
+    # Electron charge q = -1: v̇_x = ∂_x ϕ - B0 v_y, v̇_y = ∂_y ϕ + B0 v_x.
+    # Midpoint Lorentz solve: (I - α J) v̄ = v₀ + (h/2) f with α = -(h/2) B0, J = [0 1; -1 0].
+    α = -half_h * B0
+    c_rot = inv(one(T) + α * α)
     @inbounds for p in eachindex(X, Y, Vx, Vy, Xb, Yb)
-        Xb[p] = X[p] + half_h * Vx[p]
-        Yb[p] = Y[p] + half_h * Vy[p]
+        vbx0 = c_rot * (Vx[p] + α * Vy[p])
+        vby0 = c_rot * (Vy[p] - α * Vx[p])
+        Xb[p] = X[p] + half_h * vbx0
+        Yb[p] = Y[p] + half_h * vby0
     end
     iters = 0
     step_conv = false
@@ -403,8 +409,12 @@ function _low2d_step_midpoint!(
         @inbounds for p in eachindex(X, Y, Vx, Vy, Xb, Yb)
             fx, fy = _low2d_eval_grad_point!(
                 bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi, Xb[p], Yb[p])
-            xn = X[p] + half_h * Vx[p] + quarter_h2 * fx
-            yn = Y[p] + half_h * Vy[p] + quarter_h2 * fy
+            rx = Vx[p] + half_h * fx
+            ry = Vy[p] + half_h * fy
+            vbx = c_rot * (rx + α * ry)
+            vby = c_rot * (ry - α * rx)
+            xn = X[p] + half_h * vbx
+            yn = Y[p] + half_h * vby
             d = max(abs(xn - Xb[p]), abs(yn - Yb[p]))
             if d > max_diff
                 max_diff = d
@@ -425,10 +435,14 @@ function _low2d_step_midpoint!(
     @inbounds for p in eachindex(X, Y, Vx, Vy, Xb, Yb)
         fx, fy = _low2d_eval_grad_point!(
             bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi, Xb[p], Yb[p])
-        X[p] = xa + mod(X[p] + h * (Vx[p] + half_h * fx) - xa, Lx)
-        Y[p] = ya + mod(Y[p] + h * (Vy[p] + half_h * fy) - ya, Ly)
-        Vx[p] += h * fx
-        Vy[p] += h * fy
+        rx = Vx[p] + half_h * fx
+        ry = Vy[p] + half_h * fy
+        vbx = c_rot * (rx + α * ry)
+        vby = c_rot * (ry - α * rx)
+        X[p] = xa + mod(X[p] + h * vbx - xa, Lx)
+        Y[p] = ya + mod(Y[p] + h * vby - ya, Ly)
+        Vx[p] = T(2) * vbx - Vx[p]
+        Vy[p] = T(2) * vby - Vy[p]
     end
     ep, gp = _low2d_deposit_and_poisson!(
         Phi, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
@@ -450,13 +464,20 @@ function _low2d_step_energy_conserving!(
         Ux::Matrix{T}, Uy::Matrix{T}, lam_x::Vector{T}, lam_y::Vector{T},
         b1_2d::Matrix{T}, inv_lam::Matrix{T}, w::Vector{T},
         xa::T, xb::T, Lx::T, ya::T, yb::T, Ly::T,
-        h::T, tol::T, max_iters::Int) where {T <: AbstractFloat}
-    half_h2 = T(0.5) * h * h
+        h::T, tol::T, max_iters::Int,
+        B0::T = zero(T)) where {T <: AbstractFloat}
+    half_h = T(0.5) * h
+    α = -half_h * B0
+    c_rot = inv(one(T) + α * α)
     @inbounds for p in eachindex(X, Y, Vx, Vy, X1, Y1)
         fx0, fy0 = _low2d_eval_grad_point!(
             bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi0, X[p], Y[p])
-        X1[p] = X[p] + h * Vx[p] + half_h2 * fx0
-        Y1[p] = Y[p] + h * Vy[p] + half_h2 * fy0
+        rx0 = Vx[p] + half_h * fx0
+        ry0 = Vy[p] + half_h * fy0
+        vbx0 = c_rot * (rx0 + α * ry0)
+        vby0 = c_rot * (ry0 - α * rx0)
+        X1[p] = X[p] + h * vbx0
+        Y1[p] = Y[p] + h * vby0
     end
     iters = 0
     step_conv = false
@@ -475,8 +496,12 @@ function _low2d_step_energy_conserving!(
                 bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis,
                 breaks_x, breaks_y, gl_xi, gl_w, Phi_avg,
                 X[p], Y[p], X1[p], Y1[p], xa, xb, Lx, ya, yb, Ly)
-            xn = X[p] + h * Vx[p] + half_h2 * fx
-            yn = Y[p] + h * Vy[p] + half_h2 * fy
+            rx = Vx[p] + half_h * fx
+            ry = Vy[p] + half_h * fy
+            vbx = c_rot * (rx + α * ry)
+            vby = c_rot * (ry - α * rx)
+            xn = X[p] + h * vbx
+            yn = Y[p] + h * vby
             d = max(abs(xn - X1[p]), abs(yn - Y1[p]))
             if d > max_diff
                 max_diff = d
@@ -502,10 +527,14 @@ function _low2d_step_energy_conserving!(
             bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis,
             breaks_x, breaks_y, gl_xi, gl_w, Phi_avg,
             X[p], Y[p], X1[p], Y1[p], xa, xb, Lx, ya, yb, Ly)
+        rx = Vx[p] + half_h * fx
+        ry = Vy[p] + half_h * fy
+        vbx = c_rot * (rx + α * ry)
+        vby = c_rot * (ry - α * rx)
         X[p] = xa + mod(X1[p] - xa, Lx)
         Y[p] = ya + mod(Y1[p] - ya, Ly)
-        Vx[p] += h * fx
-        Vy[p] += h * fy
+        Vx[p] = T(2) * vbx - Vx[p]
+        Vy[p] = T(2) * vby - Vy[p]
     end
     copyto!(Phi0, Phi1)
     ek, px, py = _low2d_kinetic_and_momentum(w, Vx, Vy)
@@ -521,26 +550,40 @@ function _low2d_step_gauss4!(
         xbasis, ybasis, Mx::Matrix{T}, Kx::Matrix{T}, My::Matrix{T}, Ky::Matrix{T},
         Ux::Matrix{T}, Uy::Matrix{T}, lam_x::Vector{T}, lam_y::Vector{T},
         b1_2d::Matrix{T}, inv_lam::Matrix{T}, w::Vector{T},
-        xa::T, Lx::T, ya::T, Ly::T, h::T, tol::T, max_iters::Int) where {T <: AbstractFloat}
+        xa::T, Lx::T, ya::T, Ly::T, h::T, tol::T, max_iters::Int,
+        B0::T = zero(T)) where {T <: AbstractFloat}
     s3 = sqrt(T(3))
-    c1 = T(0.5) - s3 / T(6)
-    c2 = T(0.5) + s3 / T(6)
-    a2_11 = one(T) / T(24)
-    a2_12 = one(T) / T(8) - s3 / T(12)
-    a2_21 = one(T) / T(8) + s3 / T(12)
-    a2_22 = a2_11
-    ba1 = T(0.25) + s3 / T(12)
-    ba2 = T(0.25) - s3 / T(12)
-    c1h = c1 * h
-    c2h = c2 * h
-    h2 = h * h
+    a11 = T(0.25)
+    a12 = T(0.25) - s3 / T(6)
+    a21 = T(0.25) + s3 / T(6)
+    a22 = a11
     half_h = T(0.5) * h
+    # Complex Lorentz form: v = vx + i vy, v̇ = f - i ω v with ω = -B0 (q = -1).
+    # Stage velocities satisfy (I + i h ω A) [V1; V2] = [r1; r2]; precompute 2×2 inverse once.
+    ω = -B0
+    i_hω = Complex{T}(zero(T), h * ω)
+    c11 = one(Complex{T}) + i_hω * a11
+    c12 = i_hω * a12
+    c21 = i_hω * a21
+    c22 = one(Complex{T}) + i_hω * a22
+    inv_det = inv(c11 * c22 - c12 * c21)
+    m11 = c22 * inv_det
+    m12 = -c12 * inv_det
+    m21 = -c21 * inv_det
+    m22 = c11 * inv_det
+    ha11 = h * a11
+    ha12 = h * a12
+    ha21 = h * a21
+    ha22 = h * a22
 
     @inbounds for p in eachindex(X, Y, Vx, Vy, X1, Y1, X2, Y2)
-        X1[p] = X[p] + c1h * Vx[p]
-        Y1[p] = Y[p] + c1h * Vy[p]
-        X2[p] = X[p] + c2h * Vx[p]
-        Y2[p] = Y[p] + c2h * Vy[p]
+        v0 = Complex{T}(Vx[p], Vy[p])
+        V1 = (m11 + m12) * v0
+        V2 = (m21 + m22) * v0
+        X1[p] = X[p] + ha11 * real(V1) + ha12 * real(V2)
+        Y1[p] = Y[p] + ha11 * imag(V1) + ha12 * imag(V2)
+        X2[p] = X[p] + ha21 * real(V1) + ha22 * real(V2)
+        Y2[p] = Y[p] + ha21 * imag(V1) + ha22 * imag(V2)
     end
     iters = 0
     step_conv = false
@@ -559,10 +602,17 @@ function _low2d_step_gauss4!(
                 bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi1, X1[p], Y1[p])
             fx2, fy2 = _low2d_eval_grad_point!(
                 bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi2, X2[p], Y2[p])
-            x1n = X[p] + c1h * Vx[p] + h2 * (a2_11 * fx1 + a2_12 * fx2)
-            y1n = Y[p] + c1h * Vy[p] + h2 * (a2_11 * fy1 + a2_12 * fy2)
-            x2n = X[p] + c2h * Vx[p] + h2 * (a2_21 * fx1 + a2_22 * fx2)
-            y2n = Y[p] + c2h * Vy[p] + h2 * (a2_21 * fy1 + a2_22 * fy2)
+            f1 = Complex{T}(fx1, fy1)
+            f2 = Complex{T}(fx2, fy2)
+            v0 = Complex{T}(Vx[p], Vy[p])
+            r1 = v0 + ha11 * f1 + ha12 * f2
+            r2 = v0 + ha21 * f1 + ha22 * f2
+            V1 = m11 * r1 + m12 * r2
+            V2 = m21 * r1 + m22 * r2
+            x1n = X[p] + ha11 * real(V1) + ha12 * real(V2)
+            y1n = Y[p] + ha11 * imag(V1) + ha12 * imag(V2)
+            x2n = X[p] + ha21 * real(V1) + ha22 * real(V2)
+            y2n = Y[p] + ha21 * imag(V1) + ha22 * imag(V2)
             d = max(abs(x1n - X1[p]), abs(y1n - Y1[p]), abs(x2n - X2[p]), abs(y2n - Y2[p]))
             if d > max_diff
                 max_diff = d
@@ -590,10 +640,19 @@ function _low2d_step_gauss4!(
             bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi1, X1[p], Y1[p])
         fx2, fy2 = _low2d_eval_grad_point!(
             bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi2, X2[p], Y2[p])
-        X[p] = xa + mod(X[p] + h * Vx[p] + h2 * (ba1 * fx1 + ba2 * fx2) - xa, Lx)
-        Y[p] = ya + mod(Y[p] + h * Vy[p] + h2 * (ba1 * fy1 + ba2 * fy2) - ya, Ly)
-        Vx[p] += half_h * (fx1 + fx2)
-        Vy[p] += half_h * (fy1 + fy2)
+        f1 = Complex{T}(fx1, fy1)
+        f2 = Complex{T}(fx2, fy2)
+        v0 = Complex{T}(Vx[p], Vy[p])
+        r1 = v0 + ha11 * f1 + ha12 * f2
+        r2 = v0 + ha21 * f1 + ha22 * f2
+        V1 = m11 * r1 + m12 * r2
+        V2 = m21 * r1 + m22 * r2
+        Vsum = V1 + V2
+        X[p] = xa + mod(X[p] + half_h * real(Vsum) - xa, Lx)
+        Y[p] = ya + mod(Y[p] + half_h * imag(Vsum) - ya, Ly)
+        v_new = v0 + half_h * ((f1 + f2) - Complex{T}(zero(T), ω) * Vsum)
+        Vx[p] = real(v_new)
+        Vy[p] = imag(v_new)
     end
     ep, gp = _low2d_deposit_and_poisson!(
         Phi, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
@@ -703,6 +762,7 @@ function _integrate_low_2d(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DAnsatz
 
     max_it_used = 0
     all_converged = true
+    B0 = problem.B0
 
     if scheme === :midpoint
         Xb = similar(X)
@@ -712,7 +772,7 @@ function _integrate_low_2d(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DAnsatz
                 X, Y, Vx, Vy, Xb, Yb, Phi, R, G, Tmp, Hat,
                 bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis,
                 Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, w,
-                xa, Lx, ya, Ly, h, tol, max_iters)
+                xa, Lx, ya, Ly, h, tol, max_iters, B0)
             if iters > max_it_used
                 max_it_used = iters
             end
@@ -743,7 +803,7 @@ function _integrate_low_2d(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DAnsatz
                 bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis,
                 breaks_x, breaks_y, gl_xi, gl_w,
                 Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, w,
-                xa, xb, Lx, ya, yb, Ly, h, tol, max_iters)
+                xa, xb, Lx, ya, yb, Ly, h, tol, max_iters, B0)
             if iters > max_it_used
                 max_it_used = iters
             end
@@ -768,7 +828,7 @@ function _integrate_low_2d(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DAnsatz
                 X, Y, Vx, Vy, X1, Y1, X2, Y2, Phi, Phi1, Phi2, R, G, Tmp, Hat,
                 bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis,
                 Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, w,
-                xa, Lx, ya, Ly, h, tol, max_iters)
+                xa, Lx, ya, Ly, h, tol, max_iters, B0)
             if iters > max_it_used
                 max_it_used = iters
             end

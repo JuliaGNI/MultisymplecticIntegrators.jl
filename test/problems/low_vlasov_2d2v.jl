@@ -450,4 +450,91 @@ end
             end
         end
     end
+
+    @testset "External uniform magnetic field B0 (cyclotron gyration, Bernstein waves, order)" begin
+        # Guard checks on invalid B0
+        @test_throws r"^ArgumentError: external magnetic field B0 must be a real number, got Bool" LowVlasov2DProblem(;
+            initial_distribution = (x, y, vx, vy, ::Any) -> 1.0,
+            timespan = (0.0, 1.0), timestep = 0.1,
+            xspan = ((0.0, 2.0), (0.0, 2.0)), vspan = ((-1.0, 1.0), (-1.0, 1.0)),
+            B0 = true)
+        @test_throws r"^ArgumentError: external magnetic field B0 must be finite" LowVlasov2DProblem(;
+            initial_distribution = (x, y, vx, vy, ::Any) -> 1.0,
+            timespan = (0.0, 1.0), timestep = 0.1,
+            xspan = ((0.0, 2.0), (0.0, 2.0)), vspan = ((-1.0, 1.0), (-1.0, 1.0)),
+            B0 = Inf)
+
+        # Cyclotron rotation of a spatially uniform drifting distribution (ϕ ≡ 0) across two B0 values
+        f0_drift(x, y, vx, vy, ::Any) = exp(-0.5 * ((vx - 1.1)^2 + (vy - 0.35)^2)) /
+                                        (2.0 * Float64(pi))
+        for B0_val in (0.7, 2.3)
+            T_end = 1.6
+            ans_c = LowFlowMap2DAnsatz(; degree = (3, 3), ncells = (6, 6),
+                xspan = ((0.0, 4.0), (0.0, 4.0)), vspan = ((-5.0, 5.0), (-5.0, 5.0)),
+                nparticles = (6, 6, 6, 6), seeding = :tensor)
+            # Temporal convergence: midpoint & energy_conserving O(h^2), gauss4 O(h^4)
+            dts = (0.2, 0.1, 0.05)
+            for (sc, lo_ord) in ((:midpoint, 1.9), (:energy_conserving, 1.9), (
+                :gauss4, 3.8))
+                errs = Float64[]
+                for h_dt in dts
+                    p_c = LowVlasov2DProblem(;
+                        initial_distribution = f0_drift,
+                        timespan = (0.0, T_end), timestep = h_dt,
+                        xspan = ((0.0, 4.0), (0.0, 4.0)),
+                        vspan = ((-5.0, 5.0), (-5.0, 5.0)),
+                        B0 = B0_val)
+                    r_c = integrate(p_c, SpaceTimeGalerkin(ans_c, LowVariationalCoupling(;
+                        scheme = sc)))
+                    @test r_c.converged
+                    # Exact rotation: P(t) = R(-B0 t) P(0) (q = -1 -> dPx/dt = -B0 Py, dPy/dt = +B0 Px)
+                    θ = B0_val * T_end
+                    px_ex = r_c.momentum_x[1] * cos(θ) - r_c.momentum_y[1] * sin(θ)
+                    py_ex = r_c.momentum_x[1] * sin(θ) + r_c.momentum_y[1] * cos(θ)
+                    push!(errs, hypot(r_c.momentum_x[end] - px_ex, r_c.momentum_y[end] -
+                                                                   py_ex))
+                    # Exact kinetic-energy conservation for pure magnetic gyration
+                    @test maximum(abs.(r_c.total_energy .- r_c.total_energy[1])) /
+                          abs(r_c.total_energy[1]) < 1e-13
+                end
+                ord = log2(errs[2] / errs[3])
+                @test ord > lo_ord
+            end
+        end
+
+        # Coupled nonlinear magnetized oblique Landau / Bernstein wave: energy & Gauss to machine precision
+        prob_b = NonlinearVlasovPoisson.bernstein_2d(;
+            k = (0.5, 0.5), alpha = (0.15, 0.05), B0 = 1.4, vmax = 5.5,
+            timespan = (0.0, 4.0), timestep = 0.1)
+        prob_b0 = NonlinearVlasovPoisson.bernstein_2d(;
+            k = (0.5, 0.5), alpha = (0.15, 0.05), B0 = 0.0, vmax = 5.5,
+            timespan = (0.0, 4.0), timestep = 0.1)
+        ans_b = LowFlowMap2DAnsatz(; degree = (3, 3), ncells = (6, 6),
+            xspan = xspan(prob_b), vspan = vspan(prob_b),
+            nparticles = 512, seeding = :halton, velocity_stretch = 1.5)
+        c_ec = LowVariationalCoupling(; scheme = :energy_conserving)
+        res_b = integrate(prob_b, SpaceTimeGalerkin(ans_b, c_ec))
+        res_b0 = integrate(prob_b0, SpaceTimeGalerkin(ans_b, c_ec))
+        @test res_b.converged
+        @test maximum(abs.(res_b.total_energy .- res_b.total_energy[1])) /
+              abs(res_b.total_energy[1]) < 1e-13
+        @test maximum(res_b.gauss_residual) < 1e-12
+        # Negative control: B0 != 0 must visibly alter the electrostatic evolution vs B0 == 0
+        @test abs(res_b.electric_energy[end] - res_b0.electric_energy[end]) /
+              res_b0.electric_energy[1] > 1e-2
+
+        # Float32 with B0 != 0 across all three schemes
+        prob_b32 = NonlinearVlasovPoisson.bernstein_2d(;
+            T = Float32, B0 = 1.2f0, timespan = (0.0f0, 0.4f0), timestep = 0.1f0)
+        ans_b32 = LowFlowMap2DAnsatz(; degree = (3, 3), ncells = (6, 6),
+            xspan = xspan(prob_b32), vspan = vspan(prob_b32),
+            nparticles = 128, seeding = :halton, velocity_stretch = 1.5f0)
+        for sc in (:midpoint, :energy_conserving, :gauss4)
+            r32 = @inferred integrate(prob_b32,
+                SpaceTimeGalerkin(ans_b32, LowVariationalCoupling(; scheme = sc)))
+            @test eltype(r32.total_energy) === Float32
+            @test r32.converged
+            @test maximum(r32.gauss_residual) < 1.0f-4
+        end
+    end
 end
