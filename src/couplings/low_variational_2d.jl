@@ -375,7 +375,7 @@ function _low2d_step_midpoint!(
         Ux::Matrix{T}, Uy::Matrix{T}, lam_x::Vector{T}, lam_y::Vector{T},
         b1_2d::Matrix{T}, inv_lam::Matrix{T}, w::Vector{T},
         xa::T, Lx::T, ya::T, Ly::T, h::T, tol::T, max_iters::Int,
-        B0::T = zero(T)) where {T <: AbstractFloat}
+        B0::T) where {T <: AbstractFloat}
     half_h = T(0.5) * h
     quarter_h2 = T(0.25) * h * h
     # Electron charge q = -1: v̇_x = ∂_x ϕ - B0 v_y, v̇_y = ∂_y ϕ + B0 v_x.
@@ -458,7 +458,7 @@ function _low2d_step_energy_conserving!(
         b1_2d::Matrix{T}, inv_lam::Matrix{T}, w::Vector{T},
         xa::T, xb::T, Lx::T, ya::T, yb::T, Ly::T,
         h::T, tol::T, max_iters::Int,
-        B0::T = zero(T)) where {T <: AbstractFloat}
+        B0::T) where {T <: AbstractFloat}
     half_h = T(0.5) * h
     half_h2 = T(0.5) * h * h
     α = -half_h * B0
@@ -548,7 +548,7 @@ function _low2d_step_gauss4!(
         Ux::Matrix{T}, Uy::Matrix{T}, lam_x::Vector{T}, lam_y::Vector{T},
         b1_2d::Matrix{T}, inv_lam::Matrix{T}, w::Vector{T},
         xa::T, Lx::T, ya::T, Ly::T, h::T, tol::T, max_iters::Int,
-        B0::T = zero(T)) where {T <: AbstractFloat}
+        B0::T) where {T <: AbstractFloat}
     s3 = sqrt(T(3))
     a11 = T(0.25)
     a12 = T(0.25) - s3 / T(6)

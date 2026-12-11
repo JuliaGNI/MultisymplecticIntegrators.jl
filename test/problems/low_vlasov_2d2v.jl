@@ -455,16 +455,22 @@ include("../helpers/nonlinear_vp_reference.jl")
 
     @testset "External uniform magnetic field B0 (cyclotron gyration, Bernstein waves, order)" begin
         # Guard checks on invalid B0
-        @test_throws r"^ArgumentError: external magnetic field B0 must be a real number, got Bool" LowVlasov2DProblem(;
+        @test_throws r"^ArgumentError: external magnetic field B0 must not be a Bool" LowVlasov2DProblem(;
             initial_distribution = (x, y, vx, vy, ::Any) -> 1.0,
             timespan = (0.0, 1.0), timestep = 0.1,
             xspan = ((0.0, 2.0), (0.0, 2.0)), vspan = ((-1.0, 1.0), (-1.0, 1.0)),
             B0 = true)
-        @test_throws r"^ArgumentError: external magnetic field B0 must be finite" LowVlasov2DProblem(;
+        @test_throws r"^ArgumentError: external magnetic field B0 must be finite in Float64" LowVlasov2DProblem(;
             initial_distribution = (x, y, vx, vy, ::Any) -> 1.0,
             timespan = (0.0, 1.0), timestep = 0.1,
             xspan = ((0.0, 2.0), (0.0, 2.0)), vspan = ((-1.0, 1.0), (-1.0, 1.0)),
             B0 = Inf)
+        @test_throws r"^ArgumentError: external magnetic field B0 must be finite in Float32" LowVlasov2DProblem(;
+            initial_distribution = (x, y, vx, vy, ::Any) -> 1.0f0,
+            timespan = (0.0f0, 1.0f0), timestep = 0.1f0,
+            xspan = ((0.0f0, 2.0f0), (0.0f0, 2.0f0)),
+            vspan = ((-1.0f0, 1.0f0), (-1.0f0, 1.0f0)),
+            B0 = 1e40)
         @test Base.ispublic(NonlinearVlasovPoisson, :bernstein_2d)
         @test NonlinearVlasovPoisson.landau_damping_2d(; B0 = 0.8).B0 == 0.8
         @test NonlinearVlasovPoisson.oblique_landau_2d(; B0 = -1.2).B0 == -1.2
@@ -479,7 +485,7 @@ include("../helpers/nonlinear_vp_reference.jl")
                 xspan = ((0.0, 4.0), (0.0, 4.0)), vspan = ((-5.0, 5.0), (-5.0, 5.0)),
                 nparticles = (6, 6, 6, 6), seeding = :tensor)
             # Temporal convergence: midpoint & energy_conserving O(h^2), gauss4 O(h^4)
-            dts = (0.2, 0.1, 0.05)
+            dts = (0.1, 0.05)
             for (sc, lo_ord) in ((:midpoint, 1.9), (:energy_conserving, 1.9), (
                 :gauss4, 3.8))
                 errs = Float64[]
@@ -503,8 +509,32 @@ include("../helpers/nonlinear_vp_reference.jl")
                     @test maximum(abs.(r_c.total_energy .- r_c.total_energy[1])) /
                           abs(r_c.total_energy[1]) < 1e-13
                 end
-                ord = log2(errs[2] / errs[3])
+                ord = log2(errs[1] / errs[2])
                 @test ord > lo_ord
+            end
+        end
+
+        # Coupled electric and magnetic update: temporal self-convergence of the final velocities
+        # of a nonlinear magnetised Landau run against a run at a quarter of the finest step. A
+        # Lorentz solve that leaves out the electric force lowers the order of :midpoint to about 1
+        # and that of :gauss4 to about 2.
+        for B0_val in (0.6, 1.3)
+            for (sc, lo_ord) in ((:midpoint, 1.9), (:energy_conserving, 1.9), (
+                :gauss4, 3.8))
+                v_end = map((0.1, 0.05, 0.0125)) do h_dt
+                    p_o = NonlinearVlasovPoisson.landau_damping_2d(; alpha = (0.2, 0.1),
+                        timespan = (0.0, 1.0), timestep = h_dt, B0 = B0_val)
+                    a_o = LowFlowMap2DAnsatz(; degree = (5, 5), ncells = (6, 6),
+                        xspan = xspan(p_o), vspan = vspan(p_o), nparticles = 256,
+                        seeding = :halton, velocity_stretch = 1.5)
+                    r_o = integrate(p_o,
+                        SpaceTimeGalerkin(a_o, LowVariationalCoupling(; scheme = sc)))
+                    @test r_o.converged
+                    vcat(r_o.velocities_x, r_o.velocities_y)
+                end
+                err_coarse = maximum(abs.(v_end[1] .- v_end[3]))
+                err_fine = maximum(abs.(v_end[2] .- v_end[3]))
+                @test log2(err_coarse / err_fine) > lo_ord
             end
         end
 

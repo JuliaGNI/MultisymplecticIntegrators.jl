@@ -116,10 +116,10 @@ function LowVlasov2DProblem(;
     (isfinite(h) && h > zero(T)) ||
         throw(ArgumentError("timestep must be finite and positive, got $h"))
     !(B0 isa Bool) ||
-        throw(ArgumentError("external magnetic field B0 must be a real number, got Bool $B0"))
+        throw(ArgumentError("external magnetic field B0 must not be a Bool, got $B0"))
     B0_T = convert(T, B0)
     isfinite(B0_T) ||
-        throw(ArgumentError("external magnetic field B0 must be finite, got $B0"))
+        throw(ArgumentError("external magnetic field B0 must be finite in $T, got $B0"))
     return LowVlasov2DProblem{T, typeof(initial_distribution), typeof(params)}(
         initial_distribution, params, tspan, h, xsp, vsp, B0_T)
 end
@@ -303,8 +303,7 @@ end
 Build a [`LowVlasov2DProblem`](@ref) for 2D2V oblique nonlinear Landau damping with wavevector
 `k = (kₓ, k_y)`, optional uniform out-of-plane magnetic field `B0`, and initial density
 `f₀(x, y, vₓ, v_y) = (1 + alpha * cos(kₓ * x + k_y * y)) * exp(-(vₓ² + v_y²)/2) / (2π)`.
-For `B0 == 0`, rotational invariance matches 1D1V Landau damping at wavenumber `‖k‖₂`; for
-`B0 != 0`, perpendicular propagation excites undamped electron Bernstein harmonics.
+For `B0 == 0`, rotational invariance matches 1D1V Landau damping at wavenumber `‖k‖₂`.
 """
 function oblique_landau_2d(; T::Type{<:AbstractFloat} = Float64, k = (T(0.3), T(0.4)),
         alpha = T(0.5), vmax = T(5.5),
@@ -352,7 +351,9 @@ end
         timespan = (zero(T), T(40.0)), timestep = T(0.1))
 
 Build a [`LowVlasov2DProblem`](@ref) for 2D2V perpendicular electron Bernstein waves in a uniform
-out-of-plane magnetic field `B0 * e_z`.
+out-of-plane magnetic field `B0 * e_z` on `[0, 2π / k[1]] × [0, 2π / k[2]]` and `[-vmax, vmax]²`
+with the initial density of [`NonlinearVlasovPoisson.landau_damping_2d`](@ref),
+`f₀(x, y, vₓ, v_y) = (1 + alpha[1] * cos(k[1] * x) + alpha[2] * cos(k[2] * y)) * exp(-(vₓ² + v_y²)/2) / (2π)`.
 """
 function bernstein_2d(; T::Type{<:AbstractFloat} = Float64, k = (T(0.5), T(0.5)),
         alpha = (T(0.05), zero(T)), B0::Real = one(T), vmax = T(5.5),
