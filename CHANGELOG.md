@@ -238,6 +238,19 @@ keeping.
 
 ### New Features
 
+- **2+1D (`t + x + v`) fibred variational slab for linearised split-parity Vlasov–Poisson
+  (`FibredLagrangianProblem`, `LinearisedParityVlasov`, `FibredSpaceTimeAnsatz`,
+  `FibredSchurCoupling`, `resonant_velocity_mesh`, `vspan`).** Implements periodic-in-`x` ×
+  velocity-fibre B-spline discretisations (uniform, resonant-graded via `GeneralMesh`, and
+  low-rank `v²`-Krylov Galerkin subspaces) with exact base-potential Poisson Schur elimination,
+  machine-precision discrete Gauss law on neutral data, and discrete Fowler–Kruskal–Oberman
+  free-energy conservation for both monotone Maxwellian Landau damping and pole-free indefinite
+  two-stream equilibria in `Float32` and `Float64`. The constant spatial mode (`λ = 0`) is part of
+  the time step: its potential is zero by the zero-mean condition, its fibre streams freely, and
+  its kinetic part enters `free_energy`. The reported `gauss_residual` is the Poisson residual
+  `|λ_m ϕ̂_m + ⟨1, p̂_m⟩|` evaluated from the momentum over all modes, not a re-evaluation of the
+  equation that defines `ϕ̂`; on the constant mode it is the net charge `|⟨1, p̂⟩|`, so non-neutral
+  data shows up in it instead of being hidden.
 - **Co-moving periodic B-spline ansatz (`CoMovingSplineAnsatz`).** Implements a variational
   co-moving periodic B-spline slab `u(t̂, x) = ∑ c_{k,j} φ_k(t̂) B_j(x - s(t̂))` with collective
   translation `s(t̂)` and knot-aligned periodic Gauss quadrature, solved by truncated-SVD `Newton`
