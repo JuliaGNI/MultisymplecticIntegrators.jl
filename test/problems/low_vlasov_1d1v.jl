@@ -178,6 +178,15 @@ end
         @test_throws r"^ArgumentError: velocity_stretch must be finite and non-negative" LowFlowMapAnsatz(;
             ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0), nparticles = 4,
             velocity_stretch = -0.5)
+        @test_throws r"^ArgumentError: velocity_stretch = 800.0 overflows sinh" LowFlowMapAnsatz(;
+            ncells = 8, xspan = (0.0, 2.0), vspan = (-2.0, 2.0), nparticles = 4,
+            velocity_stretch = 800.0)
+        @test_throws r"^ArgumentError: velocity_stretch = 100.0 overflows sinh" LowFlowMapAnsatz(;
+            ncells = 8, xspan = (0.0f0, 2.0f0), vspan = (-2.0f0, 2.0f0), nparticles = 4,
+            velocity_stretch = 100.0f0)
+        @test LowFlowMapAnsatz(;
+            ncells = 8, xspan = (0.0f0, 2.0f0), vspan = (-2.0f0, 2.0f0),
+            nparticles = 4, velocity_stretch = 80.0f0).velocity_stretch == 80.0f0
 
         a_halton_int = LowFlowMapAnsatz(; ncells = 8, xspan = (0.0, 2.0),
             vspan = (-2.0, 2.0), nparticles = 32, seeding = :halton, velocity_stretch = 2.0)
@@ -377,19 +386,21 @@ end
         # default tolerance 100 eps(T), which an absolute test on positions never meets.
         f0_s(x, v, p) = (1 + p.α * cos(p.k * (x - p.s))) * exp(-v^2 / 2) /
                         sqrt(2 * oftype(x, π))
-        function shifted_run(s::T) where {T}
+        function shifted_run(s::T, scheme) where {T}
             L = T(4) * T(π)
             prob = LowVlasovProblem(; initial_distribution = f0_s,
                 params = (s = s, k = T(0.5), α = T(0.5)), timespan = (zero(T), T(2)),
                 timestep = T(0.1), xspan = (s, s + L), vspan = (-T(6), T(6)))
             ans = LowFlowMapAnsatz(; degree = 3, ncells = 16, xspan = (s, s + L),
                 vspan = (-T(6), T(6)), nparticles = (24, 32))
-            return integrate(prob, SpaceTimeGalerkin(ans))
+            return integrate(prob, SpaceTimeGalerkin(ans, LowVariationalCoupling(; scheme)))
         end
         # The shifted run moves each position by its rounding at |x| ≈ s, ulp(s) / L relative.
-        for (s, rtol) in ((1000.0, 1e-10), (200.0f0, 1.0f-4))
-            res_0 = shifted_run(zero(s))
-            res_s = shifted_run(s)
+        @testset "$scheme, $(typeof(s))" for scheme in (:midpoint, :energy_conserving, :gauss4),
+            (s, rtol) in ((1000.0, 1e-10), (200.0f0, 1.0f-4))
+
+            res_0 = shifted_run(zero(s), scheme)
+            res_s = shifted_run(s, scheme)
             @test res_s.converged
             @test res_0.max_iterations <= 10
             @test res_s.max_iterations <= 10
@@ -613,5 +624,32 @@ end
             vspan = (-2.0, 2.0), nparticles = 8, seeding = :halton)
         @test_throws r"^ArgumentError: initial_distribution must be finite and non-negative" integrate(
             prob_neg, SpaceTimeGalerkin(ans_neg_h))
+
+        # Second velocity moment 2 E_kin / L of a Maxwellian truncated to [-6, 6], whose exact
+        # value is 1 - 12 φ(6) up to a relative 2e-9, on the stretched tensor and Halton paths.
+        maxw(x, v, ::Any) = exp(-v^2 / 2) / sqrt(2 * oftype(v, π))
+        function seeded(::Type{T}, seeding, np) where {T}
+            L = T(4) * T(π)
+            prob = LowVlasovProblem(; initial_distribution = maxw,
+                timespan = (zero(T), T(0.1)), timestep = T(0.1), xspan = (zero(T), L),
+                vspan = (-T(6), T(6)))
+            ans = LowFlowMapAnsatz(; degree = 3, ncells = 8, xspan = (zero(T), L),
+                vspan = (-T(6), T(6)), nparticles = np, seeding,
+                velocity_stretch = T(2.2))
+            return integrate(prob, SpaceTimeGalerkin(ans)), L
+        end
+        m2_ref = 1 - 12 * exp(-18.0) / sqrt(2 * Float64(pi))
+        # Midpoint rule in the stretched coordinate on an integrand whose ends vanish to all
+        # orders: measured 1.6e-8 relative at 64 velocity markers.
+        res_t, L_t = seeded(Float64, :tensor, (4, 64))
+        @test isapprox(sum(res_t.weights), L_t; rtol = 8 * eps(Float64))
+        @test isapprox(2 * res_t.kinetic_energy[1] / L_t, m2_ref; rtol = 1e-6)
+        # Halton in Float32: the quasi-Monte Carlo error sits below log(N)² / N.
+        res_h32, L_h32 = seeded(Float32, :halton, 4096)
+        @test eltype(res_h32.weights) === Float32
+        @test res_h32.converged
+        @test isapprox(sum(res_h32.weights), L_h32; rtol = 8 * eps(Float32))
+        @test isapprox(2 * res_h32.kinetic_energy[1] / L_h32, m2_ref;
+            rtol = log(4096)^2 / 4096)
     end
 end

@@ -122,6 +122,8 @@ function LowFlowMapAnsatz(; degree::Integer = 3, ncells::Union{Nothing, Integer}
     beta = convert(Tx, velocity_stretch)
     (isfinite(beta) && beta ≥ zero(Tx)) || throw(ArgumentError(
         "velocity_stretch must be finite and non-negative, got $velocity_stretch"))
+    isfinite(sinh(beta)) || throw(ArgumentError(
+        "velocity_stretch = $velocity_stretch overflows sinh(velocity_stretch) in $Tx"))
 
     q_order = n === nothing ? d + 1 : Int(n)
     q_order ≥ d || throw(ArgumentError("n must be ≥ degree = $d, got $q_order"))
