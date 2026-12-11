@@ -12,7 +12,9 @@ potential `ϕ(t, x)` enforces the exact discrete Gauss law
 ```
 
 and eliminates `ϕ` in the `M_x`-orthonormal spatial eigenbasis via the exact per-mode Schur
-complement `M_{\\mathrm{eff},m} = M_{v,w} - (b_{v,w} b_{v,w}^T) / (λ_m + W_0)`. Because the
+complement `M_{\\mathrm{eff},m} = M_{v,w} - (b_{v,w} b_{v,w}^T) / (λ_m + W_0)` on every mode with
+`λ_m > 0`. On the constant mode, `ϕ̂_m = 0` by the zero-mean condition, and the fibre streams
+freely with `M_{v,w} ∂ₜΠ̂_m = p̂_m`. Because the
 elimination is exact at the discrete variational level, each midpoint step preserves the discrete
 Gauss law to machine precision and conserves the discrete Fowler–Kruskal–Oberman free energy for
 both monotone (positive-definite) and non-monotone (symmetric-indefinite) background slope weights
@@ -75,31 +77,29 @@ end
 
 # Evaluate electric energy, discrete Fowler–Kruskal–Oberman free energy, max discrete Gauss
 # residual, and modal base potential coefficients `phi_hat` from modal `(Pi_hat, p_hat)`.
+# The Gauss residual is the Poisson law `λ_m ϕ̂_m + ⟨1, p̂_m⟩ = 0`, read from the momentum: on
+# the constant mode (`coupled[m] == false`, `ϕ̂_m = 0`) it is the quasi-neutrality `⟨1, p̂_m⟩ = 0`.
 function _fibred_observables!(
         phi_hat::Vector{T}, pidot_buf::Vector{T}, tmp_buf::Vector{T},
         Pi_hat::Matrix{T}, p_hat::Matrix{T},
-        active_modes::Vector{Int}, lam::Vector{T}, W0::T, bv_r::Vector{T},
+        coupled::BitVector, lam::Vector{T}, W0::T, bv_r::Vector{T}, one_r::Vector{T},
         M_effs::Vector{Matrix{T}}, K_effs::Vector{Matrix{T}},
         F_Meff::Vector{BK}) where {T <: AbstractFloat, BK}
-    fill!(phi_hat, zero(T))
     ep = zero(T)
     fko = zero(T)
     max_g = zero(T)
-    @inbounds for (idx, m) in enumerate(active_modes)
+    @inbounds for m in eachindex(coupled)
         pm = view(p_hat, m, :)
         Pim = view(Pi_hat, m, :)
         copyto!(pidot_buf, pm)
-        ldiv!(F_Meff[idx], pidot_buf)
-        b_dot = dot(bv_r, pidot_buf)
-        denom = lam[m] + W0
-        phi_m = -b_dot / denom
+        ldiv!(F_Meff[m], pidot_buf)
+        phi_m = coupled[m] ? -dot(bv_r, pidot_buf) / (lam[m] + W0) : zero(T)
         phi_hat[m] = phi_m
-        g_res = abs(lam[m] * phi_m + b_dot + W0 * phi_m)
-        max_g = max(max_g, g_res)
+        max_g = max(max_g, abs(lam[m] * phi_m + dot(one_r, pm)))
         ep += T(0.5) * lam[m] * phi_m^2
-        mul!(tmp_buf, M_effs[idx], pidot_buf)
+        mul!(tmp_buf, M_effs[m], pidot_buf)
         e_kin = dot(pidot_buf, tmp_buf)
-        mul!(tmp_buf, K_effs[idx], Pim)
+        mul!(tmp_buf, K_effs[m], Pim)
         e_pot_v = dot(Pim, tmp_buf)
         fko += T(0.5) * (e_kin + e_pot_v)
     end
@@ -117,10 +117,13 @@ Euler–Lagrange slab with base-potential Schur elimination.
 Returns a named tuple `(; times, electric_energy, free_energy, gauss_residual, pi_coeffs,
 momentum_coeffs, phi_coeffs, dof_base, dof_fibre, dof_total)`:
 
-- `times`: step timestamps from `timespan(problem)[1]` to `timespan(problem)[2]`.
+- `times`: step timestamps from `timespan(problem)[1]` in steps of `timestep(problem)`, the last
+  at or before `timespan(problem)[2]`.
 - `electric_energy`: electrostatic field energy `½ ∫ (∂ₓϕ)² dx` at each step.
 - `free_energy`: discrete Fowler–Kruskal–Oberman free energy at each step.
-- `gauss_residual`: maximum modal discrete Gauss law residual at each step.
+- `gauss_residual`: maximum over the spatial modes of the discrete Poisson residual
+  `|λ_m ϕ̂_m + ⟨1, p̂_m⟩|` at each step; on the constant mode, where `ϕ̂_m = 0`, it is the net
+  charge `|⟨1, p̂_m⟩|`.
 - `pi_coeffs`, `momentum_coeffs`: final modal fibre coefficients `(Π̂, p̂)` of size
   `(dof_base, dof_fibre)`.
 - `phi_coeffs`: final periodic B-spline coefficients of the base potential `ϕ` of length
@@ -177,17 +180,17 @@ function _integrate_fibred(problem::FibredLagrangianProblem{T},
     lam_max = maximum(lam)
     lam_tol = T(100) * eps(T) * max(one(T), lam_max)
 
-    active_modes = Int[m for m in 1:nx if lam[m] > lam_tol]
-    n_active = length(active_modes)
-    n_active ≥ 1 || throw(ArgumentError("spatial stiffness matrix has no non-zero modes"))
+    # ϕ has zero mean, so ϕ̂_m = 0 on the constant mode (λ_m = 0): its fibre streams freely
+    # with M_{v,w} ∂ₜΠ̂_m = p̂_m, and every other mode couples to ϕ̂_m through the Schur complement.
+    coupled = lam .> lam_tol
+    any(coupled) || throw(ArgumentError("spatial stiffness matrix has no non-zero modes"))
 
     # Optional variational Galerkin velocity-fibre subspace V_r
-    vr = a.velocity_rank
-    use_reduced = vr !== nothing && vr < nv_full
-    r_dim = vr === nothing ? nv_full : min(vr, nv_full)
+    r_dim = a.velocity_rank
+    use_reduced = r_dim < nv_full
     if use_reduced
         Mv_v2_plain = Matrix{T}(Symmetric(Φv0 * Diagonal(wv2 .* (vs .^ 2)) * Φv0'))
-        V_r = _velocity_krylov_basis(Mv_id, Mv_v2_plain, vr)
+        V_r = _velocity_krylov_basis(Mv_id, Mv_v2_plain, r_dim)
     else
         V_r = Matrix{T}(undef, 0, 0)
     end
@@ -212,36 +215,44 @@ function _integrate_fibred(problem::FibredLagrangianProblem{T},
         Pi_hat = Pi_rhs / Mv_id_r
         p_hat = Ut_Φx_wx * Q0_quad * (Diagonal(wv_w) * (Φv0' * V_r))
         bv_r = Vector{T}(V_r' * bv_w)
+        # The Krylov basis starts at the constant function, so V_r V_rᵀ 1 = 1
+        one_r = Vector{T}(V_r' * ones(T, nv_full))
     else
         Pi_rhs = Ut_Φx_wx * P0_quad * (Diagonal(wv2) * Φv0')
         Pi_hat = Pi_rhs / Mv_id
         p_hat = Ut_Φx_wx * Q0_quad * (Diagonal(wv_w) * Φv0')
         bv_r = bv_w
+        one_r = ones(T, nv_full)
     end
 
     # Precompute per-mode Schur-complement operators and Bunch–Kaufman factorisations
-    M_effs = Vector{Matrix{T}}(undef, n_active)
-    K_effs = Vector{Matrix{T}}(undef, n_active)
-    B_step = Vector{Matrix{T}}(undef, n_active)
+    M_effs = Vector{Matrix{T}}(undef, nx)
+    K_effs = Vector{Matrix{T}}(undef, nx)
+    B_step = Vector{Matrix{T}}(undef, nx)
     inv_h = inv(h)
     quarter_h = T(0.25) * h
     denom_tol = T(100) * eps(T) * max(one(T), lam_max, abs(W0))
 
-    @inbounds for (idx, m) in enumerate(active_modes)
-        denom = lam[m] + W0
-        abs(denom) > denom_tol || throw(ArgumentError(
-            "singular Poisson Schur complement at spatial mode $m: λ_m + W₀ = $denom"))
-        M_full = Matrix{T}(Symmetric(Mv_w .- (bv_w * bv_w') ./ denom))
-        K_full = lam[m] .* Mv_v2
+    @inbounds for m in 1:nx
+        if coupled[m]
+            denom = lam[m] + W0
+            abs(denom) > denom_tol || throw(ArgumentError(
+                "singular Poisson Schur complement at spatial mode $m: λ_m + W₀ = $denom"))
+            M_full = Matrix{T}(Symmetric(Mv_w .- (bv_w * bv_w') ./ denom))
+            K_full = lam[m] .* Mv_v2
+        else
+            M_full = Mv_w
+            K_full = zeros(T, nv_full, nv_full)
+        end
         M_m = use_reduced ? Matrix{T}(Symmetric(V_r' * M_full * V_r)) : M_full
         K_m = use_reduced ? Matrix{T}(Symmetric(V_r' * K_full * V_r)) : K_full
-        M_effs[idx] = M_m
-        K_effs[idx] = K_m
-        B_step[idx] = Matrix{T}(Symmetric(inv_h .* M_m .- quarter_h .* K_m))
+        M_effs[m] = M_m
+        K_effs[m] = K_m
+        B_step[m] = Matrix{T}(Symmetric(inv_h .* M_m .- quarter_h .* K_m))
     end
-    F_step = [bunchkaufman(Symmetric(inv_h .* M_effs[idx] .+ quarter_h .* K_effs[idx]))
-              for idx in 1:n_active]
-    F_Meff = [bunchkaufman(Symmetric(M_effs[idx])) for idx in 1:n_active]
+    F_step = [bunchkaufman(Symmetric(inv_h .* M_effs[m] .+ quarter_h .* K_effs[m]))
+              for m in 1:nx]
+    F_Meff = [bunchkaufman(Symmetric(M_effs[m])) for m in 1:nx]
 
     # Time-stepping loop with preallocated per-mode buffers
     times = Vector{T}(undef, nsteps + 1)
@@ -256,34 +267,34 @@ function _integrate_fibred(problem::FibredLagrangianProblem{T},
 
     times[1] = t0
     electric_energy[1], free_energy[1], gauss_residual[1] = _fibred_observables!(
-        phi_hat, p0_buf, tmp_buf, Pi_hat, p_hat, active_modes, lam, W0, bv_r,
+        phi_hat, p0_buf, tmp_buf, Pi_hat, p_hat, coupled, lam, W0, bv_r, one_r,
         M_effs, K_effs, F_Meff)
 
     @inbounds for step in 1:nsteps
-        for (idx, m) in enumerate(active_modes)
+        for m in 1:nx
             P0_m = view(Pi_hat, m, :)
             p0_m = view(p_hat, m, :)
             copyto!(P0_buf, P0_m)
             # P1 = A_m \ (B_m * P0 + p0)
-            mul!(P1_buf, B_step[idx], P0_buf)
+            mul!(P1_buf, B_step[m], P0_buf)
             axpy!(one(T), p0_m, P1_buf)
-            ldiv!(F_step[idx], P1_buf)
+            ldiv!(F_step[m], P1_buf)
             # p1 = (M_m * (P1 - P0)) / h - (h/4) * K_m * (P0 + P1)
             for j in 1:r_dim
                 tmp_buf[j] = P1_buf[j] - P0_buf[j]
             end
-            mul!(p0_buf, M_effs[idx], tmp_buf, inv_h, zero(T))
+            mul!(p0_buf, M_effs[m], tmp_buf, inv_h, zero(T))
             for j in 1:r_dim
                 tmp_buf[j] = P0_buf[j] + P1_buf[j]
             end
-            mul!(p0_buf, K_effs[idx], tmp_buf, -quarter_h, one(T))
+            mul!(p0_buf, K_effs[m], tmp_buf, -quarter_h, one(T))
             copyto!(P0_m, P1_buf)
             copyto!(p0_m, p0_buf)
         end
         times[step + 1] = t0 + convert(T, step) * h
         electric_energy[step + 1], free_energy[step + 1],
         gauss_residual[step + 1] = _fibred_observables!(
-            phi_hat, p0_buf, tmp_buf, Pi_hat, p_hat, active_modes, lam, W0, bv_r,
+            phi_hat, p0_buf, tmp_buf, Pi_hat, p_hat, coupled, lam, W0, bv_r, one_r,
             M_effs, K_effs, F_Meff)
     end
 
