@@ -240,12 +240,18 @@ keeping.
 
 - **1D1V (`t + x + v`) nonlinear Vlasov–Poisson Low Lagrangian flow-map variational slab
   (`LowVlasovProblem`, `NonlinearVlasovPoisson`, `LowFlowMapAnsatz`, `LowVariationalCoupling`).**
-  Implements the implicit-midpoint discrete Euler–Lagrange slab of Low's (1958) Lagrangian action
-  with periodic `SimpleSplines` B-spline base potential (`UniformMesh` and `GeneralMesh`, degree ≥
-  2) and deterministic tensor-midpoint phase-space characteristics, preserving non-negativity of
-  phase-space weights, exact discrete Gauss law to machine precision, and bounded `O(h²)` total
-  energy oscillation on strong nonlinear Landau damping and nonlinear two-stream saturation in
-  `Float32` and `Float64`.
+  Implements Low's (1958) Lagrangian action with periodic `SimpleSplines` B-spline base potential
+  (`UniformMesh` and `GeneralMesh`, degree ≥ 2), deterministic tensor-midpoint or reflection-paired
+  2D Halton (`seeding = :halton`) phase-space characteristics with optional smooth core-concentrating
+  `velocity_stretch` (a value whose `sinh` overflows the element type is rejected with an
+  `ArgumentError`), and three variational time schemes in `Float32` and `Float64`:
+  `scheme = :midpoint`; exact cell-split Gauss–Legendre `:energy_conserving`, which conserves total
+  energy and the discrete Gauss law to machine precision once its per-step fixed-point iteration
+  converges, at any spline `degree ≥ 2`, though a large time step can keep the iteration from
+  converging; and 2-stage symplectic `:gauss4`, which is 4th-order only for spline `degree ≥ 5`
+  (lower degrees show knot-crossing order reduction). All three schemes stop their fixed-point
+  iteration on the change of the displacement from the step's start position, so the default
+  `tol = 100 * eps(T)` is also met on an `xspan` far from the origin.
 - **2+1D (`t + x + v`) fibred variational slab for linearised split-parity Vlasov–Poisson
   (`FibredLagrangianProblem`, `LinearisedParityVlasov`, `FibredSpaceTimeAnsatz`,
   `FibredSchurCoupling`, `resonant_velocity_mesh`, `vspan`).** Implements periodic-in-`x` ×

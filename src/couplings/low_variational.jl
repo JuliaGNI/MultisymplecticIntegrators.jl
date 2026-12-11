@@ -1,46 +1,58 @@
 """
-    LowVariationalCoupling(; tol = nothing, max_iterations = 40)
+    LowVariationalCoupling(; scheme = :midpoint, tol = nothing, max_iterations = 40)
 
-Implicit-midpoint variational slab coupling for a 1D1V (`t + x + v`) [`LowFlowMapAnsatz`](@ref)
+Implicit variational slab coupling for a 1D1V (`t + x + v`) [`LowFlowMapAnsatz`](@ref)
 on a [`LowVlasovProblem`](@ref).
 
-On every midpoint time slab `[t_n, t_{n+1}]`, variation of the discrete Low action with respect to
-the zero-mean periodic base potential `ϕ̄` and the characteristic positions `X_p` yields the
-coupled discrete Euler–Lagrange equations
+Three discrete time-integration schemes are supported, each enforcing the exact zero-mean periodic
+discrete Poisson equation `K_x ϕ = b_1 - ∑ w_p B(X_p)` and preserving non-negative Liouville
+weights `w_p ≥ 0`:
 
-```math
-K_x \\bar{\\phi} = b_1 - \\sum_p w_p B(\\bar{X}_p),
-\\qquad
-\\bar{X}_p = X_{p,n} + \\frac{h}{2} V_{p,n} + \\frac{h^2}{4} \\bar{\\phi}'(\\bar{X}_p),
-```
+- `:midpoint` (default): 2nd-order symplectic implicit-midpoint discrete Euler–Lagrange slab with
+  bounded `O(h²)` total energy oscillation. It solves
+  `X̄_p = X_{p,n} + (h/2) V_{p,n} + (h²/4) ϕ̄'(X̄_p)` with `ϕ̄` the potential of the charges at
+  `X̄`, then updates `X_{p,n+1} = X_{p,n} + h (V_{p,n} + ½ h ϕ̄'(X̄_p))` and
+  `V_{p,n+1} = V_{p,n} + h ϕ̄'(X̄_p)`.
+- `:energy_conserving`: 2nd-order time-reversible discrete-gradient slab. It solves
+  `X_{p,n+1} = X_{p,n} + h V_{p,n} + (h²/2) F̄_p` and updates `V_{p,n+1} = V_{p,n} + h F̄_p`, with
+  the exact cell-split Gauss–Legendre path average
+  `F̄_p = ∫₀¹ ϕ̄'(X_{p,n} + τ(X_{p,n+1} - X_{p,n})) dτ` across periodic mesh cells for
+  `ϕ̄ = ½(ϕ_n + ϕ_{n+1})`. Once the fixed-point iteration converges, it conserves total discrete
+  energy `E_kin + E_pot` and the discrete Gauss law to machine precision at any spline
+  `degree ≥ 2`; a large time step `h` can keep the iteration from converging.
+- `:gauss4`: 2-stage 4th-order symplectic Gauss–Legendre variational slab with stage positions
+  `X_{p,i} = X_{p,n} + c_i h V_{p,n} + h² ∑_j (A²)_{ij} ϕ_j'(X_{p,j})`, where `ϕ_j` is the
+  potential of the charges at stage `j`, followed by
+  `X_{p,n+1} = X_{p,n} + h V_{p,n} + h² ∑_j b_j (1 - c_j) ϕ_j'(X_{p,j})` and
+  `V_{p,n+1} = V_{p,n} + h ∑_j b_j ϕ_j'(X_{p,j})`. Achieves full 4th-order temporal convergence
+  and `O(h⁴)` energy oscillation when `degree ≥ 5` (so `E = -∂ₓϕ` is at least `C³` across mesh
+  knots); lower spline degrees exhibit knot-crossing order reduction.
 
-followed by the symplectic midpoint update `X_{p,n+1} = X_{p,n} + h (V_{p,n} + ½ h ϕ̄'(X̄_p))`
-(wrapped periodically on `xspan`) and `V_{p,n+1} = V_{p,n} + h ϕ̄'(X̄_p)`.
-
-`tol` sets the `L^∞` stopping tolerance on the change of the midpoint displacements
-`X̄_p - X_{p,n}` between two fixed-point iterations (default `100 * eps(T)` for problem element
-type `T`), and `max_iterations` caps the iterations per step.
-Because the particle weights `w_p ≥ 0` stay fixed along characteristics and the Poisson equation is
-solved exactly in the periodic B-spline space, every step preserves non-negativity of the phase
-density, exact Liouville weights, the discrete Gauss law to machine precision, and the symplectic
-2-form with bounded `O(h²)` total energy oscillation.
+`tol` sets the `L^∞` stopping tolerance on the change, between two fixed-point iterations, of the
+displacements from `X_{p,n}`: of `X̄_p` for `:midpoint`, of `X_{p,n+1}` for `:energy_conserving`,
+and of both stage positions for `:gauss4` (default `100 * eps(T)` for problem element type `T`).
+`max_iterations` caps the iterations per step.
 """
 struct LowVariationalCoupling{TT <: Union{Nothing, AbstractFloat}} <: SlabCoupling
+    scheme::Symbol
     tol::TT
     max_iterations::Int
 end
 
-function LowVariationalCoupling(;
+function LowVariationalCoupling(; scheme::Symbol = :midpoint,
         tol::Union{Nothing, Real} = nothing, max_iterations::Integer = 40)
+    (scheme === :midpoint || scheme === :energy_conserving || scheme === :gauss4) ||
+        throw(ArgumentError(
+            "scheme must be :midpoint, :energy_conserving, or :gauss4, got :$scheme"))
     mi = Int(max_iterations)
     mi ≥ 1 || throw(ArgumentError("max_iterations must be ≥ 1, got $max_iterations"))
     if tol === nothing
-        return LowVariationalCoupling{Nothing}(nothing, mi)
+        return LowVariationalCoupling{Nothing}(scheme, nothing, mi)
     end
     tval = float(tol)
     (isfinite(tval) && tval > zero(tval)) ||
         throw(ArgumentError("tol must be finite and positive, got $tol"))
-    return LowVariationalCoupling{typeof(tval)}(tval, mi)
+    return LowVariationalCoupling{typeof(tval)}(scheme, tval, mi)
 end
 
 function SpaceTimeGalerkin(ansatz::LowFlowMapAnsatz,
@@ -71,6 +83,109 @@ function _check_low_compatibility(problem::LowVlasovProblem{TP},
     vspan(problem) == vspan(ansatz) || throw(ArgumentError(
         "problem vspan $(vspan(problem)) does not match ansatz vspan $(vspan(ansatz))"))
     return nothing
+end
+
+# Radical-inverse Halton coordinate in `base` computed in at least Float64 and rounded to `T`.
+@inline function _radical_inverse(n::Int, base::Int, ::Type{T}) where {T <: AbstractFloat}
+    R = promote_type(Float64, T)
+    inv_b = inv(convert(R, base))
+    f = inv_b
+    r = zero(R)
+    k = n
+    while k > 0
+        r += f * convert(R, k % base)
+        k ÷= base
+        f *= inv_b
+    end
+    return convert(T, r)
+end
+
+# Smooth odd core-concentrating velocity map on `[v_a, v_b]` with exact Jacobian `dv / du`.
+@inline function _map_velocity(u::T, v_a::T, Lv::T, v_mid::T, v_half::T,
+        beta::T, sinh_beta::T) where {T <: AbstractFloat}
+    if iszero(beta)
+        return v_a + u * Lv, Lv
+    end
+    s = T(2) * u - one(T)
+    v = v_mid + v_half * sinh(beta * s) / sinh_beta
+    dv_du = Lv * beta * cosh(beta * s) / sinh_beta
+    return v, dv_du
+end
+
+# Initialise characteristic coordinates and normalised non-negative Liouville weights.
+function _seed_low_particles(problem::LowVlasovProblem{T},
+        a::LowFlowMapAnsatz{T}) where {T <: AbstractFloat}
+    x_a, x_b = xspan(problem)
+    v_a, v_b = vspan(problem)
+    L = x_b - x_a
+    Lv = v_b - v_a
+    v_mid = T(0.5) * (v_a + v_b)
+    v_half = T(0.5) * Lv
+    beta = a.velocity_stretch
+    sinh_beta = iszero(beta) ? one(T) : sinh(beta)
+    p = parameters(problem)
+
+    npx, npv = a.nparticles
+    np = npx * npv
+    X = Vector{T}(undef, np)
+    V = Vector{T}(undef, np)
+    w = Vector{T}(undef, np)
+
+    if a.seeding === :tensor
+        inv_npx = inv(convert(T, npx))
+        inv_npv = inv(convert(T, npv))
+        dx0 = L * inv_npx
+        idx = 0
+        @inbounds for ix in 1:npx
+            x0 = x_a + (convert(T, ix) - T(0.5)) * dx0
+            for iv in 1:npv
+                uv = (convert(T, iv) - T(0.5)) * inv_npv
+                v0, dv_du = _map_velocity(uv, v_a, Lv, v_mid, v_half, beta, sinh_beta)
+                fval = convert(T, problem.initial_distribution(x0, v0, p))
+                (isfinite(fval) && fval ≥ zero(T)) || throw(ArgumentError(
+                    "initial_distribution must be finite and non-negative, got $fval at ($x0, $v0)"))
+                idx += 1
+                X[idx] = x0
+                V[idx] = v0
+                w[idx] = fval * dx0 * dv_du * inv_npv
+            end
+        end
+    else
+        # Reflection-paired 2D Halton sequence (bases 2 and 3)
+        nhalf = np ÷ 2
+        inv_np = inv(convert(T, np))
+        @inbounds for i in 1:nhalf
+            ux = _radical_inverse(i, 2, T)
+            uv = _radical_inverse(i, 3, T)
+            v1, dv_du = _map_velocity(uv, v_a, Lv, v_mid, v_half, beta, sinh_beta)
+            v2 = T(2) * v_mid - v1
+            x1 = x_a + ux * L
+            x2 = x_a + (one(T) - ux) * L
+            area = L * dv_du * inv_np
+            f1 = convert(T, problem.initial_distribution(x1, v1, p))
+            (isfinite(f1) && f1 ≥ zero(T)) || throw(ArgumentError(
+                "initial_distribution must be finite and non-negative, got $f1 at ($x1, $v1)"))
+            f2 = convert(T, problem.initial_distribution(x2, v2, p))
+            (isfinite(f2) && f2 ≥ zero(T)) || throw(ArgumentError(
+                "initial_distribution must be finite and non-negative, got $f2 at ($x2, $v2)"))
+            j = 2 * i - 1
+            X[j] = x1
+            V[j] = v1
+            w[j] = f1 * area
+            X[j + 1] = x2
+            V[j + 1] = v2
+            w[j + 1] = f2 * area
+        end
+    end
+
+    sum_w = sum(w)
+    sum_w > zero(T) || throw(ArgumentError(
+        "initial_distribution integrates to zero on xspan × vspan"))
+    scale_w = L / sum_w
+    @inbounds for i in eachindex(w)
+        w[i] *= scale_w
+    end
+    return X, V, w
 end
 
 # Deposit particle weights onto periodic B-splines and solve the zero-mean Poisson system
@@ -120,6 +235,53 @@ function _low_eval_dphi!(dphi_out::Vector{T}, d_vals::Vector{T}, xbasis,
     return dphi_out
 end
 
+# Exact cell-split Gauss–Legendre path average `∫₀¹ ϕ'(x₀ + τ(x₁ - x₀)) dτ` over periodic mesh
+# cells. Because `ϕ'` is a degree `d - 1` polynomial inside each cell, `q = fld(d, 2) + 1` Gauss
+# points per crossed sub-segment integrate `(ϕ(x₁) - ϕ(x₀)) / (x₁ - x₀)` to machine precision with
+# zero cancellation as `x₁ → x₀` and zero heap allocations.
+function _low_eval_cellsplit_avg!(d_vals::Vector{T}, xbasis, breaks::Vector{T},
+        gl_xi::Vector{T}, gl_w::Vector{T}, phi::Vector{T},
+        x0::T, x1::T, x_a::T, x_b::T, L::T) where {T <: AbstractFloat}
+    dx = x1 - x0
+    a = dx ≥ zero(T) ? x0 : x1
+    span = abs(dx)
+    if span ≤ T(16) * eps(T) * max(L, abs(x0), one(T))
+        return spline_evaluate!(d_vals, xbasis, phi, T(0.5) * (x0 + x1), 1)
+    end
+    nc = length(breaks) - 1
+    cur_x = x_a + mod(a - x_a, L)
+    if cur_x ≥ x_b
+        cur_x = x_a
+    end
+    c = clamp(searchsortedlast(breaks, cur_x), 1, nc)
+    rem = span
+    acc = zero(T)
+    @inbounds while rem > zero(T)
+        cell_r = breaks[c + 1]
+        seg = min(rem, cell_r - cur_x)
+        if seg > zero(T)
+            half = T(0.5) * seg
+            mid = cur_x + half
+            seg_acc = zero(T)
+            for q in eachindex(gl_xi, gl_w)
+                seg_acc += gl_w[q] *
+                           spline_evaluate!(d_vals, xbasis, phi, mid + half * gl_xi[q], 1)
+            end
+            acc += half * seg_acc
+        end
+        cur_x += seg
+        rem -= seg
+        if rem > zero(T)
+            c += 1
+            if c > nc
+                c = 1
+                cur_x = x_a
+            end
+        end
+    end
+    return acc / span
+end
+
 # Compute total kinetic energy `½ ∑ w_p V_p²` and momentum `∑ w_p V_p` with zero allocations.
 function _low_kinetic_and_momentum(w::Vector{T}, V::Vector{T}) where {T <: AbstractFloat}
     ek = zero(T)
@@ -133,8 +295,7 @@ function _low_kinetic_and_momentum(w::Vector{T}, V::Vector{T}) where {T <: Abstr
     return T(0.5) * ek, mom
 end
 
-# Single-step midpoint fixed-point solve and symplectic update, factored into a helper so every
-# concrete type (`xbasis`, `F_poisson`) stays fully specialised and allocation-free.
+# Single-step implicit-midpoint fixed-point solve and symplectic update.
 function _low_step!(X::Vector{T}, V::Vector{T}, X_bar::Vector{T}, dphi_bar::Vector{T},
         phi::Vector{T}, rho_buf::Vector{T}, rhs_aug::Vector{T}, kphi_buf::Vector{T},
         b_vals::Vector{T}, d_vals::Vector{T}, xbasis, Kx::Matrix{T}, bx_one::Vector{T},
@@ -186,12 +347,147 @@ function _low_step!(X::Vector{T}, V::Vector{T}, X_bar::Vector{T}, dphi_bar::Vect
     return ep, ek, mom, step_g, iters, step_conv
 end
 
+# Single-step exact energy-conserving discrete-gradient update using cell-split Gauss–Legendre.
+function _low_step_energy_conserving!(X::Vector{T}, V::Vector{T}, X1::Vector{T},
+        F_avg::Vector{T}, phi0::Vector{T}, phi1::Vector{T}, phi_avg::Vector{T},
+        rho_buf::Vector{T}, rhs_aug::Vector{T}, kphi_buf::Vector{T},
+        b_vals::Vector{T}, d_vals::Vector{T}, xbasis, breaks::Vector{T},
+        gl_xi::Vector{T}, gl_w::Vector{T}, Kx::Matrix{T}, bx_one::Vector{T},
+        F_poisson::BK, w::Vector{T}, x_a::T, x_b::T, L::T, h::T, tol::T,
+        max_iters::Int) where {T <: AbstractFloat, BK}
+    half_h2 = T(0.5) * h * h
+    @inbounds for p in eachindex(X, V, X1, F_avg)
+        fp0 = spline_evaluate!(d_vals, xbasis, phi0, X[p], 1)
+        F_avg[p] = fp0
+        X1[p] = X[p] + h * V[p] + half_h2 * fp0
+    end
+    iters = 0
+    step_conv = false
+    for k in 1:max_iters
+        iters = k
+        _low_deposit_and_poisson!(
+            phi1, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X1, w)
+        @inbounds for i in eachindex(phi0, phi1, phi_avg)
+            phi_avg[i] = T(0.5) * (phi0[i] + phi1[i])
+        end
+        # The change of the displacement X₁ - X is `h²/2` times the change of the path average,
+        # which carries no rounding of `|X|`, so the test stays meaningful far from the origin.
+        max_diff = zero(T)
+        @inbounds for p in eachindex(X, V, X1, F_avg)
+            fp = _low_eval_cellsplit_avg!(
+                d_vals, xbasis, breaks, gl_xi, gl_w, phi_avg, X[p], X1[p], x_a, x_b, L)
+            d = half_h2 * abs(fp - F_avg[p])
+            if d > max_diff
+                max_diff = d
+            end
+            F_avg[p] = fp
+            X1[p] = X[p] + h * V[p] + half_h2 * fp
+        end
+        if max_diff ≤ tol
+            step_conv = true
+            break
+        end
+    end
+    ep, step_g = _low_deposit_and_poisson!(
+        phi1, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X1, w)
+    @inbounds for i in eachindex(phi0, phi1, phi_avg)
+        phi_avg[i] = T(0.5) * (phi0[i] + phi1[i])
+    end
+    @inbounds for p in eachindex(X, V, X1)
+        fp = _low_eval_cellsplit_avg!(
+            d_vals, xbasis, breaks, gl_xi, gl_w, phi_avg, X[p], X1[p], x_a, x_b, L)
+        X[p] = x_a + mod(X1[p] - x_a, L)
+        V[p] = V[p] + h * fp
+    end
+    copyto!(phi0, phi1)
+    ek, mom = _low_kinetic_and_momentum(w, V)
+    return ep, ek, mom, step_g, iters, step_conv
+end
+
+# Single-step 2-stage 4th-order symplectic Gauss–Legendre variational update.
+function _low_step_gauss4!(X::Vector{T}, V::Vector{T}, X1::Vector{T}, X2::Vector{T},
+        F1::Vector{T}, F2::Vector{T}, phi::Vector{T}, phi1::Vector{T}, phi2::Vector{T},
+        rho_buf::Vector{T}, rhs_aug::Vector{T}, kphi_buf::Vector{T},
+        b_vals::Vector{T}, d_vals::Vector{T}, xbasis, Kx::Matrix{T}, bx_one::Vector{T},
+        F_poisson::BK, w::Vector{T}, x_a::T, L::T, h::T, tol::T,
+        max_iters::Int) where {T <: AbstractFloat, BK}
+    s3 = sqrt(T(3))
+    c1 = T(0.5) - s3 / T(6)
+    c2 = T(0.5) + s3 / T(6)
+    a2_11 = one(T) / T(24)
+    a2_12 = one(T) / T(8) - s3 / T(12)
+    a2_21 = one(T) / T(8) + s3 / T(12)
+    a2_22 = a2_11
+    ba1 = T(0.25) + s3 / T(12)
+    ba2 = T(0.25) - s3 / T(12)
+    c1h = c1 * h
+    c2h = c2 * h
+    h2 = h * h
+    half_h = T(0.5) * h
+
+    @inbounds for p in eachindex(X, V, X1, X2, F1, F2)
+        X1[p] = X[p] + c1h * V[p]
+        X2[p] = X[p] + c2h * V[p]
+        F1[p] = zero(T)
+        F2[p] = zero(T)
+    end
+    iters = 0
+    step_conv = false
+    for k in 1:max_iters
+        iters = k
+        _low_deposit_and_poisson!(
+            phi1, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X1, w)
+        _low_deposit_and_poisson!(
+            phi2, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X2, w)
+        # The change of each stage displacement Xᵢ - X is `h²` times the change of `A² F`,
+        # which carries no rounding of `|X|`, so the test stays meaningful far from the origin.
+        max_diff = zero(T)
+        @inbounds for p in eachindex(X, V, X1, X2, F1, F2)
+            f1 = spline_evaluate!(d_vals, xbasis, phi1, X1[p], 1)
+            f2 = spline_evaluate!(d_vals, xbasis, phi2, X2[p], 1)
+            df1 = f1 - F1[p]
+            df2 = f2 - F2[p]
+            d = h2 * max(abs(a2_11 * df1 + a2_12 * df2), abs(a2_21 * df1 + a2_22 * df2))
+            if d > max_diff
+                max_diff = d
+            end
+            F1[p] = f1
+            F2[p] = f2
+            X1[p] = X[p] + c1h * V[p] + h2 * (a2_11 * f1 + a2_12 * f2)
+            X2[p] = X[p] + c2h * V[p] + h2 * (a2_21 * f1 + a2_22 * f2)
+        end
+        if max_diff ≤ tol
+            step_conv = true
+            break
+        end
+    end
+    _, g1 = _low_deposit_and_poisson!(
+        phi1, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X1, w)
+    _, g2 = _low_deposit_and_poisson!(
+        phi2, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X2, w)
+    step_g = max(g1, g2)
+    _low_eval_dphi!(F1, d_vals, xbasis, phi1, X1)
+    _low_eval_dphi!(F2, d_vals, xbasis, phi2, X2)
+    @inbounds for p in eachindex(X, V, F1, F2)
+        f1 = F1[p]
+        f2 = F2[p]
+        X[p] = x_a + mod(X[p] + h * V[p] + h2 * (ba1 * f1 + ba2 * f2) - x_a, L)
+        V[p] = V[p] + half_h * (f1 + f2)
+    end
+    ep, g_post = _low_deposit_and_poisson!(
+        phi, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X, w)
+    step_g = max(step_g, g_post)
+    ek, mom = _low_kinetic_and_momentum(w, V)
+    return ep, ek, mom, step_g, iters, step_conv
+end
+
 """
     integrate(problem::LowVlasovProblem,
               method::SpaceTimeGalerkin{<:LowFlowMapAnsatz, <:LowVariationalCoupling})
 
 Integrate a 1D1V (`t + x + v`) [`LowVlasovProblem`](@ref) with a [`LowFlowMapAnsatz`](@ref) and
-[`LowVariationalCoupling`](@ref) using the implicit-midpoint discrete Low variational slab.
+[`LowVariationalCoupling`](@ref) using the selected Low variational slab scheme (`:midpoint`,
+`:energy_conserving`, or `:gauss4`).
 
 Returns a named tuple `(; times, electric_energy, kinetic_energy, total_energy, momentum,
 gauss_residual, positions, velocities, weights, phi_coeffs, max_iterations, converged)`:
@@ -203,10 +499,10 @@ gauss_residual, positions, velocities, weights, phi_coeffs, max_iterations, conv
 - `momentum`: total characteristic momentum `∑ w_p V_p` at each step.
 - `gauss_residual`: maximum discrete Gauss law residual `‖K_x ϕ - (b_1 - ρ)‖_∞` at each step.
 - `positions`, `velocities`, `weights`: final characteristic positions (wrapped into `xspan`),
-  velocities, and non-negative normalised Liouville weights of length `Npx * Npv`.
+  velocities, and non-negative normalised Liouville weights.
 - `phi_coeffs`: final periodic B-spline coefficients of the zero-mean base potential `ϕ`.
-- `max_iterations`: maximum midpoint fixed-point iteration count reached across all steps.
-- `converged`: `true` if every step satisfied the midpoint tolerance within `max_iterations`.
+- `max_iterations`: maximum fixed-point iteration count reached across all steps.
+- `converged`: `true` if every step satisfied the fixed-point tolerance within `max_iterations`.
 """
 function integrate(problem::LowVlasovProblem,
         method::SpaceTimeGalerkin{<:LowFlowMapAnsatz, <:LowVariationalCoupling})
@@ -225,6 +521,7 @@ function _integrate_low(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T},
 
     tol = c.tol === nothing ? T(100) * eps(T) : convert(T, c.tol)
     max_iters = c.max_iterations
+    scheme = c.scheme
 
     # Spatial periodic B-spline stiffness matrix and zero-mean augmented Poisson factorisation
     xq = a.xquadrature
@@ -237,45 +534,11 @@ function _integrate_low(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T},
     K_aug = [Kx bx_one; bx_one' zero(T)]
     F_poisson = bunchkaufman(Symmetric(K_aug))
 
-    # Quiet deterministic tensor-midpoint phase-space quadrature on xspan × vspan
     x_a, x_b = xspan(problem)
-    v_a, v_b = vspan(problem)
     L = x_b - x_a
-    npx, npv = a.nparticles
-    np = npx * npv
-    dx0 = L / convert(T, npx)
-    dv0 = (v_b - v_a) / convert(T, npv)
-    cell_area = dx0 * dv0
-    p = parameters(problem)
+    X, V, w = _seed_low_particles(problem, a)
 
-    X = Vector{T}(undef, np)
-    V = Vector{T}(undef, np)
-    w = Vector{T}(undef, np)
-    idx = 0
-    @inbounds for ix in 1:npx
-        x0 = x_a + (convert(T, ix) - T(0.5)) * dx0
-        for iv in 1:npv
-            v0 = v_a + (convert(T, iv) - T(0.5)) * dv0
-            fval = convert(T, problem.initial_distribution(x0, v0, p))
-            (isfinite(fval) && fval ≥ zero(T)) || throw(ArgumentError(
-                "initial_distribution must be finite and non-negative, got $fval at ($x0, $v0)"))
-            wp = fval * cell_area
-            idx += 1
-            X[idx] = x0
-            V[idx] = v0
-            w[idx] = wp
-        end
-    end
-    sum_w = sum(w)
-    sum_w > zero(T) || throw(ArgumentError(
-        "initial_distribution integrates to zero on xspan × vspan"))
-    # Enforce exact discrete quasineutrality ∑ w_p = L on the truncated velocity domain
-    scale_w = L / sum_w
-    @inbounds for i in eachindex(w)
-        w[i] *= scale_w
-    end
-
-    # Preallocate output histories and step workspaces
+    # Preallocate output histories and shared workspaces
     times = Vector{T}(undef, nsteps + 1)
     electric_energy = Vector{T}(undef, nsteps + 1)
     kinetic_energy = Vector{T}(undef, nsteps + 1)
@@ -289,8 +552,6 @@ function _integrate_low(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T},
     kphi_buf = zeros(T, nx)
     b_vals = zeros(T, degree(xbasis) + 1)
     d_vals = zeros(T, degree(xbasis) + 1)
-    X_bar = similar(X)
-    dphi_bar = similar(X)
 
     times[1] = t0
     ep0, g0 = _low_deposit_and_poisson!(
@@ -304,20 +565,75 @@ function _integrate_low(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T},
 
     max_it_used = 0
     all_converged = true
-    @inbounds for step in 1:nsteps
-        ep, ek, mom, step_g, iters, step_conv = _low_step!(
-            X, V, X_bar, dphi_bar, phi, rho_buf, rhs_aug, kphi_buf, b_vals, d_vals,
-            xbasis, Kx, bx_one, F_poisson, w, x_a, L, h, tol, max_iters)
-        if iters > max_it_used
-            max_it_used = iters
+
+    if scheme === :midpoint
+        X_bar = similar(X)
+        dphi_bar = similar(X)
+        @inbounds for step in 1:nsteps
+            ep, ek, mom, step_g, iters, step_conv = _low_step!(
+                X, V, X_bar, dphi_bar, phi, rho_buf, rhs_aug, kphi_buf, b_vals, d_vals,
+                xbasis, Kx, bx_one, F_poisson, w, x_a, L, h, tol, max_iters)
+            if iters > max_it_used
+                max_it_used = iters
+            end
+            all_converged &= step_conv
+            times[step + 1] = t0 + convert(T, step) * h
+            electric_energy[step + 1] = ep
+            kinetic_energy[step + 1] = ek
+            total_energy[step + 1] = ek + ep
+            momentum[step + 1] = mom
+            gauss_residual[step + 1] = step_g
         end
-        all_converged &= step_conv
-        times[step + 1] = t0 + convert(T, step) * h
-        electric_energy[step + 1] = ep
-        kinetic_energy[step + 1] = ek
-        total_energy[step + 1] = ek + ep
-        momentum[step + 1] = mom
-        gauss_residual[step + 1] = step_g
+    elseif scheme === :energy_conserving
+        X1 = similar(X)
+        F_avg = similar(X)
+        phi1 = zeros(T, nx)
+        phi_avg = zeros(T, nx)
+        breaks = Vector{T}(breakpoints(mesh(xbasis)))
+        nq_seg = fld(degree(xbasis), 2) + 1
+        ref_quad = SplineQuadrature(
+            BSplineBasis(UniformMesh(1, -one(T) .. one(T)), 1, Free()); nq = nq_seg)
+        gl_xi = Vector{T}(quadrature_nodes(ref_quad))
+        gl_w = Vector{T}(quadrature_weights(ref_quad))
+        @inbounds for step in 1:nsteps
+            ep, ek, mom, step_g, iters, step_conv = _low_step_energy_conserving!(
+                X, V, X1, F_avg, phi, phi1, phi_avg, rho_buf,
+                rhs_aug, kphi_buf, b_vals, d_vals,
+                xbasis, breaks, gl_xi, gl_w, Kx, bx_one, F_poisson, w, x_a, x_b, L, h, tol,
+                max_iters)
+            if iters > max_it_used
+                max_it_used = iters
+            end
+            all_converged &= step_conv
+            times[step + 1] = t0 + convert(T, step) * h
+            electric_energy[step + 1] = ep
+            kinetic_energy[step + 1] = ek
+            total_energy[step + 1] = ek + ep
+            momentum[step + 1] = mom
+            gauss_residual[step + 1] = step_g
+        end
+    else
+        X1 = similar(X)
+        X2 = similar(X)
+        F1 = similar(X)
+        F2 = similar(X)
+        phi1 = zeros(T, nx)
+        phi2 = zeros(T, nx)
+        @inbounds for step in 1:nsteps
+            ep, ek, mom, step_g, iters, step_conv = _low_step_gauss4!(
+                X, V, X1, X2, F1, F2, phi, phi1, phi2, rho_buf, rhs_aug, kphi_buf,
+                b_vals, d_vals, xbasis, Kx, bx_one, F_poisson, w, x_a, L, h, tol, max_iters)
+            if iters > max_it_used
+                max_it_used = iters
+            end
+            all_converged &= step_conv
+            times[step + 1] = t0 + convert(T, step) * h
+            electric_energy[step + 1] = ep
+            kinetic_energy[step + 1] = ek
+            total_energy[step + 1] = ek + ep
+            momentum[step + 1] = mom
+            gauss_residual[step + 1] = step_g
+        end
     end
 
     return (;
