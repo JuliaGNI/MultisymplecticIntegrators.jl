@@ -1,39 +1,13 @@
 using GeometricBase: datatype, parameters, timespan, timestep
 using JET
-using LinearAlgebra: dot, norm
+using LinearAlgebra: norm
 using MultisymplecticIntegrators
 using SimpleSplines: GeneralMesh, UniformMesh, (..), ncells as spline_ncells
 using Test
 
 const M = MultisymplecticIntegrators
 
-# Independent high-resolution Störmer–Verlet spectral reference for single-mode k
-# linearised Vlasov–Poisson in (P, Q) on v ∈ [0, Vmax].
-function reference_linearised_vp(kind::Symbol, k::Float64, alpha::Float64, T::Float64,
-        dt::Float64; Nv::Int = 512, Vmax::Float64 = 8.0)
-    dv = Vmax / Nv
-    v = [(j - 0.5) * dv for j in 1:Nv]
-    fM = exp.(-0.5 .* v .^ 2) ./ sqrt(2.0 * Float64(pi))
-    w = kind === :maxwellian ? fM : (v .^ 2 .- 2.0) .* fM
-    L = 2.0 * Float64(pi) / k
-    P = zeros(Nv)
-    Q = fill(-alpha, Nv)
-    phi_from_Q(Qv) = -(2.0 * dv / k^2) * dot(w, Qv)
-    epot_from_Q(Qv) = 0.25 * L * k^2 * phi_from_Q(Qv)^2
-    nsteps = round(Int, T / dt)
-    ts = collect(0:nsteps) .* dt
-    E_pot = Vector{Float64}(undef, nsteps + 1)
-    E_pot[1] = epot_from_Q(Q)
-    k2v2 = (k^2) .* (v .^ 2)
-    for step in 1:nsteps
-        Q .-= (0.5 * dt) .* k2v2 .* P
-        Phi = phi_from_Q(Q)
-        P .+= dt .* (Q .- Phi)
-        Q .-= (0.5 * dt) .* k2v2 .* P
-        E_pot[step + 1] = epot_from_Q(Q)
-    end
-    return (; ts, E_pot)
-end
+include("../helpers/linearised_vp_reference.jl")
 
 function measure_landau_rates(ts::AbstractVector, E_pot::AbstractVector)
     peaks = Int[]
@@ -200,6 +174,15 @@ end
         ref = reference_linearised_vp(:maxwellian, k, alpha, 15.0, dt; Nv = 512, Vmax = 8.0)
         rates_ref = measure_landau_rates(ref.ts, ref.E_pot)
 
+        # The reference shares the time discretisation, so the relative error of E_pot is the
+        # velocity error plus a fixed spatial part of 1.0e-6 (12 against 48 cells in x, graded
+        # Mv = 32). scripts/fibred_landau_velocity_error.jl measures, on Julia 1.13.5, aarch64
+        # Linux: graded Mv = 8, 16, 24 give 1.6e-3, 8.0e-6, 2.1e-6; at Mv = 24, ranks 6, 10, 12,
+        # 14 give 0.77, 1.1e-2, 8.0e-6, 2.2e-6. The bound is twice the error of the resolved runs
+        # (Mv = 24, full and rank 14), and half the error of the coarser mesh Mv = 16 and of the
+        # dropped rank 12, which must fail it.
+        err_bound = 4e-6
+
         # Coarse Mv = 8: resonant-graded velocity B-splines outperform uniform velocity B-splines
         a_unif8 = FibredSpaceTimeAnsatz(;
             degree = (3, 3), ncells = (12, 8), xspan = xspan(prob), vspan = vspan(prob))
@@ -221,7 +204,7 @@ end
         rates_g24 = measure_landau_rates(rg24.times, rg24.electric_energy)
         dFKO_24 = maximum(abs.(rg24.free_energy .- rg24.free_energy[1])) /
                   abs(rg24.free_energy[1])
-        @test err_g24 < 2e-3
+        @test err_g24 < err_bound
         @test abs(rates_g24.omega_r - rates_ref.omega_r) < 0.01
         @test abs(rates_g24.gamma - rates_ref.gamma) < 0.01
         @test dFKO_24 < 1e-12
@@ -230,9 +213,16 @@ end
         @test rg24.dof_fibre == 27
         @test rg24.dof_total == 12 * 27 + 12
 
+        # Mutant: the coarser graded mesh Mv = 16 fails the bound
+        a_grad16 = FibredSpaceTimeAnsatz(;
+            degree = (3, 3), ncells = (12, 16), xspan = xspan(prob),
+            vmesh = resonant_velocity_mesh(16, vmax; v_res = 2.83))
+        rg16 = integrate(prob, SpaceTimeGalerkin(a_grad16))
+        @test norm(rg16.electric_energy .- ref.E_pot) / norm(ref.E_pot) > err_bound
+
         # Low-rank even-polynomial v²-Krylov velocity-fibre reduction: monotone accuracy in rank
         errs_lr = Float64[]
-        for r in (6, 10, 14)
+        for r in (6, 10, 12, 14)
             a_lr = FibredSpaceTimeAnsatz(;
                 degree = (3, 3), ncells = (12, 24), xspan = xspan(prob),
                 vmesh = vm24, velocity_rank = r)
@@ -245,8 +235,10 @@ end
             @test dFKO_lr < 1e-9
             @test maximum(rlr.gauss_residual) < 1e-13
         end
-        @test errs_lr[3] < errs_lr[2] < errs_lr[1]
-        @test errs_lr[3] < 2e-3
+        @test errs_lr[4] < errs_lr[3] < errs_lr[2] < errs_lr[1]
+        @test errs_lr[4] < err_bound
+        # Mutant: dropping rank 14 to 12 fails the bound
+        @test errs_lr[3] > err_bound
     end
 
     @testset "Non-monotone two-stream instability (pole-free sign-changing weight)" begin
