@@ -108,8 +108,8 @@ initial_guess(method::SpaceTimeGalerkin) = method.initial_guess
 
 The nonlinear solver of a slab: GeometricSolvers' `Newton`, globalised by the dogleg trust region
 of `GeometricSolvers.DogLeg`, with the LU of `GeometricSolvers.LUFactorization` as its linear solve
-for a tensor B-spline ansatz. The symbolic, the network and the fixed-boundary families give it a
-truncated SVD instead.
+for a tensor B-spline ansatz. The symbolic, the network, the fixed-boundary and the co-moving
+spline families give it a truncated SVD instead.
 """
 function default_solver(::SpaceTimeGalerkin)
     return GeometricSolvers.Newton(; linsolve = GeometricSolvers.LUFactorization(),

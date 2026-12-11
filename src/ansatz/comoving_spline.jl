@@ -27,10 +27,17 @@ a sharp feature), `xspan` defaults to `(first(xmesh), last(xmesh))` and `ncells[
 `p + 1` for degree `p`). Both degrees must be at least 1, `ncells[1] ≥ 1`, and `ncells[2] ≥ 4`.
 
 `CoMovingSplineAnsatz` pairs with [`CoefficientRestriction`](@ref) and uses a truncated-SVD
-`GeometricSolvers.Newton` solver (`rtol = √eps(T)`) by default, so uniform periodic meshes with
-exact shift symmetry remain well-posed. It supports unforced, translation-invariant periodic
-problems (densities whose parameters carry no `:x` key and `forcing = nothing`); space-dependent
-densities and forced problems are refused by [`check_ansatz`](@ref).
+`GeometricSolvers.Newton` solver (`rtol = √eps(T)`) by default. A field with no slope, `∂ₓu ≡ 0`,
+does not depend on the shift, so the shift columns of the slab Jacobian vanish there; the truncated
+SVD keeps such a slab solvable. It supports unforced, translation-invariant periodic problems
+(densities whose parameters carry no `:x` key and `forcing = nothing`); space-dependent densities
+and forced problems are refused by [`check_ansatz`](@ref).
+
+The solution on `xgrid(problem)` is the physical field. The trace of a step (the `traces` of
+[`integrate`](@ref)) is stored in the co-moving frame: its value at the node `ξ_r` of
+[`space_quadrature_nodes`](@ref) belongs to the physical point `ξ_r + s_top (mod L)`, where `s_top`
+is the shift at the top of the slab, which the run does not record. A diagnostic that integrates a
+translation-invariant density over the period, such as [`energy_error`](@ref), is unaffected.
 """
 struct CoMovingSplineAnsatz{
     T, BT <: TensorProductBasis{T, 2}, QB <: TensorProductQuadrature} <: SpaceTimeAnsatz
@@ -115,6 +122,11 @@ space_basis(ansatz::CoMovingSplineAnsatz) = bases(basis(ansatz))[2]
 ntime_functions(ansatz::CoMovingSplineAnsatz) = nbasis(time_basis(ansatz))
 nspace_functions(ansatz::CoMovingSplineAnsatz) = nbasis(space_basis(ansatz))
 
+"""
+The nodes `ξ_r` of the reference space quadrature, the co-moving points the ansatz stores its trace
+at. The physical point of a node is `ξ_r + s_top (mod L)`, with the shift `s_top` at the top of the
+slab.
+"""
 function space_quadrature_nodes(ansatz::CoMovingSplineAnsatz)
     return quadrature_nodes(quadratures(quadrature(ansatz))[2])
 end
@@ -124,6 +136,12 @@ function default_solver(::SpaceTimeGalerkin{<:CoMovingSplineAnsatz})
         globalization = GeometricSolvers.DogLeg())
 end
 
+"""
+    newton_cut(ansatz::CoMovingSplineAnsatz, ::Type{T})
+
+A co-moving slab's SVD is cut at `√eps(T)`, which drops the shift directions of a slab whose field
+has no slope.
+"""
 newton_cut(::CoMovingSplineAnsatz, ::Type{T}) where {T} = sqrt(eps(T))
 
 function check_ansatz(problem::LagrangianPDEProblem{PT}, a::CoMovingSplineAnsatz{T}) where {
@@ -185,7 +203,10 @@ The cache block of a [`CoMovingSplineAnsatz`](@ref): holds the spline coefficien
 `(Nt, Nx, D)`, collective shift coefficients `shifts` of length `Nt`, interior weak-form residuals
 `residual_c` and `residual_s`, the previous slab's top coefficients `top_c` and shift history
 `top_s` (`[s_top, s_prev_top]`), precomputed reference quadrature tables `tabulation`, spatial
-basis `xbasis`, and scratch buffers for shift slopes and `w`.
+basis `xbasis`, and scratch buffers for shift slopes and `w`. `output` holds the physical output
+points, `trace` the reference basis at the space quadrature nodes, `xspan` the period, and
+`top_derivatives[a, k + 1]` the `k`-th derivative of the time basis function `a` at the top of the
+slab, `t̂ = 1`.
 """
 struct CoMovingSplineSlab{ST, T, XB}
     coeffs::Array{ST, 3}
