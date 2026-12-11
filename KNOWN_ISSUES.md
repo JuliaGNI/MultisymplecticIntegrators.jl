@@ -334,9 +334,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K56 · The box scheme copies the initial level into its cache twice on the first step.
 
-- location: `src/baselines/box_scheme.jl:463` (`initial_guess!`) and `:511` (`read_initial_level!`)
+- location: `src/baselines/box_scheme.jl:492` (`initial_guess!`) and `:540` (`read_initial_level!`)
 - evidence: `initial_guess!` copies `sol.u`, `sol.v` and `sol.w` into the cache when `c.steps == 0`,
-  and `integrate_step!` then calls `read_initial_level!` (`:498`), which copies the same three
+  and `integrate_step!` then calls `read_initial_level!` (`:526`), which copies the same three
   arrays again. Removing the second copy makes a bare `integrate_step!` start from a zero cache, so
   the choice of the one copy that stays is a design decision.
 - kind: dead code
@@ -391,22 +391,22 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K61 · JET reports runtime dispatches in the box scheme's `residual!` and in the construction of its cache.
 
-- location: `src/baselines/box_scheme.jl:359`
+- location: `src/baselines/box_scheme.jl:386`
 - evidence: `JET.report_opt` with `target_modules = (MultisymplecticIntegrators,)` reports on
   `residual!` and on `cache(int, T)` of a `BoxScheme()` integrator at all eight entries of
   `test/helpers/quality_cases.jl` (`Float64` and `Float32`, `D = 1` and `D = 2`, unforced on
-  `Wave.problem` and `VectorWave.problem` and forced on the manufactured problem): six reports on
-  `residual!` and five on `cache` at each entry, on Julia 1.13.4 with JET 0.13.1. Five are in
-  `check_box_density` (`:140`), which runs once per cache, when `cache(int, T)` builds it, and
-  which `residual!` reaches through the cache: the call of its closure `partials` (`:146`), whose
-  `point_derivatives(…, Val(D))` takes the runtime `D = components(problem)`, and the `all` of its
-  checks at `:158`, `:175`, `:179` and `:186`, which read the partials that call returns. The
-  sixth, on `residual!` alone, is the call through the barrier
-  `box_residual!(b, x, c, problem, Val(components(problem)), tc)` (`:359`), dispatched at run time
+  `Wave.problem` and `VectorWave.problem` and forced on the manufactured problem): three reports on
+  `residual!` and two on `cache` at each entry, on Julia 1.13.5 with JET 0.13.7. Two are in
+  `check_box_density` (`:142`), which runs once per cache, when `cache(int, T)` builds it, and
+  which `residual!` reaches through the cache: its two calls of `box_coefficients` (`:154` and
+  `:157`), whose `Val(D)` takes the runtime `D = components(problem)`; each call's result is
+  asserted `NTuple{2, T}`, so the checks after it infer. The third, on `residual!` alone, is the
+  call through the barrier
+  `box_residual!(b, x, c, problem, Val(components(problem)), tc)` (`:386`), dispatched at run time
   one call below `residual!`, because `components(problem)` is a runtime integer. JET stops at this
   dispatch, so while it stays the forced entries of the box scheme repeat the reports of the
   unforced ones and do not see the forced row of `box_residual!`: with a forcing that returns its
-  value through `Base.inferencebarrier`, the count on `residual!` stays at six at the four forced
+  value through `Base.inferencebarrier`, the count on `residual!` stays at three at the four forced
   box-scheme entries, where it goes from none to two at the forced slab entries. The sixteen
   checks of the testset "JET: box scheme" in `test/quality/jet.jl` are `@test_broken` for these
   findings, so a fix fails them as unexpected passes. Issue #70 tracks it.
@@ -784,7 +784,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K98 · A step on a GeometricSolvers method dispatches `check_solver_status` and `record_step!` at run time, because the seam's status infers the abstract `SolverStatus`.
 
-- location: `src/core/slab_integrator.jl:970-972`, `src/baselines/box_scheme.jl:503-505`;
+- location: `src/core/slab_integrator.jl:970-972`, `src/baselines/box_scheme.jl:532-534`;
   GeometricIntegratorsBase 0.7.3, `ext/GeometricIntegratorsBaseGeometricSolversExt.jl:28`,
   `:77-79`
 - evidence: the extension holds the built solver as `held::Base.RefValue{Any}`, so
@@ -974,3 +974,26 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-05; a limit of the chosen form: the default takes `GeometricSolvers.DogLeg()`
   at the stop of its options
+
+### K110 · On Julia 1.14 and later, a Newton solve of a periodic B-spline slab on a uniform mesh throws a `MethodError` from GeometricSolvers 0.1.6's dual-type walk.
+
+- location: `test/problems/space_dependent_and_periodic.jl:279`
+- evidence: a periodic basis on a `UniformMesh` caches its mass as a `SimpleSplines.CirculantMass`,
+  which holds an `AbstractFFTs.ScaledPlan`; on any other mesh it does not (SimpleSplines 0.5.0,
+  `src/mass.jl:579`). GeometricSolvers 0.1.6 walks the type of the solve's arguments for
+  `ForwardDiff.Dual` leaves. On Julia 1.14 and later the walk
+  takes a `TypeVar` field type of the plan's `UnionAll` body for a type and throws
+  `MethodError: no method matching _collect_dual_types!(::Vector{DataType}, ::TypeVar,
+  ::IdSet{Any})` at `src/nonlinear/implicit.jl:56` of that release. With only GeometricSolvers and
+  FFTW loaded, `GeometricSolvers._has_dual_in_type(typeof(plan_rfft(zeros(8))))` throws it on
+  Julia 1.15.0-DEV.1245 and returns `false` on 1.13.5 (GeometricSolvers 0.1.6, FFTW 1.10.0,
+  AbstractFFTs 1.5.0); CI's `Julia pre` job, 1.14.0-beta2, fails the testset "Periodic
+  LinearTransport and SineGordon" with it, at the uniform periodic `LinearTransport` run. The
+  periodic `SineGordon` run of the same testset, on a `GradedMesh`, converges on 1.15.0-DEV.1245.
+  GeometricSolvers' pull request #186 fixes the walk on its `main`, where the same call returns
+  `false` on 1.15.0-DEV.1245, and no registered release holds that fix:
+  JuliaGNI/GeometricSolvers.jl#189. The `LinearTransport` run is `@test_broken` where
+  `VERSION ≥ v"1.14.0-"` and GeometricSolvers is older than 0.1.7, and runs in full on every other
+  version.
+- kind: upstream
+- found: #102
