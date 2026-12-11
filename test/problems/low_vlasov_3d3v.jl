@@ -2,7 +2,7 @@ using GeometricBase: datatype, parameters, timespan, timestep
 using JET
 using LinearAlgebra: norm
 using MultisymplecticIntegrators
-using SimpleSplines: GeneralMesh, UniformMesh, (..)
+using SimpleSplines: GeneralMesh
 using Test
 
 const M = MultisymplecticIntegrators
