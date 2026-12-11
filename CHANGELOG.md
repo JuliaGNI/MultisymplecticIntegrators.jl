@@ -246,9 +246,10 @@ keeping.
   eigenbasis 2D Poisson solver), deterministic tensor-midpoint or reflection-paired 2D/4D Halton
   (`seeding = :halton`) phase-space characteristics with optional smooth core-concentrating
   `velocity_stretch`, and three variational time schemes in `Float32` and `Float64`. On both slabs
-  a `velocity_stretch` whose `sinh` overflows the element type is rejected with an `ArgumentError`,
-  and the quadrature node count `n` must be at least the spline degree (per axis in 2D). The
-  schemes are `scheme = :midpoint`; exact cell-split Gauss–Legendre `:energy_conserving`, which
+  a `velocity_stretch` whose `sinh` overflows the element type is rejected with an `ArgumentError`.
+  On the 1D1V slab only, the quadrature node count `n` must also be at least the spline degree,
+  so that the stiffness matrix and the electric field energy are integrated exactly. The schemes
+  are `scheme = :midpoint`; exact cell-split Gauss–Legendre `:energy_conserving`, which
   conserves total energy and the discrete Gauss law to machine precision once its per-step
   fixed-point iteration converges, at any spline `degree ≥ 2`, though a large time step can keep
   the iteration from converging; and 2-stage symplectic `:gauss4`, which is 4th-order only for
