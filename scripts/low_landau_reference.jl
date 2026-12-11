@@ -98,9 +98,7 @@ function write_reference()
         println(io, "const LOW_LANDAU_REFERENCE = (;")
         println(io, "    timestep = ", H, ",")
         println(io, "    electric_energy = [")
-        for e in R
-            println(io, "        ", repr(e), ",")
-        end
+        println(io, join(("        " * repr(e) for e in R), ",\n"))
         println(io, "    ])")
     end
     for (name, e2, ep) in own
