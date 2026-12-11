@@ -147,7 +147,9 @@ function check_box_density(problem::LagrangianPDEProblem{T}) where {T}
     centres = [(nodes[j] + nodes[j + 1]) / 2 for j in 1:(length(nodes) - 1)]
     at(x) = point_parameters(problem.params, x)
     site(x) = at(x) === problem.params ? "" : " at x = $x"
-    tol(scale) = 64 * eps(T) * max(one(T), abs(scale))
+    # the scale of a density is free, so λ and λc² are compared relative to their own size; a unit
+    # floor would accept a coefficient of size eps(T) that varies across the centres
+    tol(scale) = 64 * eps(T) * abs(scale)
     x1 = first(centres)
     λ, slope = box_coefficients(problem.density, at(x1), T, Val(D), site(x1))::NTuple{2, T}
     for x2 in centres

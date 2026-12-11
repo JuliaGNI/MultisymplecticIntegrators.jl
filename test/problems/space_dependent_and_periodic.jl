@@ -220,6 +220,25 @@ end
             sym_prob, BoxScheme())
         @test_throws r"^ArgumentError: Predictor\(\) needs one constant ∂L/∂v / v" MultisymplecticIntegrators.predictor_mass(
             sym_density, (x = zero(T),), T, 1, (zero(T), T(3)))
+        # the scale s of a density is free: a constant λ = s and c² = 1 with a potential that varies
+        # with x is accepted at every scale, and λ or λc² that move by s between the box centres
+        # x = 1/2 and 3/2 are refused at every scale, s = eps(T) included
+        s_s = Symbolics.variable(:s)
+        scaled(L_expr, s) = LagrangianPDEProblem(
+            LagrangianDensity(L_expr, u_s, v_s, w_s; params = (x = zero(T), s = s));
+            ics_function = prob.ics_function, bcs_function = prob.bcs_function,
+            timespan = prob.timespan, timestep = prob.timestep,
+            xspan = (zero(T), T(2)), xstep = one(T), params = merge(prob.params, (s = s,)))
+        for s in (eps(T), T(1e-8), T(1e8))
+            λ, c² = MultisymplecticIntegrators.check_box_density(
+                scaled(s_s * (v_s^2 - w_s^2 - (1 + x_s) * u_s^2) / 2, s))
+            @test isapprox(λ, s; rtol = 8 * eps(T))
+            @test isapprox(c², one(T); rtol = 8 * eps(T))
+            @test_throws r"^ArgumentError: the box scheme integrates a density with spatially constant λ;" integrate(
+                scaled(s_s * (1 + x_s) * (v_s^2 - w_s^2 - u_s^2) / 2, s), BoxScheme())
+            @test_throws r"^ArgumentError: the box scheme integrates a density with spatially constant λc²;" integrate(
+                scaled(s_s * (v_s^2 - (1 + x_s) * w_s^2) / 2, s), BoxScheme())
+        end
         # the mixed term (x − 1/2) v w vanishes at the first box centre x = 1/2 and not at the
         # second, x = 3/2, so the class is refused there
         mixed_density = LagrangianDensity(
