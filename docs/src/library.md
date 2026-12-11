@@ -10,7 +10,7 @@ the box-scheme baseline.
 The manual is split by source layer, so that no generated page grows without bound: this page holds
 `methods.jl`, `core/`, `diagnostics.jl` and `baselines/`; the page *The ansatz families* holds
 `ansatz/`; *Couplings and initial guesses* holds `couplings/` and `initial_guess/`; and *Example
-problems and diagnostics* holds the problem layer, the submodules of the four example problems and
+problems and diagnostics* holds the problem layer, the submodules of the five example problems and
 the figures. The page *The slab seam* says how the parts of the slab integrator fit together.
 
 Each block that documents the top-level module names the source files of its layer, and Documenter

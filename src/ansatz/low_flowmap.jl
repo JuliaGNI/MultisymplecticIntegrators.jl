@@ -20,8 +20,11 @@ Characteristics `(X_p(t), V_p(t))` are initialised over `xspan × vspan` accordi
 When `velocity_stretch > 0` (parameter `β`), velocities are mapped through the smooth odd
 core-concentrating coordinate `v(u) = v_mid + v_half * sinh(β (2u - 1)) / sinh(β)` with its exact
 Jacobian weight, concentrating markers in the thermal and resonant core without truncating the
-velocity box. `n` sets the Gauss–Legendre quadrature node count per spatial cell (default
-`degree + 1`).
+velocity box.
+
+`n` sets the Gauss–Legendre quadrature node count per spatial cell (default `degree + 1`). It must
+be at least `degree`, so that the stiffness matrix, and with it the electric field energy
+`½ ∫ (∂ₓϕ)² dx`, is integrated exactly.
 """
 struct LowFlowMapAnsatz{
     T <: AbstractFloat, XB, XQ <: SplineQuadrature{T}} <: SpaceTimeAnsatz
@@ -119,9 +122,11 @@ function LowFlowMapAnsatz(; degree::Integer = 3, ncells::Union{Nothing, Integer}
     beta = convert(Tx, velocity_stretch)
     (isfinite(beta) && beta ≥ zero(Tx)) || throw(ArgumentError(
         "velocity_stretch must be finite and non-negative, got $velocity_stretch"))
+    isfinite(sinh(beta)) || throw(ArgumentError(
+        "velocity_stretch = $velocity_stretch overflows sinh(velocity_stretch) in $Tx"))
 
     q_order = n === nothing ? d + 1 : Int(n)
-    q_order ≥ 1 || throw(ArgumentError("n must be ≥ 1, got $q_order"))
+    q_order ≥ d || throw(ArgumentError("n must be ≥ degree = $d, got $q_order"))
 
     xbasis = BSplineBasis(mesh_x, d, Periodic())
     xquad = SplineQuadrature(xbasis; nq = q_order)

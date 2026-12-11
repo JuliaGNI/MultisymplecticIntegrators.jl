@@ -201,6 +201,52 @@ end
             params = (x = zero(T),))
         @test_throws r"^ArgumentError: Predictor\(\) needs one constant ∂L/∂v / v" MultisymplecticIntegrators.predictor_mass(
             mvar_density, (x = zero(T),), T, 1, (zero(T), one(T)))
+        # λ(x) = 1 + (x − 3/2)² on [0, 3] is 2 at the box centres x = 1/2 and 5/2 and 1 at x = 3/2,
+        # and it varies over the predictor's grid, so both refuse it
+        sym_density = LagrangianDensity(
+            (1 + (x_s - 3 // 2)^2) * (v_s^2 - w_s^2 - u_s^2) / 2, u_s, v_s, w_s;
+            params = (x = zero(T),))
+        sym_prob = LagrangianPDEProblem(sym_density;
+            ics_function = prob.ics_function, bcs_function = prob.bcs_function,
+            timespan = prob.timespan, timestep = prob.timestep,
+            xspan = (zero(T), T(3)), xstep = one(T), params = prob.params)
+        @test_throws r"^ArgumentError: the box scheme integrates a density with spatially constant λ;" integrate(
+            sym_prob, BoxScheme())
+        @test_throws r"^ArgumentError: Predictor\(\) needs one constant ∂L/∂v / v" MultisymplecticIntegrators.predictor_mass(
+            sym_density, (x = zero(T),), T, 1, (zero(T), T(3)))
+        # the scale s of a density is free: a constant λ = s and c² = 1 with a potential that varies
+        # with x is accepted at every scale, and λ or λc² that move by s between the box centres
+        # x = 1/2 and 3/2 are refused at every scale, s = eps(T) included
+        s_s = Symbolics.variable(:s)
+        scaled(L_expr, s) = LagrangianPDEProblem(
+            LagrangianDensity(L_expr, u_s, v_s, w_s; params = (x = zero(T), s = s));
+            ics_function = prob.ics_function, bcs_function = prob.bcs_function,
+            timespan = prob.timespan, timestep = prob.timestep,
+            xspan = (zero(T), T(2)), xstep = one(T), params = merge(prob.params, (s = s,)))
+        for s in (eps(T), T(1e-8), T(1e8))
+            λ, c² = MultisymplecticIntegrators.check_box_density(
+                scaled(s_s * (v_s^2 - w_s^2 - (1 + x_s) * u_s^2) / 2, s))
+            @test isapprox(λ, s; rtol = 8 * eps(T))
+            @test isapprox(c², one(T); rtol = 8 * eps(T))
+            @test_throws r"^ArgumentError: the box scheme integrates a density with spatially constant λ;" integrate(
+                scaled(s_s * (1 + x_s) * (v_s^2 - w_s^2 - u_s^2) / 2, s), BoxScheme())
+            @test_throws r"^ArgumentError: the box scheme integrates a density with spatially constant λc²;" integrate(
+                scaled(s_s * (v_s^2 - (1 + x_s) * w_s^2) / 2, s), BoxScheme())
+        end
+        # the mixed term (x − 1/2) v w vanishes at the first box centre x = 1/2 and not at the
+        # second, x = 3/2, so the class is refused there
+        mixed_density = LagrangianDensity(
+            (v_s^2 - w_s^2) / 2 + (x_s - 1 // 2) * v_s * w_s, u_s, v_s, w_s;
+            params = (x = zero(T),))
+        mixed_prob = LagrangianPDEProblem(mixed_density;
+            ics_function = prob.ics_function, bcs_function = prob.bcs_function,
+            timespan = prob.timespan, timestep = prob.timestep,
+            xspan = (zero(T), T(2)), xstep = one(T), params = prob.params)
+        @test_throws r"^ArgumentError: the box scheme integrates a density whose ∂L/∂v does not move with u or w; .* at x = 1\.5$" integrate(
+            mixed_prob, BoxScheme())
+        # a space-dependent potential with a constant mass keeps its predictor
+        @test MultisymplecticIntegrators.predictor_mass(
+            prob.density, prob.params, T, 1, (zero(T), one(T))) == [one(T)]
 
         # Temporal 2nd-order refinement on degree-1 time slab (Float64)
         if T === Float64
@@ -242,11 +288,15 @@ end
         a_tr = TensorBSplineAnsatz(degree = (2, 2), ncells = (1, 16),
             xspan = (zero(T), one(T)), x_boundary = Periodic())
         m_tr = SpaceTimeGalerkin(a_tr, CoefficientRestriction())
-        res_tr = integrate(p_tr, m_tr)
-        @test all(res_tr.stats.converged)
-        assert_no_upcast(res_tr.solution.u[end], T)
-        @test maximum(res_tr.stats.residuals) < (T === Float64 ? T(1e-12) : T(1e-4))
-        @test maximum(solution_error(p_tr, res_tr)) < T(2e-2)
+        if PERIODIC_NEWTON_BROKEN
+            @test_broken all(integrate(p_tr, m_tr).stats.converged)  # JuliaGNI/GeometricSolvers.jl#189
+        else
+            res_tr = integrate(p_tr, m_tr)
+            @test all(res_tr.stats.converged)
+            assert_no_upcast(res_tr.solution.u[end], T)
+            @test maximum(res_tr.stats.residuals) < (T === Float64 ? T(1e-12) : T(1e-4))
+            @test maximum(solution_error(p_tr, res_tr)) < T(2e-2)
+        end
 
         # Periodic SineGordon on a GradedMesh
         L_dom = T(2π)

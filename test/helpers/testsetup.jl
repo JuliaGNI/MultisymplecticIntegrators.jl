@@ -1,5 +1,12 @@
+import GeometricSolvers
 using MultisymplecticIntegrators
 using Test
+
+# On Julia 1.14 and later, the dual-type walk of GeometricSolvers 0.1.6 throws a MethodError on the
+# FFT plan that a periodic basis on a uniform mesh caches, so a Newton solve of its slab fails (K110,
+# JuliaGNI/GeometricSolvers.jl#189)
+const PERIODIC_NEWTON_BROKEN = VERSION ≥ v"1.14.0-" &&
+                               pkgversion(GeometricSolvers) < v"0.1.7"
 
 """
     test_eltype(x, ::Type{T})

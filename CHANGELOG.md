@@ -247,29 +247,58 @@ keeping.
   2D/4D/6D Halton (`seeding = :halton`), and 3D3V quiet-start hybrid (`seeding = :hybrid`,
   deterministic 3D spatial midpoint × reflection-paired 3D Halton velocity) phase-space
   characteristics with optional smooth core-concentrating `velocity_stretch`, and three
-  variational time schemes (`scheme = :midpoint`, exact cell-split Gauss–Legendre
-  `:energy_conserving` conserving total energy and the discrete Gauss law to machine precision,
-  and 2-stage 4th-order symplectic `:gauss4`) in `Float32` and `Float64`.
+  variational time schemes in `Float32` and `Float64`. On the 1D1V and 2D2V slabs a
+  `velocity_stretch` whose `sinh` overflows the element type is rejected with an `ArgumentError`.
+  The quadrature node count `n` defaults to `degree + 1` on all three slabs. The 1D1V slab requires
+  `n ≥ degree`, so that the stiffness matrix and the electric field energy are integrated exactly;
+  the 2D2V slab requires `n ≥ degree + 1` per axis, because its field energy also uses the mass
+  matrices, whose degree-2d integrand is exact only for `n ≥ d + 1`. The schemes are
+  `scheme = :midpoint`; exact cell-split Gauss–Legendre `:energy_conserving`, which
+  conserves total energy and the discrete Gauss law to machine precision once its per-step
+  fixed-point iteration converges, at any spline `degree ≥ 2`, though a large time step can keep
+  the iteration from converging; and 2-stage symplectic `:gauss4`, which is 4th-order only for
+  spline `degree ≥ 5` (lower degrees show knot-crossing order reduction). On the 1D1V and 2D2V
+  slabs all three schemes stop their fixed-point iteration on the change of the displacement from
+  the step's start position, so the default `tol = 100 * eps(T)` is also met on an `xspan` far
+  from the origin.
 - **2+1D (`t + x + v`) fibred variational slab for linearised split-parity Vlasov–Poisson
   (`FibredLagrangianProblem`, `LinearisedParityVlasov`, `FibredSpaceTimeAnsatz`,
   `FibredSchurCoupling`, `resonant_velocity_mesh`, `vspan`).** Implements periodic-in-`x` ×
   velocity-fibre B-spline discretisations (uniform, resonant-graded via `GeneralMesh`, and
   low-rank `v²`-Krylov Galerkin subspaces) with exact base-potential Poisson Schur elimination,
-  machine-precision discrete Gauss law, and discrete Fowler–Kruskal–Oberman free-energy
-  conservation for both monotone Maxwellian Landau damping and pole-free indefinite two-stream
-  equilibria in `Float32` and `Float64`.
+  machine-precision discrete Gauss law on neutral data, and discrete Fowler–Kruskal–Oberman
+  free-energy conservation for both monotone Maxwellian Landau damping and pole-free indefinite
+  two-stream equilibria in `Float32` and `Float64`. The constant spatial mode (`λ = 0`) is part of
+  the time step: its potential is zero by the zero-mean condition, its fibre streams freely, and
+  its kinetic part enters `free_energy`. The reported `gauss_residual` is the Poisson residual
+  `|λ_m ϕ̂_m + ⟨1, p̂_m⟩|` evaluated from the momentum over all modes, not a re-evaluation of the
+  equation that defines `ϕ̂`; on the constant mode it is the net charge `|⟨1, p̂⟩|`, so non-neutral
+  data shows up in it instead of being hidden.
 - **Co-moving periodic B-spline ansatz (`CoMovingSplineAnsatz`).** Implements a variational
   co-moving periodic B-spline slab `u(t̂, x) = ∑ c_{k,j} φ_k(t̂) B_j(x - s(t̂))` with collective
-  translation `s(t̂)` and knot-aligned periodic Gauss quadrature, pairing with
-  `CoefficientRestriction()` and truncated-SVD `Newton` in `Float32` and `Float64`.
+  translation `s(t̂)` and knot-aligned periodic Gauss quadrature, solved by truncated-SVD `Newton`
+  in `Float32` and `Float64`. It pairs only with `CoefficientRestriction()`; the weak couplings,
+  `HardConstraintLifting` and `FixedBoundary` are refused. It supports only unforced problems with
+  translation-invariant densities (parameters without an `:x` key); `check_ansatz` refuses
+  space-dependent densities and forced problems. The solution on `xgrid(problem)` is the physical
+  field, but the trace of a step (the `traces` of `integrate`) is stored in the co-moving frame: its
+  value at a node ξ of `space_quadrature_nodes` belongs to the physical point ξ + s_top (mod L),
+  where `s_top` is the shift at the top of the slab, and the run does not record it.
 - **Local discrete multisymplectic 2-form residual diagnostic (`multisymplectic_residual`).**
   Computes the per-box conservation-law residual `δₜω + δₓκ` for two tangent solutions of the
   linearised `BoxScheme` step (single-step, explicit top-tangent, and multi-step `traces`
-  overloads), supporting scalar, coupled vector, and space-dependent Lagrangian densities.
+  overloads), supporting scalar, coupled vector, and space-dependent Lagrangian densities. The
+  tangent propagation assumes the boundary conditions the docstring states. The 6-argument and
+  `traces` forms check the linearisation of the step, not that `state1` solves it, and the
+  8-argument form, which takes the tangents directly, does not read `state0` or `state1`.
 - **Space-dependent Lagrangian densities via `point_parameters(params, x)`.** Densities whose
   parameter `NamedTuple` carries key `:x` receive the local quadrature or box coordinate across
   `density_derivatives!`, `momentum_load!`, `flux_load!`, `box_residual!`, `energy_error`, and
-  `FixedBoundary`, with zero overhead when `:x` is absent.
+  `FixedBoundary`, with zero overhead when `:x` is absent. The box scheme takes a space-dependent
+  potential `V(u, x)` but not a space-dependent kinetic part: when the parameters read `x`, its
+  class check runs every shape probe of the density at every box centre, and refuses a density whose
+  `λ` or `λc²` differs between centres, or whose `∂L/∂v` or `∂L/∂w` leaves the class at any one of
+  them, with an `ArgumentError` that names the centre.
 - **Arbitrary spatial `SimpleSplines.Mesh` on `TensorBSplineAnsatz`.** `TensorBSplineAnsatz` accepts
   an optional `xmesh::Union{Nothing, SimpleSplines.Mesh}` keyword (`UniformMesh`, `GeneralMesh`,
   `GradedMesh`), validates its endpoints and cell count against `xspan` and `ncells`, and supports
@@ -1410,3 +1439,11 @@ keeping.
   span now takes one more step than before and ends at `t₁`; runs over other spans are unchanged.
   The package needs GeometricSolutions 0.7.2 for this, as the `[compat]` entry under "Changed"
   records.
+- **The box scheme takes each box's width from the grid.** `box_residual!` used `xstep(problem)` as
+  the width of every box, while `xgrid(problem)` has `round(Int, Δx / xstep) + 1` equally spaced
+  nodes, so its step is `Δx` over that count and is `xstep` only where `xstep` divides the span.
+  Where it does not, as at `xstep = 0.3` on `[0, 1]`, whose grid step is `1/3`, `integrate(problem,
+  BoxScheme())` discretised `w = ∂u/∂x` and the flux over a width other than the grid's and solved
+  a different scheme from the one on the grid it reports. Each box now has the width
+  `grid[j + 1] - grid[j]`. Where `xstep` divides the span, results change at round-off only; where
+  it does not, `BoxScheme` results change.

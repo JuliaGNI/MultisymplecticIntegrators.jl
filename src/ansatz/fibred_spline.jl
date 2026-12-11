@@ -5,6 +5,10 @@ Build a `SimpleSplines.GeneralMesh` on `[0, vmax]` with `ncells` cells whose bre
 around the thermal core (`v ≈ 0`) and a resonant phase velocity `v_res` (such as `ω_r / k ≈ 2.83`
 for Landau damping at `k = 0.5`).
 
+The breakpoints equidistribute the monitor density
+`ρ(v) = 0.25 + 1.5 exp(-0.35 v²) + 1.8 exp(-1.5 (v - v_res)²)`, integrated by the trapezoidal rule
+on 2000 uniform points. Its floor `0.25` keeps every cell finite away from the two peaks.
+
 The returned mesh carries the floating-point element type `T = typeof(float(vmax))`.
 """
 function resonant_velocity_mesh(ncells::Integer, vmax::Real; v_res::Real = 2.83)
@@ -38,8 +42,7 @@ function resonant_velocity_mesh(ncells::Integer, vmax::Real; v_res::Real = 2.83)
     @inbounds for j in 2:mv
         tgt = convert(T, j - 1) / convert(T, mv)
         idx = clamp(searchsortedlast(cdf, tgt), 1, n_fine - 1)
-        denom = max(cdf[idx + 1] - cdf[idx], eps(T))
-        frac = (tgt - cdf[idx]) / denom
+        frac = (tgt - cdf[idx]) / (cdf[idx + 1] - cdf[idx])
         breaks[j] = vf[idx] + frac * (vf[idx + 1] - vf[idx])
     end
     return GeneralMesh(breaks)
@@ -56,7 +59,12 @@ The base potential `ϕ(t, x)` lives in a periodic B-spline space of degree `degr
 product of that periodic spatial space with a clamped free-boundary B-spline space of degree
 `degree[2]` on `vmesh` (or `ncells[2]` uniform cells of `vspan = (0, Vmax)`), optionally reduced by
 variational Galerkin projection onto an `r`-dimensional orthonormal even-polynomial
-`v²`-Krylov velocity subspace when `velocity_rank = r` is set.
+`v²`-Krylov velocity subspace when `velocity_rank = r` is set. `velocity_rank = nothing` and
+`velocity_rank` equal to the number of velocity B-splines both keep the full velocity space.
+
+A tuple `ncells` gives `(cells in x, cells in v)`, and a scalar `ncells` applies to both axes. With
+one mesh given, `ncells` sets the cell count of the other axis, and a tuple entry for the meshed
+axis must match the mesh. With both meshes given, `ncells` must match both.
 
 `n` sets the Gauss–Legendre node count per cell as a scalar or `(nx_quad, nv_quad)` tuple (default
 `(degree[1] + 1, degree[2] + 3)` so weighted velocity integrals `w(v)` and `v² w(v)` are resolved
@@ -74,7 +82,7 @@ struct FibredSpaceTimeAnsatz{
     vbasis::VB
     xquadrature::XQ
     vquadrature::VQ
-    velocity_rank::Union{Nothing, Int}
+    velocity_rank::Int
 end
 
 function FibredSpaceTimeAnsatz(; degree = (3, 3), ncells = nothing, xspan = nothing,
@@ -183,7 +191,7 @@ function FibredSpaceTimeAnsatz(; degree = (3, 3), ncells = nothing, xspan = noth
     vbasis = BSplineBasis(mesh_v, d[2], Free())
     nv_full = nbasis(vbasis)
     vr = if velocity_rank === nothing
-        nothing
+        nv_full
     else
         r = Int(velocity_rank)
         (1 ≤ r ≤ nv_full) || throw(ArgumentError(
