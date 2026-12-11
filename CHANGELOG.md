@@ -238,16 +238,18 @@ keeping.
 
 ### New Features
 
-- **1D1V and 2D2V nonlinear Vlasov–Poisson Low Lagrangian flow-map variational slabs
-  (`LowVlasovProblem`, `LowVlasov2DProblem`, `NonlinearVlasovPoisson`, `LowFlowMapAnsatz`,
-  `LowFlowMap2DAnsatz`, `LowVariationalCoupling`).**
-  Implements Low's (1958) Lagrangian action with 1D and 2D tensor periodic `SimpleSplines`
+- **1D1V, 2D2V, and 3D3V nonlinear Vlasov–Poisson Low Lagrangian flow-map variational slabs
+  (`LowVlasovProblem`, `LowVlasov2DProblem`, `LowVlasov3DProblem`, `NonlinearVlasovPoisson`,
+  `LowFlowMapAnsatz`, `LowFlowMap2DAnsatz`, `LowFlowMap3DAnsatz`, `LowVariationalCoupling`).**
+  Implements Low's (1958) Lagrangian action with 1D, 2D, and 3D tensor periodic `SimpleSplines`
   B-spline base potentials (`UniformMesh` and `GeneralMesh`, degree ≥ 2; exact Kronecker
-  eigenbasis 2D Poisson solver), deterministic tensor-midpoint or reflection-paired 2D/4D Halton
-  (`seeding = :halton`) phase-space characteristics with optional smooth core-concentrating
-  `velocity_stretch`, and three variational time schemes (`scheme = :midpoint`, exact cell-split
-  Gauss–Legendre `:energy_conserving` conserving total energy and the discrete Gauss law to machine
-  precision, and 2-stage 4th-order symplectic `:gauss4`) in `Float32` and `Float64`.
+  eigenbasis 2D and 3D Poisson solvers), deterministic tensor-midpoint, reflection-paired
+  2D/4D/6D Halton (`seeding = :halton`), and 3D3V quiet-start hybrid (`seeding = :hybrid`,
+  deterministic 3D spatial midpoint × reflection-paired 3D Halton velocity) phase-space
+  characteristics with optional smooth core-concentrating `velocity_stretch`, and three
+  variational time schemes (`scheme = :midpoint`, exact cell-split Gauss–Legendre
+  `:energy_conserving` conserving total energy and the discrete Gauss law to machine precision,
+  and 2-stage 4th-order symplectic `:gauss4`) in `Float32` and `Float64`.
 - **2+1D (`t + x + v`) fibred variational slab for linearised split-parity Vlasov–Poisson
   (`FibredLagrangianProblem`, `LinearisedParityVlasov`, `FibredSpaceTimeAnsatz`,
   `FibredSchurCoupling`, `resonant_velocity_mesh`, `vspan`).** Implements periodic-in-`x` ×

@@ -1,8 +1,9 @@
 """
     LowVariationalCoupling(; scheme = :midpoint, tol = nothing, max_iterations = 40)
 
-Implicit variational slab coupling for a 1D1V (`t + x + v`) [`LowFlowMapAnsatz`](@ref)
-on a [`LowVlasovProblem`](@ref).
+Implicit variational slab coupling for 1D1V, 2D2V, and 3D3V Low Lagrangian flow-map ansätze
+([`LowFlowMapAnsatz`](@ref), [`LowFlowMap2DAnsatz`](@ref), [`LowFlowMap3DAnsatz`](@ref)) on
+[`LowVlasovProblem`](@ref), [`LowVlasov2DProblem`](@ref), and [`LowVlasov3DProblem`](@ref).
 
 Three discrete time-integration schemes are supported, each enforcing the exact zero-mean periodic
 discrete Poisson equation `K_x ϕ = b_1 - ∑ w_p B(X_p)` and preserving non-negative Liouville

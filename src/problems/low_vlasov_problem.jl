@@ -121,25 +121,79 @@ vspan(problem::LowVlasov2DProblem) = problem.vspan
 parameters(problem::LowVlasov2DProblem) = problem.params
 
 """
+    LowVlasov3DProblem(; initial_distribution, timespan, timestep, xspan, vspan,
+        params = NamedTuple())
+
+A 3D3V (`t + x + y + z + vₓ + v_y + v_z`) triply periodic in space, bounded-in-velocity nonlinear
+Vlasov–Poisson problem in Low's (1958) Lagrangian flow-map formulation (F. E. Low,
+*Proc. R. Soc. Lond. A* 248, 282–287, doi:10.1098/rspa.1958.0244).
+
+`xspan = ((x_a, x_b), (y_a, y_b), (z_a, z_b))` and
+`vspan = ((vx_a, vx_b), (vy_a, vy_b), (vz_a, vz_b))` specify the periodic 3D spatial box and
+bounded 3D velocity box, converted to the floating-point element type `T` of `timespan`.
+`initial_distribution(x, y, z, vx, vy, vz, params) ≥ 0` returns the initial 6D phase-space density.
+"""
+struct LowVlasov3DProblem{T <: AbstractFloat, F0, PT}
+    initial_distribution::F0
+    params::PT
+    timespan::NTuple{2, T}
+    timestep::T
+    xspan::NTuple{3, NTuple{2, T}}
+    vspan::NTuple{3, NTuple{2, T}}
+end
+
+function _interval_3d(::Type{T}, spans, name::Symbol) where {T <: AbstractFloat}
+    length(spans) == 3 || throw(ArgumentError("$name must hold 3 intervals, got $spans"))
+    return (_interval(T, spans[1], name),
+        _interval(T, spans[2], name),
+        _interval(T, spans[3], name))
+end
+
+function LowVlasov3DProblem(;
+        initial_distribution,
+        timespan,
+        timestep,
+        xspan,
+        vspan,
+        params = NamedTuple())
+    T = eltype(timespan)
+    T <: AbstractFloat || throw(ArgumentError("the element type must be a float, got $T"))
+    T === Float16 && throw(ArgumentError("Float16 problems are not supported"))
+    tspan = _interval(T, timespan, :timespan)
+    xsp = _interval_3d(T, xspan, :xspan)
+    vsp = _interval_3d(T, vspan, :vspan)
+    h = convert(T, timestep)
+    (isfinite(h) && h > zero(T)) ||
+        throw(ArgumentError("timestep must be finite and positive, got $h"))
+    return LowVlasov3DProblem{T, typeof(initial_distribution), typeof(params)}(
+        initial_distribution, params, tspan, h, xsp, vsp)
+end
+
+datatype(::LowVlasov3DProblem{T}) where {T} = T
+timespan(problem::LowVlasov3DProblem) = problem.timespan
+timestep(problem::LowVlasov3DProblem) = problem.timestep
+xspan(problem::LowVlasov3DProblem) = problem.xspan
+vspan(problem::LowVlasov3DProblem) = problem.vspan
+parameters(problem::LowVlasov3DProblem) = problem.params
+
+"""
     NonlinearVlasovPoisson
 
-Preset 1D1V and 2D2V [`LowVlasovProblem`](@ref) / [`LowVlasov2DProblem`](@ref) constructors for
-nonlinear Vlasov–Poisson benchmarks:
+Preset 1D1V, 2D2V, and 3D3V [`LowVlasovProblem`](@ref) / [`LowVlasov2DProblem`](@ref) /
+[`LowVlasov3DProblem`](@ref) constructors for nonlinear Vlasov–Poisson benchmarks:
 
-- [`NonlinearVlasovPoisson.landau_damping`](@ref): 1D1V strong nonlinear Maxwellian Landau damping.
-- [`NonlinearVlasovPoisson.two_stream`](@ref): 1D1V nonlinear symmetric two-stream instability.
-- [`NonlinearVlasovPoisson.landau_damping_2d`](@ref): 2D2V coupled nonlinear Maxwellian Landau
-  damping `f₀(x, y, vₓ, v_y) = (1 + αₓ cos(kₓ x) + α_y cos(k_y y)) exp(-(vₓ² + v_y²)/2) / (2π)`.
-- [`NonlinearVlasovPoisson.oblique_landau_2d`](@ref): 2D2V oblique nonlinear Landau damping
-  `f₀(x, y, vₓ, v_y) = (1 + α cos(kₓ x + k_y y)) exp(-(vₓ² + v_y²)/2) / (2π)`.
-- [`NonlinearVlasovPoisson.two_stream_2d`](@ref): 2D2V nonlinear two-stream instability
-  `f₀(x, y, vₓ, v_y) = (1 + αₓ cos(kₓ x) + α_y cos(k_y y)) vₓ² exp(-(vₓ² + v_y²)/2) / (2π)`.
+- [`NonlinearVlasovPoisson.landau_damping`](@ref), [`NonlinearVlasovPoisson.two_stream`](@ref) (1D1V).
+- [`NonlinearVlasovPoisson.landau_damping_2d`](@ref), [`NonlinearVlasovPoisson.oblique_landau_2d`](@ref),
+  [`NonlinearVlasovPoisson.two_stream_2d`](@ref) (2D2V).
+- [`NonlinearVlasovPoisson.landau_damping_3d`](@ref), [`NonlinearVlasovPoisson.oblique_landau_3d`](@ref),
+  [`NonlinearVlasovPoisson.two_stream_3d`](@ref) (3D3V).
 """
 module NonlinearVlasovPoisson
 
-export landau_damping, two_stream, landau_damping_2d, oblique_landau_2d, two_stream_2d
+export landau_damping, two_stream, landau_damping_2d, oblique_landau_2d, two_stream_2d,
+       landau_damping_3d, oblique_landau_3d, two_stream_3d
 
-using MultisymplecticIntegrators: LowVlasovProblem, LowVlasov2DProblem
+using MultisymplecticIntegrators: LowVlasovProblem, LowVlasov2DProblem, LowVlasov3DProblem
 
 function _landau_f0(x, v, params)
     T = float(promote_type(typeof(x), typeof(v)))
@@ -346,6 +400,163 @@ function two_stream_2d(; T::Type{<:AbstractFloat} = Float64, k = (T(0.5), T(0.5)
         timestep = convert(T, timestep),
         xspan = ((zero(T), Lx), (zero(T), Ly)),
         vspan = ((-vmx, vmx), (-vmy, vmy)))
+end
+
+function _triple_real(::Type{T}, val, name::Symbol) where {T <: AbstractFloat}
+    if val isa Real
+        v = convert(T, val)
+        return (v, v, v)
+    end
+    length(val) == 3 || throw(ArgumentError("$name must be a scalar or 3-tuple, got $val"))
+    return (convert(T, val[1]), convert(T, val[2]), convert(T, val[3]))
+end
+
+function _landau_3d_f0(x, y, z, vx, vy, vz, params)
+    T = float(promote_type(
+        typeof(x), typeof(y), typeof(z), typeof(vx), typeof(vy), typeof(vz)))
+    kx = convert(T, params.kx)
+    ky = convert(T, params.ky)
+    kz = convert(T, params.kz)
+    ax = convert(T, params.ax)
+    ay = convert(T, params.ay)
+    az = convert(T, params.az)
+    norm3 = (T(2) * T(π)) * sqrt(T(2) * T(π))
+    return (one(T) + ax * cos(kx * x) + ay * cos(ky * y) + az * cos(kz * z)) *
+           exp(-T(0.5) * (vx^2 + vy^2 + vz^2)) / norm3
+end
+
+function _oblique_landau_3d_f0(x, y, z, vx, vy, vz, params)
+    T = float(promote_type(
+        typeof(x), typeof(y), typeof(z), typeof(vx), typeof(vy), typeof(vz)))
+    kx = convert(T, params.kx)
+    ky = convert(T, params.ky)
+    kz = convert(T, params.kz)
+    alpha = convert(T, params.alpha)
+    norm3 = (T(2) * T(π)) * sqrt(T(2) * T(π))
+    return (one(T) + alpha * cos(kx * x + ky * y + kz * z)) *
+           exp(-T(0.5) * (vx^2 + vy^2 + vz^2)) / norm3
+end
+
+function _two_stream_3d_f0(x, y, z, vx, vy, vz, params)
+    T = float(promote_type(
+        typeof(x), typeof(y), typeof(z), typeof(vx), typeof(vy), typeof(vz)))
+    kx = convert(T, params.kx)
+    ky = convert(T, params.ky)
+    kz = convert(T, params.kz)
+    ax = convert(T, params.ax)
+    ay = convert(T, params.ay)
+    az = convert(T, params.az)
+    norm3 = (T(2) * T(π)) * sqrt(T(2) * T(π))
+    return (one(T) + ax * cos(kx * x) + ay * cos(ky * y) + az * cos(kz * z)) *
+           (vx^2) * exp(-T(0.5) * (vx^2 + vy^2 + vz^2)) / norm3
+end
+
+"""
+    NonlinearVlasovPoisson.landau_damping_3d(; T = Float64, k = (T(0.5), T(0.5), T(0.5)),
+        alpha = (T(0.2), T(0.2), T(0.2)), vmax = T(5.0),
+        timespan = (zero(T), T(10.0)), timestep = T(0.1))
+
+Build a [`LowVlasov3DProblem`](@ref) for coupled 3D3V nonlinear Maxwellian Landau damping on
+`[0, 2π / k[1]] × [0, 2π / k[2]] × [0, 2π / k[3]]` and `[-vmax, vmax]³`.
+"""
+function landau_damping_3d(; T::Type{<:AbstractFloat} = Float64,
+        k = (T(0.5), T(0.5), T(0.5)), alpha = (T(0.2), T(0.2), T(0.2)),
+        vmax = T(5.0), timespan = (zero(T), T(10.0)), timestep = T(0.1))
+    kx, ky, kz = _triple_real(T, k, :k)
+    ax, ay, az = _triple_real(T, alpha, :alpha)
+    vmx, vmy, vmz = _triple_real(T, vmax, :vmax)
+    (isfinite(kx) && kx > zero(T) && isfinite(ky) && ky > zero(T) &&
+     isfinite(kz) && kz > zero(T)) ||
+        throw(ArgumentError("wavenumbers k must be finite and positive, got $k"))
+    (isfinite(ax) && isfinite(ay) && isfinite(az) &&
+     abs(ax) + abs(ay) + abs(az) < one(T)) ||
+        throw(ArgumentError(
+            "perturbation amplitudes alpha must satisfy sum(abs, alpha) < 1, got $alpha"))
+    (isfinite(vmx) && vmx > zero(T) && isfinite(vmy) && vmy > zero(T) &&
+     isfinite(vmz) && vmz > zero(T)) ||
+        throw(ArgumentError("vmax must be finite and positive, got $vmax"))
+    Lx = T(2) * T(π) / kx
+    Ly = T(2) * T(π) / ky
+    Lz = T(2) * T(π) / kz
+    return LowVlasov3DProblem(;
+        initial_distribution = _landau_3d_f0,
+        params = (kx = kx, ky = ky, kz = kz, ax = ax, ay = ay, az = az),
+        timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
+        timestep = convert(T, timestep),
+        xspan = ((zero(T), Lx), (zero(T), Ly), (zero(T), Lz)),
+        vspan = ((-vmx, vmx), (-vmy, vmy), (-vmz, vmz)))
+end
+
+"""
+    NonlinearVlasovPoisson.oblique_landau_3d(; T = Float64,
+        k = (one(T) / T(6), one(T) / T(3), one(T) / T(3)), alpha = T(0.5), vmax = T(5.0),
+        timespan = (zero(T), T(10.0)), timestep = T(0.1))
+
+Build a [`LowVlasov3DProblem`](@ref) for 3D3V oblique nonlinear Landau damping with wavevector
+`k = (kₓ, k_y, k_z)`. The default Pythagorean quadruple wavevector `(1/6, 1/3, 1/3)` has exact
+magnitude `‖k‖₂ = 0.5`, so by rotational invariance `E_pot / (Lₓ L_y L_z)` matches 1D1V Landau
+damping at `k = 0.5`.
+"""
+function oblique_landau_3d(; T::Type{<:AbstractFloat} = Float64,
+        k = (one(T) / T(6), one(T) / T(3), one(T) / T(3)), alpha = T(0.5),
+        vmax = T(5.0), timespan = (zero(T), T(10.0)), timestep = T(0.1))
+    kx, ky, kz = _triple_real(T, k, :k)
+    aT = convert(T, alpha)
+    vmx, vmy, vmz = _triple_real(T, vmax, :vmax)
+    (isfinite(kx) && kx > zero(T) && isfinite(ky) && ky > zero(T) &&
+     isfinite(kz) && kz > zero(T)) ||
+        throw(ArgumentError("wavenumbers k must be finite and positive, got $k"))
+    (isfinite(aT) && abs(aT) < one(T)) ||
+        throw(ArgumentError("perturbation amplitude alpha must satisfy |alpha| < 1, got $alpha"))
+    (isfinite(vmx) && vmx > zero(T) && isfinite(vmy) && vmy > zero(T) &&
+     isfinite(vmz) && vmz > zero(T)) ||
+        throw(ArgumentError("vmax must be finite and positive, got $vmax"))
+    Lx = T(2) * T(π) / kx
+    Ly = T(2) * T(π) / ky
+    Lz = T(2) * T(π) / kz
+    return LowVlasov3DProblem(;
+        initial_distribution = _oblique_landau_3d_f0,
+        params = (kx = kx, ky = ky, kz = kz, alpha = aT),
+        timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
+        timestep = convert(T, timestep),
+        xspan = ((zero(T), Lx), (zero(T), Ly), (zero(T), Lz)),
+        vspan = ((-vmx, vmx), (-vmy, vmy), (-vmz, vmz)))
+end
+
+"""
+    NonlinearVlasovPoisson.two_stream_3d(; T = Float64, k = (T(0.5), T(0.5), T(0.5)),
+        alpha = (T(0.05), T(0.02), T(0.02)), vmax = T(5.0),
+        timespan = (zero(T), T(18.0)), timestep = T(0.2))
+
+Build a [`LowVlasov3DProblem`](@ref) for the coupled 3D3V nonlinear two-stream instability on
+`[0, 2π / k[1]] × [0, 2π / k[2]] × [0, 2π / k[3]]` and `[-vmax, vmax]³`.
+"""
+function two_stream_3d(; T::Type{<:AbstractFloat} = Float64,
+        k = (T(0.5), T(0.5), T(0.5)), alpha = (T(0.05), T(0.02), T(0.02)),
+        vmax = T(5.0), timespan = (zero(T), T(18.0)), timestep = T(0.2))
+    kx, ky, kz = _triple_real(T, k, :k)
+    ax, ay, az = _triple_real(T, alpha, :alpha)
+    vmx, vmy, vmz = _triple_real(T, vmax, :vmax)
+    (isfinite(kx) && kx > zero(T) && isfinite(ky) && ky > zero(T) &&
+     isfinite(kz) && kz > zero(T)) ||
+        throw(ArgumentError("wavenumbers k must be finite and positive, got $k"))
+    (isfinite(ax) && isfinite(ay) && isfinite(az) &&
+     abs(ax) + abs(ay) + abs(az) < one(T)) ||
+        throw(ArgumentError(
+            "perturbation amplitudes alpha must satisfy sum(abs, alpha) < 1, got $alpha"))
+    (isfinite(vmx) && vmx > zero(T) && isfinite(vmy) && vmy > zero(T) &&
+     isfinite(vmz) && vmz > zero(T)) ||
+        throw(ArgumentError("vmax must be finite and positive, got $vmax"))
+    Lx = T(2) * T(π) / kx
+    Ly = T(2) * T(π) / ky
+    Lz = T(2) * T(π) / kz
+    return LowVlasov3DProblem(;
+        initial_distribution = _two_stream_3d_f0,
+        params = (kx = kx, ky = ky, kz = kz, ax = ax, ay = ay, az = az),
+        timespan = (convert(T, timespan[1]), convert(T, timespan[2])),
+        timestep = convert(T, timestep),
+        xspan = ((zero(T), Lx), (zero(T), Ly), (zero(T), Lz)),
+        vspan = ((-vmx, vmx), (-vmy, vmy), (-vmz, vmz)))
 end
 
 end

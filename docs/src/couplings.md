@@ -49,6 +49,7 @@ Modules = [MultisymplecticIntegrators]
 Pages = ["src/couplings/coefficient_restriction.jl", "src/couplings/fibred_schur.jl",
     "src/couplings/low_variational.jl",
     "src/couplings/low_variational_2d.jl",
+    "src/couplings/low_variational_3d.jl",
     "src/couplings/weak_multipliers.jl",
     "src/couplings/fixed_boundary.jl",
     "src/couplings/hard_constraint_lifting.jl",
