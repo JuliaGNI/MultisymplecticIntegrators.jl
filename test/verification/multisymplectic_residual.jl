@@ -114,6 +114,8 @@ function box_scheme_tangent(problem::LagrangianPDEProblem{T}, s0, s1, δ) where 
     return (u = u, v = v, w = w), cond(Jx)
 end
 
+# The runs whose steps the residual reads converge at `converging(T)`, `f_reltol = √eps(T)` (K111 in
+# `KNOWN_ISSUES.md`).
 @testset "Local discrete multisymplectic 2-form residual" begin
     @testset "Wave, VectorWave, SineGordon, and LinearLayer" for T in (Float64, Float32)
         tol = T === Float64 ? T(1e-12) : T(1e-4)
@@ -121,7 +123,7 @@ end
         # Wave with dt != dx to exercise independent time and space difference scaling
         p_wave = Wave.problem(T = T, timespan = (zero(T), T(0.15)),
             timestep = T(0.03), xstep = T(0.1))
-        res_wave = integrate(p_wave, BoxScheme())
+        res_wave = integrate(p_wave, BoxScheme(); converging(T)...)
         @test all(res_wave.stats.converged)
         δ1, δ2 = smooth_tangents(p_wave)
         r_wave = multisymplectic_residual(p_wave, BoxScheme(),
@@ -180,7 +182,7 @@ end
             xspan = xspan(p_vw_base),
             xstep = xstep(p_vw_base),
             params = parameters(p_vw_base))
-        res_vw = integrate(p_vw, BoxScheme())
+        res_vw = integrate(p_vw, BoxScheme(); converging(T)...)
         @test all(res_vw.stats.converged)
         δ1_vw, δ2_vw = smooth_tangents(p_vw)
         R_vw = multisymplectic_residual(p_vw, BoxScheme(), res_vw.traces, δ1_vw, δ2_vw)
@@ -190,7 +192,7 @@ end
         # Nonlinear SineGordon
         p_sg = SineGordon.problem(T = T, timespan = (zero(T), T(0.2)),
             timestep = T(0.05), xstep = T(0.2))
-        res_sg = integrate(p_sg, BoxScheme())
+        res_sg = integrate(p_sg, BoxScheme(); converging(T)...)
         @test all(res_sg.stats.converged)
         δ1_sg, δ2_sg = smooth_tangents(p_sg)
         R_sg = multisymplectic_residual(p_sg, BoxScheme(), res_sg.traces, δ1_sg, δ2_sg)
@@ -199,7 +201,7 @@ end
 
         # Space-dependent LinearLayer (uses point_parameters inside box_potential_hessian!)
         p_ll = box_linear_layer_problem(T)
-        res_ll = integrate(p_ll, BoxScheme())
+        res_ll = integrate(p_ll, BoxScheme(); converging(T)...)
         @test all(res_ll.stats.converged)
         δ1_ll, δ2_ll = smooth_tangents(p_ll)
         R_ll = multisymplectic_residual(p_ll, BoxScheme(), res_ll.traces, δ1_ll, δ2_ll)
@@ -216,7 +218,7 @@ end
         timespan = (0.0, 0.2), timestep = 0.05, xstep = 0.3),
         "LinearLayer, xstep 0.15, grid step 1/7" => box_linear_layer_problem(
         Float64; xstep = 0.15))
-        res = integrate(problem, BoxScheme())
+        res = integrate(problem, BoxScheme(); converging(Float64)...)
         @test all(res.stats.converged)
         s0, s1 = res.traces[1], res.traces[2]
         δ1, δ2 = smooth_tangents(problem)

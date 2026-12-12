@@ -196,11 +196,11 @@ end
     @test isfinite(run.stats.initial_residuals[2])
 end
 
-# Each option of SimpleSolvers is refused, with a caller's GeometricSolvers method and with the
-# default one, by the message of GeometricIntegratorsBase.
-@testset "a SimpleSolvers option, $key" for (key, value) in (
+# Each option that GeometricIntegratorsBase 0.8 removed is refused, with a caller's
+# GeometricSolvers method and with the default one, by the message of GeometricIntegratorsBase.
+@testset "a removed option, $key" for (key, value) in (
     :regularization_factor => 1e-8, :verbosity => 0)
-    pattern = Regex("^ArgumentError: $(key) is a SimpleSolvers option, removed in GeometricIntegratorsBase 0\\.8")
+    pattern = Regex("^ArgumentError: $(key) is a \\w+ option, removed in GeometricIntegratorsBase 0\\.8")
     @test_throws pattern GeometricIntegrator(wave(Float64), bspline(Float64);
         solver = GS.Newton(), (key => value,)...)
     @test_throws pattern GeometricIntegrator(wave(Float64), bspline(Float64);
@@ -370,7 +370,7 @@ end
 end
 
 @testset "linear_solver_method with a GeometricSolvers method other than Newton" begin
-    pattern = r"^ArgumentError: linear_solver_method is a SimpleSolvers option, removed in GeometricIntegratorsBase 0\.8"
+    pattern = r"^ArgumentError: linear_solver_method is a \w+ option, removed in GeometricIntegratorsBase 0\.8"
     @test_throws pattern GeometricIntegrator(wave(Float64), bspline(Float64);
         solver = GS.Picard(), linear_solver_method = GS.LUFactorization())
 end

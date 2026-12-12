@@ -48,6 +48,14 @@ end
         @test status isa GeometricSolvers.SolverStatus{T}
         @test status.code == GeometricSolvers.SUCCESS
         @test status.fnorm == last(cache(int).residuals)
+        # In `Float64` GeometricSolvers ends each step at `SUCCESS` near `1.5e-14`, which the
+        # package's rule rejects at the default `f_abstol = 8 eps(Float64)` and `f_reltol = 0`
+        # (K111 in `KNOWN_ISSUES.md`): the run accepts the step, and the callback throws its own
+        # `ErrorException` under `:error`.
+        if T === Float64
+            @test_throws r"^The nonlinear solve did not converge at timestep n=1: " integrate(
+                problem, method; on_failure = :error)
+        end
     end
 
     @testset "a converging box scheme run" begin
@@ -57,7 +65,8 @@ end
         # In `Float32` GeometricSolvers ends each step at `LINESEARCH_FAILED` near `2e-5`, above
         # the default `f_abstol = 8 eps(Float32)` of GeometricIntegratorsBase 0.8 (K111 in
         # `KNOWN_ISSUES.md`); the run copies every step.
-        T === Float64 && @test result.solution.retcode == ReturnCode.Success
+        expected = T === Float64 ? ReturnCode.Success : ReturnCode.InternalLineSearchFailed
+        @test result.solution.retcode == expected
         @test result.solution.stats.naccept == 3
         @test result.solution.stats.nnonliniter == sum(result.stats.iterations)
         @test length(result.traces) == 3
@@ -66,6 +75,14 @@ end
         solstep = solutionstep(int, solution[0])
         reset!(solstep, timesteps(solution)[1])
         @test integrate!(solstep, int) isa GeometricSolvers.SolverStatus{T}
+        # a level that holds a NaN ends the step at `NONFINITE`, which records nothing
+        int = GeometricIntegrator(box, BoxScheme())
+        solstep = solutionstep(int, solution[0])
+        reset!(solstep, timesteps(solution)[1])
+        fill!(current(solstep).u, T(NaN))
+        status = integrate!(solstep, int)
+        @test status.code == GeometricSolvers.NONFINITE
+        @test isempty(cache(int).converged)
     end
 
     @testset "a capped run" begin
@@ -80,6 +97,20 @@ end
         @test_throws ErrorException integrate(problem, method; on_failure = :error, options...)
         @test_throws r"^Nonlinear solver failed at timestep n=1: GeometricSolvers returned MAXITERS" integrate(
             problem, method; on_failure = :error, options...)
+    end
+end
+
+# A step ends the run before its record on the two codes on which GeometricIntegratorsBase stops
+# under either value of `on_failure`, and on no other code.
+@testset "the codes that end a run" begin
+    status(code) = GeometricSolvers.SolverStatus{Float64}(
+        code, Int32(1), 1.0, NaN, Int32(0),
+        false, false)
+    @test M.ends_run(status(GeometricSolvers.NONFINITE))
+    @test M.ends_run(status(GeometricSolvers.SINGULAR))
+    for code in (GeometricSolvers.SUCCESS, GeometricSolvers.MAXITERS,
+        GeometricSolvers.STALLED, GeometricSolvers.LINESEARCH_FAILED)
+        @test !M.ends_run(status(code))
     end
 end
 
@@ -136,7 +167,7 @@ end
     end
 
     @testset "a removed option is refused" begin
-        @test_throws r"^ArgumentError: verbosity is a SimpleSolvers option, removed in GeometricIntegratorsBase 0.8" GeometricIntegrator(
+        @test_throws r"^ArgumentError: verbosity is a \w+ option, removed in GeometricIntegratorsBase 0\.8" GeometricIntegrator(
             problem, method; solver = LevenbergMarquardt(), verbosity = 0)
     end
 
@@ -174,13 +205,17 @@ end
     method = SpaceTimeGalerkin(
         TensorBSplineAnsatz(degree = 2, ncells = (2, 20), xspan = (zero(T), one(T)), n = 3);
         initial_guess = guess)
+    int = GeometricIntegrator(problem, method; solver = LevenbergMarquardt())
     stopped = @test_logs (:warn,
         r"^Nonlinear solver failed at timestep n=2: GeometricSolvers returned NONFINITE") match_mode=:any integrate(
-        problem, method; solver = LevenbergMarquardt())
+        int)
     @test stopped.solution.retcode == ReturnCode.Unstable
     @test stopped.solution.stats.nnonfinite == 1
     @test stopped.solution.stats.naccept == 1
     @test length(stopped.traces) == 1
     @test all(isfinite, stopped.solution.u[1])
     @test all(entries -> length(entries) == 1, values(stopped.stats))
+    # the step that ends the run records nothing in the cache, whose record `stats` slices
+    @test length(cache(int).iterations) == 1
+    @test length(cache(int).converged) == 1
 end

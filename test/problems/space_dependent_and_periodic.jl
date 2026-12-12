@@ -176,8 +176,9 @@ end
         @test maximum(solution_error(prob, res_wic)) < T(1e-2)
         @test maximum(energy_error(prob, m_wic, res_wic.traces)) < T(1e-2)
 
-        # BoxScheme on spatially varying density
-        res_box = integrate(prob, BoxScheme())
+        # BoxScheme on spatially varying density, converging at `converging(T)`,
+        # `f_reltol = √eps(T)` (K111)
+        res_box = integrate(prob, BoxScheme(); converging(T)...)
         @test all(res_box.stats.converged)
         assert_no_upcast(res_box.solution.u[end], T)
         err_box = solution_error(prob, res_box)
@@ -317,7 +318,8 @@ end
         a_sg = TensorBSplineAnsatz(degree = (2, 2), ncells = 1, xmesh = mesh_sg,
             x_boundary = Periodic())
         m_sg = SpaceTimeGalerkin(a_sg, CoefficientRestriction())
-        res_sg = integrate(p_sg, m_sg)
+        # converging at `converging(T)`, `f_reltol = √eps(T)` (K111)
+        res_sg = integrate(p_sg, m_sg; converging(T)...)
         @test all(res_sg.stats.converged)
         assert_no_upcast(res_sg.solution.u[end], T)
         @test maximum(res_sg.stats.residuals) < (T === Float64 ? T(1e-12) : T(1e-4))

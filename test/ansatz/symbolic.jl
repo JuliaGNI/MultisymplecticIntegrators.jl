@@ -673,7 +673,8 @@ end
                 ansatz = SymbolicAnsatz(q * x, t, x, [q];
                     xspan = (-one(T), one(T)), start = [T(0.7)])
                 method = SpaceTimeGalerkin(ansatz, WeakInitialAndBoundaryConditions())
-                int = GeometricIntegrator(problem, method)
+                # at `converging(T)`, `f_reltol = √eps(T)` (K111)
+                int = GeometricIntegrator(problem, method; converging(T)...)
                 result = integrate(int)
                 @test all(result.stats.converged)
                 @test abs(cache(int).ansatz.params[1] - expected) ≤ 1e3 * eps(T)
@@ -685,7 +686,7 @@ end
                 problem = vector_steady_problem(T, slopes)
                 ansatz = vector_steady_ansatz(T; start = T[T(0.7), T(0.3)])
                 method = SpaceTimeGalerkin(ansatz, WeakInitialAndBoundaryConditions())
-                int = GeometricIntegrator(problem, method)
+                int = GeometricIntegrator(problem, method; converging(T)...)
                 result = integrate(int)
                 @test all(result.stats.converged)
                 @test maximum(abs.(cache(int).ansatz.params .- collect(slopes))) ≤
@@ -817,10 +818,9 @@ end
     end
 
     # Initial data that hold a NaN or an infinity end the run of the default solver at the first
-    # slab, whose solve returns `NONFINITE`: `integrate` catches the solver's exception and warns
-    # "The nonlinear solver failed at timestep n=1: GeometricSolvers returned NONFINITE after 0
-    # iterations, with residual norm NaN. The solution is valid up to n=0; …" (measured in
-    # `Float32` at `NaN`), so the run keeps no trace and records no step.
+    # slab, whose solve returns `NONFINITE`: GeometricIntegratorsBase's run ends before the step
+    # is copied and warns "Nonlinear solver failed at timestep n=1: GeometricSolvers returned
+    # NONFINITE …", so the run keeps no trace, records no step and returns `Unstable`.
     @testset "A4d a non-finite state on the default, $T, $s" for T in (Float64, Float32),
         s in (T(NaN), T(Inf))
 
@@ -832,10 +832,11 @@ end
             params = exact.params)
         method = SpaceTimeGalerkin(travelling_ansatz(T), WeakInitialAndBoundaryConditions())
         result = @test_logs (:warn,
-            r"^The nonlinear solver failed at timestep n=1: GeometricSolvers returned NONFINITE ") integrate(
+            r"^Nonlinear solver failed at timestep n=1: GeometricSolvers returned NONFINITE") integrate(
             problem, method)
         @test isempty(result.traces)
         @test isempty(result.stats.converged)
+        @test result.solution.retcode == GeometricSolutions.ReturnCode.Unstable
     end
 
     @testset "A4b the vector field of two expressions" begin

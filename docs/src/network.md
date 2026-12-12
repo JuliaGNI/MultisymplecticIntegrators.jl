@@ -60,8 +60,8 @@ The regularisation `λ` is the field `regularization` of a GeometricSolvers `New
 caller passes as `solver = GeometricSolvers.Newton(; regularization = λ)`, beside the family's
 linear solve and globalization. The `Newton` adds `λ`, unscaled, to the diagonal of the slab
 Jacobian before each factorisation. It is a shift of the Newton matrix, not a Tikhonov term: the
-residual that a step drives to zero is unchanged. The option `regularization_factor` of SimpleSolvers
-is refused with an `ArgumentError`. The shift has two exceptions:
+residual that a step drives to zero is unchanged. The option `regularization_factor` is refused
+with an `ArgumentError`. The shift has two exceptions:
 
 - the direct linear solve of `linear_solver = true` factorises the Jacobian without the shift, so
   `λ` has no effect there;

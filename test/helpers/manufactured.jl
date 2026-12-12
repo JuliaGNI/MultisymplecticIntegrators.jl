@@ -142,6 +142,12 @@ const BOX_SPACE_STEP = 1 / 640
 const PERIOD = 4.0
 const LONG_TIME = (h = 0.05, tend = 40.0, nx = 20, p = 2, box_xstep = 0.05)
 
+# The runs below solve at `f_reltol = √eps(T)`, GeometricSolvers' own relative tolerance: their
+# ladders assert that every step converges, and the default
+# `f_reltol = 0` of GeometricIntegratorsBase 0.8 rejects steps at round-off (K111 in
+# `KNOWN_ISSUES.md`).
+converging_reltol(::Type{T}) where {T} = sqrt(eps(T))
+
 # One slab run of the manufactured problem to `tend`, one time cell per slab: the top trace at the
 # last step, the space rule's weights, the `L²` error of the trace against `u*`, and whether every
 # step converged.
@@ -151,7 +157,8 @@ function slab_run(coupling, boundary, p, h, nx, D; T = Float64, tend = TEND,
         D = D, timestep = h, nx = nx, T = T, tend = tend, forcing = forcing)
     ansatz = TensorBSplineAnsatz(degree = p, ncells = (1, nx), xspan = (zero(T), one(T)),
         x_boundary = boundary)
-    int = GeometricIntegrator(problem, SpaceTimeGalerkin(ansatz, coupling))
+    int = GeometricIntegrator(problem, SpaceTimeGalerkin(ansatz, coupling);
+        f_reltol = converging_reltol(T))
     result = integrate(int)
     nodes = space_quadrature_nodes(ansatz)
     weights = MultisymplecticIntegrators.space_quadrature_weights(ansatz)
@@ -167,7 +174,7 @@ end
 function box_run(h, nx, D; T = Float64, tend = TEND, forcing = manufactured_forcing(D))
     problem = manufactured_problem(;
         D = D, timestep = h, nx = nx, T = T, tend = tend, forcing = forcing)
-    int = GeometricIntegrator(problem, BoxScheme())
+    int = GeometricIntegrator(problem, BoxScheme(); f_reltol = converging_reltol(T))
     result = integrate(int)
     grid = collect(xgrid(problem))
     weights = fill(one(T) / nx, length(grid))
@@ -190,14 +197,15 @@ function wave_run(coupling, boundary, p, h, nx, steps)
     problem = Wave.problem(timespan = (0.0, steps * h), timestep = h, xstep = 1 / nx)
     ansatz = TensorBSplineAnsatz(degree = p, ncells = (1, nx), xspan = (0.0, 1.0),
         x_boundary = boundary)
-    int = GeometricIntegrator(problem, SpaceTimeGalerkin(ansatz, coupling))
+    int = GeometricIntegrator(problem, SpaceTimeGalerkin(ansatz, coupling);
+        f_reltol = converging_reltol(Float64))
     return (; problem, ansatz, int, result = integrate(int))
 end
 
 # One box run of `Wave` at its defaults to `tend`, at the time step `h` and the grid step `xstep`.
 function box_wave_run(h, tend, xstep)
     problem = Wave.problem(timespan = (0.0, tend), timestep = h, xstep = xstep)
-    int = GeometricIntegrator(problem, BoxScheme())
+    int = GeometricIntegrator(problem, BoxScheme(); f_reltol = converging_reltol(Float64))
     return (; problem, int, result = integrate(int))
 end
 

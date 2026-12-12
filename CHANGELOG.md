@@ -16,6 +16,42 @@ keeping.
 
 ### Breaking Changes
 
+- **The package runs on GeometricIntegratorsBase 0.8, and SimpleSolvers is no longer a
+  dependency.** The bounds are `GeometricIntegratorsBase = "0.8"`, `GeometricSolutions = "0.7.4"`
+  and `GeometricEquations = "0.21.9"`; `SimpleSolvers` leaves `Project.toml`, `test/Project.toml`
+  and `docs/Project.toml`. What a caller sees:
+  - A solver is a GeometricSolvers method or the package's `LevenbergMarquardt`, which is now a
+    `GeometricSolvers.NonlinearMethod` (it was a SimpleSolvers `NonlinearSolverMethod`). Its
+    integrator holds a `GeometricSolvers.NonlinearSolver` of `lm_method`; the
+    `LevenbergMarquardtSolver`, its state and its status are gone.
+  - A SimpleSolvers option, such as `linesearch`, `jacobian`, `regularization_factor` or
+    `verbosity`, raises GeometricIntegratorsBase's `ArgumentError`, "<key> is a SimpleSolvers
+    option, removed in GeometricIntegratorsBase 0.8", which names the replacement. A network's
+    regularisation is `GeometricSolvers.Newton(; regularization = λ)`.
+  - Each step returns the `GeometricSolvers.SolverStatus` of `solve_step!`, and `integrate` runs
+    GeometricIntegratorsBase's `init` and `solve!` with a callback that stores the trace and applies
+    the package's convergence rule. The value of `integrate` keeps its form,
+    `(; solution, traces, stats)`; `solution.retcode` and `solution.stats` are now the run's
+    `ReturnCode` and `IntegrationStats`, beside the package's own `stats`.
+  - A step whose status is `NONFINITE` or `SINGULAR` ends the run before it is copied, under
+    `on_failure = :warn` as under `:error`. Under `:error`, a step that GeometricSolvers ends at
+    `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` ends the run with GeometricIntegratorsBase's
+    `ErrorException`, "Nonlinear solver failed at timestep n=…", before the package's rule. The
+    warnings are GeometricIntegratorsBase's, "GeometricSolvers returned <code> at timestep n=…
+    (failure k of this run)", and a step that the rule rejects still warns a second time (K97).
+  - The solver options are GeometricIntegratorsBase's `default_options`: `min_iterations = 1`,
+    `f_abstol = 8 eps(T)` and `f_reltol = 0`, where GeometricSolvers' own
+    `f_reltol = √eps(T)` applied before. Under the package's rule
+    `residual ≤ f_abstol + f_reltol · r₀`, a step that ends at round-off above `f_abstol` is
+    recorded as not converged, and a run at these options can warn at every step (K111). Pass
+    `f_reltol = sqrt(eps(T))` for the earlier tolerance.
+  - `integrate_steps!`, `DirectLinearSolve` and the package's `initsolver` of a SimpleSolvers
+    method are gone; `solver(integrator).options` replaces `config(solver(integrator))`. K63, K92
+    and K93, which only a caller's SimpleSolvers `Newton` reached, are removed from
+    `KNOWN_ISSUES.md`.
+  - The tests that ran a SimpleSolvers method are removed with it; the tests that assert a
+    converged step pass `f_reltol = sqrt(eps(T))`.
+
 - **The package is rebuilt on the current GeometricBase stack, and every integrator family is back
   under a new name.** A method is a `SpaceTimeGalerkin` of an ansatz, a coupling and an initial
   guess, beside the `BoxScheme` baseline; the abstract types are `SpaceTimeAnsatz`, `SlabCoupling`
@@ -143,14 +179,12 @@ keeping.
   the coarser `ncells = 3` quadrature the default stalls at its 300-iteration cap where
   Levenberg–Marquardt reduces the residual by six orders (K94). Pass
   `solver = LevenbergMarquardt()` for the previous behaviour.
-  Building the integrator at `BigFloat` with an `f_reltol` and SimpleSolvers' `Newton()` is refused
-  with an `ArgumentError`, because LAPACK's pivoted QR does not provide that element type; an
-  integrator at such a type names `solver = LevenbergMarquardt()` as well as its tolerance.
 - **Levenberg–Marquardt solves with `GeometricSolvers`, and the Julia floor rises to
   `julia = "1.13"`.** `GeometricSolvers = "0.1"` is a new dependency, and `GeometricSolvers` needs
   Julia 1.13, so the floor moves from 1.12 to `julia = "1.13"`, which supersedes the 1.12 floor
   named above. The `ForwardDiff` bound is `ForwardDiff = "1.4"` (it was `"0.10.36, 1"`).
-  `SimpleSolvers` stays, because the Newton paths still use it.
+  `SimpleSolvers` leaves the dependencies with the move to GeometricIntegratorsBase 0.8 (the entry
+  *The package runs on GeometricIntegratorsBase 0.8*).
   The `LevenbergMarquardt()` solver of the fixed-boundary family, with its
   `variable_projection = true` variant, and the two least-squares fits of the datum and the level
   (`least_squares!`) solve with `GeometricSolvers`' `Newton` method and its `LevenbergMarquardt`
@@ -199,8 +233,8 @@ keeping.
   `initsolver` cuts an `SVDFactorization` that names no cut at `√eps(T)` on the symbolic and the
   network ansatz, the QR's default cut, and at `fixed_boundary_qr_cut(T)` on a fixed-boundary
   network, the QR's cut there; a caller's `GeometricSolvers.Newton` gets the same cut, and keeps a
-  cut of its own, its SVD's factor type and any other linear solve. Pass
-  `solver = SimpleSolvers.Newton()` for the previous behaviour.
+  cut of its own, its SVD's factor type and any other linear solve. A SimpleSolvers method is no
+  solver of the release (the entry *The package runs on GeometricIntegratorsBase 0.8*).
   - A solve is capped at 100 iterations, GeometricSolvers' cap, where SimpleSolvers' was 1000; a
     fixed-boundary network keeps its 300.
   - A step takes a dogleg trust region (`GeometricSolvers.DogLeg()`) where SimpleSolvers took a
@@ -212,12 +246,12 @@ keeping.
     (K109).
   - The solver stops at GeometricSolvers' default `f_reltol = √eps(T)`, so in `Float32` a step can
     end after one iteration where SimpleSolvers took two (K108).
-  - `regularization_factor` and `verbosity` raise GeometricSolvers' `MethodError` when the
-    integrator is built on the default; they stay options of `solver = SimpleSolvers.Newton()`.
+  - `regularization_factor` and `verbosity` raise GeometricIntegratorsBase's `ArgumentError` when
+    the integrator is built; a network's regularisation is the field `regularization` of a
+    `GeometricSolvers.Newton`.
   - `linear_solver_method` with a `GeometricSolvers.Newton` must be a linear method of
-    GeometricSolvers, which replaces the `Newton`'s `linsolve` before the cut; a SimpleSolvers
-    linear method raises an `ArgumentError` that names `linsolve`. With a SimpleSolvers `Newton` it
-    reaches that solver as before.
+    GeometricSolvers, which replaces the `Newton`'s `linsolve` before the cut; any other value
+    raises an `ArgumentError` that names `linsolve`.
   - At `BigFloat` the default of the B-spline slab and the box scheme converges, as SimpleSolvers'
     did. The symbolic, the network and the fixed-boundary slab, whose SimpleSolvers QR refused
     `BigFloat` with an `ArgumentError` when the integrator was built, now build and throw a
@@ -229,9 +263,9 @@ keeping.
     nonlinear solve, where SimpleSolvers' LU threw a `SingularException` (K63).
   - `GeometricIntegratorsBase = "0.7.4"`, whose contract accepts a GeometricSolvers method as a
     `default_solver`.
-  - `scripts/network_regularisation_model.jl` passes `solver = SimpleSolvers.Newton()` with its
-    `regularization_factor`, and the manual's example of the option in `docs/src/network.md` does
-    too. `scripts/action_residual_spike.jl` checks and times the package's forward-mode Jacobian,
+  - `scripts/network_regularisation_model.jl` passes
+    `solver = GeometricSolvers.Newton(; regularization = λ)`, and the manual's example of the
+    option in `docs/src/network.md` does too. `scripts/action_residual_spike.jl` checks and times the package's forward-mode Jacobian,
     `jacobian_of`, where it read SimpleSolvers' Jacobian from the integrator's solver.
   - The tests that read SimpleSolvers' Jacobian of a default-built solver take `jacobian_of`, and
     the unused imports of `jacobian!` and `jacobianmatrix` go, which removes K103.
@@ -309,23 +343,21 @@ keeping.
   step through the GeometricSolvers extension of GeometricIntegratorsBase, so the bounds rise to
   `GeometricSolvers = "0.1.5"` and `GeometricIntegratorsBase = "0.7.4"`, whose contract accepts a
   GeometricSolvers method as a `default_solver`. GeometricSolvers' `Newton` is the default of every
-  family (Breaking Changes), and SimpleSolvers' `Newton()` stays a solver a caller may name. On the
-  GeometricSolvers path the slab integrator and
+  family (Breaking Changes). The slab integrator and
   the box scheme record the solve's `iterations`, its `fnorm` as the residual, and the norm of the
   residual at the step's guess, evaluated once before the solve, as the initial residual; the step's
   verdict is `step_converged` on these norms, not GeometricSolvers' return code. A fixed-boundary
-  network resolves its `f_reltol` as for a SimpleSolvers method and solves at its family's
-  `f_abstol = 0` and cap of 300 iterations. The SimpleSolvers options `regularization_factor` and
-  `verbosity` are refused with GeometricSolvers' `MethodError` when the integrator is built, as is
-  `linear_solver_method` with a GeometricSolvers method other than `Newton`; a
+  network solves at its family's `f_reltol`, `f_abstol = 0` and cap of 300 iterations. The options
+  `regularization_factor` and `verbosity` are refused with GeometricIntegratorsBase's
+  `ArgumentError` when the integrator is built, as is `linear_solver_method` with a
+  GeometricSolvers method other than `Newton`; a
   `GeometricSolvers.Newton` takes a GeometricSolvers linear method there as its `linsolve`. A
   solve that returns `NONFINITE` or `SINGULAR` ends the run as a failed
   nonlinear solve does. A guess whose residual's sum of squares overflows is solved and recorded
-  with finite norms, where SimpleSolvers' norm is `Inf`. Such a step is recorded as converged under the
-  package's relative rule `residual ≤ f_abstol + f_reltol · r₀`: its residual is the round-off of
-  one Newton step at the scale of the guess, far below `f_reltol · r₀`, while SimpleSolvers' record
-  of it is unconverged only because its norm overflows. A step that ends at `MAXITERS`, `STALLED` or
-  `LINESEARCH_FAILED` can warn twice (K97). The symbolic and the network ansatz keep a caller's
+  with finite norms, where SimpleSolvers' norm was `Inf`. Such a step is recorded as converged under
+  the package's relative rule `residual ≤ f_abstol + f_reltol · r₀`: its residual is the round-off
+  of one Newton step at the scale of the guess, far below `f_reltol · r₀`. A step that ends at
+  `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` can warn twice (K97). The symbolic and the network ansatz keep a caller's
   linear solve but for the cut of an `SVDFactorization` that names none, so
   `GeometricSolvers.Newton()`, with its default `LUFactorization`, ends their run at step 1 with
   `SINGULAR`, and a rank-revealing `linsolve` such as `SVDFactorization` is needed (K99).
@@ -1088,7 +1120,9 @@ keeping.
   6a1252f it allocated 234592 bytes at n = 60 unknowns and 746480 at n = 120 (137088 and 393744
   in `Float32`), growing with n². Measured cold, in a fresh process, on Julia 1.13.4 with
   GeometricIntegratorsBase 0.7.4 and SimpleSolvers 0.14.4 at `--check-bounds=auto`, as the minimum
-  of five readings; two runs agree exactly. Relates to #96.
+  of five readings; two runs agree exactly. Relates to #96. The move to GeometricIntegratorsBase 0.8
+  removes `DirectLinearSolve` with every SimpleSolvers method (the entry *The package runs on
+  GeometricIntegratorsBase 0.8*).
 - **The direct linear solve factorises with GeometricSolvers' `LinearSolver`, and takes a
   GeometricSolvers method.** With `linear_solver = true` the step's Jacobian at zero comes from the
   package's own `jacobian_of`, and a `GeometricSolvers.LinearSolver` that the cache of the problem's

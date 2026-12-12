@@ -86,7 +86,7 @@ region of `GeometricSolvers.DogLeg`. A step records the solve's `iterations`, it
 residual, and the norm of the residual at the step's guess as `r₀`, and the rule above decides
 convergence, whatever GeometricSolvers' return code. Every method but a fixed-boundary network
 solves at GeometricIntegratorsBase's `default_options`, `min_iterations = 1`,
-`f_abstol = max(8, n) eps(T)` for a system of `n` unknowns and `f_reltol = 0`, and at the other
+`f_abstol = 8 eps(T)` and `f_reltol = 0` (the method defines no `solversize`), and at the other
 defaults of `GeometricSolvers.Options`; a fixed-boundary network solves at its family's options,
 with a cap of 300 iterations. At `BigFloat` a step of the truncated SVD throws a `MethodError`
 (K104 in `KNOWN_ISSUES.md`).

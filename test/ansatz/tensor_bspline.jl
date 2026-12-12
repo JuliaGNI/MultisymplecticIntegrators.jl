@@ -27,8 +27,9 @@ function wave_run(::Type{T}; degree = 2, ncells = (2, 20), n = 3, timestep = T(0
     ansatz = TensorBSplineAnsatz(degree = degree, ncells = ncells,
         xspan = (zero(T), one(T)), n = n)
     method = SpaceTimeGalerkin(ansatz, CoefficientRestriction(); initial_guess = guess)
-    result = integrate(problem, method)
-    # the spline family must converge at every step, under its integrator's own tolerances
+    result = integrate(problem, method; converging(T)...)
+    # the spline family must converge at every step, under its integrator's own tolerances, at
+    # `converging(T)`, `f_reltol = √eps(T)` (K111)
     @test all(result.stats.converged)
     return problem, method, result
 end
@@ -116,7 +117,10 @@ end
                 timestep = T(0.05), xstep = T(0.025))
             @test abs(problem.params.c * problem.timestep / problem.xstep - one(T)) ≤
                   tolerance(T)
-            result = integrate(problem, SpaceTimeGalerkin(ansatz, CoefficientRestriction()))
+            # converging at `converging(T)`, `f_reltol = √eps(T)` (K111)
+            result = integrate(
+                problem, SpaceTimeGalerkin(ansatz, CoefficientRestriction());
+                converging(T)...)
             @test all(result.stats.converged)
             grid = collect(xgrid(problem))
             exact = [Wave.solution_u(t, x, rest) for x in grid]
@@ -206,7 +210,10 @@ end
             xspan = (zero(T), one(T)), n = 3, x_boundary = Free())
         problem = SineGordon.problem(T = T, timespan = (zero(T), T(0.15)),
             timestep = T(0.05), xstep = T(0.05))
-        int = GeometricIntegrator(problem, SpaceTimeGalerkin(ansatz, CoefficientRestriction()))
+        # converging at `converging(T)`, `f_reltol = √eps(T)` (K111)
+        int = GeometricIntegrator(
+            problem, SpaceTimeGalerkin(ansatz, CoefficientRestriction());
+            converging(T)...)
         result = integrate(int)
         c = cache(int)
         @test length(c.iterations) == 3
@@ -362,6 +369,7 @@ end
         @test !M.is_linear_density(vw_nl_density)
         @test !M.is_linear_density(nothing)
 
+        # the runs of the two modes converge at `converging(T)`, `f_reltol = √eps(T)` (K111)
         for T in (Float64, Float32)
             t1 = Wave.problem(T = T, timespan = (zero(T), T(0.25)), timestep = T(0.05),
                 xstep = T(0.25))
@@ -383,8 +391,8 @@ end
                 for pr in (prob1, prob2)
                     m_nl = SpaceTimeGalerkin(ansatz, coupling; linear_solver = false)
                     m_lin = SpaceTimeGalerkin(ansatz, coupling; linear_solver = true)
-                    int_nl = GeometricIntegrator(pr, m_nl)
-                    int_lin = GeometricIntegrator(pr, m_lin)
+                    int_nl = GeometricIntegrator(pr, m_nl; converging(T)...)
+                    int_lin = GeometricIntegrator(pr, m_lin; converging(T)...)
                     res_nl = integrate(int_nl)
                     res_lin = integrate(int_lin)
                     @test M.factorisations(int_lin) == 1
@@ -412,9 +420,11 @@ end
                     @test res_lin_2.solution.u == res_lin.solution.u
                 end
                 res_nl_0 = integrate(
-                    prob1, SpaceTimeGalerkin(ansatz, coupling; linear_solver = false))
+                    prob1, SpaceTimeGalerkin(ansatz, coupling; linear_solver = false);
+                    converging(T)...)
                 res_lin_0 = integrate(
-                    prob1, SpaceTimeGalerkin(ansatz, coupling; linear_solver = true))
+                    prob1, SpaceTimeGalerkin(ansatz, coupling; linear_solver = true);
+                    converging(T)...)
                 for cval in (zero(T), T(1e4))
                     ig = FitTo(TargetFunction((t, x, p) -> cval))
                     @test SpaceTimeGalerkin(
@@ -422,7 +432,8 @@ end
                     @test SpaceTimeGalerkin(ansatz, coupling;
                         initial_guess = ig, linear_solver = true).linear_solver === true
                     res_lin_ig = integrate(
-                        prob1, SpaceTimeGalerkin(ansatz, coupling, ig; linear_solver = true))
+                        prob1, SpaceTimeGalerkin(ansatz, coupling, ig; linear_solver = true);
+                        converging(T)...)
                     @test res_lin_ig.solution.u == res_lin_0.solution.u
                     for n in 1:5
                         scale = max(one(T), maximum(abs, res_nl_0.solution.u[n]))
@@ -501,28 +512,33 @@ end
             SpaceTimeGalerkin(ansatz, CoefficientRestriction(); linear_solver = true)
         end
 
-        # A non-finite datum gives a non-finite solve, which ends the run at its first step with
-        # the NaN warning of `integrate`; the direct mode itself throws nothing.
+        # A non-finite datum gives a non-finite solve, whose status is `MAXITERS`, and the NaN in
+        # the copied state ends the run at its first step with GeometricIntegratorsBase's warning;
+        # the direct mode itself throws nothing.
         for T in (Float64, Float32), s in (T(NaN), T(Inf))
 
             prob, method = scaled_wave_slab(T, s)
             run = @test_logs (
+                :warn, r"^GeometricSolvers returned MAXITERS at timestep n=1 ") (
                 :warn, r"^The nonlinear solve did not converge at timestep n=1") (
-                :warn, r"^The state holds a NaN at timestep n=1") integrate(prob, method)
+                :warn, r"^Solver encountered NaNs in solution at timestep n=1\.") integrate(
+                prob, method)
+            @test run.solution.retcode == GeometricSolutions.ReturnCode.Unstable
             @test length(run.traces) == 1
             @test run.stats.iterations == [2]
             @test run.stats.converged == [false]
         end
 
-        # The direct mode factorises in BigFloat, and solves a slab of one unknown.
+        # The direct mode factorises in BigFloat, and solves a slab of one unknown, at
+        # `converging(T)`, `f_reltol = √eps(T)` (K111).
         prob, method = scaled_wave_slab(BigFloat, one(BigFloat); steps = 2)
-        run = integrate(prob, method)
+        run = integrate(prob, method; converging(BigFloat)...)
         @test run.stats.iterations == [2, 2]
         @test run.stats.converged == [true, true]
         prob, method = scaled_wave_slab(
             Float64, 1.0; degree = 1, ncells = (1, 2), steps = 2)
         @test M.total_free_coefficients(method, prob) == 1
-        run = integrate(prob, method)
+        run = integrate(prob, method; converging(Float64)...)
         @test run.stats.iterations == [2, 2]
         @test run.stats.converged == [true, true]
     end
@@ -587,10 +603,11 @@ end
                 prob, m; solver = LevenbergMarquardt(variable_projection = true))
         end
 
-        # an option of SimpleSolvers is refused in both modes, by every method
+        # an option that GeometricIntegratorsBase 0.8 removed is refused in both modes, by every
+        # method
         for s in (newton, LevenbergMarquardt(), GeometricSolvers.Picard()),
             k in (:linesearch, :jacobian), m in (m_lin, m_nl)
-            @test_throws Regex("^ArgumentError: $(k) is a SimpleSolvers option, removed in GeometricIntegratorsBase 0\\.8") GeometricIntegrator(
+            @test_throws Regex("^ArgumentError: $(k) is a \\w+ option, removed in GeometricIntegratorsBase 0\\.8") GeometricIntegrator(
                 prob, m; solver = s, (k => missing,)...)
         end
 

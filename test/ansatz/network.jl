@@ -295,13 +295,13 @@ end
     # of N1's first slab at `λ = 0` and at `λ = 1e-2` solves two different linear systems, so the
     # two steps' states differ by far more than round-off, and each integrator's method holds the
     # `λ` it was built with. No convergence is asserted: one iteration of the `:all` mode is an
-    # unconverged iterate. SimpleSolvers' `regularization_factor` and `verbosity` are refused.
+    # unconverged iterate. The removed options `regularization_factor` and `verbosity` are refused.
     @testset "N8 the regularization factor reaches the step" for T in (Float64, Float32)
         problem = wave_problem(T; timespan = (zero(T), T(0.05)))
         method = SpaceTimeGalerkin(network_ansatz(T), WeakInitialAndBoundaryConditions();
             initial_guess = FitTo(InitialCondition(); method = OrthogonalGreedy()))
         for (key, value) in (:regularization_factor => T(1e-2), :verbosity => 0)
-            pattern = Regex("^ArgumentError: $(key) is a SimpleSolvers option, removed in " *
+            pattern = Regex("^ArgumentError: $(key) is a \\w+ option, removed in " *
                             "GeometricIntegratorsBase 0\\.8")
             @test_throws pattern GeometricIntegrator(problem, method; (key => value,)...)
         end

@@ -1,8 +1,9 @@
 # The contract of `GeometricBase.AbstractMethod` on one instance of each concrete method type of
 # the package: `interface_violations` lists no entry for any of them. Every method of
-# `QUALITY_METHODS` at `T = Float64` and `D = 1`, the direct linear solve, both variants of
-# `LevenbergMarquardt`, and `T()` of each owned type that has a constructor of no argument. The
-# methods are built and never run.
+# `QUALITY_METHODS` at `T = Float64` and `D = 1`, the direct linear solve, and `T()` of each owned
+# type that has a constructor of no argument. The methods are built and never run.
+# `LevenbergMarquardt` is a `GeometricSolvers.NonlinearMethod`, not an `AbstractMethod`, and has no
+# entry.
 
 using MultisymplecticIntegrators
 using GeometricBase: AbstractMethod, interface_violations
@@ -30,8 +31,6 @@ const INTERFACE_METHODS = [[name => make(Float64, 1) for (name, make) in QUALITY
                                SpaceTimeGalerkin(
                                    quality_spline(Float64, Dirichlet()), CoefficientRestriction();
                                    linear_solver = true);
-                           "Levenberg–Marquardt, variable projection" =>
-                               LevenbergMarquardt(variable_projection = true);
                            ["$(nameof(T))()" => T()
                             for T in OWNED_METHOD_TYPES if hasmethod(T, Tuple{})]]
 
