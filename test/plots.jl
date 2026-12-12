@@ -505,6 +505,41 @@ end
             @test isempty(filter(x -> x isa Legend, fig_symp_zero.content))
         end
 
+        @testset "a run keeps its palette colour across panels and plot types" begin
+            palette = Diagnostics.plot_theme().palette.color[]
+            colour_of(plt) = findfirst(==(plt.color[]), palette)
+            plot_axes(fig) = filter(x -> x isa Axis, fig.content)
+
+            # Run 1 has nothing to draw in the second panel; run 2 keeps colour 2 there.
+            fig_c = Diagnostics.plot_conditioning_history([0.0, 1.0],
+                [[10.0, 20.0], [30.0, 40.0]]; labels = ["one", "two"],
+                smin_M = [[0.0, 0.0], [0.2, 0.3]])
+            ax_c = plot_axes(fig_c)
+            @test [colour_of(p) for p in ax_c[1].scene.plots] == [1, 2]
+            @test [colour_of(p) for p in ax_c[2].scene.plots] == [2]
+
+            # A line and a single point in one panel take the colours of their runs.
+            fig_p = Diagnostics.plot_pareto_frontier([[16, 32], [16, 32]],
+                [[1e-2, 1e-3], [0.0, 1e-3]]; labels = ["A", "B"])
+            plts_p = only(plot_axes(fig_p)).scene.plots
+            @test plts_p[1] isa Lines && plts_p[2] isa Scatter
+            @test [colour_of(p) for p in plts_p] == [1, 2]
+
+            fig_s = Diagnostics.plot_singular_spectrum([[1.0, 0.1], [1.0], [1.0, 0.5]])
+            plts_s = only(plot_axes(fig_s)).scene.plots
+            @test [colour_of(p) for p in plts_s] == [1, 2, 3]
+
+            # Normalisation that underflows a positive value to zero leaves one point, drawn as
+            # a point; without normalisation both points stay.
+            fig_n = Diagnostics.plot_singular_spectrum([[1e300, 1e-300]])
+            plt_n = only(only(plot_axes(fig_n)).scene.plots)
+            @test plt_n isa Scatter
+            @test length(plt_n[1][]) == 1 && plt_n[1][][1][2] == 1.0
+            fig_r = Diagnostics.plot_singular_spectrum([[1e300, 1e-300]]; normalized = false)
+            plt_r = only(only(plot_axes(fig_r)).scene.plots)
+            @test plt_r isa Lines && length(plt_r[1][]) == 2
+        end
+
         @testset "five new recipes guard mismatched lengths and invalid inputs" begin
             @test_throws r"^ArgumentError: plot_pareto_frontier:" Diagnostics.plot_pareto_frontier(
                 [[16, 32]], [[1e-2, 1e-3]]; labels = ["a", "b"])

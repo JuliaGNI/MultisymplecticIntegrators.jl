@@ -251,10 +251,12 @@ function _draw_log_panel!(fig, row::Int, xs, ys, labels, fn::AbstractString,
         end
         isempty(keep) && continue
         lbl = labels === nothing ? "run $i" : string(labels[i])
+        # `Cycled(i)` takes the theme palette's i-th colour, so a run keeps its colour in every
+        # panel and as a line or a single point, whatever an earlier series left undrawn.
         if length(keep) == 1
-            scatter!(ax, x[keep], y[keep]; label = lbl)
+            scatter!(ax, x[keep], y[keep]; label = lbl, color = Cycled(i))
         else
-            lines!(ax, x[keep], y[keep]; label = lbl)
+            lines!(ax, x[keep], y[keep]; label = lbl, color = Cycled(i))
         end
         drawn += 1
     end
@@ -389,12 +391,16 @@ function Diagnostics.plot_singular_spectrum(spectra; labels = nothing, normalize
             y = float.(vals[keep])
             if normalized
                 y = y ./ maximum(y)
+                # The division can underflow a positive value to zero, which a log axis drops.
+                kept = [j for j in eachindex(y) if y[j] > 0]
+                keep = keep[kept]
+                y = y[kept]
             end
             lbl = labels === nothing ? "series $i" : string(labels[i])
             if length(keep) == 1
-                scatter!(ax, keep, y; label = lbl)
+                scatter!(ax, keep, y; label = lbl, color = Cycled(i))
             else
-                lines!(ax, keep, y; label = lbl)
+                lines!(ax, keep, y; label = lbl, color = Cycled(i))
             end
             drawn += 1
         end

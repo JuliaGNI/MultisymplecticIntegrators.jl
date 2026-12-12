@@ -648,6 +648,40 @@ end
             @test res_shear.defect < (T === Float64 ? T(1e-11) : T(1e-4))
             @test res_shear.det_err < (T === Float64 ? T(1e-11) : T(1e-4))
 
+            # A step map that updates both arguments in place: symplectic Euler, linear, so the
+            # stencil is exact up to round-off, with a distinct ω per degree of freedom
+            h_se = T(0.15)
+            ω_se = T[0.7, 3.0]
+            euler_inplace!(q, p) = (p .-= h_se .* ω_se .^ 2 .* q; q .+= h_se .* p; (q, p))
+            res_ip = symplecticity_defect(euler_inplace!, T[0.4, -0.7], T[0.6, -1.1])
+            assert_no_upcast(res_ip, T)
+            exact_se = zeros(T, 4, 4)
+            for k in 1:2
+                exact_se[k, k] = one(T) - h_se^2 * ω_se[k]^2
+                exact_se[k, 2 + k] = h_se
+                exact_se[2 + k, k] = -h_se * ω_se[k]^2
+                exact_se[2 + k, 2 + k] = one(T)
+            end
+            tol_se = T === Float64 ? T(1e-11) : T(1e-4)
+            @test norm(res_ip.DPhi - exact_se, Inf) < tol_se
+            @test res_ip.defect < tol_se
+
+            # A finite DPhi whose symplectic product overflows is refused; one power of two
+            # below the overflow the exact cancellation gives defect 1.
+            e_over = T === Float64 ? 600 : 70
+            e_fine = T === Float64 ? 500 : 60
+            for (e, overflows) in ((e_over, true), (e_fine, false))
+                a = T(2)^e
+                fold(q, p) = (a .* q, a .* q)
+                if overflows
+                    @test_throws r"^ArgumentError: symplecticity_defect: the symplectic product" symplecticity_defect(
+                        fold, T[0], T[0]; eps_fd = T(0.125))
+                else
+                    res_fold = symplecticity_defect(fold, T[0], T[0]; eps_fd = T(0.125))
+                    @test res_fold.defect == one(T)
+                end
+            end
+
             # Extreme scales 1e-8 and 1e8 on a linear symplectic rotation (checks component scaling)
             θ = T(0.73)
             cθ, sθ = cos(θ), sin(θ)
@@ -1077,6 +1111,15 @@ end
                 @test isapprox(res_sw.residual, res_orth.residual; rtol = 32 * eps(T))
             end
 
+            # (f') The difference is taken before the weight: a one-ulp gap survives a weight
+            # whose rounded products of the two accelerations coincide
+            for wk in (T(2), T(0.3))
+                res_ulp = normal_manifold_residual(
+                    T[nextfloat(T(1.5))], T[1.5], zeros(T, 1, 1), T[wk])
+                @test res_ulp.rank == 0
+                @test isapprox(res_ulp.numerator, sqrt(wk) * eps(T(1.5)); rtol = 8 * eps(T))
+            end
+
             # (g) Extreme weight span (> floatmax(T)), near-floatmax projection, and opposite-sign ap - ac
             w_span = T === Float32 ? Float32[1.0f20, 1.0f-26] : Float64[1e200, 1e-200]
             res_span = normal_manifold_residual(
@@ -1263,9 +1306,29 @@ end
             @test isapprox(res_below.det_margin, T(0.875); rtol = 16 * eps(T))
             @test res_below.caustic_free
 
-            res_at = caustic_margin(H_inv, sqrt(T(2)))
-            @test abs(res_at.det_margin) ≤ 16 * eps(T)
+            # At the transition: H_G = [0 1; 1 0] with h = 2 gives M_c = diag(0, 2) exactly.
+            res_at = caustic_margin(T[0 1; 1 0], T(2))
+            @test res_at.det_margin == zero(T)
+            @test res_at.min_real_eig == zero(T)
             @test !res_at.caustic_free
+
+            # (c') A nonsingular M_c whose determinant underflows: 21 pairs of eigenvalues
+            # 1 - c and 1 + c, c = prevfloat(1), give det(M_c) below floatmin(T) in both
+            # precisions, yet every eigenvalue is positive.
+            c = prevfloat(one(T))
+            nd = 21
+            H_uf = zeros(T, 2nd, 2nd)
+            H_uf[1:nd, (nd + 1):(2nd)] = c * I(nd)
+            H_uf[(nd + 1):(2nd), 1:nd] = c * I(nd)
+            res_uf = caustic_margin(H_uf, T(2))
+            @test res_uf.det_margin == zero(T)
+            @test isapprox(res_uf.min_real_eig, one(T) - c; rtol = 16 * eps(T))
+            @test res_uf.caustic_free
+            # The same block structure with c = 1 is singular and stays flagged.
+            H_sing = zeros(T, 2nd, 2nd)
+            H_sing[1:nd, (nd + 1):(2nd)] = I(nd)
+            H_sing[(nd + 1):(2nd), 1:nd] = I(nd)
+            @test !caustic_margin(H_sing, T(2)).caustic_free
 
             res_past = caustic_margin(H_inv, T(2.0))
             @test isapprox(res_past.det_margin, -one(T); rtol = 16 * eps(T))
@@ -1440,6 +1503,30 @@ end
         end
         @test [r.label for r in sum_f32.rows] == ["a", "b"]
         @test sum_f32.frontier_indices == [1, 2]
+
+        # DOF counts that round to one Float32 value are still ordered and compared exactly:
+        # the larger run with an equal error is dominated, and equal input DOFs still tie.
+        for (recs, on_f) in (
+            (
+            [(label = "big", dof = 16_777_217, error = 1.0f0),
+                (label = "small", dof = 16_777_216, error = 1.0f0)],
+            [true, false]),
+            (
+            [Dict{String, Any}("label" => "big", "dof" => 16_777_217, "error" => 1.0f0),
+                Dict{String, Any}("label" => "small", "dof" => 16_777_216,
+                    "error" => 1.0f0)],
+            [true, false]),
+            (
+            [(label = "b", dof = 16_777_217, error = 1.0f0),
+                (label = "a", dof = 16_777_217, error = 1.0f0)],
+            [true, true])
+        )
+            sum_big = pareto_frontier_summary(recs)
+            @test all(r -> r.dof isa Float32 && r.dof == 16_777_216.0f0, sum_big.rows)
+            @test [r.label for r in sum_big.rows] ==
+                  (on_f[2] ? ["a", "b"] : ["small", "big"])
+            @test [r.on_frontier for r in sum_big.rows] == on_f
+        end
 
         # Extra non-Pareto Float64 metadata fields must not upcast Float32 Pareto columns
         recs_f32_meta = [

@@ -737,8 +737,12 @@ end
 @inline function _weighted_split(sw_m::T, sw_e::Int, x::T) where {T <: AbstractFloat}
     iszero(x) && return (zero(T), 0, false)
     mx, ex = frexp(x)
-    mp, ep = frexp(sw_m * mx)
-    return (mp, sw_e + ex + ep, true)
+    return _weight_split(sw_m, sw_e, mx, ex)
+end
+
+@inline function _weight_split(sw_m::T, sw_e::Int, m::T, e::Int) where {T <: AbstractFloat}
+    mp, ep = frexp(sw_m * m)
+    return (mp, sw_e + e + ep, true)
 end
 
 @inline function _split_diff(mp::T, ep::Int, nzp::Bool, mc::T, ec::Int,
@@ -823,15 +827,14 @@ function _symplecticity_defect_typed(::Type{T}, step_map::F, q0::AbstractVector,
             throw(ArgumentError(
                 "symplecticity_defect: finite-difference step overflowed or vanished at component $j"))
         w = is_q ? q_work : p_work
-        w[idx] = xp2
-        _eval_step_map!(zp2, step_map, q_work, p_work, d)
-        w[idx] = xp1
-        _eval_step_map!(zp1, step_map, q_work, p_work, d)
-        w[idx] = xm1
-        _eval_step_map!(zm1, step_map, q_work, p_work, d)
-        w[idx] = xm2
-        _eval_step_map!(zm2, step_map, q_work, p_work, d)
-        w[idx] = z0_j
+        for (z_out, x) in ((zp2, xp2), (zp1, xp1), (zm1, xm1), (zm2, xm2))
+            # A step map may update its arguments in place, so every sample starts from the base
+            # point.
+            copyto!(q_work, qf)
+            copyto!(p_work, pf)
+            w[idx] = x
+            _eval_step_map!(z_out, step_map, q_work, p_work, d)
+        end
         for i in 1:n2
             d1 = _scaled_diff(zp1[i], zm1[i], h1)
             d2 = _scaled_diff(zp2[i], zm2[i], h2)
@@ -840,6 +843,8 @@ function _symplecticity_defect_typed(::Type{T}, step_map::F, q0::AbstractVector,
     end
     J = _canonical_J(T, d)
     defect = T(norm(transpose(DPhi) * J * DPhi - J, Inf))
+    isfinite(defect) || throw(ArgumentError(
+        "symplecticity_defect: the symplectic product DPhi' * J * DPhi overflowed to a non-finite value"))
     det_err = abs(T(det(DPhi)) - one(T))
     return (; defect, det_err, DPhi)
 end
@@ -858,7 +863,9 @@ the largest absolute entry of the symplectic error matrix for `J = [0 I; -I 0]` 
 
 Throws `DimensionMismatch` if `q0` and `p0` differ in length or `step_map` returns vectors of the
 wrong length, and `ArgumentError` on empty, `Bool`, non-real, or non-finite inputs or outputs, on
-non-2-tuple `step_map` results, or on non-positive or non-finite `eps_fd` (after conversion to `T`).
+non-2-tuple `step_map` results, on non-positive or non-finite `eps_fd` (after conversion to `T`),
+or when the symplectic product `DPhi' * J * DPhi` overflows. Every sample starts from `(q0, p0)`,
+so a `step_map` may update its arguments in place.
 """
 function symplecticity_defect(step_map::F, q0::AbstractVector, p0::AbstractVector;
         eps_fd = nothing) where {F}
@@ -1047,7 +1054,6 @@ function _normal_manifold_residual_typed(::Type{T}, a_pde::AbstractVector,
     e_v_max = 0
     for i in 1:N
         mp, ep, nzp = _weighted_split(sw_m[i], sw_e[i], ap[i])
-        mc, ec, nzc = _weighted_split(sw_m[i], sw_e[i], ac[i])
         vap_m[i] = mp
         vap_e[i] = ep
         vap_nz[i] = nzp
@@ -1055,7 +1061,12 @@ function _normal_manifold_residual_typed(::Type{T}, a_pde::AbstractVector,
             e_vap_max = has_vap ? max(e_vap_max, ep) : ep
             has_vap = true
         end
-        mv, ev, nzv = _split_diff(mp, ep, nzp, mc, ec, nzc)
+        # The difference is taken in split form before the weight, so that one rounding of the
+        # weighted product cannot cancel it, and opposite signs cannot overflow.
+        ma, ea = frexp(ap[i])
+        mc, ec = frexp(ac[i])
+        md, ed, nzd = _split_diff(ma, ea, !iszero(ap[i]), mc, ec, !iszero(ac[i]))
+        mv, ev, nzv = nzd ? _weight_split(sw_m[i], sw_e[i], md, ed) : (zero(T), 0, false)
         v_m[i] = mv
         v_e[i] = ev
         v_nz[i] = nzv
@@ -1166,15 +1177,19 @@ function _caustic_margin_typed(::Type{T}, H_G::AbstractMatrix, h) where {T <: Ab
     M_c = Matrix{T}(I, n, n) - (h_T / T(2)) * (J * Hf)
     all(isfinite, M_c) || throw(ArgumentError(
         "caustic_margin: generating-function Jacobian overflowed to non-finite entries"))
-    det_margin = T(det(M_c))
+    F = lu(M_c; check = false)
+    det_margin = T(det(F))
     isfinite(det_margin) || throw(ArgumentError(
         "caustic_margin: determinant overflowed to a non-finite value"))
+    # The sign comes from the log form, because the magnitude of a nonsingular `M_c` of large
+    # dimension can underflow to zero.
+    det_sign = T(last(logabsdet(F)))
     eigs = eigvals(M_c)
     min_real_eig = T(minimum(real, eigs))
     isfinite(min_real_eig) || throw(ArgumentError(
         "caustic_margin: eigenvalues overflowed to non-finite values"))
     smin, _, _, _, _ = _scaled_extreme_svdvals(M_c)
-    caustic_free = (det_margin > zero(T)) && (min_real_eig > zero(T))
+    caustic_free = (det_sign > zero(T)) && (min_real_eig > zero(T))
     return (; det_margin, min_real_eig, smin, caustic_free)
 end
 
@@ -1186,8 +1201,10 @@ where `H_G` is an even-dimensional `2d × 2d` (`d ≥ 1`) Hessian matrix and `h 
 
 Returns `(; det_margin, min_real_eig, smin, caustic_free)` in concrete floating element type `T`,
 with `det_margin = det(M_c)`, `min_real_eig = minimum(real, eigvals(M_c))`, smallest singular value
-`smin`, and `caustic_free = (det_margin > 0) && (min_real_eig > 0)`. Checking both signs prevents
-even-multiplicity eigenvalue sign flips in higher dimensions from passing as caustic-free.
+`smin`, and `caustic_free = (det(M_c) > 0) && (min_real_eig > 0)`. Checking both signs prevents
+even-multiplicity eigenvalue sign flips in higher dimensions from passing as caustic-free. The sign
+of `det(M_c)` is read from `logabsdet`, so a nonsingular `M_c` whose `det_margin` underflows to
+zero keeps its sign.
 
 Throws `DimensionMismatch` if `H_G` is not square, and `ArgumentError` if `H_G` is empty, has odd
 dimension, contains `Bool`, non-real, or non-finite entries, if `h` is `Bool`, non-real, non-finite,
@@ -1349,10 +1366,10 @@ function _pareto_nonneg_field(::Type{T}, rec, ksym::Val{K}, kstr::String;
     return v
 end
 
-function _pareto_sort_key(r)
+function _pareto_sort_key(r, dof)
     tier = isfinite(r.error) ? 0 : (isinf(r.error) ? 1 : 2)
     err_key = isfinite(r.error) ? r.error : zero(r.error)
-    return (r.dof, tier, err_key, r.label)
+    return (dof, tier, err_key, r.label)
 end
 
 function _pareto_summary_typed(::Type{T}, records::AbstractVector) where {T <:
@@ -1361,6 +1378,8 @@ function _pareto_summary_typed(::Type{T}, records::AbstractVector) where {T <:
     RawRow = NamedTuple{(:label, :dof, :error, :rel_dE, :cond_M, :R_perp, :symp_defect),
         Tuple{String, T, T, T, T, T, T}}
     parsed = Vector{RawRow}(undef, n)
+    # The input DOFs order and group the rows: two integers can round to one value of `T`.
+    dof_keys = Vector{Real}(undef, n)
     idx = 1
     for rec in records
         rec isa Union{NamedTuple, AbstractDict} || throw(ArgumentError(
@@ -1390,9 +1409,12 @@ function _pareto_summary_typed(::Type{T}, records::AbstractVector) where {T <:
             T, rec, Val(:symp_defect), "symp_defect"; required = false)
         parsed[idx] = (label = label, dof = dof_val, error = err_val, rel_dE = rel_dE,
             cond_M = cond_M, R_perp = R_perp, symp_defect = symp_defect)
+        dof_keys[idx] = dof_raw
         idx += 1
     end
-    sort!(parsed; by = _pareto_sort_key)
+    perm = sortperm([_pareto_sort_key(parsed[k], dof_keys[k]) for k in 1:n])
+    sorted = parsed[perm]
+    sorted_dofs = dof_keys[perm]
     Row = NamedTuple{
         (:label, :dof, :error, :rel_dE, :cond_M, :R_perp, :symp_defect, :on_frontier),
         Tuple{String, T, T, T, T, T, T, Bool}}
@@ -1401,18 +1423,18 @@ function _pareto_summary_typed(::Type{T}, records::AbstractVector) where {T <:
     min_err_prev_dof = T(Inf)
     i = 1
     while i ≤ n
-        d_cur = parsed[i].dof
+        d_cur = sorted_dofs[i]
         j = i
         min_err_cur = T(Inf)
-        while j ≤ n && parsed[j].dof == d_cur
-            ej = parsed[j].error
+        while j ≤ n && sorted_dofs[j] == d_cur
+            ej = sorted[j].error
             if isfinite(ej) && ej < min_err_cur
                 min_err_cur = ej
             end
             j += 1
         end
         for k in i:(j - 1)
-            rk = parsed[k]
+            rk = sorted[k]
             on_f = isfinite(rk.error) && (rk.error < min_err_prev_dof) &&
                    (rk.error == min_err_cur)
             rows[k] = (
@@ -1440,7 +1462,9 @@ Each record must carry `label` (string), `dof` (positive finite real or integer)
 `symp_defect` (defaulting to `T(NaN)`). Preserves `Float32` without upcasting when all floating
 fields are `Float32`. Sorts `rows` deterministically by `(dof, error, label)` with non-finite
 `error` entries ordered after finite values, and sets `on_frontier = true` iff the row has finite
-`error` and is not Pareto-dominated on `(dof, error)` by any other finite row.
+`error` and is not Pareto-dominated on `(dof, error)` by any other finite row. The ordering and the
+dominance compare the input `dof` values, so two DOF counts that round to one value of `T` stay
+distinct.
 
 Throws `ArgumentError` if `records` is empty, if any element is neither a `NamedTuple` nor an
 `AbstractDict`, if a required key is missing, or if any field has an invalid type or sign.
