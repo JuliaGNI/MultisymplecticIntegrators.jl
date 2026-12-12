@@ -5,7 +5,8 @@ using GeometricEquations
 using GeometricIntegratorsBase
 using GeometricSolutions
 using LinearAlgebra: Diagonal, I, Symmetric, UpperTriangular, axpy!,
-                     bunchkaufman, cholesky, dot, eigen, ldiv!, mul!, norm, qr, rdiv!
+                     bunchkaufman, cholesky, dot, eigen, eigvals, ldiv!, logabsdet, lu,
+                     mul!, norm, qr, rdiv!, svd!, svdvals!
 using SimpleSplines
 using SimpleSolvers
 import GeometricSolvers
@@ -163,7 +164,10 @@ export BoxScheme, box_grid, box_quadrature_weights
 # the diagnostics
 include("diagnostics.jl")
 export energy_density, energy_error, solution_error, solution_data, noether_charge,
-       benchmark_panels, multisymplectic_residual
+       benchmark_panels, multisymplectic_residual,
+       symplecticity_defect, legendre_nondegeneracy, saddle_inf_sup,
+       normal_manifold_residual, caustic_margin, gauge_nullity_audit,
+       pareto_frontier_summary
 
 # the plotting API, implemented in the `MultisymplecticIntegratorsPlots` extension
 include("plots.jl")

@@ -59,3 +59,40 @@ errors, the energy drift and the wall time; a run that fails or does not converg
 energy scan and the phase-drift scan of the B-spline family are `scripts/spline_energy_scan.jl`
 and `scripts/spline_phase_drift_scan.jl`, and the network family's regularisation scan is a set of
 rows of the matrix. `scripts/README.md` says how to run them.
+
+## Structural diagnostic audits and plotting recipes
+
+Seven precision-generic (`Float32` and `Float64`) structural audits in `src/diagnostics.jl`
+verify canonical geometry, conditioning, and multi-axis Pareto trade-offs across nonlinear
+variational integrators without introducing extra dependencies:
+
+- [`symplecticity_defect`](@ref) evaluates the Jacobian of a one-step canonical map via a
+  4th-order Richardson central difference stencil with component-scaled perturbations and reports
+  `‖DΦᵀ J DΦ − J‖_∞`, `|det(DΦ) − 1|`, and `DPhi`.
+- [`legendre_nondegeneracy`](@ref) computes scale-safe extreme singular values and the condition
+  number of a square mass or pullback matrix `M`, testing nondegeneracy with a pure relative
+  singular-value threshold.
+- [`saddle_inf_sup`](@ref) audits the Babuška–Brezzi well-posedness of a saddle-point operator
+  `[A B'; B 0]`, reporting constraint rank, surjectivity, the inf-sup constant, nullspace
+  dimension, reduced operator conditioning on `ker(B)`, and full saddle conditioning.
+- [`normal_manifold_residual`](@ref) projects the curvature-corrected residual `a_pde − a_curv`
+  onto the quadrature-weighted normal complement of `col(J_u)` via a rank-revealing SVD, falling
+  back to the absolute residual when `a_pde` vanishes.
+- [`caustic_margin`](@ref) audits the generating-function Jacobian `M_c = I − (h / 2) J H_G` and
+  requires both `det(M_c) > 0` and `minimum(real, eigvals(M_c)) > 0` so even-multiplicity
+  eigenvalue sign flips are detected.
+- [`gauge_nullity_audit`](@ref) computes the scale-safe column rank, gauge nullity `n − rank`,
+  condition number, and normalised singular-value spectrum of a parameter Jacobian `J`.
+- [`pareto_frontier_summary`](@ref) normalises `NamedTuple` or `AbstractDict` run records, sorts
+  them deterministically by `(dof, error, label)` with non-finite errors last, and marks
+  non-dominated finite rows on the `(dof, error)` Pareto frontier.
+
+Five plotting recipes in submodule [`MultisymplecticIntegrators.Diagnostics`](@ref) (implemented
+in the `MultisymplecticIntegratorsPlots` extension under [`Diagnostics.plot_theme`](@ref)) render
+these diagnostics directly or from flat dictionaries dispatched through [`Diagnostics.figures`](@ref):
+
+- [`Diagnostics.plot_pareto_frontier`](@ref) (`"kind" => "pareto"`)
+- [`Diagnostics.plot_conditioning_history`](@ref) (`"kind" => "conditioning"`)
+- [`Diagnostics.plot_singular_spectrum`](@ref) (`"kind" => "spectrum"`)
+- [`Diagnostics.plot_vlasov_diagnostics`](@ref) (`"kind" => "vlasov"`)
+- [`Diagnostics.plot_symplecticity_audit`](@ref) (`"kind" => "symplecticity"`)
