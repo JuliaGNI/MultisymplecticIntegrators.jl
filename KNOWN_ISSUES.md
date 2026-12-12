@@ -1097,10 +1097,10 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - location: `src/couplings/low_variational_2d.jl` `ltol = T(100) * eps(T) * lmax`
 - evidence: `_integrate_low_2d` drops each mode with `lam_x[i] + lam_y[j] ≤ ltol`, where `ltol`
   is `100 * eps(T)` times the largest eigenvalue over both axes. The eigenvalues of an axis scale
-  as `1 / L²`, so the modes of a long axis lie below the threshold. Probed in 3D3V before its fix,
-  on a `Float32` box `(1, 1, 400)`: the electric energy `E1` is `5.2e-13` where about `1.05e5` is
-  right. The 2D2V solve has the same threshold and is not probed. The 3D3V slab now zeroes one
-  constant mode per axis. The same treatment is the fix.
+  as `1 / L²`, so the modes of a long axis lie below the threshold. Probed on a 3D3V slab with the
+  same threshold, on a `Float32` box `(1, 1, 400)`: the electric energy `E1` is `5.2e-13` where
+  about `1.05e5` is right. The 2D2V solve has the same threshold and is not probed. The 3D3V slab
+  zeroes one constant mode per axis. The same treatment is the fix.
 - kind: defect
 - found: #109
 
