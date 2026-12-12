@@ -31,7 +31,7 @@ end
 # The product of positive factors as a significand in [1/2, 1) and a binary exponent. A raw
 # Liouville weight, `f₀` times three velocity Jacobian factors, can leave the range of `T` (a
 # strong velocity stretch, a large density) while its normalised value does not.
-@inline function _low3d_scaled_prod(factors::NTuple{N, T}) where {N, T <: AbstractFloat}
+@inline function _low3d_scaled_prod(factors::Tuple{T, Vararg{T}}) where {T <: AbstractFloat}
     m = one(T)
     e = 0
     for x in factors
