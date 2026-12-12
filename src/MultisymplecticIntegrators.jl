@@ -68,7 +68,7 @@ include("problems/fibred_problem.jl")
 export FibredLagrangianProblem, LinearisedParityVlasov, vspan
 
 include("problems/low_vlasov_problem.jl")
-export LowVlasovProblem, LowVlasov2DProblem, NonlinearVlasovPoisson
+export LowVlasovProblem, LowVlasov2DProblem, LowVlasov3DProblem, NonlinearVlasovPoisson
 
 # the weak form of a slab on its tensor quadrature
 include("core/weak_form.jl")
@@ -132,17 +132,21 @@ export FibredSpaceTimeAnsatz, resonant_velocity_mesh
 include("couplings/fibred_schur.jl")
 export FibredSchurCoupling
 
-# the 1D1V and 2D2V Low Lagrangian flow-map ansätze and variational coupling
+# the 1D1V, 2D2V, and 3D3V Low Lagrangian flow-map ansätze and variational coupling
 include("ansatz/low_flowmap.jl")
 export LowFlowMapAnsatz
 
 include("ansatz/low_flowmap_2d.jl")
 export LowFlowMap2DAnsatz
 
+include("ansatz/low_flowmap_3d.jl")
+export LowFlowMap3DAnsatz
+
 include("couplings/low_variational.jl")
 export LowVariationalCoupling
 
 include("couplings/low_variational_2d.jl")
+include("couplings/low_variational_3d.jl")
 
 export Continuation, FitTo, Projection, InitialCondition, PreviousSlab
 export ExactSolution, TargetFunction

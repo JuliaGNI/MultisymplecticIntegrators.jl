@@ -1002,3 +1002,24 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   version.
 - kind: upstream
 - found: #102; the runs of `test/ansatz/comoving_spline.jl`: #104
+
+### K111 · The oblique 3D3V Landau testset bounds the error of its hybrid run loosely and the error of its Halton run not at all.
+
+- location: `test/problems/low_vlasov_3d3v.jl` `Oblique 3D3V nonlinear Landau`
+- evidence: the testset compares the electric energy density of two `:energy_conserving` runs
+  (`alpha = 0.5`, `h = 0.1`, `t ∈ [0, 5]`, `degree = (2, 2, 2)`, `ncells = (6, 6, 6)`,
+  `velocity_stretch = 1.6`) with the 1D1V Fourier–Fourier Strang reference of
+  `test/helpers/nonlinear_vp_reference.jl` at `‖k‖₂ = 0.5`, on 48 × 96 nodes with `Vmax = 5.5`.
+  The relative L² error of the hybrid run (`nparticles = (6, 6, 6, 64)`) is `0.1768`, and the test
+  asserts `err_hyb < 0.22` (`test/problems/low_vlasov_3d3v.jl` `@test err_hyb < 0.22`). The error
+  of the Halton run (`nparticles = 4096`) is `1.488`, and the test asserts no accuracy for it, only
+  convergence, the energy, the Gauss residual and the momenta. The reference does not limit either
+  figure: its own error against a reference on 96 × 256 nodes with `dt = 0.025` and `Vmax = 7` is
+  `5.59e-4`. Neither bound comes from a converged reference or from an error estimate of the 3D
+  fixture. The 2D2V test asserts `2e-2` for its tensor run and `1e-1` for its Halton run
+  (`test/problems/low_vlasov_2d2v.jl` `@test err_t < 2e-2`,
+  `test/problems/low_vlasov_2d2v.jl` `@test err_h < 1e-1`). A bound on the Halton run needs a
+  change of its fixture first; the change and both bounds are open. Each figure is from a fresh
+  `julia --startup-file=no` process on `0178b09`, Julia 1.13.5, `--check-bounds=auto`.
+- kind: missing test
+- found: #109
