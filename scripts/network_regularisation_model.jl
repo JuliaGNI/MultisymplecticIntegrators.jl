@@ -1,5 +1,5 @@
 # The regularisation scan of the multiplier network: the network family's rows on `Wave` at one time
-# step, both modes, each solved at four values of the solver's `regularization_factor`.
+# step, both modes, each solved at four values of the `regularization` of the solver's `Newton`.
 #
 # The driver includes this file through its `*_model.jl` glob, after `network_matrix_model.jl`, so
 # the network family's `NETWORK_METHODS` exists when the rows are built, and a row's problem and
