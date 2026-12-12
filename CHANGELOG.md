@@ -23,7 +23,11 @@ keeping.
   - A solver is a GeometricSolvers method or the package's `LevenbergMarquardt`, which is now a
     `GeometricSolvers.NonlinearMethod` (it was a SimpleSolvers `NonlinearSolverMethod`). Its
     integrator holds a `GeometricSolvers.NonlinearSolver` of `lm_method`; the
-    `LevenbergMarquardtSolver`, its state and its status are gone.
+    `LevenbergMarquardtSolver`, its state and its status are gone, and so are the internal
+    `lm_solve!` and `lm_setup`. A negative or NaN `f_abstol` or `f_reltol` reaches
+    `LevenbergMarquardt` unchanged and is refused with an `ArgumentError`, `f_abstol` by
+    GeometricIntegratorsBase and `f_reltol` by GeometricSolvers, as for every GeometricSolvers
+    method; it was set to zero.
   - A SimpleSolvers option, such as `linesearch`, `jacobian`, `regularization_factor` or
     `verbosity`, raises GeometricIntegratorsBase's `ArgumentError`, "<key> is a SimpleSolvers
     option, removed in GeometricIntegratorsBase 0.8", which names the replacement. A network's
@@ -246,8 +250,9 @@ keeping.
     SimpleSolvers' `Newton()` (K106, K107). The first `Float64` step of the registry's symbolic
     entry ends just above its `f_reltol = 1e-12`, where SimpleSolvers' `Newton()` converged it
     (K109).
-  - The solver stops at GeometricSolvers' default `f_reltol = √eps(T)`, so in `Float32` a step can
-    end after one iteration where SimpleSolvers took two (K108).
+  - At `f_reltol = √eps(T)`, GeometricSolvers' own default, in `Float32` a step can end after one
+    iteration where SimpleSolvers took two (K108); the default options are GeometricIntegratorsBase
+    0.8's, `f_reltol = 0` (the entry *The package runs on GeometricIntegratorsBase 0.8*).
   - `regularization_factor` and `verbosity` raise GeometricIntegratorsBase's `ArgumentError` when
     the integrator is built; a network's regularisation is the field `regularization` of a
     `GeometricSolvers.Newton`.
@@ -482,11 +487,11 @@ keeping.
   cache as a fifth argument. A `FitTo` guess allocates its sample and its fitted coefficients once
   per step, and `Projection()` is `SimpleSplines`' `l2_projection!`; the cache holds no scratch of
   the guess.
-- **A failed nonlinear solve ends the run with a warning, as a NaN does.** When a slab's Newton
-  solve raises SimpleSolvers' `NonlinearSolverException`, `integrate` warns with the timestep and
-  returns the steps already taken: `traces` ends at the step before, and the solution is valid up
-  to that step, its later entries not computed. Any other exception still propagates. This closes
-  the known issue K17.
+- **A failed nonlinear solve ends the run with a warning, as a NaN does.** When a slab's solve
+  returns `NONFINITE` or `SINGULAR`, the run warns with the timestep and `integrate` returns the
+  steps already taken: `traces` ends at the step before, and the solution is valid up to that step,
+  its later entries not computed (the entry *The package runs on GeometricIntegratorsBase 0.8*).
+  An exception that a step throws still propagates. This closes the known issue K17.
 - **The suite is the standard layout**: `core` testsets for the problem layer and the shell,
   `Aqua.test_all` with no `broken` mark, and `test_explicit_imports`. This closes the known issues
   K1 (the broken marks), K2 (the stale bounds), K3 (`Plots` and the GUI packages in
@@ -1140,8 +1145,9 @@ keeping.
   `linearsolver(s)` that the entry on the `:last_layer` network's option below names. What a
   caller sees:
   - A singular or non-finite factorisation, or a non-finite right-hand side, gives a solution of
-    `NaN`s, and the run stops with the warning "The state holds a NaN at timestep n=…"; a singular
-    LU of a B-spline Jacobian raised `SingularException`.
+    `NaN`s: the step returns `MAXITERS`, and the run stops with GeometricIntegratorsBase's warning
+    "Solver encountered NaNs in solution at timestep n=…"; a singular LU of a B-spline Jacobian
+    raised `SingularException`.
   - A network's step is the truncated minimum-norm step of the SVD, which drops a singular value
     `σᵢ ≤ √m · eps(T) · σ₁` for a Jacobian of `m` rows, where the pivoted QR dropped
     `|Rᵢᵢ| ≤ √eps(T) · |R₁₁|`. Over three steps of `LinearTransport` at `S = 20` and `D = 2` its

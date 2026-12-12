@@ -802,7 +802,8 @@ end
         @test cut.rtol == sqrt(eps(T))
         own = linsolve(solver = GeometricSolvers.Newton(;
             linsolve = GeometricSolvers.SVDFactorization(; rtol = 1e-3)))
-        @test own.rtol == 1e-3
+        # GeometricSolvers' `init` holds the caller's cut in the element type of the problem
+        @test own.rtol == T(1e-3)
         typed = linsolve(solver = GeometricSolvers.Newton(;
             linsolve = GeometricSolvers.SVDFactorization(Float64)))
         @test typed isa GeometricSolvers.SVDFactorization{Float64}

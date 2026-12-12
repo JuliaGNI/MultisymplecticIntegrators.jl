@@ -32,9 +32,18 @@ end
 @testset "A step returns its status to the run, $T" for T in (Float64, Float32)
     problem, method = sine_gordon_slab(T)
 
+    # In `Float32` the default options end each step near the round-off of the slab, `6e-6` to
+    # `9e-6`, above `f_abstol = 8 eps(Float32)`, where GeometricSolvers ends a step at `SUCCESS` on
+    # one machine and at `LINESEARCH_FAILED` on another (K111 in `KNOWN_ISSUES.md`): a `Float32`
+    # step or run ends at either, and the run copies every step either way.
+    codes = T === Float64 ? (GeometricSolvers.SUCCESS,) :
+            (GeometricSolvers.SUCCESS, GeometricSolvers.LINESEARCH_FAILED)
+    retcodes = T === Float64 ? (ReturnCode.Success,) :
+               (ReturnCode.Success, ReturnCode.InternalLineSearchFailed)
+
     @testset "a converging slab run" begin
         result = integrate(problem, method)
-        @test result.solution.retcode == ReturnCode.Success
+        @test result.solution.retcode in retcodes
         @test result.solution.stats.naccept == 3
         @test result.solution.stats.nnonliniter == sum(result.stats.iterations)
         @test length(result.traces) == 3
@@ -46,7 +55,7 @@ end
         reset!(solstep, timesteps(solution)[1])
         status = integrate!(solstep, int)
         @test status isa GeometricSolvers.SolverStatus{T}
-        @test status.code == GeometricSolvers.SUCCESS
+        @test status.code in codes
         @test status.fnorm == last(cache(int).residuals)
         # In `Float64` GeometricSolvers ends each step at `SUCCESS` near `1.5e-14`, which the
         # package's rule rejects at the default `f_abstol = 8 eps(Float64)` and `f_reltol = 0`
@@ -171,6 +180,25 @@ end
             problem, method; solver = LevenbergMarquardt(), verbosity = 0)
     end
 
+    # A negative or NaN tolerance is refused as for every GeometricSolvers method: `f_abstol` by
+    # GeometricIntegratorsBase, `f_reltol` by GeometricSolvers' options.
+    @testset "a negative or NaN tolerance is refused, $value" for value in (T(-1), T(NaN))
+        # both messages print the value as a `Float64`, in either element type
+        shown = Float64(value)
+        @test_throws Regex("^ArgumentError: f_abstol = $shown is refused: a GeometricSolvers " *
+                           "method needs a non-negative number") GeometricIntegrator(
+            problem, method; solver = LevenbergMarquardt(), f_abstol = value)
+        @test_throws Regex("^ArgumentError: f_reltol must be non-negative, got $shown") GeometricIntegrator(
+            problem, method; solver = LevenbergMarquardt(), f_reltol = value)
+    end
+
+    @testset "a zero tolerance passes unchanged" begin
+        for (fa, fr) in ((zero(T), T(1e-8)), (T(1e-9), zero(T)))
+            o = M.lm_options(T; f_abstol = fa, f_reltol = fr)
+            @test (o.f_abstol, o.f_reltol) == (fa, fr)
+        end
+    end
+
     @testset "a step and a run" begin
         result = integrate(problem, method; solver = LevenbergMarquardt(), max_iterations = 3)
         @test length(result.traces) == 2
@@ -218,4 +246,32 @@ end
     # the step that ends the run records nothing in the cache, whose record `stats` slices
     @test length(cache(int).iterations) == 1
     @test length(cache(int).converged) == 1
+end
+
+@testset "a step at SINGULAR ends the run before its record" begin
+    # The `:all` network of K99 in `KNOWN_ISSUES.md` with a caller's `GeometricSolvers.Newton()`,
+    # whose LU factorisation fails at the first step: the run ends there under `:warn`, and
+    # GeometricIntegratorsBase throws under `:error`; neither stores a trace or a record.
+    T = Float64
+    problem = Wave.problem(T = T, timespan = (zero(T), T(0.25)), timestep = T(0.05),
+        xstep = T(0.05))
+    ansatz = NetworkAnsatz(
+        S = 10, D = 1, mode = :all, xspan = (zero(T), one(T)), degree = 3,
+        ncells = (2, 5))
+    method = SpaceTimeGalerkin(ansatz, WeakInitialAndBoundaryConditions();
+        initial_guess = FitTo(InitialCondition(); method = OrthogonalGreedy()))
+    int = GeometricIntegrator(problem, method; solver = GeometricSolvers.Newton())
+    stopped = @test_logs (:warn,
+        r"^Nonlinear solver failed at timestep n=1: GeometricSolvers returned SINGULAR") match_mode=:any integrate(
+        int)
+    @test stopped.solution.retcode == ReturnCode.InternalLinearSolveFailed
+    @test stopped.solution.stats.nsingular == 1
+    @test stopped.solution.stats.naccept == 0
+    @test isempty(stopped.traces)
+    @test all(isempty, values(stopped.stats))
+    @test isempty(cache(int).converged)
+    thrown = GeometricIntegrator(problem, method; solver = GeometricSolvers.Newton())
+    @test_throws r"^Nonlinear solver failed at timestep n=1: GeometricSolvers returned SINGULAR" integrate(
+        thrown; on_failure = :error)
+    @test isempty(cache(thrown).converged)
 end

@@ -281,7 +281,14 @@ end
         @test isempty(cache(fresh).converged)
     end
 
-    @testset "the rule of a step with an infinite initial residual, $T" for T in (Float64, Float32)
+    @testset "the rule of a step: the sum of the tolerances, and an infinite initial residual, $T" for T in (
+        Float64, Float32)
+        # the rule is `‖F‖ ≤ f_abstol + f_reltol ‖F₀‖`, not GeometricSolvers'
+        # `max(f_abstol, f_reltol ‖F₀‖)`: at `‖F₀‖ = 1` and both tolerances `0.6`, the sum `1.2`
+        # accepts `‖F‖ = 1`, which the larger `0.6` rejects, and rejects `‖F‖ = 1.3`
+        sum_opts = (f_abstol = T(0.6), f_reltol = T(0.6))
+        @test MultisymplecticIntegrators.step_converged(one(T), one(T), sum_opts)
+        @test !MultisymplecticIntegrators.step_converged(T(1.3), one(T), sum_opts)
         opts = (f_abstol = 8eps(T), f_reltol = sqrt(eps(T)))
         @test !MultisymplecticIntegrators.step_converged(T(Inf), T(Inf), opts)
         @test !MultisymplecticIntegrators.step_converged(one(T), T(Inf), opts)
@@ -366,7 +373,7 @@ end
         @test_throws MethodError GeometricIntegrator(problem, ansatz)
     end
 
-    @testset "R2 integrate is type-stable for D = 1 and D = 2, $T" for T in (
+    @testset "R2 the run of integrate is type-stable behind solve! for D = 1 and D = 2, $T" for T in (
         Float64, Float32)
         ansatz = TensorBSplineAnsatz(degree = 2, ncells = (2, 4),
             xspan = (zero(T), one(T)), n = 3)

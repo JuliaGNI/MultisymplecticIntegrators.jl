@@ -337,79 +337,54 @@ end
 
 # ---- FB7 -----------------------------------------------------------------------------
 
-@testset "FB7 the LM routine against a closed form" begin
+@testset "FB7 the parts of the LM solves" begin
     f!(b, x) = (b .= atan.(x))
-    x = [2.0, -3.0]
-    result = M.lm_solve!(x, f!, 2; max_iterations = 300, f_abstol = 0.0, f_reltol = 1e-12)
-    @test result.converged
-    @test norm(x) ≤ 1e-8
-    @test result.residual == norm(atan.(x))
-    @test result.initial_residual > 1
-    # a guess whose residual is not finite returns at once, with `f!` evaluated once
-    calls = Ref(0)
-    counted!(b, x) = (calls[] += 1; b .= atan.(x))
-    y = [NaN, 0.0]
-    nan = M.lm_solve!(y, counted!, 2; max_iterations = 300, f_abstol = 0.0, f_reltol = 1e-8)
-    @test nan.iterations == 0
-    @test !nan.converged
-    @test calls[] == 1
-    @test isequal(y, [NaN, 0.0])
-    @test isnan(nan.residual) && isnan(nan.initial_residual)
 
-    # the schedule and the cuts of the solve that `lm_solve!` hands to GeometricSolvers
-    joint = M.lm_setup([2.0, -3.0], f!, 2)
-    @test joint.problem isa GeometricSolvers.NonlinearProblem
-    @test joint.problem.J !== nothing
-    @test joint.method isa GeometricSolvers.Newton
-    lm = joint.method.globalization
+    # the schedule and the cuts of the method of both Levenberg–Marquardt solves
+    method = M.lm_method(Float64)
+    @test method isa GeometricSolvers.Newton
+    lm = method.globalization
     @test lm isa GeometricSolvers.LevenbergMarquardt{Float64}
     @test (lm.μ₀, lm.μ_min, lm.μ_max, lm.μ_decrease, lm.μ_increase) ==
           (1e-6, 1e-15, 1e12, 1 / 3, 4.0)
-    @test joint.method.linsolve isa GeometricSolvers.SVDFactorization
-    @test joint.method.linsolve.rtol == 0
-    @test M.lm_setup([2.0, -3.0], f!, 2; μ₀ = 1e-3).method.globalization.μ₀ == 1e-3
-    projected = M.lm_setup([2.0, -3.0], f!, 2; projected = [2])
-    @test projected.problem isa GeometricSolvers.BlockEliminated
-    @test collect(projected.problem.inner) == [2]
-    @test collect(projected.problem.inner_eqs) == [2]
-    @test projected.problem.prob.J !== nothing
-    @test projected.problem.inner_method isa GeometricSolvers.Newton
-    @test projected.problem.inner_method.linsolve.rtol == 1e-12
+    @test method.linsolve isa GeometricSolvers.SVDFactorization
+    @test method.linsolve.rtol == 0
+    @test M.lm_method(Float64; μ₀ = 1e-3).globalization.μ₀ == 1e-3
+
+    # the problem: the joint system, or its block of `projected` eliminated
+    joint = GeometricSolvers.NonlinearProblem(M.lm_functions(f!, 2)...)
+    @test joint.J !== nothing
+    @test M.lm_problem(joint, nothing, Float64) === joint
+    # an empty projected block is solved as the joint system
+    @test M.lm_problem(joint, Int[], Float64) === joint
+    projected = M.lm_problem(joint, [2], Float64)
+    @test projected isa GeometricSolvers.BlockEliminated
+    @test collect(projected.inner) == [2]
+    @test collect(projected.inner_eqs) == [2]
+    @test projected.prob.J !== nothing
+    @test projected.inner_method isa GeometricSolvers.Newton
+    @test projected.inner_method.linsolve.rtol == 1e-12
     # GeometricSolvers' default inner stop, tied to the outer residual: zero inner tolerances
     # chase a round-off floor that a slab residual does not reach, at one Jacobian of the whole
     # slab per inner step (K95)
-    @test projected.problem.inner_options === nothing
-    @test projected.method.globalization === lm
-    @test projected.method.linsolve.rtol == 0
-    # an empty projected block is solved as the joint system
-    @test M.lm_setup([2.0, -3.0], f!, 2; projected = Int[]).problem isa
-          GeometricSolvers.NonlinearProblem
+    @test projected.inner_options === nothing
 
     # the stops: only the residual test, the cap and `μ > μ_max` end a solve
-    o = M.lm_setup([2.0, -3.0], f!, 2; max_iterations = 7, f_abstol = 1e-9,
-        f_reltol = 1e-8).options
+    o = M.lm_options(Float64; max_iterations = 7, f_abstol = 1e-9, f_reltol = 1e-8)
     @test o isa GeometricSolvers.Options{Float64}
     @test (o.f_abstol, o.f_reltol, o.x_abstol, o.x_reltol, o.g_tol, o.max_iterations,
         o.max_stalls, o.rate_test) == (1e-9, 1e-8, 0.0, 0.0, 0.0, 7, 1, false)
-
-    # the verdict is the package's rule, `‖F‖ ≤ f_abstol + f_reltol ‖F₀‖`, not the code of the
-    # status: GeometricSolvers' test is `max(f_abstol, f_reltol ‖F₀‖) = 0.6 r < r`, the sum is 1.2 r
-    F₀ = norm(atan.([2.0, -3.0]))
-    strict = M.lm_solve!([2.0, -3.0], f!, 2; max_iterations = 2, f_abstol = 0.0,
-        f_reltol = 1e-12)
-    @test !strict.converged
-    r = strict.residual
-    second = M.lm_solve!([2.0, -3.0], f!, 2; max_iterations = 2, f_abstol = 0.6r,
-        f_reltol = 0.6r / F₀)
-    @test second.iterations == strict.iterations == 2
-    @test isapprox(second.residual, r; rtol = 8 * eps(Float64))
-    @test second.converged
+    # a cap below zero takes no step, and a cap past GeometricSolvers' `Int32` count is clamped
+    @test M.lm_options(Float64; max_iterations = -1).max_iterations == 0
+    @test M.lm_options(Float64; max_iterations = typemax(Int)).max_iterations ==
+          typemax(Int32)
 
     # steps are counted: the undamped first trial from `x = 2` overshoots, so a count of trials
     # would be at least 2 after one step
+    F₀ = norm(atan.([2.0, -3.0]))
     @test abs(atan(2.0 - 5 * atan(2.0))) > abs(atan(2.0))
-    z = [2.0, -3.0]
-    one_step = M.lm_solve!(z, f!, 2; max_iterations = 1)
+    z, one_step = GeometricSolvers.solve(joint, [2.0, -3.0], method;
+        options = M.lm_options(Float64; max_iterations = 1))
     @test one_step.iterations == 1
     @test norm(atan.(z)) < F₀
 
@@ -443,55 +418,11 @@ end
     @test Ju[1, :] == [1.0, 2.0] && Ju[2, :] == [0.0, 0.0]
     @test norm(M.least_squares!([0.0, 0.0], plane!, 1) - [0.2, 0.4]) ≤ 1e-12
 
-    # the projected variant records `‖F‖` of the whole system at its result: the eliminated
-    # equation `1 + x₂² = 0` has no root, so its row keeps the whole residual at least 1 while
-    # the reduced residual leaves that row out
-    off!(b, x) = (b[1] = atan(x[1]) + x[2]; b[2] = 1 + x[2]^2; b)
-    xo = [2.0, -3.0]
-    off = M.lm_solve!(xo, off!, 2; max_iterations = 1, projected = [2])
-    @test isapprox(off.residual, norm(off!(zeros(2), xo)); rtol = 8eps())
-    @test off.residual ≥ 1
-    @test isapprox(off.initial_residual, norm(off!(zeros(2), [2.0, -3.0])); rtol = 8eps())
-
-    # the system is square: a residual count other than the length of `x` is refused
-    tall!(b, x) = (b[1] = atan(x[1]); b[2] = atan(x[2]); b[3] = x[1] - x[2]; b)
-    wide!(b, x) = (b[1] = atan(x[1]); b)
-    square = "^DimensionMismatch: lm_solve! solves a square system, got"
-    @test_throws Regex("$square 3 residuals in 2 unknowns\$") M.lm_solve!(
-        [2.0, -3.0], tall!, 3)
-    @test_throws Regex("$square 1 residuals in 2 unknowns\$") M.lm_solve!(
-        [2.0, -3.0], wide!, 1)
-
-    # a cap below zero takes no step, and a cap past GeometricSolvers' `Int32` count runs
-    below = [2.0, -3.0]
-    none = M.lm_solve!(below, f!, 2; max_iterations = -1)
-    @test none.iterations == 0 && !none.converged && below == [2.0, -3.0]
-    above = [2.0, -3.0]
-    huge = M.lm_solve!(above, f!, 2; max_iterations = typemax(Int), f_abstol = 0.0,
-        f_reltol = 1e-12)
-    @test huge.converged && norm(above) ≤ 1e-8
-    # the fit's cap is clamped the same way
+    # the fit's cap is clamped as the options' cap
     @test M.least_squares_setup([0.0, 0.0], plane!, 1;
         iterations = typemax(Int)).options.max_iterations == typemax(Int32)
     @test M.least_squares_setup([0.0, 0.0], plane!, 1; iterations = -1).options.max_iterations ==
           0
-
-    # a NaN or negative tolerance of the caller gives GeometricSolvers both tolerances zero, so
-    # only the cap or a stalled step ends the solve; the verdict reads the caller's values
-    for (fa, fr) in ((NaN, 1e-8), (1e-9, NaN), (-1.0, 1e-8), (1e-9, -1.0), (-1e-10, 1e-6))
-        ot = M.lm_setup([2.0, -3.0], f!, 2; f_abstol = fa, f_reltol = fr).options
-        @test (ot.f_abstol, ot.f_reltol) == (0.0, 0.0)
-    end
-    # a zero tolerance is usable and passes unchanged, beside the other one
-    for (fa, fr) in ((0.0, 1e-8), (1e-9, 0.0))
-        ot = M.lm_setup([2.0, -3.0], f!, 2; f_abstol = fa, f_reltol = fr).options
-        @test (ot.f_abstol, ot.f_reltol) == (fa, fr)
-    end
-    capped = M.lm_solve!([2.0, -3.0], f!, 2; max_iterations = 1, f_abstol = -1e-3,
-        f_reltol = 1.0)
-    @test capped.iterations == 1 && capped.converged
-    unset = M.lm_solve!([2.0, -3.0], f!, 2; max_iterations = 3, f_abstol = NaN)
-    @test unset.iterations == 3 && !unset.converged
 end
 
 # ---- FB8 -----------------------------------------------------------------------------

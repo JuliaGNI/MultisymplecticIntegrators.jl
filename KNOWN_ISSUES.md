@@ -96,8 +96,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `residual = [9.41e-4, 1.59e-3, 2.34e-3, 3.12e-3, 2.28e-3]`, each from an initial residual of
   `[2.175, 32.10, 61.90, 92.79, 119.7]`, and `converged = false` at every step, in `Float64`: the
   coupling's `16` constraint rows reach only the `10` output weights, so the step's system is rank
-  deficient by at least `6`. The run uses the solver's default tolerances, `f_abstol = 1.78e-15` as
-  in the options of the §A entry and `f_reltol = 1.49e-8`, not their `4.44e-16`, and does not meet
+  deficient by at least `6`. The run is measured at `f_abstol = 1.78e-15`, as in the options of the
+  §A entry, and `f_reltol = √eps(Float64) = 1.49e-8`, the solver's own default before
+  GeometricIntegratorsBase 0.8 (K111), not their `4.44e-16`, and does not meet
   them: its residuals stay near `1e-3`, at `4.3e-4`, `5.0e-5`, `3.8e-5`, `3.4e-5` and `1.9e-5` of
   the initial residual. The run does not use `network_f_reltol`; the last four ratios lie below its
   `1e-4`, which says nothing about convergence under the run's own settings. The run completes and
@@ -119,8 +120,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   the run unstable and truncating it leaves the slab's equations unsatisfied there: at a cutoff of
   `1e-14` the residual reaches round-off and the charge grows to `7.3e16`, at `1e-10` and `1e-12`
   to `-1763`, and the drift is identical to five digits at `1e-2` uncapped, at a cap of two
-  iterations, and at `1e-12` with fifty. The factorisation's cutoff is LAPACK's default,
-  `sqrt(eps(T))`, because `initsolver` builds `LapackPivotedQR()` with no argument. Measured in
+  iterations, and at `1e-12` with fifty. The factorisation's cutoff in these runs is
+  `sqrt(eps(T))`, LAPACK's default of the `LapackPivotedQR()` of SimpleSolvers 0.14. Measured in
   `Float64` and `Float32` on `arm64-apple-darwin27.0.0` (`apple-m4`) at Julia 1.13.3, four BLAS
   threads and `--check-bounds=auto`. The weights are the coupling's own: the trace rule's weights
   pair `λ_top` with the trace, and the unweighted sum drifts by `8.97`. The family is declined by
@@ -172,7 +173,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   seed 1234, `degree = 3` and `ncells = (10, 10)`, the old constructor's cells: it takes
   `iterations = [3, 3, 3, 3, 5]` at `residual = [9.61e-5, 8.91e-5, 1.55e-4, 2.21e-4, 3.87e-4]`,
   each from an initial residual of `[7.72, 6.92, 8.65, 10.43, 12.42]`, and `converged = false` at
-  every step under the default `f_reltol = √eps(Float64)`. Its sup-norm deviation from the entry's
+  every step under `f_reltol = √eps(Float64)`, the solver's own default before
+  GeometricIntegratorsBase 0.8 (K111). Its sup-norm deviation from the entry's
   `u` is `1.79e6`, measured in `Float64` in a cold process on `arm64-apple-darwin27.0.0`
   (`apple-m4`) at Julia 1.13.3, four BLAS threads and `--check-bounds=auto`. The record is that run
   and not a reference: the two are unconverged iterates of two architectures, one with two hidden
@@ -667,7 +669,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K95 · The projected Levenberg–Marquardt solve evaluates the Jacobian of the whole slab at every inner Newton step.
 
-- location: `src/core/levenberg_marquardt.jl` (`lm_setup`, the `BlockEliminated` problem);
+- location: `src/core/levenberg_marquardt.jl` `function lm_problem(` (the `BlockEliminated` problem);
   GeometricSolvers 0.1.0's `BlockEliminated`, which calls the problem's `J` for the whole system
 - evidence: `LevenbergMarquardt(variable_projection = true)` eliminates the bubble's output block
   by `BlockEliminated` on the square problem whose `J` is `jacobian_of`, the `ForwardDiff`
@@ -694,19 +696,19 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - found: 2026-11-30; a limit of the chosen form: the projected variant is
   `BlockEliminated(NonlinearProblem(f!, J), projected; …)` with the package's Jacobian as `J`
 
-### K96 · `least_squares!` infers `Any`, and `lm_solve!` infers `iterations::Any`, because two GeometricSolvers constructors infer a non-concrete type.
+### K96 · `least_squares!` infers `Any`, because two GeometricSolvers constructors infer a non-concrete type.
 
-- location: `src/core/levenberg_marquardt.jl` `function lm_method(`, `function lm_setup(`;
+- location: `src/core/levenberg_marquardt.jl` `function lm_method(`, `function lm_problem(`;
   GeometricSolvers 0.1.0's `LevenbergMarquardt(R; …)` and `BlockEliminated(…)`
 - evidence: `LevenbergMarquardt(T; μ₀, …)` with a runtime `μ₀` infers
   `LevenbergMarquardt{T, Val{_A}}`, because it returns `Val(scaling)` from a runtime `Symbol`, and
   `BlockEliminated(…)` leaves its `linear_inner` type parameter as `_A`. In a fresh process,
-  `Base.return_types(least_squares!, (Vector{Float64}, typeof(fit!), Int))` gives `Any`, and the
-  same for `lm_solve!` gives a `NamedTuple` with `iterations::Any`. On concrete inputs
+  `Base.return_types(least_squares!, (Vector{Float64}, typeof(fit!), Int))` gives `Any`. On
+  concrete inputs
   `GeometricSolvers.solve` infers `iterations::Int32`, and every value is right. The cost is one
   dynamic dispatch per solve: on a 3×1 fit at a cap of 50 (Julia 1.13.4), 3.4 µs and 4048 B with
   a typed method against 5.0 µs and 4896 B. The fix is in the two constructors; the change that
-  takes it adds `@inferred` tests on `least_squares!` and `lm_solve!`.
+  takes it adds an `@inferred` test on `least_squares!`.
 - kind: upstream
 - found: 2026-12-01; a limit of the chosen form: the change that brings in GeometricSolvers
   builds `LevenbergMarquardt(T; μ₀, …)` and `BlockEliminated(…)` from the caller's values and
@@ -740,9 +742,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `GeometricSolvers.Newton` that a caller names keeps its linear solve: the family cuts an
   `SVDFactorization` that names no cut and changes no other method. The symbolic travelling wave
   of `test/ansatz/symbolic.jl` (`travelling_problem(Float64)`, `travelling_ansatz(Float64)`,
-  `WeakInitialAndBoundaryConditions()`, five steps) with `solver = GeometricSolvers.Newton()` warns
-  "The nonlinear solver failed at timestep n=1: GeometricSolvers returned SINGULAR after 1
-  iterations" and keeps no trace; on the family's default, `Newton` with the SVD cut at
+  `WeakInitialAndBoundaryConditions()`, five steps) with `solver = GeometricSolvers.Newton()` ends
+  at `SINGULAR after 1 iterations` at n=1 and keeps no trace; on the family's default, `Newton` with the SVD cut at
   `√eps(T)` and `DogLeg()`, every step converges in one iteration, at residuals of at most
   `7.4e-15` (Julia 1.13.4, GeometricSolvers 0.1.4 and 0.1.5, GeometricIntegratorsBase 0.7.4). The
   `:all` `NetworkAnsatz`
@@ -752,7 +753,12 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   all five steps, and the first four do not converge, as K38 records for every solver
   (GeometricSolvers 0.1.3). Under GeometricSolvers 0.1.5, on `Wave` with `h = 0.05`,
   `xstep = 0.05` and the time span `(0, 0.25)`, none of the five steps converges: the steps end at
-  `STALLED` or `MAXITERS`, with `residual / r₀` from `5.9e-7` to `8.8e-2`.
+  `STALLED` or `MAXITERS`, with `residual / r₀` from `5.9e-7` to `8.8e-2`. Under
+  GeometricIntegratorsBase 0.8 the network run warns "Nonlinear solver failed at timestep n=1:
+  GeometricSolvers returned SINGULAR after 4 iterations" and ends at
+  `ReturnCode.InternalLinearSolveFailed`, with no trace and no record; the testset "a step at
+  SINGULAR ends the run before its record" of `test/integration/step_outcome.jl` asserts it
+  (Julia 1.13.5, GeometricIntegratorsBase 0.8.0, GeometricSolvers 0.1.7).
 - kind: defect
 - found: PR #95; a limit of the chosen form: a caller's linear solve is kept, and only an
   `SVDFactorization` with no cut of its own takes the family's cut
@@ -959,7 +965,13 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   (0.7.7 set no `f_reltol`, so the solvers' own default applied), every step above is accepted and
   every run ends `Success`; the tests whose claim is a converging step pass it, through
   `converging(T)` of `test/helpers/testsetup.jl` or at the call. The default `Float32` box-scheme
-  run of `test/integration/step_outcome.jl` asserts `InternalLineSearchFailed`. (Julia 1.13.5,
+  run of `test/integration/step_outcome.jl` asserts `InternalLineSearchFailed`. The default
+  `Float32` slab run of R1a, `Success` on this machine, ends `InternalLineSearchFailed` on the
+  Ubuntu runners of GitHub Actions (CI run 48930764569), so `step_outcome.jl` accepts either
+  `retcode` for it, and `SUCCESS` or `LINESEARCH_FAILED` for its first step; the testset "a
+  run that throws is a result" of `test/integration/benchmark_failures.jl` asserts that the
+  benchmark row `wave-box-h0.1`, the box scheme on Wave at the default options, is archived
+  `:unconverged`. (Julia 1.13.5,
   GeometricIntegratorsBase 0.8.0, GeometricSolvers 0.1.7.)
 - kind: defect
 - found: 2026-12-12; a limit of the chosen form: the package keeps GeometricIntegratorsBase 0.8's

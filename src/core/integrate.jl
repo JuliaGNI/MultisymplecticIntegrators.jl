@@ -73,9 +73,12 @@ as well as to the rule above:
   ends the run with GeometricIntegratorsBase's `ErrorException`, `Nonlinear solver failed at
   timestep n=…`, before it is copied and before the rule above is applied, so the package's
   `ErrorException` is thrown only for a step that the run accepts and the rule rejects;
-- a step whose state holds a NaN ends the run after it is copied, with GeometricIntegratorsBase's
-  warning under `:warn` and its `ErrorException` under `:error`; `traces` then ends at that step,
-  and the solution holds the NaN there.
+- a step whose solve returns a state that holds a NaN ends the run after it is copied, with
+  GeometricIntegratorsBase's warning under `:warn` and its `ErrorException` under `:error`;
+  `traces` then ends at that step, and the solution holds the NaN there. A step of a slab, of its
+  direct linear solve or of the box scheme that meets a NaN returns `NONFINITE` or `MAXITERS`, so
+  that under `:error` GeometricIntegratorsBase throws its `Nonlinear solver failed` error first;
+  only a step that returns no status reaches the error of the NaN under `:error`.
 
 The default solver of every method is GeometricSolvers' `Newton`: with the LU of
 `GeometricSolvers.LUFactorization` as its linear solve for a tensor B-spline ansatz and the box
