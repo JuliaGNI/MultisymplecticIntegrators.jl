@@ -10,6 +10,19 @@ const M = MultisymplecticIntegrators
 include("../helpers/nonlinear_vp_reference.jl")
 
 @testset "Low Vlasov 3D3V (6D flow-map variational slab)" begin
+    @testset "Scaled product of 1, 2 and 3 factors, $T" for T in (Float64, Float32)
+        xs = (T(0.3), T(7.5), T(1.0e-3))
+        for n in 1:3
+            factors = xs[1:n]
+            m, e = @inferred M._low3d_scaled_prod(factors)
+            @test m isa T
+            @test e isa Int
+            @test T(0.5) <= m < one(T)
+            @test isapprox(ldexp(BigFloat(m), e), prod(BigFloat, factors);
+                rtol = 8 * eps(T))
+        end
+    end
+
     @testset "Constructors, accessors, and validation guards" begin
         prob_ld = NonlinearVlasovPoisson.landau_damping_3d(;
             timespan = (0.0, 2.0), timestep = 0.1)

@@ -1426,6 +1426,13 @@ keeping.
 
 ### Bug Fixes
 
+- **Aqua's "Unbound type parameters" check passes again.** The internal helper
+  `_low3d_scaled_prod`, which keeps a 3D3V Liouville weight as a significand and a binary exponent,
+  took `factors::NTuple{N, T}`, whose `T` is unbound for an empty tuple. It now takes
+  `Tuple{T, Vararg{T}}`, which needs at least one factor; every call passes two to four. Its value
+  for one, two and three factors in `Float64` and `Float32` has a test against a `BigFloat`
+  product.
+
 - **A span of whole steps keeps its last step.** `ntime(problem)` and the time grid of
   `GeometricSolution(problem)` both came from the float range `t₀:h:t₁`, which drops the last step
   where `(t₁ − t₀)/h` rounds just below an integer: at `h = λ/21` over `t₁ = 5λ` (λ the 100 GHz
