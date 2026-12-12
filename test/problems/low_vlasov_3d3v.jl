@@ -407,6 +407,111 @@ include("../helpers/nonlinear_vp_reference.jl")
             rtol = 32 * eps(Float32))
     end
 
+    @testset "Float32 range limits: weights, path averages, cell crossings, tolerance" begin
+        T = Float32
+        xs = ((zero(T), one(T)), (zero(T), one(T)), (zero(T), one(T)))
+        vs = ((-T(6), T(6)), (-T(6), T(6)), (-T(6), T(6)))
+        g(x) = 1 + cos(2 * Float64(π) * x) / 2
+        # The tensor markers sit at the stretch centre, where each Jacobian factor is
+        # 2 β v_half / sinh(β): 4.1e-15 at β = 40, whose cube is subnormal in Float32, and
+        # 3.5e-32 at β = 80, whose cube is zero. The one hybrid pair shares one Jacobian, whose
+        # product is zero at β = 80. A density of 1f38 overflows the raw weights. The normalised
+        # weights are g(xᵢ) / ∑ g in every case.
+        g_ref = [g((i - 0.5) / 4) for i in 1:4]
+        @testset "β = $beta, f₀ scale $s, :$seeding" for (beta, s) in (
+                (T(40), one(T)), (T(80), one(T)), (zero(T), T(1.0e38))),
+            (seeding, np, w_ref) in ((:tensor, (4, 1, 1, 1, 1, 1), g_ref / sum(g_ref)),
+                (:hybrid, (4, 1, 1, 2), repeat(g_ref / (2 * sum(g_ref)); inner = 2)))
+
+            prob = LowVlasov3DProblem(;
+                initial_distribution = (x, y, z, vx, vy, vz, p) -> p.s * T(g(x)),
+                params = (; s), timespan = (zero(T), T(0.1)), timestep = T(0.1),
+                xspan = xs, vspan = vs)
+            ans = LowFlowMap3DAnsatz(; degree = 2, ncells = 4, xspan = xs, vspan = vs,
+                nparticles = np, seeding, velocity_stretch = beta)
+            res = integrate(prob, SpaceTimeGalerkin(ans))
+            @test isapprox(res.weights, w_ref; rtol = 8 * eps(T))
+        end
+        # Halton velocities sit off the stretch centre. Rounding u to Float32 moves β (2u - 1) by
+        # up to 2 β eps(T) per axis, so a Float64 run gives the weights to 6 β eps(T).
+        function halton_weights(::Type{S}) where {S}
+            xs_s = ((zero(S), one(S)), (zero(S), one(S)), (zero(S), one(S)))
+            vs_s = ((-S(6), S(6)), (-S(6), S(6)), (-S(6), S(6)))
+            prob = LowVlasov3DProblem(;
+                initial_distribution = (x, y, z, vx, vy, vz, p) -> S(g(x)),
+                timespan = (zero(S), S(0.1)), timestep = S(0.1), xspan = xs_s, vspan = vs_s)
+            ans = LowFlowMap3DAnsatz(; degree = 2, ncells = 4, xspan = xs_s, vspan = vs_s,
+                nparticles = 16, seeding = :halton, velocity_stretch = S(80))
+            return integrate(prob, SpaceTimeGalerkin(ans)).weights
+        end
+        @test isapprox(halton_weights(T), halton_weights(Float64);
+            rtol = 6 * 80 * eps(T))
+
+        # ϕ depends on y alone, so the path average of ∂_yϕ from y₀ to y₁ is
+        # (ϕ(y₁) - ϕ(y₀)) / (y₁ - y₀). The path stays at x = 2²⁰ + 1/2, where 16 eps(T) |x| = 2,
+        # and crosses the y knot at 1/4.
+        xa = T(2)^20
+        xs_far = ((xa, xa + one(T)), (zero(T), one(T)), (zero(T), one(T)))
+        ans_far = LowFlowMap3DAnsatz(; degree = 2, ncells = 4, xspan = xs_far, vspan = vs,
+            nparticles = 2)
+        xbasis, ybasis, zbasis = ans_far.xbasis, ans_far.ybasis, ans_far.zbasis
+        c = T[0.3, -1.1, 0.8, 0.0]
+        Phi = zeros(T, M.nbasis(xbasis), M.nbasis(ybasis), M.nbasis(zbasis))
+        for k in axes(Phi, 3), j in axes(Phi, 2), i in axes(Phi, 1)
+            Phi[i, j, k] = c[j]
+        end
+        function phi_y(y)
+            vals = zeros(T, M.degree(ybasis) + 1)
+            j0 = M.evaluate_all!(vals, ybasis, y)
+            return sum(c[M.basis_index(ybasis, j0 + k)] * vals[k + 1]
+            for k in 0:M.degree(ybasis))
+        end
+        bufs = [zeros(T, 3) for _ in 1:6]
+        brk(basis) = Vector{T}(M.breakpoints(M.mesh(basis)))
+        gl_xi = T[-sqrt(T(3) / 5), 0, sqrt(T(3) / 5)]
+        gl_w = T[5 / 9, 8 / 9, 5 / 9]
+        x0, y0, y1, z0 = xa + T(0.5), T(0.125), T(0.375), T(0.5)
+        g_avg = M._low3d_eval_grad_cellsplit!(bufs..., xbasis, ybasis, zbasis,
+            brk(xbasis), brk(ybasis), brk(zbasis), gl_xi, gl_w, Phi,
+            x0, y0, z0, x0, y1, z0, xa, xa + one(T), one(T),
+            zero(T), one(T), one(T), zero(T), one(T), one(T))
+        @test isapprox(g_avg[2], (phi_y(y1) - phi_y(y0)) / (y1 - y0); rtol = 8 * eps(T))
+
+        # Two x cells one ulp wide near 0.9: a path over 2.5 periods meets them again at
+        # τ ≈ 0.76, where one crossing, ulp(0.9f0) / 2.5, is below half an ulp of τ.
+        xm = GeneralMesh(T[0, 0.5, 0.9, nextfloat(0.9f0), nextfloat(0.9f0, 2), 1])
+        ans_ulp = LowFlowMap3DAnsatz(; degree = 2, xmesh = xm, ncells = (5, 4, 4),
+            xspan = xs, vspan = vs, nparticles = 2)
+        Phi_ulp = T.(sin.(1:(M.nbasis(ans_ulp.xbasis) * 16)))
+        @test_throws r"^ArgumentError: a characteristic crosses a cell in a fraction of the step that Float32 cannot resolve" M._low3d_eval_grad_cellsplit!(
+            bufs..., ans_ulp.xbasis, ans_ulp.ybasis, ans_ulp.zbasis,
+            brk(ans_ulp.xbasis), brk(ans_ulp.ybasis), brk(ans_ulp.zbasis), gl_xi, gl_w,
+            reshape(Phi_ulp, :, 4, 4), T(0.05), T(0.5), T(0.5), T(2.55), T(0.5), T(0.5),
+            zero(T), one(T), one(T), zero(T), one(T), one(T), zero(T), one(T), one(T))
+
+        # A Float64 tolerance that converts to Inf or 0 in Float32 is rejected.
+        prob_tol = LowVlasov3DProblem(;
+            initial_distribution = (x, y, z, vx, vy, vz, p) -> one(T),
+            timespan = (zero(T), T(0.1)), timestep = T(0.1), xspan = xs, vspan = vs)
+        ans_tol = LowFlowMap3DAnsatz(; degree = 2, ncells = 4, xspan = xs, vspan = vs,
+            nparticles = 2)
+        @test_throws r"^ArgumentError: tol = 1.0e40 is Inf in Float32" integrate(prob_tol,
+            SpaceTimeGalerkin(ans_tol, LowVariationalCoupling(; tol = 1e40)))
+        @test_throws r"^ArgumentError: tol = 1.0e-50 is 0.0 in Float32" integrate(prob_tol,
+            SpaceTimeGalerkin(ans_tol, LowVariationalCoupling(; tol = 1e-50)))
+
+        # A timestep that does not divide the span ends `times` at the last whole step.
+        prob_t = LowVlasov3DProblem(;
+            initial_distribution = (x, y, z, vx, vy, vz, p) -> exp(-(vx^2 + vy^2 + vz^2) /
+                                                                   2),
+            timespan = (0.0, 1.0), timestep = 0.3, xspan = (
+                (0.0, 1.0), (0.0, 1.0), (0.0, 1.0)),
+            vspan = ((-1.0, 1.0), (-1.0, 1.0), (-1.0, 1.0)))
+        ans_t = LowFlowMap3DAnsatz(; degree = 2, ncells = 4, xspan = xspan(prob_t),
+            vspan = vspan(prob_t), nparticles = 2)
+        @test integrate(prob_t, SpaceTimeGalerkin(ans_t)).times ≈ [0.0, 0.3, 0.6, 0.9]
+    end
+
     @testset "Coupled 3D3V two-stream, GeneralMesh asymmetric plasma, Float32, and JET" begin
         prob_ts = NonlinearVlasovPoisson.two_stream_3d(;
             k = (0.5, 0.5, 0.5), alpha = (0.05, 0.02, 0.02), vmax = 5.0,

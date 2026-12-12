@@ -28,7 +28,38 @@ function _check_low_3d_compatibility(problem::LowVlasov3DProblem{TP},
     return nothing
 end
 
-# Initialise 6D phase-space characteristics and normalised non-negative Liouville weights.
+# The product of positive factors as a significand in [1/2, 1) and a binary exponent. A raw
+# Liouville weight, `f₀` times three velocity Jacobian factors, can leave the range of `T` (a
+# strong velocity stretch, a large density) while its normalised value does not.
+@inline function _low3d_scaled_prod(factors::NTuple{N, T}) where {N, T <: AbstractFloat}
+    m = one(T)
+    e = 0
+    for x in factors
+        mx, ex = frexp(x)
+        m, em = frexp(m * mx)
+        e += ex + em
+    end
+    return m, e
+end
+
+# Scale the weights `w[i] * 2^e[i]` to sum to `vol`.
+function _low3d_normalise_weights!(
+        w::Vector{T}, e::Vector{Int}, vol::T) where {T <: AbstractFloat}
+    emax = maximum(i -> w[i] > zero(T) ? e[i] : typemin(Int), eachindex(w, e))
+    emax == typemin(Int) && throw(ArgumentError(
+        "initial_distribution integrates to zero on xspan × vspan"))
+    s = sum(i -> ldexp(w[i], e[i] - emax), eachindex(w, e))
+    mv, ev = frexp(vol)
+    c = mv / s
+    @inbounds for i in eachindex(w, e)
+        w[i] = ldexp(w[i] * c, e[i] - emax + ev)
+    end
+    return w
+end
+
+# Initialise 6D phase-space characteristics and normalised non-negative Liouville weights. The
+# normalisation fixes the total weight to `Lx Ly Lz`, so a raw weight keeps only the factors that
+# vary between markers: `f₀` and the velocity Jacobian.
 function _seed_low_3d_particles(problem::LowVlasov3DProblem{T},
         a::LowFlowMap3DAnsatz{T}) where {T <: AbstractFloat}
     (xa, xb), (ya, yb), (za, zb) = xspan(problem)
@@ -58,6 +89,7 @@ function _seed_low_3d_particles(problem::LowVlasov3DProblem{T},
     Vy = Vector{T}(undef, np)
     Vz = Vector{T}(undef, np)
     w = Vector{T}(undef, np)
+    ew = Vector{Int}(undef, np)
 
     if a.seeding === :hybrid
         nxp, nyp, nzp, nv = a.nparticles[1], a.nparticles[2], a.nparticles[3],
@@ -66,12 +98,11 @@ function _seed_low_3d_particles(problem::LowVlasov3DProblem{T},
         dx0 = Lx / convert(T, nxp)
         dy0 = Ly / convert(T, nyp)
         dz0 = Lz / convert(T, nzp)
-        dvol_x = dx0 * dy0 * dz0
-        inv_nv = inv(convert(T, nv))
         vx_tab = Vector{T}(undef, nv)
         vy_tab = Vector{T}(undef, nv)
         vz_tab = Vector{T}(undef, nv)
         dv_tab = Vector{T}(undef, nv)
+        dv_exp = Vector{Int}(undef, nv)
         @inbounds for iv in 1:nhalf
             u1 = _radical_inverse(iv, 2, T)
             u2 = _radical_inverse(iv, 3, T)
@@ -83,11 +114,12 @@ function _seed_low_3d_particles(problem::LowVlasov3DProblem{T},
             vx_tab[j] = vx1
             vy_tab[j] = vy1
             vz_tab[j] = vz1
-            dv_tab[j] = dvx * dvy * dvz * inv_nv
+            dv_tab[j], dv_exp[j] = _low3d_scaled_prod((dvx, dvy, dvz))
             vx_tab[j + 1] = T(2) * vx_mid - vx1
             vy_tab[j + 1] = T(2) * vy_mid - vy1
             vz_tab[j + 1] = T(2) * vz_mid - vz1
             dv_tab[j + 1] = dv_tab[j]
+            dv_exp[j + 1] = dv_exp[j]
         end
         idx = 0
         @inbounds for ix in 1:nxp
@@ -111,14 +143,15 @@ function _seed_low_3d_particles(problem::LowVlasov3DProblem{T},
                         Vx[idx] = vx0
                         Vy[idx] = vy0
                         Vz[idx] = vz0
-                        w[idx] = fval * dvol_x * dv_tab[iv]
+                        m, e = _low3d_scaled_prod((fval, dv_tab[iv]))
+                        w[idx] = m
+                        ew[idx] = e + dv_exp[iv]
                     end
                 end
             end
         end
     elseif a.seeding === :halton
         nhalf = np ÷ 2
-        inv_np = inv(convert(T, np))
         @inbounds for i in 1:nhalf
             ux = _radical_inverse(i, 2, T)
             uy = _radical_inverse(i, 3, T)
@@ -138,7 +171,7 @@ function _seed_low_3d_particles(problem::LowVlasov3DProblem{T},
             vx2 = T(2) * vx_mid - vx1
             vy2 = T(2) * vy_mid - vy1
             vz2 = T(2) * vz_mid - vz1
-            vol = vol_x * dvx * dvy * dvz * inv_np
+            mv, ev = _low3d_scaled_prod((dvx, dvy, dvz))
             f1 = convert(T, problem.initial_distribution(x1, y1, z1, vx1, vy1, vz1, p))
             (isfinite(f1) && f1 ≥ zero(T)) || throw(ArgumentError(
                 "initial_distribution must be finite and non-negative, got $f1"))
@@ -152,14 +185,18 @@ function _seed_low_3d_particles(problem::LowVlasov3DProblem{T},
             Vx[j] = vx1
             Vy[j] = vy1
             Vz[j] = vz1
-            w[j] = f1 * vol
+            m1, e1 = _low3d_scaled_prod((f1, mv))
+            w[j] = m1
+            ew[j] = e1 + ev
             X[j + 1] = x2
             Y[j + 1] = y2
             Z[j + 1] = z2
             Vx[j + 1] = vx2
             Vy[j + 1] = vy2
             Vz[j + 1] = vz2
-            w[j + 1] = f2 * vol
+            m2, e2 = _low3d_scaled_prod((f2, mv))
+            w[j + 1] = m2
+            ew[j + 1] = e2 + ev
         end
     else
         nxp, nyp, nzp, nvxp, nvyp, nvzp = a.nparticles
@@ -169,7 +206,6 @@ function _seed_low_3d_particles(problem::LowVlasov3DProblem{T},
         inv_nvx = inv(convert(T, nvxp))
         inv_nvy = inv(convert(T, nvyp))
         inv_nvz = inv(convert(T, nvzp))
-        dvol_x = dx0 * dy0 * dz0
         idx = 0
         @inbounds for ix in 1:nxp
             x0 = xa + (convert(T, ix) - T(0.5)) * dx0
@@ -201,8 +237,7 @@ function _seed_low_3d_particles(problem::LowVlasov3DProblem{T},
                                 Vx[idx] = vx0
                                 Vy[idx] = vy0
                                 Vz[idx] = vz0
-                                w[idx] = fval * dvol_x * dvx * inv_nvx * dvy * inv_nvy *
-                                         dvz * inv_nvz
+                                w[idx], ew[idx] = _low3d_scaled_prod((fval, dvx, dvy, dvz))
                             end
                         end
                     end
@@ -211,13 +246,7 @@ function _seed_low_3d_particles(problem::LowVlasov3DProblem{T},
         end
     end
 
-    sum_w = sum(w)
-    sum_w > zero(T) || throw(ArgumentError(
-        "initial_distribution integrates to zero on xspan × vspan"))
-    scale_w = vol_x / sum_w
-    @inbounds for i in eachindex(w)
-        w[i] *= scale_w
-    end
+    _low3d_normalise_weights!(w, ew, vol_x)
     return X, Y, Z, Vx, Vy, Vz, w
 end
 
@@ -423,9 +452,11 @@ function _low3d_eval_grad_cellsplit!(
     dx = x1 - x0
     dy = y1 - y0
     dz = z1 - z0
-    scale = max(Lx, Ly, Lz, abs(x0), abs(y0), abs(z0), one(T))
-    if abs(dx) ≤ T(16) * eps(T) * scale && abs(dy) ≤ T(16) * eps(T) * scale &&
-       abs(dz) ≤ T(16) * eps(T) * scale
+    # Each displacement is compared with the rounding of its own axis: a scale shared across
+    # axes would take a move across a knot on a short axis for a stationary path.
+    if abs(dx) ≤ T(16) * eps(T) * max(Lx, abs(x0), one(T)) &&
+       abs(dy) ≤ T(16) * eps(T) * max(Ly, abs(y0), one(T)) &&
+       abs(dz) ≤ T(16) * eps(T) * max(Lz, abs(z0), one(T))
         return _low3d_eval_grad_point!(
             bx_vals, dbx_vals, by_vals, dby_vals, bz_vals, dbz_vals,
             xbasis, ybasis, zbasis, Phi,
@@ -474,6 +505,11 @@ function _low3d_eval_grad_cellsplit!(
         if tau_next ≥ one(T) - T(16) * eps(T) || dtau == rem
             break
         end
+        # A crossing below half an ulp of `tau` leaves `tau` in place, and a path that crosses
+        # every cell that way never ends. A zero-length face transition stays valid.
+        (tau_next > tau || iszero(dtau)) || throw(ArgumentError(
+            "a characteristic crosses a cell in a fraction of the step that $T cannot " *
+            "resolve; reduce the timestep"))
         tau = tau_next
         cur_x, ix = _low3d_step_axis(cur_x, ix, dx, dtau, dtau == dtau_x, breaks_x, xa, xb)
         cur_y, iy = _low3d_step_axis(cur_y, iy, dy, dtau, dtau == dtau_y, breaks_y, ya, yb)
@@ -831,7 +867,9 @@ Returns a named tuple `(; times, electric_energy, kinetic_energy, total_energy, 
 momentum_y, momentum_z, gauss_residual, positions_x, positions_y, positions_z, velocities_x,
 velocities_y, velocities_z, weights, phi_coeffs, max_iterations, converged)`:
 
-- `times`: step timestamps from `timespan(problem)[1]` to `timespan(problem)[2]`.
+- `times`: step timestamps from `timespan(problem)[1]` in steps of `timestep(problem)`. The last
+  is the last whole step, which reaches `timespan(problem)[2]` only when `timestep(problem)`
+  divides the span.
 - `electric_energy`: electrostatic field energy `½ ∫ |∇ϕ|² dx dy dz` at each step.
 - `kinetic_energy`: characteristic kinetic energy `½ ∑ w_p (Vx_p² + Vy_p² + Vz_p²)` at each step.
 - `total_energy`: `kinetic_energy .+ electric_energy` at each step.
@@ -863,6 +901,8 @@ function _integrate_low_3d(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DAnsatz
         "timespan ($t0, $t1) and timestep $h yield fewer than 1 step ($nsteps)"))
 
     tol = c.tol === nothing ? T(100) * eps(T) : convert(T, c.tol)
+    (isfinite(tol) && tol > zero(T)) || throw(ArgumentError(
+        "tol = $(c.tol) is $tol in $T; it must be finite and positive there"))
     max_iters = c.max_iterations
     scheme = c.scheme
 

@@ -9,7 +9,8 @@ A 3D3V (`t + x + y + z + vₓ + v_y + v_z`) Low Lagrangian flow-map space-time a
 The triply periodic electrostatic base potential `ϕ(t, x, y, z)` lives in the tensor product of
 three periodic B-spline spaces of degrees `degree = (dₓ, d_y, d_z)` (each `≥ 2`, ensuring a
 continuous electric field `E = -∇ϕ`) on `xmesh`, `ymesh`, and `zmesh` (or `ncells = (Nₓ, N_y, N_z)`
-uniform cells on `xspan`).
+uniform cells on `xspan`). Each axis has at least 4 cells, as in 1D1V and 2D2V, and more than its
+degree, as `SimpleSplines` requires of a periodic basis.
 
 Characteristics `(X_p, Y_p, Z_p, Vx_p, Vy_p, Vz_p)` are initialised over `xspan × vspan` according
 to `seeding`:
