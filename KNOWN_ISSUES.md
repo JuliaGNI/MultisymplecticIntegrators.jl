@@ -1023,3 +1023,94 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `julia --startup-file=no` process on `0178b09`, Julia 1.13.5, `--check-bounds=auto`.
 - kind: missing test
 - found: #109
+
+### K115 · The weight normalisation of the 1D1V and 2D2V seeding overflows or underflows at a large `f₀` or a strong velocity stretch.
+
+- location: `src/couplings/low_variational_2d.jl` `function _seed_low_2d_particles(`
+- evidence: both `_seed_low_2d_particles` and `_seed_low_particles`
+  (`src/couplings/low_variational.jl` `function _seed_low_particles(`) form the raw weights and
+  then divide by `sum(w)`, so a raw weight or their sum can leave the range of `T`. In `Float32`,
+  the 2D2V seeding gives `NaN` weights at `f₀ = 1f38`, and throws "integrates to zero" at
+  `velocity_stretch = 80`; the 1D1V seeding gives all-zero weights at `f₀ = 1f38`. The 3D3V seeding
+  does not have the defect: `_seed_low_3d_particles` carries each weight as a significand and a
+  binary exponent (`frexp`, `ldexp`) and normalises on those. The same normalisation is the fix.
+- kind: defect
+- found: #109
+
+### K116 · The shortcut threshold of the 2D2V cell-split path average is shared by both axes.
+
+- location: `src/couplings/low_variational_2d.jl` `scale = max(Lx, Ly, abs(x0), abs(y0), one(T))`
+- evidence: `_low2d_eval_grad_cellsplit!` takes the midpoint shortcut when both `|dx|` and `|dy|`
+  are below `16 * eps(T) * scale`, and `scale` is one number for both axes. In `Float32` with
+  `x0` at `2^20`, `scale` is about `2^20`, so a path that moves in `y` alone takes the midpoint
+  shortcut: the result is `1.2` where the exact value is `-0.19999999`. The 3D3V slab compares
+  each displacement with the scale of its own axis. The same comparison per axis is the fix.
+- kind: defect
+- found: #109
+
+### K117 · The cell-split loops of the 1D1V and 2D2V paths can stall in `Float32`.
+
+- location: `src/couplings/low_variational.jl` `rem -= seg`
+- evidence: a call of `_low_eval_cellsplit_avg!` over a span of `2^25` in `Float32` did not return
+  in 90 s (probed). By reading, the loop `rem -= seg` stops shrinking when `seg` falls below the
+  spacing of the floats at `rem` or at `cur_x`. The 2D2V loop of `_low2d_eval_grad_cellsplit!`
+  (`src/couplings/low_variational_2d.jl` `tau_next = tau + dtau`) advances `tau` by the same kind
+  of step, and has the same defect by reading only; it is not probed. The 3D3V slab raises an
+  `ArgumentError` for such a span. The same guard is the fix.
+- kind: defect
+- found: #109
+
+### K118 · The 1D1V and 2D2V `integrate` convert `tol` without a check of the result.
+
+- location: `src/couplings/low_variational.jl` `convert(T, c.tol)`
+- evidence: `convert(T, c.tol)` in `_integrate_low` and in `_integrate_low_2d`
+  (`src/couplings/low_variational_2d.jl` `convert(T, c.tol)`) takes any value. In `Float32`,
+  `tol = 1e40` becomes `Inf` and `tol = 1e-50` becomes `0`; the fixed-point iteration then
+  accepts every iterate or none. This is by reading only for the 1D1V and 2D2V paths. The 3D3V
+  slab rejects both values. The same check is the fix.
+- kind: defect
+- found: #109
+
+### K119 · The docstrings of the 1D1V and 2D2V `integrate` say that `times` ends at `timespan(problem)[2]`.
+
+- location: `src/couplings/low_variational.jl` `step timestamps from`
+- evidence: `times` ends at the last whole step, which reaches `timespan(problem)[2]` only when
+  `timestep(problem)` divides the span. The 2D2V docstring
+  (`src/couplings/low_variational_2d.jl` `step timestamps from`) says the same. The docstring of
+  the 3D3V `integrate` states the last whole step.
+- kind: docs
+- found: #109
+
+### K120 · `prod(nparticles)` overflows `Int` silently in the 1D1V and 2D2V ansätze and their seeding.
+
+- location: `src/ansatz/low_flowmap_2d.jl` `nparticles::NTuple{4, Int}`
+- evidence: `LowFlowMap2DAnsatz` checks `iseven(prod(p))` and `_seed_low_2d_particles` computes
+  `np = nxp * nyp * nvxp * nvyp`; both wrap on overflow, and the wrapped product is used (probed
+  in 2D2V). `LowFlowMapAnsatz` (`src/ansatz/low_flowmap.jl` `nparticles::Tuple{Int, Int}`) takes
+  `p[1] * p[2]` and `npx * npv` the same way; the 1D1V case is by reading only. The 3D3V
+  constructor throws an `ArgumentError` on overflow. The same check is the fix.
+- kind: defect
+- found: #109
+
+### K121 · The 2D2V Poisson solve detects its constant mode with one absolute eigenvalue threshold, so a long axis loses physical modes.
+
+- location: `src/couplings/low_variational_2d.jl` `ltol = T(100) * eps(T) * lmax`
+- evidence: `_integrate_low_2d` drops each mode with `lam_x[i] + lam_y[j] ≤ ltol`, where `ltol`
+  is `100 * eps(T)` times the largest eigenvalue over both axes. The eigenvalues of an axis scale
+  as `1 / L²`, so the modes of a long axis lie below the threshold. Probed in 3D3V before its fix,
+  on a `Float32` box `(1, 1, 400)`: the electric energy `E1` is `5.2e-13` where about `1.05e5` is
+  right. The 2D2V solve has the same threshold and is not probed. The 3D3V slab now zeroes one
+  constant mode per axis. The same treatment is the fix.
+- kind: defect
+- found: #109
+
+### K122 · The docstring of `oblique_landau_2d` claims rotational invariance without its condition.
+
+- location: `src/problems/low_vlasov_problem.jl`
+  `rotational invariance matches 1D1V Landau damping at wavenumber`
+- evidence: the docstring says that for `B0 == 0` the run matches 1D1V Landau damping at
+  `‖k‖₂`. That holds for the unbounded Maxwellian only. The velocity domain is the cube
+  `[-vmax, vmax]²`, which is not rotation-invariant, so the match is approximate and its error
+  depends on `vmax`. The docstring needs the condition.
+- kind: docs
+- found: #109
