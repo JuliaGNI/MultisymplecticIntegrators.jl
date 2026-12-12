@@ -729,6 +729,38 @@ function _scaled_extreme_svdvals(A::Matrix{T}) where {T <: AbstractFloat}
     return (smin, smax, cnd, smin_scaled, smax_scaled)
 end
 
+@inline function _scaled_diff(a::T, b::T, h::T) where {T <: AbstractFloat}
+    diff = a - b
+    return isfinite(diff) ? diff / h : (a / h - b / h)
+end
+
+@inline function _ldexp_scaled(x::T, y::T, e::Int) where {T <: AbstractFloat}
+    (iszero(x) || iszero(y)) && return zero(T)
+    return ldexp(significand(x) * significand(y), exponent(x) + exponent(y) + e)
+end
+
+@inline function _ldexp_ratio(x::T, y::T, e::Int) where {T <: AbstractFloat}
+    iszero(x) && return zero(T)
+    return ldexp(significand(x) / significand(y), exponent(x) - exponent(y) + e)
+end
+
+function _copy_step_vec!(
+        z_out::Vector{T}, offset::Int, src::AbstractVector) where {T <: AbstractFloat}
+    k = offset
+    for x in src
+        x isa Bool && throw(ArgumentError(
+            "symplecticity_defect: step_map output must not contain Bool entries"))
+        x isa Real || throw(ArgumentError(
+            "symplecticity_defect: step_map output must contain real entries"))
+        val = T(x)
+        isfinite(val) || throw(ArgumentError(
+            "symplecticity_defect: step_map returned non-finite output"))
+        z_out[k] = val
+        k += 1
+    end
+    return k
+end
+
 function _eval_step_map!(z_out::Vector{T}, step_map::F, q::Vector{T}, p::Vector{T},
         d::Int) where {T <: AbstractFloat, F}
     out = step_map(q, p)
@@ -740,29 +772,8 @@ function _eval_step_map!(z_out::Vector{T}, step_map::F, q::Vector{T}, p::Vector{
     length(q1) == d && length(p1) == d || throw(DimensionMismatch(
         "symplecticity_defect: step_map returned lengths ($(length(q1)), $(length(p1))), " *
         "expected ($d, $d)"))
-    k = 1
-    for x in q1
-        x isa Bool && throw(ArgumentError(
-            "symplecticity_defect: step_map output must not contain Bool entries"))
-        x isa Real || throw(ArgumentError(
-            "symplecticity_defect: step_map output must contain real entries"))
-        val = T(x)
-        isfinite(val) || throw(ArgumentError(
-            "symplecticity_defect: step_map returned non-finite output"))
-        z_out[k] = val
-        k += 1
-    end
-    for x in p1
-        x isa Bool && throw(ArgumentError(
-            "symplecticity_defect: step_map output must not contain Bool entries"))
-        x isa Real || throw(ArgumentError(
-            "symplecticity_defect: step_map output must contain real entries"))
-        val = T(x)
-        isfinite(val) || throw(ArgumentError(
-            "symplecticity_defect: step_map returned non-finite output"))
-        z_out[k] = val
-        k += 1
-    end
+    k = _copy_step_vec!(z_out, 1, q1)
+    _copy_step_vec!(z_out, k, p1)
     return z_out
 end
 
@@ -782,40 +793,36 @@ function _symplecticity_defect_typed(::Type{T}, step_map::F, q0::AbstractVector,
     zm1 = Vector{T}(undef, n2)
     zm2 = Vector{T}(undef, n2)
     two = T(2)
-    eight = T(8)
-    twelve = T(12)
+    three = T(3)
     for j in 1:n2
         is_q = j ≤ d
         idx = is_q ? j : j - d
         z0_j = is_q ? qf[idx] : pf[idx]
         δ = h_base * max(one(T), abs(z0_j))
-        isfinite(δ) && δ > zero(T) && isfinite(z0_j + two * δ) &&
-        isfinite(z0_j - two * δ) || throw(ArgumentError(
-            "symplecticity_defect: finite-difference step overflowed or vanished at component $j"))
-        if is_q
-            q_work[idx] = z0_j + two * δ
-            _eval_step_map!(zp2, step_map, q_work, p_work, d)
-            q_work[idx] = z0_j + δ
-            _eval_step_map!(zp1, step_map, q_work, p_work, d)
-            q_work[idx] = z0_j - δ
-            _eval_step_map!(zm1, step_map, q_work, p_work, d)
-            q_work[idx] = z0_j - two * δ
-            _eval_step_map!(zm2, step_map, q_work, p_work, d)
-            q_work[idx] = z0_j
-        else
-            p_work[idx] = z0_j + two * δ
-            _eval_step_map!(zp2, step_map, q_work, p_work, d)
-            p_work[idx] = z0_j + δ
-            _eval_step_map!(zp1, step_map, q_work, p_work, d)
-            p_work[idx] = z0_j - δ
-            _eval_step_map!(zm1, step_map, q_work, p_work, d)
-            p_work[idx] = z0_j - two * δ
-            _eval_step_map!(zm2, step_map, q_work, p_work, d)
-            p_work[idx] = z0_j
-        end
-        inv_12δ = one(T) / (twelve * δ)
+        xp1 = z0_j + δ
+        xm1 = z0_j - δ
+        xp2 = z0_j + two * δ
+        xm2 = z0_j - two * δ
+        h1 = xp1 - xm1
+        h2 = xp2 - xm2
+        isfinite(δ) && δ > zero(T) && isfinite(xp2) && isfinite(xm2) &&
+        isfinite(h1) && h1 > zero(T) && isfinite(h2) && h2 > zero(T) ||
+            throw(ArgumentError(
+                "symplecticity_defect: finite-difference step overflowed or vanished at component $j"))
+        w = is_q ? q_work : p_work
+        w[idx] = xp2
+        _eval_step_map!(zp2, step_map, q_work, p_work, d)
+        w[idx] = xp1
+        _eval_step_map!(zp1, step_map, q_work, p_work, d)
+        w[idx] = xm1
+        _eval_step_map!(zm1, step_map, q_work, p_work, d)
+        w[idx] = xm2
+        _eval_step_map!(zm2, step_map, q_work, p_work, d)
+        w[idx] = z0_j
         for i in 1:n2
-            DPhi[i, j] = (-zp2[i] + eight * zp1[i] - eight * zm1[i] + zm2[i]) * inv_12δ
+            d1 = _scaled_diff(zp1[i], zm1[i], h1)
+            d2 = _scaled_diff(zp2[i], zm2[i], h2)
+            DPhi[i, j] = d1 + _scaled_diff(d1, d2, three)
         end
     end
     J = _canonical_J(T, d)
@@ -920,9 +927,16 @@ function _saddle_inf_sup_typed(
         inf_sup = m > n ? zero(T) : sB_scaled[m] * scale_B
         null_dim = n - rank_B
         if null_dim > 0
-            Z = view(F_B.V, :, (rank_B + 1):n)
-            A_red = transpose(Z) * Af * Z
-            reduced_smin, _, reduced_cond, _, _ = _scaled_extreme_svdvals(A_red)
+            scale_A = maximum(abs, Af)
+            if iszero(scale_A)
+                reduced_smin = zero(T)
+                reduced_cond = T(Inf)
+            else
+                Z = view(F_B.V, :, (rank_B + 1):n)
+                A_red_unit = transpose(Z) * (Af ./ scale_A) * Z
+                smin_red_unit, _, reduced_cond, _, _ = _scaled_extreme_svdvals(A_red_unit)
+                reduced_smin = smin_red_unit * scale_A
+            end
         else
             reduced_smin = T(NaN)
             reduced_cond = T(Inf)
@@ -987,40 +1001,66 @@ function _normal_manifold_residual_typed(::Type{T}, a_pde::AbstractVector,
     end
     N, p = size(Jf)
     rtol_val = _resolve_rtol(T, "normal_manifold_residual", rtol, max(N, p))
-    w_scale = maximum(wf)
-    sw_unit = sqrt.(wf ./ w_scale)
-    Jw_unit = sw_unit .* Jf
-    v_unit = sw_unit .* (ap .- ac)
-    d_unit = sw_unit .* ap
-    j_scale = maximum(abs, Jw_unit)
-    if iszero(j_scale)
-        rank = 0
-        r_perp_unit = v_unit
+    sw = sqrt.(wf)
+    sw_scale = maximum(sw)
+    sw_unit = sw ./ sw_scale
+    a_max = max(maximum(abs, ap), maximum(abs, ac))
+    if iszero(a_max)
+        e_a = 0
+        e_vs = 0
+        v_has = false
+        vap = zeros(T, N)
+        v_dir = zeros(T, N)
+        d_max = zero(T)
     else
-        Jw_unit ./= j_scale
+        e_a = exponent(a_max)
+        a_amp = ldexp(one(T), e_a)
+        vap = sw_unit .* (ap ./ a_amp)
+        vac = sw_unit .* (ac ./ a_amp)
+        d_max = maximum(abs, vap)
+        v_scaled = vap .- vac
+        v_sub_max = maximum(abs, v_scaled)
+        if iszero(v_sub_max)
+            e_vs = 0
+            v_has = false
+            v_dir = v_scaled
+        else
+            e_vs = exponent(v_sub_max)
+            v_has = true
+            v_dir = v_scaled ./ ldexp(one(T), e_vs)
+        end
+    end
+    J_scale = maximum(abs, Jf)
+    if iszero(J_scale)
+        rank = 0
+        r_perp_dir = v_dir
+    else
+        Jw_unit = sw_unit .* (Jf ./ J_scale)
+        Jw_unit ./= maximum(abs, Jw_unit)
         F = svd!(Jw_unit)
         smax = F.S[1]
         rank = count(s -> s > rtol_val * smax, F.S)
-        if rank == 0
-            r_perp_unit = v_unit
+        if rank == 0 || !v_has
+            r_perp_dir = v_dir
         else
             U = view(F.U, :, 1:rank)
-            r_perp_unit = v_unit .- U * (transpose(U) * v_unit)
+            r_perp_dir = v_dir .- U * (transpose(U) * v_dir)
             # Second projection pass keeps tangent cancellation at machine round-off.
-            r_perp_unit = r_perp_unit .- U * (transpose(U) * r_perp_unit)
+            r_perp_dir = r_perp_dir .- U * (transpose(U) * r_perp_dir)
         end
     end
-    num_unit = T(norm(r_perp_unit))
-    den_unit = T(norm(d_unit))
-    sw_scale = sqrt(w_scale)
-    numerator = sw_scale * num_unit
-    denominator = sw_scale * den_unit
-    if iszero(den_unit)
+    num_dir = v_has ? T(norm(r_perp_dir)) : zero(T)
+    numerator = _ldexp_scaled(sw_scale, num_dir, e_a + e_vs)
+    if iszero(d_max)
+        denominator = zero(T)
         relative = false
         residual = numerator
     else
+        e_d = exponent(d_max)
+        den_dir = T(norm(vap ./ ldexp(one(T), e_d)))
+        denominator = _ldexp_scaled(sw_scale, den_dir, e_a + e_d)
         relative = true
-        residual = num_unit / den_unit
+        residual = _ldexp_ratio(num_dir, den_dir, e_vs - e_d)
     end
     return (; residual, numerator, denominator, rank, relative)
 end
@@ -1178,27 +1218,18 @@ end
 
 @inline _record_has(rec::NamedTuple, ::Val{K}, ::String) where {K} = haskey(rec, K)
 @inline _record_get(rec::NamedTuple, ::Val{K}, ::String) where {K} = getfield(rec, K)
-@inline _record_has(rec::NamedTuple, key::Symbol, ::String) = haskey(rec, key)
-@inline _record_get(rec::NamedTuple, key::Symbol, ::String) = rec[key]
 function _record_has(rec::AbstractDict, ::Val{K}, skey::String) where {K}
-    return _record_has(rec, K, skey)
+    return haskey(rec, skey) || haskey(rec, K)
 end
 function _record_get(rec::AbstractDict, ::Val{K}, skey::String) where {K}
-    return _record_get(rec, K, skey)
-end
-function _record_has(rec::AbstractDict, key::Symbol, skey::String)
-    haskey(rec, skey) ||
-        haskey(rec, key)
-end
-function _record_get(rec::AbstractDict, key::Symbol, skey::String)
-    haskey(rec, skey) ? rec[skey] :
-    rec[key]
+    return haskey(rec, skey) ? rec[skey] : rec[K]
 end
 
 function _pareto_dynamic_float_type(records::AbstractVector)
     Tacc = Union{}
-    numeric_keys = ((:dof, "dof"), (:error, "error"), (:rel_dE, "rel_dE"),
-        (:cond_M, "cond_M"), (:R_perp, "R_perp"), (:symp_defect, "symp_defect"))
+    numeric_keys = ((Val(:dof), "dof"), (Val(:error), "error"), (Val(:rel_dE), "rel_dE"),
+        (Val(:cond_M), "cond_M"), (Val(:R_perp), "R_perp"),
+        (Val(:symp_defect), "symp_defect"))
     for rec in records
         rec isa Union{NamedTuple, AbstractDict} || throw(ArgumentError(
             "pareto_frontier_summary: each record must be a NamedTuple or AbstractDict, got $(typeof(rec))"))
@@ -1255,15 +1286,15 @@ function _pareto_summary_typed(::Type{T}, records::AbstractVector) where {T <:
     for rec in records
         rec isa Union{NamedTuple, AbstractDict} || throw(ArgumentError(
             "pareto_frontier_summary: each record must be a NamedTuple or AbstractDict, got $(typeof(rec))"))
-        _record_has(rec, :label, "label") || throw(ArgumentError(
+        _record_has(rec, Val(:label), "label") || throw(ArgumentError(
             "pareto_frontier_summary: record is missing required key \"label\""))
-        lbl_raw = _record_get(rec, :label, "label")
+        lbl_raw = _record_get(rec, Val(:label), "label")
         lbl_raw isa AbstractString || throw(ArgumentError(
             "pareto_frontier_summary: field \"label\" must be a string, got $(typeof(lbl_raw))"))
         label = String(lbl_raw)
-        _record_has(rec, :dof, "dof") || throw(ArgumentError(
+        _record_has(rec, Val(:dof), "dof") || throw(ArgumentError(
             "pareto_frontier_summary: record is missing required key \"dof\""))
-        dof_raw = _record_get(rec, :dof, "dof")
+        dof_raw = _record_get(rec, Val(:dof), "dof")
         dof_raw isa Bool && throw(ArgumentError(
             "pareto_frontier_summary: field \"dof\" must not be Bool"))
         dof_raw isa Real || throw(ArgumentError(

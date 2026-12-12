@@ -662,6 +662,27 @@ end
                 @test res_s.defect < tol
                 @test norm(res_s.DPhi - Matrix{T}(exact_rot), Inf) < tol
             end
+
+            # Extreme-coordinate (floatmax/4) and tiny-step (nextfloat(0)) Richardson safety
+            id_map(q, p) = (copy(q), copy(p))
+            res_fmax = symplecticity_defect(id_map, T[floatmax(T) / T(4)], T[zero(T)])
+            assert_no_upcast(res_fmax, T)
+            @test isfinite(res_fmax.defect) && res_fmax.defect ≤ 16 * eps(T)
+            @test isfinite(res_fmax.det_err) && res_fmax.det_err ≤ 16 * eps(T)
+
+            res_tiny = symplecticity_defect(
+                id_map, T[zero(T)], T[zero(T)]; eps_fd = nextfloat(zero(T)))
+            assert_no_upcast(res_tiny, T)
+            @test isfinite(res_tiny.defect) && res_tiny.defect ≤ 16 * eps(T)
+            @test isfinite(res_tiny.det_err) && res_tiny.det_err ≤ 16 * eps(T)
+
+            # Opposite-sign near-floatmax stencil outputs (exercises overflow-safe _scaled_diff)
+            scale_map(q, p) = (T(4) .* q, p ./ T(4))
+            res_bigstep = symplecticity_defect(
+                scale_map, T[zero(T)], T[zero(T)]; eps_fd = T(0.1) * floatmax(T))
+            assert_no_upcast(res_bigstep, T)
+            @test isfinite(res_bigstep.defect) && res_bigstep.defect ≤ 16 * eps(T)
+            @test isfinite(res_bigstep.det_err) && res_bigstep.det_err ≤ 16 * eps(T)
         end
 
         # Non-concrete and integer container promotion
@@ -695,9 +716,11 @@ end
             rot_id, [1.0], [1.0]; eps_fd = NaN)
         @test_throws r"^ArgumentError: symplecticity_defect: eps_fd" symplecticity_defect(
             rot_id, [1.0], [1.0]; eps_fd = true)
-        # Underflow to 0f0 after conversion to Float32
+        # Underflow to 0f0 after conversion to Float32, and step vanishing relative to z0
         @test_throws r"^ArgumentError: symplecticity_defect: eps_fd" symplecticity_defect(
             rot_id, [1.0f0], [1.0f0]; eps_fd = 1e-46)
+        @test_throws r"^ArgumentError: symplecticity_defect: finite-difference step" symplecticity_defect(
+            rot_id, [1.0], [1.0]; eps_fd = nextfloat(0.0))
         @test_throws r"^DimensionMismatch: symplecticity_defect: step_map returned lengths" symplecticity_defect(
             (q, p) -> (vcat(q, q), p), [1.0], [1.0])
         @test_throws r"^ArgumentError: symplecticity_defect: .*finite" symplecticity_defect(
@@ -859,6 +882,22 @@ end
             @test res_scaled.rank_B == 2 && res_scaled.surjective
             res_scaled_rtol = saddle_inf_sup(A, T(3.7e-8) .* B; rtol = T(1e-6))
             @test res_scaled_rtol.rank_B == 2 && res_scaled_rtol.surjective
+
+            # Extreme large A (0.8 * floatmax) and zero A on ker(B)
+            f_huge = T(0.8) * floatmax(T)
+            A_huge = T[f_huge -f_huge 0 0; -f_huge f_huge 0 0; 0 0 f_huge 0; 0 0 0 f_huge]
+            B_huge = T[1 1 0 0]
+            res_huge = saddle_inf_sup(A_huge, B_huge)
+            assert_no_upcast(
+                (; res_huge.inf_sup, res_huge.reduced_smin, res_huge.reduced_cond,
+                    res_huge.full_smin, res_huge.full_cond),
+                T)
+            @test isfinite(res_huge.reduced_smin)
+            @test isfinite(res_huge.reduced_cond)
+            @test isapprox(res_huge.reduced_cond, T(2); rtol = 16 * eps(T))
+
+            res_zeroA = saddle_inf_sup(zeros(T, 4, 4), B_huge)
+            @test res_zeroA.reduced_smin == zero(T) && isinf(res_zeroA.reduced_cond)
         end
 
         # Non-concrete and integer inputs
@@ -933,7 +972,7 @@ end
             @test isapprox(res_orth.residual, expected_num / expected_den; rtol = 16 *
                                                                                   eps(T))
 
-            # (c) Curvature cancellation: a_pde - a_curv ∈ col(J_u)
+            # (c) Curvature cancellation: a_pde - a_curv ∈ col(J_u), plus exact a_pde == a_curv
             res_curv = normal_manifold_residual(a_pde, r_perp, J_u, w)
             assert_no_upcast(
                 (;
@@ -941,6 +980,10 @@ end
             @test res_curv.relative
             @test res_curv.residual ≤ 16 * eps(T)
             @test isapprox(res_curv.denominator, expected_den; rtol = 16 * eps(T))
+            res_eq = normal_manifold_residual(a_pde, a_pde, J_u, w)
+            assert_no_upcast((; res_eq.residual, res_eq.numerator, res_eq.denominator), T)
+            @test res_eq.relative && res_eq.residual == zero(T) &&
+                  res_eq.numerator == zero(T)
 
             # (d) Rank-deficient J_u
             J_def = hcat(J_u, T(0.5) .* J_u[:, 1] .- T(1.2) .* J_u[:, 2])
@@ -967,6 +1010,52 @@ end
                 res_sw = normal_manifold_residual(a_pde, z, J_u, c .* w)
                 @test isapprox(res_sw.residual, res_orth.residual; rtol = 32 * eps(T))
             end
+
+            # (g) Extreme weight span (> floatmax(T)), near-floatmax projection, and opposite-sign ap - ac
+            w_span = T === Float32 ? Float32[1.0f20, 1.0f-26] : Float64[1e200, 1e-200]
+            res_span = normal_manifold_residual(
+                T[0, 1], T[0, 0], reshape(T[1, 0], 2, 1), w_span)
+            assert_no_upcast(
+                (; res_span.residual, res_span.numerator, res_span.denominator), T)
+            @test res_span.relative
+            @test isapprox(res_span.residual, one(T); rtol = 16 * eps(T))
+
+            # Near-floatmax tangent vector (avoids U' * v overflow)
+            N_big = 100
+            v_big = fill(T(0.2) * floatmax(T), N_big)
+            res_big_tan = normal_manifold_residual(
+                v_big, zeros(T, N_big), ones(T, N_big, 1), ones(T, N_big))
+            assert_no_upcast(
+                (; res_big_tan.residual, res_big_tan.numerator, res_big_tan.denominator), T)
+            @test isfinite(res_big_tan.residual) && res_big_tan.residual ≤ 16 * eps(T)
+
+            # Opposite-sign near-floatmax ap and ac (avoids ap - ac overflow before scaling)
+            ap_opp = T[-T(0.6) * floatmax(T), zero(T)]
+            ac_opp = T[T(0.6) * floatmax(T), zero(T)]
+            J_opp = reshape(T[zero(T), one(T)], 2, 1)
+            for w_opp in (T[T(1e-10), one(T)], T[one(T), one(T)])
+                res_opp = normal_manifold_residual(ap_opp, ac_opp, J_opp, w_opp)
+                assert_no_upcast(
+                    (; res_opp.residual, res_opp.numerator, res_opp.denominator), T)
+                @test isfinite(res_opp.residual)
+                @test isapprox(res_opp.residual, T(2); rtol = 16 * eps(T))
+            end
+
+            # Second projection pass kills O(eps * ||v_tan||) tangent leakage on large cancellation
+            N_reorth = T === Float32 ? 100 : 500
+            tan_scale = T === Float32 ? ldexp(1.0f0, 21) : ldexp(1.0, 49)
+            u_alt = T[isodd(i) ? one(T) : -one(T) for i in 1:N_reorth]
+            res_reorth = normal_manifold_residual(
+                u_alt, fill(-tan_scale, N_reorth), ones(T, N_reorth, 1), ones(T, N_reorth))
+            assert_no_upcast(
+                (; res_reorth.residual, res_reorth.numerator, res_reorth.denominator), T)
+            @test isapprox(res_reorth.residual, one(T); rtol = T(2e-3))
+
+            # Zero Jacobian J_u returns rank 0 and full weighted norm
+            res_zJ = normal_manifold_residual(a_pde, z, zeros(T, 5, 2), w)
+            assert_no_upcast((; res_zJ.residual, res_zJ.numerator, res_zJ.denominator), T)
+            @test res_zJ.rank == 0 && res_zJ.relative
+            @test isapprox(res_zJ.residual, one(T); rtol = 16 * eps(T))
         end
 
         # Non-concrete and integer inputs

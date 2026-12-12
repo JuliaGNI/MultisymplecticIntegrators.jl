@@ -429,6 +429,15 @@ end
                     Dict{String, Any}("kind" => kind))
             end
 
+            # Spectrum archive honours "normalized" => false
+            fig_spec_raw = Diagnostics.figures(Dict{String, Any}(
+                "kind" => "spectrum", "spectra" => [[10.0, 2.0, 0.5]],
+                "normalized" => false))
+            ax_spec_raw = only(filter(x -> x isa Axis, fig_spec_raw.content))
+            @test ax_spec_raw.ylabel[] == "σᵢ"
+            @test isapprox(ax_spec_raw.scene.plots[1][1][][1][2], 10.0;
+                rtol = 16 * eps(Float64))
+
             # Unknown and missing kinds
             @test_throws r"^ArgumentError: the archive has no \"kind\"" Diagnostics.figures(
                 Dict{String, Any}("stem" => "x"))
@@ -444,8 +453,18 @@ end
             # Mixed valid and invalid points drop invalid values cleanly; all-zero omits Legend
             fig_p_mix = Diagnostics.plot_pareto_frontier(
                 [[0, 16, 32, -4]], [[1e-2, 0.0, 1e-3, NaN]]; labels = ["mix"])
-            @test length(only(filter(x -> x isa Axis, fig_p_mix.content)).scene.plots) == 1
+            ax_p_mix = only(filter(x -> x isa Axis, fig_p_mix.content))
+            @test length(ax_p_mix.scene.plots) == 1
+            plt_p_mix = only(ax_p_mix.scene.plots)
+            @test plt_p_mix isa Scatter
+            @test length(plt_p_mix[1][]) == 1
+            @test isapprox(plt_p_mix[1][][1][1], 32.0; rtol = 16 * eps(Float32))
+            @test isapprox(plt_p_mix[1][][1][2], 1e-3; rtol = 16 * eps(Float32))
             @test length(filter(x -> x isa Legend, fig_p_mix.content)) == 1
+            fig_p_badx = Diagnostics.plot_pareto_frontier(
+                [[0, -4, NaN]], [[1e-2, 1e-3, 1e-4]]; labels = ["badx"])
+            @test isempty(only(filter(x -> x isa Axis, fig_p_badx.content)).scene.plots)
+            @test isempty(filter(x -> x isa Legend, fig_p_badx.content))
             fig_p_zero = Diagnostics.plot_pareto_frontier(
                 [[16, 32]], [[0.0, NaN]]; labels = ["zero"],
                 cond_M = [[0.0, -1.0]], rel_dE = [[0.0, 0.0]])
@@ -523,6 +542,47 @@ end
                 ["a", "b"], [1e-12])
             @test_throws r"^ArgumentError: plot_symplecticity_audit:" Diagnostics.plot_symplecticity_audit(
                 ["a", "b"], [1e-12, 1e-10]; det_err = [1e-14])
+
+            # Empty primary series (including nested xs with empty ys)
+            @test_throws r"^ArgumentError: plot_pareto_frontier:.*non-empty" Diagnostics.plot_pareto_frontier(
+                [[16, 32], [12, 24]], Vector{Float64}[])
+            @test_throws r"^ArgumentError: plot_conditioning_history:.*non-empty" Diagnostics.plot_conditioning_history(
+                [[0.0, 1.0], [0.0, 1.0]], Vector{Float64}[])
+            @test_throws r"^ArgumentError: plot_vlasov_diagnostics:.*non-empty" Diagnostics.plot_vlasov_diagnostics(
+                [[0.0, 1.0], [0.0, 1.0]], Vector{Float64}[])
+            @test_throws r"^ArgumentError: plot_singular_spectrum:.*non-empty" Diagnostics.plot_singular_spectrum(
+                Vector{Float64}[])
+
+            # Bool / non-real numeric inputs and non-string title/labels
+            @test_throws r"^ArgumentError: plot_pareto_frontier:.*Bool" Diagnostics.plot_pareto_frontier(
+                [[true, false]], [[1e-2, 1e-3]])
+            @test_throws r"^ArgumentError: plot_pareto_frontier:.*Bool" Diagnostics.plot_pareto_frontier(
+                [[16, 32]], [[true, false]])
+            @test_throws r"^ArgumentError: plot_conditioning_history:.*Bool" Diagnostics.plot_conditioning_history(
+                [0.0, 1.0], [[true, false]])
+            @test_throws r"^ArgumentError: plot_singular_spectrum:.*Bool" Diagnostics.plot_singular_spectrum(
+                [[true, false]])
+            @test_throws r"^ArgumentError: plot_singular_spectrum:.*normalized" Diagnostics.plot_singular_spectrum(
+                [[10.0, 2.0]]; normalized = "yes")
+            @test_throws r"^ArgumentError: plot_vlasov_diagnostics:.*Bool" Diagnostics.plot_vlasov_diagnostics(
+                [0.0, 1.0], [[true, false]])
+            @test_throws r"^ArgumentError: plot_vlasov_diagnostics:.*extra_label" Diagnostics.plot_vlasov_diagnostics(
+                [0.0, 1.0], [[1e-6, 2e-6]]; extra_label = 42)
+            @test_throws r"^ArgumentError: plot_symplecticity_audit:.*Bool" Diagnostics.plot_symplecticity_audit(
+                ["a", "b"], [true, false])
+            @test_throws r"^ArgumentError: plot_symplecticity_audit:.*Bool" Diagnostics.plot_symplecticity_audit(
+                ["a", "b"], [1e-12, 1e-10]; det_err = [true, false])
+            @test_throws r"^ArgumentError: plot_singular_spectrum:.*title" Diagnostics.figures(
+                Dict{String, Any}("kind" => "spectrum", "spectra" => [[10.0, 2.0]],
+                "title" => 42))
+            @test_throws r"^ArgumentError: plot_pareto_frontier:.*title" Diagnostics.plot_pareto_frontier(
+                [[16, 32]], [[1e-2, 1e-3]]; title = 42)
+            @test_throws r"^ArgumentError: plot_pareto_frontier:.*real numeric" Diagnostics.plot_pareto_frontier(
+                [[16, 32]], [[1.0 + 0im, 2.0 + 0im]])
+            @test_throws r"^ArgumentError: plot_singular_spectrum:.*real numeric" Diagnostics.plot_singular_spectrum(
+                [["a", "b"]])
+            @test_throws r"^ArgumentError: plot_symplecticity_audit:.*real numeric" Diagnostics.plot_symplecticity_audit(
+                ["a", "b"], [1.0 + 0im, 2.0 + 0im])
         end
     finally
         rm(directory; recursive = true, force = true)

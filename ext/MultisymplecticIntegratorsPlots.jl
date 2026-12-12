@@ -187,6 +187,23 @@ end
 
 # ---- shared helpers for multi-panel log-axis recipes -------------------------
 
+function _validate_title(fn::AbstractString, title)
+    title === nothing && return ""
+    title isa AbstractString || throw(ArgumentError(
+        "$fn: title must be a string or nothing, got $(typeof(title))"))
+    return String(title)
+end
+
+function _validate_real_series(fn::AbstractString, name::AbstractString, vals)
+    v = collect(vals)
+    for x in v
+        x isa Bool && throw(ArgumentError("$fn: $name must not contain Bool entries"))
+        x isa Real || throw(ArgumentError(
+            "$fn: $name must contain real numeric entries, got $(typeof(x))"))
+    end
+    return v
+end
+
 function _is_nested_series(xs)
     return eltype(xs) <: AbstractVector || (!isempty(xs) && first(xs) isa AbstractVector)
 end
@@ -203,11 +220,12 @@ end
 function _validate_series_panel(
         fn::AbstractString, xs, ys, xname::AbstractString, yname::AbstractString,
         nseries::Int)
+    isempty(ys) && throw(ArgumentError("$fn: $yname must be non-empty"))
     length(ys) == nseries || throw(ArgumentError(
         "$fn: $nseries primary series against $(length(ys)) $yname series"))
     for (i, series) in enumerate(ys)
-        x = _series_x(xs, i, nseries, fn, xname)
-        y = collect(series)
+        x = _validate_real_series(fn, xname, _series_x(xs, i, nseries, fn, xname))
+        y = _validate_real_series(fn, yname, series)
         length(x) == length(y) || throw(ArgumentError(
             "$fn: series $i has $(length(y)) $yname values against $(length(x)) $xname values"))
     end
@@ -258,7 +276,7 @@ function Diagnostics.plot_pareto_frontier(dofs, errors; labels = nothing, cond_M
     rel_dE === nothing || _validate_series_panel(
         "plot_pareto_frontier", dofs, rel_dE, "dof", "rel_dE", nseries)
     panels = 1 + (cond_M !== nothing ? 1 : 0) + (rel_dE !== nothing ? 1 : 0)
-    heading = title === nothing ? "" : title
+    heading = _validate_title("plot_pareto_frontier", title)
     figure = with_theme(PLOT_THEME) do
         fig = Figure(size = _figsize(figsize, panels))
         isempty(heading) || Label(fig[0, 1], heading; tellwidth = false)
@@ -288,7 +306,7 @@ function Diagnostics.plot_pareto_frontier(data::AbstractDict; path = nothing,
     labels = get(data, "labels", nothing)
     cond_M = get(data, "cond_M", nothing)
     rel_dE = get(data, "rel_dE", nothing)
-    heading = title === nothing ? get(data, "title", "") : title
+    heading = title === nothing ? get(data, "title", nothing) : title
     return Diagnostics.plot_pareto_frontier(dofs, errors; labels = labels, cond_M = cond_M,
         rel_dE = rel_dE, path = path, title = heading, figsize = figsize)
 end
@@ -309,7 +327,7 @@ function Diagnostics.plot_conditioning_history(times, cond_M; labels = nothing,
     R_perp === nothing || _validate_series_panel(
         "plot_conditioning_history", times, R_perp, "time", "R_perp", nseries)
     panels = 1 + (smin_M !== nothing ? 1 : 0) + (R_perp !== nothing ? 1 : 0)
-    heading = title === nothing ? "" : title
+    heading = _validate_title("plot_conditioning_history", title)
     figure = with_theme(PLOT_THEME) do
         fig = Figure(size = _figsize(figsize, panels))
         isempty(heading) || Label(fig[0, 1], heading; tellwidth = false)
@@ -339,7 +357,7 @@ function Diagnostics.plot_conditioning_history(data::AbstractDict; path = nothin
     labels = get(data, "labels", nothing)
     smin_M = get(data, "smin_M", nothing)
     R_perp = get(data, "R_perp", nothing)
-    heading = title === nothing ? get(data, "title", "") : title
+    heading = title === nothing ? get(data, "title", nothing) : title
     return Diagnostics.plot_conditioning_history(times, cond_M; labels = labels,
         smin_M = smin_M, R_perp = R_perp, path = path, title = heading, figsize = figsize)
 end
@@ -349,18 +367,23 @@ end
 function Diagnostics.plot_singular_spectrum(spectra; labels = nothing, normalized = true,
         path = nothing, title = nothing, figsize = nothing)
     nseries = length(spectra)
+    nseries ≥ 1 || throw(ArgumentError(
+        "plot_singular_spectrum: spectra must be non-empty"))
     labels === nothing || length(labels) == nseries ||
         throw(ArgumentError(
             "plot_singular_spectrum: $nseries spectra against $(length(labels)) labels"))
-    heading = title === nothing ? "" : title
+    normalized isa Bool || throw(ArgumentError(
+        "plot_singular_spectrum: normalized must be a Bool, got $(typeof(normalized))"))
+    heading = _validate_title("plot_singular_spectrum", title)
+    validated = [_validate_real_series("plot_singular_spectrum", "spectra", raw)
+                 for raw in spectra]
     ylabel = normalized ? "σᵢ / σ₁" : "σᵢ"
     figure = with_theme(PLOT_THEME) do
         fig = Figure(size = _figsize(figsize, 1))
         isempty(heading) || Label(fig[0, 1], heading; tellwidth = false)
         ax = Axis(fig[1, 1]; xlabel = "mode index", ylabel = ylabel, yscale = log10)
         drawn = 0
-        for (i, raw) in enumerate(spectra)
-            vals = collect(raw)
+        for (i, vals) in enumerate(validated)
             keep = [k for k in eachindex(vals) if isfinite(vals[k]) && vals[k] > 0]
             isempty(keep) && continue
             y = float.(vals[keep])
@@ -387,7 +410,7 @@ function Diagnostics.plot_singular_spectrum(data::AbstractDict; path = nothing,
     spectra = data["spectra"]
     labels = get(data, "labels", nothing)
     normalized = get(data, "normalized", true)
-    heading = title === nothing ? get(data, "title", "") : title
+    heading = title === nothing ? get(data, "title", nothing) : title
     return Diagnostics.plot_singular_spectrum(spectra; labels = labels,
         normalized = normalized, path = path, title = heading, figsize = figsize)
 end
@@ -408,8 +431,10 @@ function Diagnostics.plot_vlasov_diagnostics(times, energy_err; labels = nothing
     extra_invariant === nothing || _validate_series_panel(
         "plot_vlasov_diagnostics", times, extra_invariant, "time", "extra_invariant",
         nseries)
+    extra_label isa AbstractString || throw(ArgumentError(
+        "plot_vlasov_diagnostics: extra_label must be a string, got $(typeof(extra_label))"))
     panels = 1 + (gauss_err !== nothing ? 1 : 0) + (extra_invariant !== nothing ? 1 : 0)
-    heading = title === nothing ? "" : title
+    heading = _validate_title("plot_vlasov_diagnostics", title)
     figure = with_theme(PLOT_THEME) do
         fig = Figure(size = _figsize(figsize, panels))
         isempty(heading) || Label(fig[0, 1], heading; tellwidth = false)
@@ -441,7 +466,7 @@ function Diagnostics.plot_vlasov_diagnostics(data::AbstractDict; path = nothing,
     gauss_err = get(data, "gauss_err", nothing)
     extra_invariant = get(data, "extra_invariant", nothing)
     extra_label = get(data, "extra_label", "invariant drift")
-    heading = title === nothing ? get(data, "title", "") : title
+    heading = title === nothing ? get(data, "title", nothing) : title
     return Diagnostics.plot_vlasov_diagnostics(times, energy_err; labels = labels,
         gauss_err = gauss_err, extra_invariant = extra_invariant,
         extra_label = extra_label, path = path, title = heading, figsize = figsize)
@@ -459,10 +484,11 @@ function Diagnostics.plot_symplecticity_audit(labels, defects; det_err = nothing
         throw(ArgumentError(
             "plot_symplecticity_audit: $n labels against $(length(det_err)) det_err values"))
     panels = det_err === nothing ? 1 : 2
-    heading = title === nothing ? "" : title
+    heading = _validate_title("plot_symplecticity_audit", title)
     ticks = (collect(1:n), [string(l) for l in labels])
-    dvals = collect(defects)
-    evals = det_err === nothing ? nothing : collect(det_err)
+    dvals = _validate_real_series("plot_symplecticity_audit", "defects", defects)
+    evals = det_err === nothing ? nothing :
+            _validate_real_series("plot_symplecticity_audit", "det_err", det_err)
     figure = with_theme(PLOT_THEME) do
         fig = Figure(size = _figsize(figsize, panels))
         isempty(heading) || Label(fig[0, 1], heading; tellwidth = false)
@@ -493,7 +519,7 @@ function Diagnostics.plot_symplecticity_audit(data::AbstractDict; path = nothing
     labels = data["labels"]
     defects = data["defects"]
     det_err = get(data, "det_err", nothing)
-    heading = title === nothing ? get(data, "title", "") : title
+    heading = title === nothing ? get(data, "title", nothing) : title
     return Diagnostics.plot_symplecticity_audit(labels, defects; det_err = det_err,
         path = path, title = heading, figsize = figsize)
 end
