@@ -253,6 +253,23 @@ include("../helpers/nonlinear_vp_reference.jl")
             prob_short, SpaceTimeGalerkin(a_hyb_4))
     end
 
+    @testset "Scaled product: significand and exponent of the factors' product" begin
+        for T in (Float32, Float64)
+            # The call shapes of the seeding: two factors and three, then four.
+            for factors in (T.((0.3, 7.0)), T.((0.3, 7.0, 0.05)), T.((0.3, 7.0, 0.05, 2.5)))
+                m, e = M._low3d_scaled_prod(factors)
+                @test T(1 / 2) <= m < one(T)
+                @test e isa Int
+                @test ldexp(m, e) ≈ prod(big, factors) rtol = 8 * eps(T)
+            end
+            # A product far outside the range of `T` keeps its significand and exponent.
+            big_factors = (floatmax(T) / 4, floatmax(T) / 8, T(3))
+            m, e = M._low3d_scaled_prod(big_factors)
+            @test isfinite(m) && e > exponent(floatmax(T))
+            @test big(m) * big(2)^e ≈ prod(big, big_factors) rtol = 8 * eps(T)
+        end
+    end
+
     @testset "Oblique 3D3V nonlinear Landau vs exact 1D1V rotational Strang reference" begin
         prob = NonlinearVlasovPoisson.oblique_landau_3d(;
             alpha = 0.5, vmax = 5.0, timespan = (0.0, 5.0), timestep = 0.1)
