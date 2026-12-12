@@ -17,9 +17,12 @@ keeping.
 ### Breaking Changes
 
 - **The package runs on GeometricIntegratorsBase 0.8, and SimpleSolvers is no longer a
-  dependency.** The bounds are `GeometricIntegratorsBase = "0.8"`, `GeometricSolutions = "0.7.4"`
-  and `GeometricEquations = "0.21.9"`; `SimpleSolvers` leaves `Project.toml`, `test/Project.toml`
-  and `docs/Project.toml`. What a caller sees:
+  dependency.** The bounds are `GeometricIntegratorsBase = "0.8"`, `GeometricSolutions = "0.7.4"`,
+  `GeometricEquations = "0.21.9"` and `GeometricSolvers = "0.1.7"`, because `init` of
+  GeometricSolvers 0.1.5 and 0.1.6 throws an `UndefVarError` in its dual-type walk over the cache
+  field `Union{Nothing, GeometricSolvers.LinearSolver}` when the integrator of a `SpaceTimeGalerkin`
+  is built; `SimpleSolvers` leaves `Project.toml`, `test/Project.toml` and `docs/Project.toml`.
+  What a caller sees:
   - A solver is a GeometricSolvers method or the package's `LevenbergMarquardt`, which is now a
     `GeometricSolvers.NonlinearMethod` (it was a SimpleSolvers `NonlinearSolverMethod`). Its
     integrator holds a `GeometricSolvers.NonlinearSolver` of `lm_method`; the
@@ -272,7 +275,8 @@ keeping.
     `MethodError` at step 1, because GeometricSolvers' dense SVD takes only LAPACK element types
     (K104).
   - `GeometricSolvers = "0.1.5"`, the first release whose `Newton` takes a `BigFloat` step with its
-    own forward-mode Jacobian.
+    own forward-mode Jacobian; the bound rises again to `"0.1.7"` (the entry *The package runs on
+    GeometricIntegratorsBase 0.8*).
   - Under the two weak couplings a non-finite residual ends the run with the warning of a failed
     nonlinear solve, where SimpleSolvers' LU threw a `SingularException` (K63).
   - `GeometricIntegratorsBase = "0.7.4"`, whose contract accepts a GeometricSolvers method as a
@@ -280,7 +284,8 @@ keeping.
   - `scripts/network_regularisation_model.jl` passes
     `solver = GeometricSolvers.Newton(; regularization = λ)`, and the manual's example of the
     option in `docs/src/network.md` does too. `scripts/action_residual_spike.jl` checks and times
-    the package's forward-mode Jacobian, `jacobian_of`, where it read SimpleSolvers' Jacobian from the integrator's solver.
+    the package's forward-mode Jacobian, `jacobian_of`, where it read SimpleSolvers' Jacobian
+    from the integrator's solver.
   - The tests that read SimpleSolvers' Jacobian of a default-built solver take `jacobian_of`, and
     the unused imports of `jacobian!` and `jacobianmatrix` go, which removes K103.
 
@@ -358,7 +363,8 @@ keeping.
   solver = GeometricSolvers.Newton())`, or any other `GeometricSolvers.NonlinearMethod`, solves each
   step through the GeometricSolvers extension of GeometricIntegratorsBase, so the bounds rise to
   `GeometricSolvers = "0.1.5"` and `GeometricIntegratorsBase = "0.7.4"`, whose contract accepts a
-  GeometricSolvers method as a `default_solver`. GeometricSolvers' `Newton` is the default of every
+  GeometricSolvers method as a `default_solver` (both bounds rise again in the entry *The package
+  runs on GeometricIntegratorsBase 0.8*). GeometricSolvers' `Newton` is the default of every
   family (Breaking Changes). The slab integrator and
   the box scheme record the solve's `iterations`, its `fnorm` as the residual, and the norm of the
   residual at the step's guess, evaluated once before the solve, as the initial residual; the step's
