@@ -98,7 +98,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   coupling's `16` constraint rows reach only the `10` output weights, so the step's system is rank
   deficient by at least `6`. The run is measured at `f_abstol = 1.78e-15`, as in the options of the
   §A entry, and `f_reltol = √eps(Float64) = 1.49e-8`, the solver's own default before
-  GeometricIntegratorsBase 0.8 (K111), not their `4.44e-16`, and does not meet
+  GeometricIntegratorsBase 0.8 (K112), not their `4.44e-16`, and does not meet
   them: its residuals stay near `1e-3`, at `4.3e-4`, `5.0e-5`, `3.8e-5`, `3.4e-5` and `1.9e-5` of
   the initial residual. The run does not use `network_f_reltol`; the last four ratios lie below its
   `1e-4`, which says nothing about convergence under the run's own settings. The run completes and
@@ -174,7 +174,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `iterations = [3, 3, 3, 3, 5]` at `residual = [9.61e-5, 8.91e-5, 1.55e-4, 2.21e-4, 3.87e-4]`,
   each from an initial residual of `[7.72, 6.92, 8.65, 10.43, 12.42]`, and `converged = false` at
   every step under `f_reltol = √eps(Float64)`, the solver's own default before
-  GeometricIntegratorsBase 0.8 (K111). Its sup-norm deviation from the entry's
+  GeometricIntegratorsBase 0.8 (K112). Its sup-norm deviation from the entry's
   `u` is `1.79e6`, measured in `Float64` in a cold process on `arm64-apple-darwin27.0.0`
   (`apple-m4`) at Julia 1.13.3, four BLAS threads and `--check-bounds=auto`. The record is that run
   and not a reference: the two are unconverged iterates of two architectures, one with two hidden
@@ -359,7 +359,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `HardConstraintLifting` names an `f_reltol`, so the TrialNN rows take the network family's value.
   The run families call `integrate(problem, method)` with no solver keywords, so their steps solve
   at GeometricIntegratorsBase's default options, `f_abstol = 8 eps = 1.78e-15` and `f_reltol = 0`
-  (K111), and their archives' convergence is judged on another rule than the matrix rows of the
+  (K112), and their archives' convergence is judged on another rule than the matrix rows of the
   same method.
 - kind: defect
 - found: 2026-11-12
@@ -944,7 +944,28 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: upstream
 - found: #102; the runs of `test/ansatz/comoving_spline.jl`: #104
 
-### K111 · At the default options of GeometricIntegratorsBase 0.8, the package's rule rejects slab, box-scheme and direct-solve steps that end at round-off, and the box scheme and the direct solve end runs at a `retcode` other than `Success`.
+### K111 · The oblique 3D3V Landau testset bounds the error of its hybrid run loosely and the error of its Halton run not at all.
+
+- location: `test/problems/low_vlasov_3d3v.jl` `Oblique 3D3V nonlinear Landau`
+- evidence: the testset compares the electric energy density of two `:energy_conserving` runs
+  (`alpha = 0.5`, `h = 0.1`, `t ∈ [0, 5]`, `degree = (2, 2, 2)`, `ncells = (6, 6, 6)`,
+  `velocity_stretch = 1.6`) with the 1D1V Fourier–Fourier Strang reference of
+  `test/helpers/nonlinear_vp_reference.jl` at `‖k‖₂ = 0.5`, on 48 × 96 nodes with `Vmax = 5.5`.
+  The relative L² error of the hybrid run (`nparticles = (6, 6, 6, 64)`) is `0.1768`, and the test
+  asserts `err_hyb < 0.22` (`test/problems/low_vlasov_3d3v.jl` `@test err_hyb < 0.22`). The error
+  of the Halton run (`nparticles = 4096`) is `1.488`, and the test asserts no accuracy for it, only
+  convergence, the energy, the Gauss residual and the momenta. The reference does not limit either
+  figure: its own error against a reference on 96 × 256 nodes with `dt = 0.025` and `Vmax = 7` is
+  `5.59e-4`. Neither bound comes from a converged reference or from an error estimate of the 3D
+  fixture. The 2D2V test asserts `2e-2` for its tensor run and `1e-1` for its Halton run
+  (`test/problems/low_vlasov_2d2v.jl` `@test err_t < 2e-2`,
+  `test/problems/low_vlasov_2d2v.jl` `@test err_h < 1e-1`). A bound on the Halton run needs a
+  change of its fixture first; the change and both bounds are open. Each figure is from a fresh
+  `julia --startup-file=no` process on `0178b09`, Julia 1.13.5, `--check-bounds=auto`.
+- kind: missing test
+- found: #109
+
+### K112 · At the default options of GeometricIntegratorsBase 0.8, the package's rule rejects slab, box-scheme and direct-solve steps that end at round-off, and the box scheme and the direct solve end runs at a `retcode` other than `Success`.
 
 - location: `src/core/slab_integrator.jl` `function step_converged(`
 - evidence: GeometricIntegratorsBase 0.8's `default_options` gives
@@ -976,3 +997,14 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-12; a limit of the chosen form: the package keeps GeometricIntegratorsBase 0.8's
   `default_options`, and a raised default tolerance is a later change
+
+### K113 · Aqua's check of unbound type parameters fails on `_low3d_scaled_prod`.
+
+- location: `src/couplings/low_variational_3d.jl` `function _low3d_scaled_prod(`
+- evidence: the signature `_low3d_scaled_prod(factors::NTuple{N, T}) where {N, T <: AbstractFloat}`
+  leaves `T` unbound for `N = 0`, and the testset "Unbound type parameters" of
+  `test/quality/aqua.jl` fails with
+  `Evaluated: isempty(Method[_low3d_scaled_prod(factors::NTuple{N, T}) where {N, T<:AbstractFloat} …])`,
+  in the `Julia 1` job of the CI run 48957664832 of #109 and locally (Julia 1.13.5).
+- kind: defect
+- found: #109
