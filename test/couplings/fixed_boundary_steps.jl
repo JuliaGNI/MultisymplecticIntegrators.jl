@@ -9,7 +9,6 @@ import GeometricSolvers
 using LinearAlgebra: BLAS, ColumnNorm, diag, norm, qr
 using MultisymplecticIntegrators
 using Random
-using SimpleSolvers
 using Test
 
 import GeometricIntegratorsBase: GeometricIntegrator, cache, current, integrate!, reset!,
@@ -22,6 +21,13 @@ include("../helpers/testsetup.jl")
 # The registry of the scripts and no part of the package: the family's rows are built here.
 include(joinpath(@__DIR__, "..", "..", "scripts", "experiments.jl"))
 include("../helpers/fixed_boundary_setup.jl")
+
+# The family's default solver, which the dead branch of the registry names too: GeometricSolvers'
+# `Newton` with the truncated SVD, which the family's `initsolver` cuts at `fixed_boundary_qr_cut`,
+# and the dogleg trust region.
+const FAMILY_NEWTON = GeometricSolvers.Newton(;
+    linsolve = GeometricSolvers.SVDFactorization(),
+    globalization = GeometricSolvers.DogLeg())
 
 # ---- FB0 -----------------------------------------------------------------------------
 
@@ -69,7 +75,8 @@ include("../helpers/fixed_boundary_setup.jl")
     @test solver(int).method.linsolve isa GeometricSolvers.SVDFactorization
     # Levenberg–Marquardt is the solver a caller names, and the family builds it as its own
     named = GeometricIntegrator(problem, method; solver = LevenbergMarquardt())
-    @test solver(named) isa M.LevenbergMarquardtSolver
+    @test solver(named) isa GeometricSolvers.NonlinearSolver
+    @test solver(named).method.globalization isa GeometricSolvers.LevenbergMarquardt
     # the `FitTo(Predictor())` guess changes the guess and not the solver
     predicted = SpaceTimeGalerkin(a, FixedBoundary(); initial_guess = FitTo(Predictor()))
     @test solver(GeometricIntegrator(problem, predicted)).method isa GeometricSolvers.Newton
@@ -127,14 +134,14 @@ end
               100 * eps(Float64) * maximum(abs, expect)
     end
     # N7: the momentum handed on, at the final iterate of a step that is capped at three LM
-    # iterations and of one `Newton()` takes, unchanged by a further residual evaluation and by a
-    # second step
-    for solvermethod in (LevenbergMarquardt(), Newton())
+    # iterations and of one the family's `Newton` takes, unchanged by a further residual
+    # evaluation and by a second step
+    for solvermethod in (LevenbergMarquardt(), FAMILY_NEWTON)
         problem = clause_problem(:wave; steps = 2)
         ansatz = clause_ansatz(problem)
         method = SpaceTimeGalerkin(ansatz, FixedBoundary(); initial_guess = Continuation())
         int = GeometricIntegrator(problem, method; solver = solvermethod,
-            max_iterations = 3, verbosity = 0)
+            max_iterations = 3)
         solution = GeometricSolution(problem)
         solstep = solutionstep(int, solution[0])
         c = cache(int)
@@ -230,8 +237,7 @@ end
         ansatz = FixedBoundaryNetwork(Sx = 8, St = 10, bubble_form = form,
             xspan = (0.0, 1.0), ncells = 20, nq = (6, 4), D = components(problem))
         slab = fixed_slab(problem, ansatz; guess = FitTo(Predictor()),
-            solver = LevenbergMarquardt(variable_projection = true), max_iterations = 5,
-            verbosity = 0)
+            solver = LevenbergMarquardt(variable_projection = true), max_iterations = 5)
         int, c = slab.int, cache(slab.int)
         p = parameters(problem)
         slot = length(M.variable_projection_indices(slab.method))
@@ -292,15 +298,14 @@ end
         elseif solve === :projected
             LevenbergMarquardt(variable_projection = true)
         else
-            Newton()
+            FAMILY_NEWTON
         end
-        int = GeometricIntegrator(problem, m; solver = solvermethod, max_iterations = 3,
-            verbosity = 0)
+        int = GeometricIntegrator(problem, m; solver = solvermethod, max_iterations = 3)
         c = cache(int)
         p = parameters(problem)
         solution = GeometricSolution(problem)
         solstep = solutionstep(int, solution[0])
-        options = config(solver(int))
+        options = solver(int).options
         ns = M.nspatial(a)
         solved = Float64[]
         for n in 1:2
@@ -516,9 +521,12 @@ end
             ansatz = clause_ansatz(problem; mode = :last_layer, form = form)
             method = SpaceTimeGalerkin(ansatz, FixedBoundary();
                 initial_guess = Continuation())
+            # the full Newton step, the minimum-norm step of the SVD at the family's cut
             int = GeometricIntegrator(
-                problem, method; solver = Newton(), max_iterations = 2,
-                f_reltol = fixed_boundary_f_reltol(T), verbosity = 0)
+                problem, method;
+                solver = GeometricSolvers.Newton(;
+                    linsolve = GeometricSolvers.SVDFactorization()),
+                max_iterations = 2, f_reltol = fixed_boundary_f_reltol(T))
             c = cache(int)
             p = parameters(problem)
             solution = GeometricSolution(problem)
@@ -554,44 +562,37 @@ end
     @test_throws r"^ArgumentError: the fixed-boundary network has no measured f_reltol at BigFloat; name the tolerance as an option of its own$" fixed_boundary_f_reltol(
         BigFloat)
     # The default GeometricSolvers `Newton` builds at an element type LAPACK does not provide, once
-    # the caller names the tolerance; its step at `BigFloat` is K104 in `KNOWN_ISSUES.md`. A
-    # SimpleSolvers `Newton()` factorizes with LAPACK's pivoted QR, which refuses such a type, so a
-    # caller at such a type names the solver as well as the tolerance. Such a caller runs: the
-    # option reaches the solver's config unmoved, and the same build without the tolerance raises
-    # the same refusal.
+    # the caller names the tolerance; its step at `BigFloat` is K104 in `KNOWN_ISSUES.md`. The
+    # option reaches the solver's options unmoved, for the default solver and for
+    # Levenberg–Marquardt, and the same build without the tolerance raises the family's refusal.
     big = WF.problem(T = BigFloat, timespan = (big"0.0", big"0.1"), timestep = big"0.05",
         xstep = big"0.05", xspan = (big"0.0", big"1.0"))
     big_method = SpaceTimeGalerkin(fixed_ansatz(big; Sx = 4, St = 4), FixedBoundary())
     big_default = GeometricIntegrator(big, big_method; f_reltol = big"1e-30")
-    @test config(solver(big_default)) isa GeometricSolvers.Options{BigFloat}
-    @test config(solver(big_default)).f_reltol == big"1e-30"
-    # the refusal's text is SimpleSolvers', so only its type is this package's to assert
-    # ast-grep-ignore: test-throws-bare-type
-    @test_throws ArgumentError GeometricIntegrator(big, big_method;
-        solver = SimpleSolvers.Newton(), f_reltol = big"1e-30")
+    @test solver(big_default).options isa GeometricSolvers.Options{BigFloat}
+    @test solver(big_default).options.f_reltol == big"1e-30"
     big_int = GeometricIntegrator(big, big_method; solver = LevenbergMarquardt(),
         f_reltol = big"1e-30")
     @test eltype(nlsolution(cache(big_int))) === BigFloat
-    @test config(solver(big_int)).f_reltol == big"1e-30"
+    @test solver(big_int).options.f_reltol == big"1e-30"
     @test_throws r"^ArgumentError: the fixed-boundary network has no measured f_reltol at BigFloat; name the tolerance as an option of its own$" GeometricIntegrator(
         big, big_method; solver = LevenbergMarquardt())
     # the family's rank cut is one value per element type, `1e-12` at `Float64` and `10 eps(T)`
     # for another type
     @test M.fixed_boundary_qr_cut(Float64) == 1e-12
     @test M.fixed_boundary_qr_cut(Float32) == 10 * eps(Float32)
-    # a caller's SimpleSolvers `Newton()` takes the pivoted QR at that cut
+    # the family's default `Newton` takes the SVD at that cut
     for T in (Float64, Float32)
         problemT = clause_problem(:wave; T = T)
-        pivoted = SimpleSolvers.linearsolver(solver(GeometricIntegrator(problemT,
-            SpaceTimeGalerkin(fixed_ansatz(problemT), FixedBoundary());
-            solver = SimpleSolvers.Newton()))).method
-        @test pivoted isa SimpleSolvers.LapackPivotedQR
-        @test pivoted.rtol == M.fixed_boundary_qr_cut(T)
+        cut = solver(GeometricIntegrator(problemT,
+            SpaceTimeGalerkin(fixed_ansatz(problemT), FixedBoundary()))).method.linsolve
+        @test cut isa GeometricSolvers.SVDFactorization
+        @test cut.rtol == M.fixed_boundary_qr_cut(T)
     end
     problem = PROBLEMS[:wave]()
     int = GeometricIntegrator(problem,
         SpaceTimeGalerkin(fixed_ansatz(problem), FixedBoundary()))
-    options = config(solver(int))
+    options = solver(int).options
     @test options.f_abstol == 0
     @test options.f_reltol == fixed_boundary_f_reltol(Float64)
     @test options.max_iterations == 300
@@ -599,62 +600,44 @@ end
 
 # ---- N14 -----------------------------------------------------------------------------
 
-@testset "N14 the family's tolerance reaches every solver" begin
-    # N14: `default_options` hands the tolerance on unresolved, and the family's `initsolver` fills
-    # it in — the one method every SimpleSolvers nonlinear solver of the family reaches, because
-    # `GeometricIntegrator` merges `default_options` before the caller's keywords. A solver that
-    # names no tolerance of its own is solved at the element type's measured value, whichever
-    # nonlinear solver it is.
-    for T in (Float64, Float32), s in (SimpleSolvers.DogLeg(), SimpleSolvers.Picard())
-
-        problem = clause_problem(:wave; T = T)
-        int = GeometricIntegrator(problem,
-            SpaceTimeGalerkin(fixed_ansatz(problem), FixedBoundary());
-            solver = s, max_iterations = 5)
-        @test config(solver(int)).f_reltol == fixed_boundary_f_reltol(T)
-    end
-    # at an element type the family has not measured, a caller that names the tolerance keeps it ...
-    big = WF.problem(T = BigFloat, timespan = (big"0.0", big"0.1"), timestep = big"0.05",
-        xstep = big"0.05", xspan = (big"0.0", big"1.0"))
-    big_method = SpaceTimeGalerkin(fixed_ansatz(big; Sx = 4, St = 4), FixedBoundary())
-    named = GeometricIntegrator(big, big_method; solver = SimpleSolvers.DogLeg(),
-        f_reltol = big"1e-30")
-    @test config(solver(named)).f_reltol == big"1e-30"
-    # ... and a caller that names none is refused, whole and anchored, before a solver is built
-    @test_throws r"^ArgumentError: the fixed-boundary network has no measured f_reltol at BigFloat; name the tolerance as an option of its own$" GeometricIntegrator(
-        big, big_method; solver = SimpleSolvers.DogLeg())
-    # ... and so is a caller that names neither the tolerance nor the solver: the family's default
-    # solver resolves the tolerance as every other one does
-    @test_throws r"^ArgumentError: the fixed-boundary network has no measured f_reltol at BigFloat; name the tolerance as an option of its own$" GeometricIntegrator(
-        big, big_method)
-end
-
 @testset "N14 the family's tolerance reaches a GeometricSolvers method" begin
+    # N14: `default_options` hands the tolerance on unresolved, and the family's `initsolver` fills
+    # it in, because `GeometricIntegrator` merges `default_options` before the caller's keywords.
     # Any GeometricSolvers method is solved at the family's options: `f_abstol = 0`, the element
     # type's measured `f_reltol` and the cap of 300 where the caller names none, the caller's own
     # where it names them, and GeometricSolvers' `min_iterations = 0`, since the family names none.
     reltol = Dict(Float64 => 1e-8, Float32 => 3.0f-2)
-    for T in (Float64, Float32), s in (GeometricSolvers.Newton(), GeometricSolvers.Picard())
+    for T in (Float64, Float32),
+        s in (GeometricSolvers.Newton(), GeometricSolvers.Picard(), LevenbergMarquardt())
 
         problem = clause_problem(:wave; T = T)
         method = SpaceTimeGalerkin(fixed_ansatz(problem), FixedBoundary())
-        options = config(solver(GeometricIntegrator(problem, method; solver = s)))
+        options = solver(GeometricIntegrator(problem, method; solver = s)).options
         @test options isa GeometricSolvers.Options{T}
         @test options.f_abstol == 0
         @test options.f_reltol === reltol[T]
         @test options.max_iterations == 300
         @test options.min_iterations == 0
-        named = config(solver(GeometricIntegrator(problem, method; solver = s,
-            f_reltol = 1e-6, max_iterations = 40)))
+        named = solver(GeometricIntegrator(problem, method; solver = s,
+            f_reltol = 1e-6, max_iterations = 40)).options
         @test named.f_reltol == T(1e-6)
         @test named.max_iterations == 40
     end
-    # an element type the family has not measured is refused with the family's message
+    # at an element type the family has not measured, a caller that names the tolerance keeps it ...
     big = WF.problem(T = BigFloat, timespan = (big"0.0", big"0.1"), timestep = big"0.05",
         xstep = big"0.05", xspan = (big"0.0", big"1.0"))
     big_method = SpaceTimeGalerkin(fixed_ansatz(big; Sx = 4, St = 4), FixedBoundary())
+    named = GeometricIntegrator(big, big_method; solver = GeometricSolvers.Picard(),
+        f_reltol = big"1e-30")
+    @test solver(named).options.f_reltol == big"1e-30"
+    # ... and a caller that names none is refused with the family's message, whole and anchored,
+    # before a solver is built
     @test_throws r"^ArgumentError: the fixed-boundary network has no measured f_reltol at BigFloat; name the tolerance as an option of its own$" GeometricIntegrator(
         big, big_method; solver = GeometricSolvers.Newton())
+    # ... and so is a caller that names neither the tolerance nor the solver: the family's default
+    # solver resolves the tolerance as every other one does
+    @test_throws r"^ArgumentError: the fixed-boundary network has no measured f_reltol at BigFloat; name the tolerance as an option of its own$" GeometricIntegrator(
+        big, big_method)
 end
 
 @testset "N14 one converged slab under GeometricSolvers.Newton" begin
@@ -723,7 +706,7 @@ end
         problem = PROBLEMS[:wave]()
         ansatz = fixed_ansatz(problem; form = form)
         # the claim is the guess's layout, whatever the solver; on this coarse rule the default
-        # `Newton()` stalls at the cap (K94), so Levenberg–Marquardt solves the first slab
+        # `Newton` stalls at the cap (K94), so Levenberg–Marquardt solves the first slab
         slab = fixed_slab(problem, ansatz; solver = LevenbergMarquardt())
         c = cache(slab.int)
         nfp = length(M.spatial_free(ansatz))
@@ -965,11 +948,10 @@ end
 
         a = fixed_ansatz(problem; form = form)
         m = SpaceTimeGalerkin(a, FixedBoundary())
-        solvermethod = solve === :lm ? LevenbergMarquardt() : Newton()
+        solvermethod = solve === :lm ? LevenbergMarquardt() : FAMILY_NEWTON
         # The cache is read after two steps, not as `Cache` built it: the datum, the momentum the
         # steps handed on and the fit's dictionary are written by the run.
-        int = GeometricIntegrator(problem, m; solver = solvermethod, max_iterations = 2,
-            verbosity = 0)
+        int = GeometricIntegrator(problem, m; solver = solvermethod, max_iterations = 2)
         c = cache(int)
         solution = GeometricSolution(problem)
         solstep = solutionstep(int, solution[0])
@@ -979,8 +961,7 @@ end
             M.initial_guess!(current(solstep), nothing, parameters(problem), int)
             integrate!(solstep, int)
         end
-        result = integrate(problem, m; solver = solvermethod, max_iterations = 2,
-            verbosity = 0)
+        result = integrate(problem, m; solver = solvermethod, max_iterations = 2)
         assert_no_upcast(result.solution.u, Float32)
         assert_no_upcast(c.x, Float32)
         assert_no_upcast(c.coupling.momentum, Float32)
@@ -1082,7 +1063,7 @@ end
     method = SpaceTimeGalerkin(clause_ansatz(problem), FixedBoundary();
         initial_guess = FitTo(Predictor()))
     int = GeometricIntegrator(problem, method; solver = LevenbergMarquardt(),
-        max_iterations = 1, verbosity = 0)
+        max_iterations = 1)
     c = cache(int)
     solution = GeometricSolution(problem)
     solstep = solutionstep(int, solution[0])
@@ -1101,18 +1082,22 @@ end
     @test c.coupling.phi == level
     @test c.coupling.momentum == momentum
     # the run completes and records both steps, and `on_failure` acts on the record. A failing step
-    # warns once, so the run's log is exactly the two failures and no other record.
-    result = integrate(problem, method; solver = LevenbergMarquardt(), max_iterations = 1,
-        verbosity = 0)
+    # warns once in GeometricIntegratorsBase, on its `MAXITERS`, and once on the package's record,
+    # so the run's log is exactly these four records. Under `:error` GeometricIntegratorsBase
+    # throws first, on the `MAXITERS` of the first step.
+    result = integrate(problem, method; solver = LevenbergMarquardt(), max_iterations = 1)
     @test length(result.stats.converged) == 2
     @test !result.stats.converged[1]
     @test length(result.traces) == 2
-    @test_logs (:warn, r"did not converge at timestep n=1") (:warn,
+    @test result.solution.retcode == GeometricSolutions.ReturnCode.MaxIters
+    @test_logs (:warn, r"^GeometricSolvers returned MAXITERS at timestep n=1 ") (:warn,
+        r"did not converge at timestep n=1") (:warn,
+        r"^GeometricSolvers returned MAXITERS at timestep n=2 ") (:warn,
         r"did not converge at timestep n=2") integrate(
-        problem, method; solver = LevenbergMarquardt(), max_iterations = 1, verbosity = 0,
+        problem, method; solver = LevenbergMarquardt(), max_iterations = 1,
         on_failure = :warn)
-    @test_throws r"did not converge at timestep n=1" integrate(problem, method;
-        solver = LevenbergMarquardt(), max_iterations = 1, verbosity = 0,
+    @test_throws r"^Nonlinear solver failed at timestep n=1: GeometricSolvers returned MAXITERS" integrate(
+        problem, method; solver = LevenbergMarquardt(), max_iterations = 1,
         on_failure = :error)
 end
 
@@ -1171,7 +1156,7 @@ end
     extended_int = GeometricIntegrator(fixed_boundary_problem(extended),
         fixed_boundary_method(extended); solver = M.LevenbergMarquardt(),
         fixed_boundary_solver_keywords(extended)...)
-    @test config(solver(extended_int)).f_reltol == extended.f_reltol
+    @test solver(extended_int).options.f_reltol == extended.f_reltol
     for entry in entries
         @test fixed_boundary_problem(entry) isa M.LagrangianPDEProblem
         @test fixed_boundary_method(entry) isa SpaceTimeGalerkin
@@ -1182,11 +1167,11 @@ end
 
 @testset "FB19 the defaults converge on the matrix's rows" begin
     # The matrix's rows at `h = 0.1` and `h = 0.05`, both problems and both bubble forms, under the
-    # family's defaults alone: `Continuation()`, `Newton()` on the pivoted QR cut at
+    # family's defaults alone: `Continuation()`, GeometricSolvers' `Newton` on the SVD cut at
     # `fixed_boundary_qr_cut`, `f_reltol = fixed_boundary_f_reltol`, `f_abstol = 0` and 300
     # iterations. Every step converges, and the error lies within ±10 % of its measured value, as
     # FB9's does: Wave 1.28e-4 and 3.26e-5, SineGordon 2.35e-6 and 2.00e-6 at `h = 0.1` and `0.05`,
-    # in both forms (Julia 1.13.4, SimpleSolvers 0.14.4). The worst ratio is a record.
+    # in both forms (Julia 1.13.4). The worst ratio is a record.
     bands = Dict((:Wave, 0.1) => (1.15e-4, 1.41e-4), (:Wave, 0.05) => (2.93e-5, 3.58e-5),
         (:SineGordon, 0.1) => (2.11e-6, 2.58e-6), (:SineGordon, 0.05) => (1.80e-6, 2.20e-6))
     for P in (M.Wave, M.SineGordon), h in (0.1, 0.05), form in (:abg, :tsr)

@@ -6,7 +6,6 @@ using GeometricSolutions
 using LinearAlgebra: BLAS, ColumnNorm, diag, norm, qr
 using MultisymplecticIntegrators
 using Random
-using SimpleSolvers
 using Test
 
 import GeometricIntegratorsBase: GeometricIntegrator, cache, current, integrate!, reset!,

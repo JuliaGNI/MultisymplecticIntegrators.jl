@@ -6,7 +6,7 @@ using MultisymplecticIntegrators
 using MultisymplecticIntegrators: space_quadrature_nodes, space_quadrature_weights
 using Printf: @sprintf
 using Random: Xoshiro
-using SimpleSolvers: SimpleSolvers, config
+import GeometricSolvers
 using SimpleSplines: Dirichlet
 using Test
 
@@ -575,7 +575,7 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
                 # the network family's `network_f_reltol(Float64)` for the network and the TrialNN
                 # rows, the ELM family's `trained_f_reltol(Float64)` for the ELM rows.
                 if name in (:network_matrix, :elm_matrix, :trialnn_matrix)
-                    options = config(solver(integrator))
+                    options = solver(integrator).options
                     @test options.f_abstol == 0
                     @test options.f_reltol ==
                           (name === :elm_matrix ? trained_f_reltol(Float64) :
@@ -607,11 +607,19 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
         @test allunique(entry.resolution.ncells
         for entry in family_entries(:symbolic_matrix))
         # The fixed-boundary rows keep the base stems, reach `t = 0.2`, the final time of the other
-        # families' rows of their problems, and name the solver method their branch is solved by.
-        solvers = Dict(:newton => SimpleSolvers.Newton(),
+        # families' rows of their problems, and name the solver method their branch is solved by: the
+        # dead branch's `:newton` is the family's default solver, a `Newton` on the SVD and the
+        # dogleg.
+        family_newton = MultisymplecticIntegrators.default_solver(SpaceTimeGalerkin(
+            FixedBoundaryNetwork(Sx = 8, St = 10, bubble_form = :abg, mode = :all,
+                xspan = (0.0, 1.0), nq = (6, 4), ncells = 3, D = 1), FixedBoundary()))
+        solvers = Dict(:newton => family_newton,
             :joint => MultisymplecticIntegrators.LevenbergMarquardt(),
             :projected => MultisymplecticIntegrators.LevenbergMarquardt(
                 variable_projection = true))
+        @test family_newton.linsolve isa GeometricSolvers.SVDFactorization
+        @test family_newton.globalization isa GeometricSolvers.DogLeg
+        newton_rows = 0
         for entry in family_entries(:fixed_boundary_matrix)
             @test occursin("-fixed-boundary-", entry.stem)
             @test entry.parameters.steps * entry.resolution.timestep ≈ 0.2
@@ -619,11 +627,17 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
             @test entry.solver == (solver = solvers[entry.parameters.solve],)
             @test endswith(string(entry.method), string(entry.parameters.solve)) ||
                   entry.parameters.solve === :newton
+            if entry.parameters.solve === :newton
+                newton_rows += 1
+                @test entry.solver.solver.linsolve isa GeometricSolvers.SVDFactorization
+                @test entry.solver.solver.globalization isa GeometricSolvers.DogLeg
+            end
         end
+        @test newton_rows == 6
         @test count(entry -> entry.solver.solver == solvers[:projected],
             family_entries(:fixed_boundary_matrix)) == 12
         # The network's regularisation scan: both modes on `Wave` at one time step, each at the four
-        # values of the solver's `regularization_factor`, so it has its own block rather than an
+        # values of the solver's regularisation `λ`, so it has its own block rather than an
         # entry of `families`, whose check takes three resolutions per method and problem. Each
         # row builds its integrator with its own solver keywords, without a step.
         scan = family_entries(:network_regularisation)
@@ -640,8 +654,9 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
             @test entry.tag === :matrix
             @test entry.problem === :wave
             @test entry.resolution == (timestep = 0.05,)
-            @test entry.solver.regularization_factor ===
+            @test entry.solver.solver.regularization ===
                   entry.parameters.regularization_factor
+            @test !haskey(entry.solver, :regularization_factor)
             # A stem and a label that name `λ` keep the rows apart in the tables, which key by stem.
             @test endswith(entry.stem, "-lambda$(entry.parameters.regularization_factor)")
             @test occursin("λ = $(entry.parameters.regularization_factor)", entry.label)
@@ -651,10 +666,11 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
             @test problem.timestep == entry.resolution.timestep
             @test keys(problem.params) == problem_keys[:wave]
             integrator = GeometricIntegrator(problem, method; entry.solver...)
-            options = config(solver(integrator))
+            options = solver(integrator).options
             @test options.f_abstol == 0
             @test options.f_reltol == network_f_reltol(Float64)
-            @test options.regularization_factor == entry.parameters.regularization_factor
+            @test solver(integrator).method.regularization ==
+                  entry.parameters.regularization_factor
             # The built method is the one the row names.
             @test ansatz(method).mode ===
                   (entry.method === :network_last_layer ? :last_layer : :all)

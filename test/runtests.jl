@@ -17,6 +17,7 @@ const TESTS = [
         "Initial guess" => "initial_guess/guess.jl",
         "Integrator shell" => "integration/integrator_shell.jl",
         "GeometricSolvers methods" => "integration/geometric_solvers.jl",
+        "Step outcome" => "integration/step_outcome.jl",
         "Archives" => "integration/archives.jl",
         "Registry" => "integration/registry.jl",
         "Box scheme" => "baselines/box_scheme.jl",

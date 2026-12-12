@@ -5,7 +5,6 @@ using GeometricSolutions
 using LinearAlgebra
 using MultisymplecticIntegrators
 using Random
-using SimpleSolvers
 using SimpleSplines
 using Symbolics
 using Test
@@ -620,11 +619,9 @@ end
     # is quadratic in them, so the slab's residual is affine in the solver's vector and one Newton
     # step reaches its root. The side data ramp linearly in time, so each slab's solution differs
     # from the previous one and the continuation guess is not the answer. The run bounds the solve
-    # at two iterations, because SimpleSolvers' `assess_convergence` asks for a small residual *and*
-    # for the iterate to settle (`x_suctol`) or the value to settle (`f_suctol`), and with
-    # `f_abstol = zero(T)` no other branch ends the loop: past the exact step the solver keeps
-    # stepping until round-off settles, by a count that differs between machines. The solve's
-    # tolerance is the family's measured one, `symbolic_f_reltol` of the registry entry's model file.
+    # at two iterations, so that the count does not depend on how the solver ends at round-off past
+    # the exact step. The solve's tolerance is the family's measured one, `symbolic_f_reltol` of the
+    # registry entry's model file.
     @testset "A2c the affine control converges in two iterations" begin
         for T in (Float64, Float32)
             scalar = (ramp_problem(T),
@@ -787,22 +784,6 @@ end
             @test maximum(abs.(cache(int).ansatz.params .- exact_parameters)) ≤
                   1e3 * eps(T) * maximum(abs, exact_parameters)
             assert_no_upcast(result.solution.u[1], T)
-        end
-    end
-
-    # A caller's SimpleSolvers `Newton` solves the slab with the pivoted QR, and takes every slab of
-    # A4a's run from its exact parameters.
-    @testset "A4a a SimpleSolvers Newton keeps the pivoted QR" begin
-        for T in (Float64, Float32)
-            method = SpaceTimeGalerkin(travelling_ansatz(T), WeakInitialAndBoundaryConditions())
-            int = GeometricIntegrator(travelling_problem(T), method;
-                solver = SimpleSolvers.Newton(), f_abstol = zero(T),
-                f_reltol = T(100) * eps(T))
-            @test SimpleSolvers.linearsolver(solver(int)).method isa
-                  SimpleSolvers.LapackPivotedQR
-            result = integrate(int)
-            @test length(result.traces) == 5
-            @test all(result.stats.converged)
         end
     end
 

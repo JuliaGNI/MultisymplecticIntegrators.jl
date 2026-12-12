@@ -5,12 +5,10 @@ import GeometricSolvers
 using LinearAlgebra: BLAS, norm
 using MultisymplecticIntegrators
 using Random
-using SimpleSolvers
 using SimpleSplines
 using Test
 
 import GeometricIntegratorsBase: cache, current, solutionstep, solver, reset!
-import SimpleSolvers: config
 
 include("../helpers/testsetup.jl")
 include("../helpers/action_oracle.jl")
@@ -622,7 +620,7 @@ same_states(x, y) = axes(x) == axes(y) && all(n -> x[n] == y[n], eachindex(x))
             f_reltol = trained_f_reltol(T))
         c = cache(int)
         result = integrate(int)
-        options = config(solver(int))
+        options = solver(int).options
         # the default's GeometricSolvers solver holds the caller's tolerances, which the step reads
         @test options isa GeometricSolvers.Options{T}
         @test options.f_abstol == zero(T)

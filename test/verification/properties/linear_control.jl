@@ -3,7 +3,6 @@ using GeometricIntegratorsBase
 using GeometricSolutions
 using MultisymplecticIntegrators
 using Random
-using SimpleSolvers
 using Test
 
 import GeometricIntegratorsBase: GeometricIntegrator, cache, solver
@@ -24,7 +23,7 @@ include("../../helpers/problem_generator.jl")
             max_iterations = 2)
         result = integrate(int)
         c = cache(int)
-        options = SimpleSolvers.config(solver(int))
+        options = solver(int).options
         steps = ntime(result.solution)
         @test length(result.traces) == steps
         @test length(c.iterations) == steps

@@ -2,7 +2,6 @@ using GeometricBase: parameters
 using GeometricIntegratorsBase: GeometricIntegrator, solver
 using LinearAlgebra: BLAS
 using MultisymplecticIntegrators
-using SimpleSolvers: config
 using SimpleSplines: Dirichlet, Free
 
 # The manufactured problem of the verification files: the quartic wave density
@@ -81,7 +80,7 @@ the tolerances read from the integrator's own solver options and the relative te
 a finite `r₀`. The rule is applied here to the recorded residuals, beside the run's own record.
 """
 function all_steps_converge(result, int)
-    options = config(solver(int))
+    options = solver(int).options
     (; residuals, initial_residuals, converged) = result.stats
     rule = map(residuals, initial_residuals) do r, r₀
         relative = isfinite(r₀) ? options.f_reltol * r₀ : zero(r)
