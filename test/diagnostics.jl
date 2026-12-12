@@ -717,6 +717,17 @@ end
             assert_no_upcast(res_bigstep, T)
             @test isfinite(res_bigstep.defect) && res_bigstep.defect ≤ 16 * eps(T)
             @test isfinite(res_bigstep.det_err) && res_bigstep.det_err ≤ 16 * eps(T)
+
+            # Reciprocal block scales a and 1/a with a^2 > floatmax(T): det(DPhi) = 1, although
+            # the running product of the large LU pivots overflows before the small ones enter.
+            a_rs = ldexp(one(T), T === Float32 ? 70 : 600)
+            A_rs = T[1 1; 1 2]
+            Ainvt_rs = T[2 -1; -1 1]
+            rs_map(q, p) = (a_rs .* (A_rs * q), (Ainvt_rs * p) ./ a_rs)
+            res_rs = symplecticity_defect(rs_map, zeros(T, 2), zeros(T, 2); eps_fd = T(0.125))
+            assert_no_upcast(res_rs, T)
+            @test res_rs.defect ≤ 16 * eps(T)
+            @test res_rs.det_err ≤ 16 * eps(T)
         end
 
         # Non-concrete and integer container promotion
@@ -846,6 +857,11 @@ end
             [1.0 0.0; 0.0 1.0]; rtol = NaN)
         @test_throws r"^ArgumentError: legendre_nondegeneracy: rtol" legendre_nondegeneracy(
             [1.0 0.0; 0.0 1.0]; rtol = true)
+        # Element types without a dense SVD, refused before the zero-matrix branch
+        for M in (ones(Float16, 1, 1), zeros(Float16, 1, 1), ones(BigFloat, 1, 1),
+            ones(BigInt, 1, 1))
+            @test_throws r"^ArgumentError: legendre_nondegeneracy: element type" legendre_nondegeneracy(M)
+        end
     end
 
     @testset "saddle_inf_sup Babuska-Brezzi audit" begin
@@ -882,6 +898,14 @@ end
             @test res_over.m == 4 && res_over.n == 2
             @test !res_over.surjective
             @test res_over.inf_sup == zero(T)
+            # ker(B') is nontrivial, so the full operator is singular
+            @test res_over.full_smin == zero(T) && res_over.full_cond == T(Inf)
+            @test res_over.rank_B == 2 && res_over.null_dim == 0
+            # Tall rank-deficient B: ker(B) = span([1, -1]) comes from the thin SVD's V
+            res_tdef = saddle_inf_sup(A_small, T[1 1; 2 2; 3 3])
+            @test res_tdef.rank_B == 1 && res_tdef.null_dim == 1
+            @test isapprox(res_tdef.reduced_smin, T(2); rtol = 16 * eps(T))
+            @test res_tdef.full_smin == zero(T) && res_tdef.full_cond == T(Inf)
 
             # Rank-deficient B (m <= n, rank_B < m)
             B_def = vcat(B[1:1, :], T(2.0) .* B[1:1, :])
@@ -1036,6 +1060,10 @@ end
             [1.0 0.0; 0.0 1.0], [1.0+0im 0.0])
         @test_throws r"^ArgumentError: saddle_inf_sup: rtol" saddle_inf_sup(
             [1.0 0.0; 0.0 1.0], [1.0 0.0]; rtol = -1e-5)
+        @test_throws r"^ArgumentError: saddle_inf_sup: element type Float16" saddle_inf_sup(
+            Float16[2 0; 0 3], Float16[1 1])
+        @test_throws r"^ArgumentError: saddle_inf_sup: element type BigFloat" saddle_inf_sup(
+            [2.0 0.0; 0.0 3.0], BigFloat[1 1])
     end
 
     @testset "normal_manifold_residual reference-free curvature-aware projection" begin
@@ -1150,15 +1178,36 @@ end
                 @test isapprox(res_opp.residual, T(2); rtol = 16 * eps(T))
             end
 
-            # Second projection pass kills O(eps * ||v_tan||) tangent leakage on large cancellation
-            N_reorth = T === Float32 ? 100 : 500
+            # Second projection pass on large cancellation. v = a_pde - a_curv = s * 1 + u_alt is
+            # exact, r_perp = u_alt, and the residual is 1. A computed r̂ = r_perp + e with
+            # ‖e‖ ≤ eps(T) * ‖v‖ moves ‖r̂‖ / ‖r_perp‖ by at most eps(T) * κ, κ = ‖v‖ / ‖r_perp‖ =
+            # sqrt(s^2 + 1). With one pass, the tangent leakage of ⟨1, v⟩ grows with N and exceeds
+            # that bound at these N.
+            N_reorth = T === Float32 ? 1000 : 500
             tan_scale = T === Float32 ? ldexp(1.0f0, 21) : ldexp(1.0, 49)
             u_alt = T[isodd(i) ? one(T) : -one(T) for i in 1:N_reorth]
             res_reorth = normal_manifold_residual(
                 u_alt, fill(-tan_scale, N_reorth), ones(T, N_reorth, 1), ones(T, N_reorth))
             assert_no_upcast(
                 (; res_reorth.residual, res_reorth.numerator, res_reorth.denominator), T)
-            @test isapprox(res_reorth.residual, one(T); rtol = T(2e-3))
+            κ_reorth = sqrt(tan_scale^2 + one(T))
+            @test isapprox(res_reorth.residual, one(T); rtol = eps(T) * κ_reorth)
+
+            # A subnormal normal component over a denominator above one: the quotient keeps its
+            # value 1/4 instead of rounding to zero before the exponents are restored.
+            k_sub = exponent(nextfloat(zero(T)))
+            k_a = T === Float32 ? -104 : -1000
+            a_sn = ldexp(one(T), k_a)
+            ap_sn = [zero(T); fill(a_sn, 16)]
+            ac_sn = [-ldexp(one(T), k_a - 1 - k_sub); zero(T); fill(a_sn, 15)]
+            J_sn = zeros(T, 17, 1)
+            J_sn[1, 1] = one(T)
+            res_sn = normal_manifold_residual(ap_sn, ac_sn, J_sn, ones(T, 17))
+            assert_no_upcast((; res_sn.residual, res_sn.numerator, res_sn.denominator), T)
+            @test res_sn.rank == 1 && res_sn.relative
+            @test isapprox(res_sn.numerator, a_sn; rtol = 8 * eps(T))
+            @test isapprox(res_sn.denominator, 4 * a_sn; rtol = 8 * eps(T))
+            @test isapprox(res_sn.residual, T(0.25); rtol = 8 * eps(T))
 
             # Zero Jacobian J_u returns rank 0 and full weighted norm
             res_zJ = normal_manifold_residual(a_pde, z, zeros(T, 5, 2), w)
@@ -1278,6 +1327,10 @@ end
             [1.0+0im, 2.0, 3.0], [0.0, 0.0, 0.0], J2, [1.0, 1.0, 1.0])
         @test_throws r"^ArgumentError: normal_manifold_residual: rtol" normal_manifold_residual(
             [1.0, 2.0, 3.0], [0.0, 0.0, 0.0], J2, [1.0, 1.0, 1.0]; rtol = -1e-4)
+        @test_throws r"^ArgumentError: normal_manifold_residual: element type Float16" normal_manifold_residual(
+            Float16[1, 2, 3], Float16[0, 0, 0], Float16.(J2), Float16[1, 1, 1])
+        @test_throws r"^ArgumentError: normal_manifold_residual: element type BigFloat" normal_manifold_residual(
+            [1.0, 2.0, 3.0], [0.0, 0.0, 0.0], J2, BigFloat[1, 1, 1])
     end
 
     @testset "caustic_margin generating-function Jacobian audit" begin
@@ -1329,6 +1382,32 @@ end
             H_sing[1:nd, (nd + 1):(2nd)] = I(nd)
             H_sing[(nd + 1):(2nd), 1:nd] = I(nd)
             @test !caustic_margin(H_sing, T(2)).caustic_free
+            # n_s small pairs, whose running pivot product underflows, then one pair 1 ∓ b: the
+            # determinant (1 - c^2)^n_s * (1 - b^2) is representable and keeps its magnitude.
+            # Each of the 2 * n_s + 2 entries and pivot products rounds once.
+            n_s, k_b = T === Float32 ? (7, 60) : (21, 100)
+            b_rs = ldexp(one(T), k_b)
+            cs_rs = [fill(c, n_s); b_rs]
+            H_rs = zeros(T, 2n_s + 2, 2n_s + 2)
+            for i in 1:(n_s + 1)
+                H_rs[i, n_s + 1 + i] = cs_rs[i]
+                H_rs[n_s + 1 + i, i] = cs_rs[i]
+            end
+            res_rs = caustic_margin(H_rs, T(2))
+            det_rs = T((1 - big(c)^2)^n_s * (1 - big(b_rs)^2))
+            @test isapprox(res_rs.det_margin, det_rs; rtol = 2 * (2n_s + 2) * eps(T))
+            @test isapprox(res_rs.min_real_eig, one(T) - b_rs; rtol = 16 * eps(T))
+            @test !res_rs.caustic_free
+
+            # A subnormal step h = prevfloat(floatmin(T)) with H_G = [0 x; x 0], x = 2^emax(T):
+            # M_c = diag(eps(T), 2 - eps(T)) exactly, although h / 2 alone rounds up.
+            h_sn = prevfloat(floatmin(T))
+            x_sn = ldexp(one(T), exponent(floatmax(T)))
+            res_hsn = caustic_margin(T[0 x_sn; x_sn 0], h_sn)
+            assert_no_upcast((; res_hsn.det_margin, res_hsn.min_real_eig, res_hsn.smin), T)
+            @test isapprox(res_hsn.min_real_eig, eps(T); rtol = 8 * eps(T))
+            @test isapprox(res_hsn.det_margin, eps(T) * (2 - eps(T)); rtol = 8 * eps(T))
+            @test res_hsn.caustic_free
 
             res_past = caustic_margin(H_inv, T(2.0))
             @test isapprox(res_past.det_margin, -one(T); rtol = 16 * eps(T))
@@ -1377,6 +1456,9 @@ end
         # Overflow-scale h * H_G
         @test_throws r"^ArgumentError: caustic_margin: .*overflow" caustic_margin(
             Matrix(Diagonal(Float32[1.0f30, 1.0f30])), 1.0f20)
+        for H in (Float16[1 0; 0 1], BigFloat[1 0; 0 1])
+            @test_throws r"^ArgumentError: caustic_margin: element type" caustic_margin(H, 0.5)
+        end
     end
 
     @testset "gauge_nullity_audit rank and normalised SVD spectrum" begin
@@ -1453,6 +1535,9 @@ end
                                                                                          ])
         @test_throws r"^ArgumentError: gauge_nullity_audit: rtol" gauge_nullity_audit(
             [1.0 0.0; 0.0 1.0]; rtol = -1e-5)
+        for J in (Float16[1 0; 0 1], zeros(Float16, 2, 2), BigFloat[1 0; 0 1])
+            @test_throws r"^ArgumentError: gauge_nullity_audit: element type" gauge_nullity_audit(J)
+        end
     end
 
     @testset "pareto_frontier_summary 3-axis comparison table" begin
@@ -1503,6 +1588,15 @@ end
         end
         @test [r.label for r in sum_f32.rows] == ["a", "b"]
         @test sum_f32.frontier_indices == [1, 2]
+
+        # Errors that round to one Float64 value are ordered and compared exactly too: at an
+        # equal DOF, the larger error is dominated.
+        sum_err = pareto_frontier_summary([(label = "a", dof = 10, error = 2^53 + 1),
+            (label = "b", dof = 10, error = 2^53)])
+        @test all(r -> r.error === 2.0^53, sum_err.rows)
+        @test [r.label for r in sum_err.rows] == ["b", "a"]
+        @test [r.on_frontier for r in sum_err.rows] == [true, false]
+        @test sum_err.frontier_indices == [1]
 
         # DOF counts that round to one Float32 value are still ordered and compared exactly:
         # the larger run with an equal error is dominated, and equal input DOFs still tie.

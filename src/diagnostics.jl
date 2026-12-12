@@ -636,6 +636,14 @@ end
     return R === Union{} ? Float64 : float(R)
 end
 
+# The dense SVD and eigenvalue routines of LinearAlgebra take only BLAS element types.
+@inline function _check_lapack_eltype(fn::AbstractString, ::Type{T}) where {T}
+    T === Float32 || T === Float64 ||
+        throw(ArgumentError(
+            "$fn: element type $T is not supported; the audit needs Float32 or Float64 entries after promotion"))
+    return T
+end
+
 function _to_finite_vector(
         ::Type{T}, fn::AbstractString, name::AbstractString,
         v::AbstractVector) where {
@@ -727,6 +735,23 @@ function _scaled_extreme_svdvals(A::Matrix{T}) where {T <: AbstractFloat}
     smax = smax_scaled * scale
     cnd = iszero(smin_scaled) ? T(Inf) : smax_scaled / smin_scaled
     return (smin, smax, cnd, smin_scaled, smax_scaled)
+end
+
+# `det(F)` with the binary exponent kept apart from the mantissa, so that pivots of reciprocal
+# scale cancel before the one final rounding instead of overflowing or underflowing on the way.
+function _lu_det(F)
+    T = eltype(F)
+    m = one(T)
+    e = 0
+    for i in axes(F.factors, 1)
+        u = F.factors[i, i]
+        iszero(u) && return zero(T)
+        mu, eu = frexp(u)
+        m, em = frexp(m * mu)
+        e += eu + em
+        F.ipiv[i] == i || (m = -m)
+    end
+    return ldexp(m, e)
 end
 
 @inline function _scaled_diff(a::T, b::T, h::T) where {T <: AbstractFloat}
@@ -845,7 +870,7 @@ function _symplecticity_defect_typed(::Type{T}, step_map::F, q0::AbstractVector,
     defect = T(norm(transpose(DPhi) * J * DPhi - J, Inf))
     isfinite(defect) || throw(ArgumentError(
         "symplecticity_defect: the symplectic product DPhi' * J * DPhi overflowed to a non-finite value"))
-    det_err = abs(T(det(DPhi)) - one(T))
+    det_err = abs(_lu_det(lu(DPhi; check = false)) - one(T))
     return (; defect, det_err, DPhi)
 end
 
@@ -899,14 +924,16 @@ singular or zero), and `nondegenerate = (smin_scaled > rtol * smax_scaled)` with
 `rtol = size(M, 1) * eps(T)`.
 
 Throws `DimensionMismatch` if `M` is not square, and `ArgumentError` if `M` is empty, contains
-`Bool`, non-real, or non-finite entries, or if `rtol` is negative, `Bool`, or non-finite.
+`Bool`, non-real, or non-finite entries, if the promoted element type is not `Float32` or
+`Float64`, or if `rtol` is negative, `Bool`, or non-finite.
 """
 function legendre_nondegeneracy(M::AbstractMatrix; rtol = nothing)
     m, n = size(M)
     m == n || throw(DimensionMismatch(
         "legendre_nondegeneracy: M must be square, got size ($m, $n)"))
     n ≥ 1 || throw(ArgumentError("legendre_nondegeneracy: M must be non-empty"))
-    T = _audit_float_type("legendre_nondegeneracy", M)
+    T = _check_lapack_eltype(
+        "legendre_nondegeneracy", _audit_float_type("legendre_nondegeneracy", M))
     return _legendre_nondegeneracy_typed(T, M, rtol)
 end
 
@@ -939,7 +966,8 @@ function _saddle_inf_sup_typed(
         null_dim = n
         reduced_smin, _, reduced_cond, _, _ = _scaled_extreme_svdvals(Af)
     else
-        F_B = svd!(Bf ./ scale_B; full = true)
+        # `ker(B)` needs all `n` columns of `V`; a thin SVD gives them when `m > n`.
+        F_B = svd!(Bf ./ scale_B; full = m ≤ n)
         sB_scaled = F_B.S
         sB_max = sB_scaled[1]
         rank_B = count(s -> s > rtol_val * sB_max, sB_scaled)
@@ -976,6 +1004,18 @@ function _saddle_inf_sup_typed(
             reduced_cond = T(Inf)
         end
     end
+    # For `m > n`, `ker(Bᵀ)` is nontrivial, so `[A Bᵀ; B 0]` is singular and is not formed.
+    m > n && return (;
+        m,
+        n,
+        rank_B,
+        surjective,
+        inf_sup,
+        null_dim,
+        reduced_smin,
+        reduced_cond,
+        full_smin = zero(T),
+        full_cond = T(Inf))
     K = zeros(T, n + m, n + m)
     K[1:n, 1:n] .= Af
     K[1:n, (n + 1):(n + m)] .= transpose(Bf)
@@ -1004,12 +1044,13 @@ Determines `rank_B` with the pure relative singular-value threshold `s > rtol * 
 `rtol = max(m, n) * eps(T)`), checks constraint surjectivity (`rank_B == m`), computes the inf-sup
 constant `inf_sup` (`Inf` when `m == 0`, `0` when `m > n`, else the `m`-th singular value of `B`),
 and evaluates the reduced operator `Z' * A * Z` on `ker(B)` whenever `null_dim = n - rank_B > 0`
-(`reduced_smin = NaN`, `reduced_cond = Inf` when `null_dim == 0`). All floating fields preserve
-concrete element type `T`.
+(`reduced_smin = NaN`, `reduced_cond = Inf` when `null_dim == 0`). `full_smin` and `full_cond` are
+the smallest singular value and the condition number of the full operator; for `m > n` they are `0`
+and `Inf`, because `ker(B')` is nontrivial. All floating fields preserve concrete element type `T`.
 
 Throws `DimensionMismatch` if `A` is not square or `size(B, 2) != size(A, 1)`, and `ArgumentError`
-if `n == 0`, if `A` or `B` contains `Bool`, non-real, or non-finite entries, or if `rtol` is
-negative, `Bool`, or non-finite.
+if `n == 0`, if `A` or `B` contains `Bool`, non-real, or non-finite entries, if the promoted
+element type is not `Float32` or `Float64`, or if `rtol` is negative, `Bool`, or non-finite.
 """
 function saddle_inf_sup(A::AbstractMatrix, B::AbstractMatrix; rtol = nothing)
     n1, n2 = size(A)
@@ -1018,7 +1059,7 @@ function saddle_inf_sup(A::AbstractMatrix, B::AbstractMatrix; rtol = nothing)
     size(B, 2) == n1 || throw(DimensionMismatch(
         "saddle_inf_sup: B has $(size(B, 2)) columns, expected $n1 to match A"))
     n1 ≥ 1 || throw(ArgumentError("saddle_inf_sup: A must be non-empty"))
-    T = _audit_float_type("saddle_inf_sup", A, B)
+    T = _check_lapack_eltype("saddle_inf_sup", _audit_float_type("saddle_inf_sup", A, B))
     return _saddle_inf_sup_typed(T, A, B, rtol)
 end
 
@@ -1134,7 +1175,12 @@ function _normal_manifold_residual_typed(::Type{T}, a_pde::AbstractVector,
         den_dir = T(norm(vap_dir))
         denominator = iszero(den_dir) ? zero(T) : ldexp(den_dir, e_vap_max)
         relative = true
-        residual = iszero(num_dir) ? zero(T) : ldexp(num_dir / den_dir, e_v_max - e_vap_max)
+        # The mantissas are divided before the exponents are restored, so that a subnormal
+        # `num_dir` does not round the quotient to zero.
+        mn, en = frexp(num_dir)
+        md, ed = frexp(den_dir)
+        residual = iszero(num_dir) ? zero(T) :
+                   ldexp(mn / md, en - ed + e_v_max - e_vap_max)
     end
     return (; residual, numerator, denominator, rank, relative)
 end
@@ -1151,7 +1197,7 @@ When `‖a_pde‖_{L²_w} == 0`, sets `relative = false` and returns the absolut
 
 Throws `DimensionMismatch` on inconsistent lengths or row counts, and `ArgumentError` on empty
 inputs, non-positive or non-finite weights (after conversion to `T`), `Bool`, non-real, or
-non-finite entries, or invalid `rtol`.
+non-finite entries, a promoted element type other than `Float32` or `Float64`, or invalid `rtol`.
 """
 function normal_manifold_residual(a_pde::AbstractVector, a_curv::AbstractVector,
         J_u::AbstractMatrix, weights::AbstractVector; rtol = nothing)
@@ -1164,7 +1210,8 @@ function normal_manifold_residual(a_pde::AbstractVector, a_curv::AbstractVector,
         "normal_manifold_residual: weights has length $(length(weights)), expected $N"))
     N ≥ 1 && size(J_u, 2) ≥ 1 || throw(ArgumentError(
         "normal_manifold_residual: inputs must be non-empty"))
-    T = _audit_float_type("normal_manifold_residual", a_pde, a_curv, J_u, weights)
+    T = _check_lapack_eltype("normal_manifold_residual",
+        _audit_float_type("normal_manifold_residual", a_pde, a_curv, J_u, weights))
     return _normal_manifold_residual_typed(T, a_pde, a_curv, J_u, weights, rtol)
 end
 
@@ -1174,11 +1221,15 @@ function _caustic_margin_typed(::Type{T}, H_G::AbstractMatrix, h) where {T <: Ab
     n = size(Hf, 1)
     d = n ÷ 2
     J = _canonical_J(T, d)
-    M_c = Matrix{T}(I, n, n) - (h_T / T(2)) * (J * Hf)
+    JH = J * Hf
+    # Halving a subnormal step rounds it. Such a step times any finite entry stays below 8, so it
+    # is halved after the product.
+    hJH = h_T ≥ 2 * floatmin(T) ? (h_T / T(2)) * JH : (h_T * JH) / T(2)
+    M_c = Matrix{T}(I, n, n) - hJH
     all(isfinite, M_c) || throw(ArgumentError(
         "caustic_margin: generating-function Jacobian overflowed to non-finite entries"))
     F = lu(M_c; check = false)
-    det_margin = T(det(F))
+    det_margin = _lu_det(F)
     isfinite(det_margin) || throw(ArgumentError(
         "caustic_margin: determinant overflowed to a non-finite value"))
     # The sign comes from the log form, because the magnitude of a nonsingular `M_c` of large
@@ -1207,8 +1258,9 @@ of `det(M_c)` is read from `logabsdet`, so a nonsingular `M_c` whose `det_margin
 zero keeps its sign.
 
 Throws `DimensionMismatch` if `H_G` is not square, and `ArgumentError` if `H_G` is empty, has odd
-dimension, contains `Bool`, non-real, or non-finite entries, if `h` is `Bool`, non-real, non-finite,
-or non-positive after conversion to `T`, or if `M_c` overflows.
+dimension, contains `Bool`, non-real, or non-finite entries, if the promoted element type is not
+`Float32` or `Float64`, if `h` is `Bool`, non-real, non-finite, or non-positive after conversion to
+`T`, or if `M_c` overflows.
 """
 function caustic_margin(H_G::AbstractMatrix, h)
     m, n = size(H_G)
@@ -1217,7 +1269,7 @@ function caustic_margin(H_G::AbstractMatrix, h)
     n ≥ 1 || throw(ArgumentError("caustic_margin: H_G must be non-empty"))
     iseven(n) || throw(ArgumentError(
         "caustic_margin: H_G must have even dimension 2d, got $n"))
-    T = _audit_float_type("caustic_margin", H_G)
+    T = _check_lapack_eltype("caustic_margin", _audit_float_type("caustic_margin", H_G))
     return _caustic_margin_typed(T, H_G, h)
 end
 
@@ -1264,12 +1316,13 @@ normalized_spectrum)` in concrete floating element type `T`, where `nullity = n 
 full column rank and positive (else `Inf`), and `normalized_spectrum = singular_values ./
 singular_values[1]` (or zeros when `J == 0`).
 
-Throws `ArgumentError` if `J` is empty, contains `Bool`, non-real, or non-finite entries, or if
-`rtol` is negative, `Bool`, or non-finite.
+Throws `ArgumentError` if `J` is empty, contains `Bool`, non-real, or non-finite entries, if the
+promoted element type is not `Float32` or `Float64`, or if `rtol` is negative, `Bool`, or
+non-finite.
 """
 function gauge_nullity_audit(J::AbstractMatrix; rtol = nothing)
     isempty(J) && throw(ArgumentError("gauge_nullity_audit: J must be non-empty"))
-    T = _audit_float_type("gauge_nullity_audit", J)
+    T = _check_lapack_eltype("gauge_nullity_audit", _audit_float_type("gauge_nullity_audit", J))
     return _gauge_nullity_audit_typed(T, J, rtol)
 end
 
@@ -1366,10 +1419,10 @@ function _pareto_nonneg_field(::Type{T}, rec, ksym::Val{K}, kstr::String;
     return v
 end
 
-function _pareto_sort_key(r, dof)
-    tier = isfinite(r.error) ? 0 : (isinf(r.error) ? 1 : 2)
-    err_key = isfinite(r.error) ? r.error : zero(r.error)
-    return (dof, tier, err_key, r.label)
+function _pareto_sort_key(label, dof, err)
+    tier = isfinite(err) ? 0 : (isinf(err) ? 1 : 2)
+    err_key = isfinite(err) ? err : zero(err)
+    return (dof, tier, err_key, label)
 end
 
 function _pareto_summary_typed(::Type{T}, records::AbstractVector) where {T <:
@@ -1378,8 +1431,10 @@ function _pareto_summary_typed(::Type{T}, records::AbstractVector) where {T <:
     RawRow = NamedTuple{(:label, :dof, :error, :rel_dE, :cond_M, :R_perp, :symp_defect),
         Tuple{String, T, T, T, T, T, T}}
     parsed = Vector{RawRow}(undef, n)
-    # The input DOFs order and group the rows: two integers can round to one value of `T`.
+    # The input DOFs and errors order and group the rows and decide dominance: two integers can
+    # round to one value of `T`.
     dof_keys = Vector{Real}(undef, n)
+    err_keys = Vector{Real}(undef, n)
     idx = 1
     for rec in records
         rec isa Union{NamedTuple, AbstractDict} || throw(ArgumentError(
@@ -1410,11 +1465,14 @@ function _pareto_summary_typed(::Type{T}, records::AbstractVector) where {T <:
         parsed[idx] = (label = label, dof = dof_val, error = err_val, rel_dE = rel_dE,
             cond_M = cond_M, R_perp = R_perp, symp_defect = symp_defect)
         dof_keys[idx] = dof_raw
+        err_keys[idx] = _record_get(rec, Val(:error), "error")
         idx += 1
     end
-    perm = sortperm([_pareto_sort_key(parsed[k], dof_keys[k]) for k in 1:n])
+    perm = sortperm([_pareto_sort_key(parsed[k].label, dof_keys[k], err_keys[k])
+                     for k in 1:n])
     sorted = parsed[perm]
     sorted_dofs = dof_keys[perm]
+    sorted_errs = err_keys[perm]
     Row = NamedTuple{
         (:label, :dof, :error, :rel_dE, :cond_M, :R_perp, :symp_defect, :on_frontier),
         Tuple{String, T, T, T, T, T, T, Bool}}
@@ -1427,7 +1485,7 @@ function _pareto_summary_typed(::Type{T}, records::AbstractVector) where {T <:
         j = i
         min_err_cur = T(Inf)
         while j ≤ n && sorted_dofs[j] == d_cur
-            ej = sorted[j].error
+            ej = sorted_errs[j]
             if isfinite(ej) && ej < min_err_cur
                 min_err_cur = ej
             end
@@ -1435,8 +1493,8 @@ function _pareto_summary_typed(::Type{T}, records::AbstractVector) where {T <:
         end
         for k in i:(j - 1)
             rk = sorted[k]
-            on_f = isfinite(rk.error) && (rk.error < min_err_prev_dof) &&
-                   (rk.error == min_err_cur)
+            ek = sorted_errs[k]
+            on_f = isfinite(ek) && (ek < min_err_prev_dof) && (ek == min_err_cur)
             rows[k] = (
                 label = rk.label, dof = rk.dof, error = rk.error, rel_dE = rk.rel_dE,
                 cond_M = rk.cond_M, R_perp = rk.R_perp, symp_defect = rk.symp_defect,
@@ -1463,8 +1521,8 @@ Each record must carry `label` (string), `dof` (positive finite real or integer)
 fields are `Float32`. Sorts `rows` deterministically by `(dof, error, label)` with non-finite
 `error` entries ordered after finite values, and sets `on_frontier = true` iff the row has finite
 `error` and is not Pareto-dominated on `(dof, error)` by any other finite row. The ordering and the
-dominance compare the input `dof` values, so two DOF counts that round to one value of `T` stay
-distinct.
+dominance compare the input `dof` and `error` values, so two DOF counts or two errors that round to
+one value of `T` stay distinct.
 
 Throws `ArgumentError` if `records` is empty, if any element is neither a `NamedTuple` nor an
 `AbstractDict`, if a required key is missing, or if any field has an invalid type or sign.

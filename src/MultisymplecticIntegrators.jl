@@ -5,7 +5,7 @@ using GeometricEquations
 using GeometricIntegratorsBase
 using GeometricSolutions
 using LinearAlgebra: Diagonal, I, Symmetric, UpperTriangular, axpy!,
-                     bunchkaufman, cholesky, det, dot, eigen, eigvals, ldiv!, logabsdet, lu,
+                     bunchkaufman, cholesky, dot, eigen, eigvals, ldiv!, logabsdet, lu,
                      mul!, norm, qr, rdiv!, svd!, svdvals!
 using SimpleSplines
 using SimpleSolvers
