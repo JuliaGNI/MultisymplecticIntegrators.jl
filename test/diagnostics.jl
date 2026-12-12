@@ -619,7 +619,7 @@ end
                 @test res.defect < (T === Float64 ? T(1e-11) : T(1e-4))
                 @test res.det_err < (T === Float64 ? T(1e-11) : T(1e-4))
 
-                # Non-symplectic explicit Euler negative control (catches MU2 det_err and J sign)
+                # Non-symplectic explicit Euler negative control (checks det_err and J sign)
                 h_eul = T(0.25)
                 euler(q, p) = (q .+ h_eul .* p, p .- h_eul .* (ω .^ 2 .* q))
                 res_eul = symplecticity_defect(euler, q0, p0)
@@ -633,7 +633,7 @@ end
                                                                          1e-8 : 1e-3)
             end
 
-            # Cubic shear map: degree 3, so 4th-order Richardson is exact at eps_fd = 1e-2 (catches MU1 and MU2)
+            # Cubic shear map: degree 3, so 4th-order Richardson is exact at eps_fd = 1e-2
             α_shear = T(1.3)
             cubic_shear(q, p) = (q .+ p .+ α_shear .* p .^ 3, copy(p))
             q0 = T[0.4, -0.7]
@@ -648,7 +648,7 @@ end
             @test res_shear.defect < (T === Float64 ? T(1e-11) : T(1e-4))
             @test res_shear.det_err < (T === Float64 ? T(1e-11) : T(1e-4))
 
-            # Extreme scales 1e-8 and 1e8 on a linear symplectic rotation (catches MU3 component scaling)
+            # Extreme scales 1e-8 and 1e8 on a linear symplectic rotation (checks component scaling)
             θ = T(0.73)
             cθ, sθ = cos(θ), sin(θ)
             rot_map(q, p) = (cθ .* q .+ sθ .* p, -sθ .* q .+ cθ .* p)
@@ -695,7 +695,7 @@ end
             rot_id, [1.0], [1.0]; eps_fd = NaN)
         @test_throws r"^ArgumentError: symplecticity_defect: eps_fd" symplecticity_defect(
             rot_id, [1.0], [1.0]; eps_fd = true)
-        # Underflow to 0f0 after conversion to Float32 (catches MU3)
+        # Underflow to 0f0 after conversion to Float32
         @test_throws r"^ArgumentError: symplecticity_defect: eps_fd" symplecticity_defect(
             rot_id, [1.0f0], [1.0f0]; eps_fd = 1e-46)
         @test_throws r"^DimensionMismatch: symplecticity_defect: step_map returned lengths" symplecticity_defect(
@@ -708,7 +708,7 @@ end
 
     @testset "legendre_nondegeneracy scale-safe conditioning audit" begin
         for T in (Float32, Float64)
-            # Well-conditioned diagonal and rotated SPD (catches MU4)
+            # Well-conditioned diagonal and rotated SPD
             D_mat = Matrix(Diagonal(T[0.7, 3.0, 5.2]))
             res = legendre_nondegeneracy(D_mat)
             assert_no_upcast((; res.smin, res.smax, res.cond), T)
@@ -793,7 +793,7 @@ end
 
     @testset "saddle_inf_sup Babuska-Brezzi audit" begin
         for T in (Float32, Float64)
-            # Construct analytic saddle with distinct eigenvalues on range(B') vs ker(B) (catches MU6)
+            # Construct analytic saddle with distinct eigenvalues on range(B') vs ker(B)
             V = Matrix(qr(T[1.0 2.0 -1.0 0.5; -0.5 1.5 2.0 -1.0;
                             2.0 -1.0 0.5 1.5; 0.3 -0.7 1.2 2.1]).Q)
             U = Matrix(qr(T[1.0 -0.5; 0.8 1.2]).Q)
@@ -854,7 +854,7 @@ end
             @test isapprox(res_unc.reduced_smin, res_unc.full_smin; rtol = 16 * eps(T))
             @test isapprox(res_unc.reduced_cond, res_unc.full_cond; rtol = 16 * eps(T))
 
-            # Scale invariance of rank_B at small B and large A (catches MU5)
+            # Scale invariance of rank_B at small B and large A
             res_scaled = saddle_inf_sup(T(2.9e8) .* A, T(3.7e-8) .* B)
             @test res_scaled.rank_B == 2 && res_scaled.surjective
             res_scaled_rtol = saddle_inf_sup(A, T(3.7e-8) .* B; rtol = T(1e-6))
@@ -913,7 +913,7 @@ end
             @test res_tan.rank == 2 && res_tan.relative
             @test res_tan.residual ≤ 16 * eps(T)
 
-            # (b) Exact L2_w-orthogonal component (catches MU8 unweighted projection)
+            # (b) Exact L2_w-orthogonal component (distinguishes weighted from unweighted projection)
             F_orth = svd(transpose(Diagonal(w) * J_u); full = true)
             r_perp = F_orth.V[:, 3] .* T(1.5)
             # Confirm r_perp is w-orthogonal to J_u but not Euclidean-orthogonal
@@ -933,7 +933,7 @@ end
             @test isapprox(res_orth.residual, expected_num / expected_den; rtol = 16 *
                                                                                   eps(T))
 
-            # (c) Curvature cancellation: a_pde - a_curv ∈ col(J_u) (catches MU7)
+            # (c) Curvature cancellation: a_pde - a_curv ∈ col(J_u)
             res_curv = normal_manifold_residual(a_pde, r_perp, J_u, w)
             assert_no_upcast(
                 (;
@@ -979,7 +979,7 @@ end
         res_any = normal_manifold_residual(Any[1, 2.0], Any[0, 0], Any[1; 2;;], Any[1, 2])
         assert_no_upcast((; res_any.residual, res_any.numerator, res_any.denominator), Float64)
 
-        # Guards (catches MU8 non-positive weights guard)
+        # Guards (including non-positive weights)
         J2 = [1.0 0.0; 0.0 1.0; 1.0 1.0]
         @test_throws r"^DimensionMismatch: normal_manifold_residual: a_curv has length" normal_manifold_residual(
             [1.0, 2.0], [0.0, 0.0, 0.0], J2, [1.0, 1.0, 1.0])
@@ -1017,7 +1017,7 @@ end
             @test isapprox(res_free.min_real_eig, one(T); rtol = 16 * eps(T))
             @test res_free.caustic_free
 
-            # (b) Harmonic oscillator H_G = diag(ω^2, 1) (catches MU9 /2 and J)
+            # (b) Harmonic oscillator H_G = diag(ω^2, 1)
             ω = T(1.7)
             h = T(0.8)
             res_harm = caustic_margin(Matrix(Diagonal(T[ω ^ 2, 1])), h)
@@ -1027,7 +1027,7 @@ end
             @test isapprox(res_harm.min_real_eig, one(T); rtol = 16 * eps(T))
             @test res_harm.caustic_free
 
-            # (c) Inverted saddle H_G = diag(-κ, 1) with κ = 2.0 (catches MU9)
+            # (c) Inverted saddle H_G = diag(-κ, 1) with κ = 2.0
             H_inv = Matrix(Diagonal(T[-2, 1]))
             res_below = caustic_margin(H_inv, T(0.5))
             @test isapprox(res_below.det_margin, T(0.875); rtol = 16 * eps(T))
@@ -1042,7 +1042,7 @@ end
             @test res_past.min_real_eig < zero(T)
             @test !res_past.caustic_free
 
-            # (d) 2D2V double inverted mode: det_margin > 0 yet min_real_eig < 0 (catches MU10)
+            # (d) 2D2V double inverted mode: det_margin > 0 yet min_real_eig < 0
             H_2d = Matrix(Diagonal(T[-2, -2, 1, 1]))
             res_2d = caustic_margin(H_2d, T(2.0))
             assert_no_upcast((; res_2d.det_margin, res_2d.min_real_eig, res_2d.smin), T)
@@ -1106,7 +1106,7 @@ end
             @test res_g.rank == 2 && res_g.nullity == 1 && !res_g.full_column_rank
             @test isinf(res_g.cond)
 
-            # (c) Wide 2x4 matrix (catches MU11)
+            # (c) Wide 2x4 matrix
             J_wide = T[2.0 -1.0 0.5 1.5; 0.3 1.7 -0.8 0.4]
             res_w = gauge_nullity_audit(J_wide)
             assert_no_upcast(
@@ -1163,7 +1163,7 @@ end
     end
 
     @testset "pareto_frontier_summary 3-axis comparison table" begin
-        # Shuffled NamedTuple and Dict records (catches MU12 dominance, NaN, and sorting)
+        # Shuffled NamedTuple and Dict records (dominance, NaN/Inf ordering, and tie-breaking)
         recs_nt = [
             (label = "fine", dof = 64, error = 8e-4, rel_dE = 1e-6, cond_M = 25.0),
             (label = "slow_mid", dof = 40, error = 1e-2, rel_dE = 2e-5, cond_M = 80.0),
@@ -1210,6 +1210,18 @@ end
         end
         @test [r.label for r in sum_f32.rows] == ["a", "b"]
         @test sum_f32.frontier_indices == [1, 2]
+
+        # Extra non-Pareto Float64 metadata fields must not upcast Float32 Pareto columns
+        recs_f32_meta = [
+            (label = "a", dof = 16, error = 2.0f-2, dt = 0.05),
+            (label = "b", dof = 32, error = 5.0f-3, dt = 0.025)
+        ]
+        sum_f32_meta = @inferred pareto_frontier_summary(recs_f32_meta)
+        for r in sum_f32_meta.rows
+            assert_no_upcast(
+                (;
+                    r.dof, r.error, r.rel_dE, r.cond_M, r.R_perp, r.symp_defect), Float32)
+        end
 
         # Guards
         @test_throws r"^ArgumentError: pareto_frontier_summary: .*empty" pareto_frontier_summary(

@@ -720,7 +720,7 @@ function _scaled_extreme_svdvals(A::Matrix{T}) where {T <: AbstractFloat}
     if iszero(scale)
         return (zero(T), zero(T), T(Inf), zero(T), zero(T))
     end
-    s_scaled = svdvals(A ./ scale)
+    s_scaled = svdvals!(A ./ scale)
     smax_scaled = s_scaled[1]
     smin_scaled = s_scaled[end]
     smin = smin_scaled * scale
@@ -912,7 +912,7 @@ function _saddle_inf_sup_typed(
         null_dim = n
         reduced_smin, _, reduced_cond, _, _ = _scaled_extreme_svdvals(Af)
     else
-        F_B = svd(Bf ./ scale_B; full = true)
+        F_B = svd!(Bf ./ scale_B; full = true)
         sB_scaled = F_B.S
         sB_max = sB_scaled[1]
         rank_B = count(s -> s > rtol_val * sB_max, sB_scaled)
@@ -920,7 +920,7 @@ function _saddle_inf_sup_typed(
         inf_sup = m > n ? zero(T) : sB_scaled[m] * scale_B
         null_dim = n - rank_B
         if null_dim > 0
-            Z = F_B.V[:, (rank_B + 1):n]
+            Z = view(F_B.V, :, (rank_B + 1):n)
             A_red = transpose(Z) * Af * Z
             reduced_smin, _, reduced_cond, _, _ = _scaled_extreme_svdvals(A_red)
         else
@@ -997,7 +997,8 @@ function _normal_manifold_residual_typed(::Type{T}, a_pde::AbstractVector,
         rank = 0
         r_perp_unit = v_unit
     else
-        F = svd(Jw_unit ./ j_scale)
+        Jw_unit ./= j_scale
+        F = svd!(Jw_unit)
         smax = F.S[1]
         rank = count(s -> s > rtol_val * smax, F.S)
         if rank == 0
@@ -1116,7 +1117,8 @@ function _gauge_nullity_audit_typed(
             singular_values = zeros(T, k),
             normalized_spectrum = zeros(T, k))
     end
-    s_scaled = svdvals(Jf ./ scale)
+    Jf ./= scale
+    s_scaled = svdvals!(Jf)
     smax_scaled = s_scaled[1]
     singular_values = s_scaled .* scale
     normalized_spectrum = s_scaled ./ smax_scaled
@@ -1151,20 +1153,39 @@ function gauge_nullity_audit(J::AbstractMatrix; rtol = nothing)
     return _gauge_nullity_audit_typed(T, J, rtol)
 end
 
-@inline _pareto_fold_types(::Type{Tacc}) where {Tacc} = Tacc
-
-@inline function _pareto_fold_types(::Type{Tacc}, ::Type{S}, rest...) where {Tacc, S}
-    next = (S <: Real && S !== Bool && isconcretetype(S)) ? promote_type(Tacc, S) : Tacc
-    return _pareto_fold_types(next, rest...)
+@inline function _pareto_nt_key_type(::Type{NT}, ::Val{K}) where {NT <: NamedTuple, K}
+    if hasfield(NT, K)
+        S = fieldtype(NT, K)
+        return (S <: Real && S !== Bool && isconcretetype(S)) ? S : Union{}
+    end
+    return Union{}
 end
 
 @inline function _pareto_nt_float_type(::Type{NT}) where {NT <: NamedTuple}
-    R = _pareto_fold_types(Union{}, fieldtypes(NT)...)
+    R1 = promote_type(
+        _pareto_nt_key_type(NT, Val(:dof)),
+        _pareto_nt_key_type(NT, Val(:error)),
+        _pareto_nt_key_type(NT, Val(:rel_dE))
+    )
+    R2 = promote_type(
+        _pareto_nt_key_type(NT, Val(:cond_M)),
+        _pareto_nt_key_type(NT, Val(:R_perp)),
+        _pareto_nt_key_type(NT, Val(:symp_defect))
+    )
+    R = promote_type(R1, R2)
     return R === Union{} ? Float64 : float(R)
 end
 
+@inline _record_has(rec::NamedTuple, ::Val{K}, ::String) where {K} = haskey(rec, K)
+@inline _record_get(rec::NamedTuple, ::Val{K}, ::String) where {K} = getfield(rec, K)
 @inline _record_has(rec::NamedTuple, key::Symbol, ::String) = haskey(rec, key)
 @inline _record_get(rec::NamedTuple, key::Symbol, ::String) = rec[key]
+function _record_has(rec::AbstractDict, ::Val{K}, skey::String) where {K}
+    return _record_has(rec, K, skey)
+end
+function _record_get(rec::AbstractDict, ::Val{K}, skey::String) where {K}
+    return _record_get(rec, K, skey)
+end
 function _record_has(rec::AbstractDict, key::Symbol, skey::String)
     haskey(rec, skey) ||
         haskey(rec, key)
@@ -1195,8 +1216,8 @@ function _pareto_dynamic_float_type(records::AbstractVector)
     return Tacc === Union{} ? Float64 : float(Tacc)
 end
 
-function _pareto_nonneg_field(::Type{T}, rec, ksym::Symbol, kstr::String;
-        required::Bool) where {T <: AbstractFloat}
+function _pareto_nonneg_field(::Type{T}, rec, ksym::Val{K}, kstr::String;
+        required::Bool) where {T <: AbstractFloat, K}
     if !_record_has(rec, ksym, kstr)
         required && throw(ArgumentError(
             "pareto_frontier_summary: record is missing required key \"$kstr\""))
@@ -1213,7 +1234,7 @@ function _pareto_nonneg_field(::Type{T}, rec, ksym::Symbol, kstr::String;
     val isa Real || throw(ArgumentError(
         "pareto_frontier_summary: field \"$kstr\" must be real, got $(typeof(val))"))
     v = T(val)
-    v < zero(T) && throw(ArgumentError(
+    (val < zero(val) || v < zero(T)) && throw(ArgumentError(
         "pareto_frontier_summary: field \"$kstr\" must be non-negative, got $val"))
     return v
 end
@@ -1251,12 +1272,12 @@ function _pareto_summary_typed(::Type{T}, records::AbstractVector) where {T <:
         isfinite(dof_raw) && dof_raw > zero(dof_raw) && isfinite(dof_val) &&
         dof_val > zero(T) || throw(ArgumentError(
             "pareto_frontier_summary: field \"dof\" must be finite and positive, got $dof_raw"))
-        err_val = _pareto_nonneg_field(T, rec, :error, "error"; required = true)
-        rel_dE = _pareto_nonneg_field(T, rec, :rel_dE, "rel_dE"; required = false)
-        cond_M = _pareto_nonneg_field(T, rec, :cond_M, "cond_M"; required = false)
-        R_perp = _pareto_nonneg_field(T, rec, :R_perp, "R_perp"; required = false)
+        err_val = _pareto_nonneg_field(T, rec, Val(:error), "error"; required = true)
+        rel_dE = _pareto_nonneg_field(T, rec, Val(:rel_dE), "rel_dE"; required = false)
+        cond_M = _pareto_nonneg_field(T, rec, Val(:cond_M), "cond_M"; required = false)
+        R_perp = _pareto_nonneg_field(T, rec, Val(:R_perp), "R_perp"; required = false)
         symp_defect = _pareto_nonneg_field(
-            T, rec, :symp_defect, "symp_defect"; required = false)
+            T, rec, Val(:symp_defect), "symp_defect"; required = false)
         parsed[idx] = (label = label, dof = dof_val, error = err_val, rel_dE = rel_dE,
             cond_M = cond_M, R_perp = R_perp, symp_defect = symp_defect)
         idx += 1

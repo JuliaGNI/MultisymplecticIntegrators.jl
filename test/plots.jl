@@ -429,7 +429,7 @@ end
                     Dict{String, Any}("kind" => kind))
             end
 
-            # Unknown and missing kinds (catches MU13)
+            # Unknown and missing kinds
             @test_throws r"^ArgumentError: the archive has no \"kind\"" Diagnostics.figures(
                 Dict{String, Any}("stem" => "x"))
             @test_throws r"^ArgumentError: the archive has kind \"phase-portrait\"" Diagnostics.figures(
@@ -441,7 +441,7 @@ end
         end
 
         @testset "log-axis zero/negative/NaN dropping and empty-axis legend omission" begin
-            # Mixed valid and invalid points drop invalid values cleanly; all-zero omits Legend (catches MU14)
+            # Mixed valid and invalid points drop invalid values cleanly; all-zero omits Legend
             fig_p_mix = Diagnostics.plot_pareto_frontier(
                 [[0, 16, 32, -4]], [[1e-2, 0.0, 1e-3, NaN]]; labels = ["mix"])
             @test length(only(filter(x -> x isa Axis, fig_p_mix.content)).scene.plots) == 1
