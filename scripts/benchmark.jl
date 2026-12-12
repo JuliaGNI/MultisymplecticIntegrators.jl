@@ -137,9 +137,9 @@ them. A run that throws is archived rather than dropped: its `"status"` is `:fai
 names the exception's type, `"message"` holds the first line of its text, `"failed_at_step"` the
 number of the step that threw — `0` for the construction of the integrator — and the stats of the
 steps before it. A step whose solve returns `NONFINITE` or `SINGULAR` is archived the same way, with
-`"exception" = "SolverStatus"` and the status in `"message"`. A run that completes with a step that did not converge leaves
-`"status" = :unconverged`, which is a result too: the matrix compares methods that fail, and it
-never runs under `on_failure = :error`.
+`"exception" = "SolverStatus"` and the status in `"message"`. A run that completes with a step
+that did not converge leaves `"status" = :unconverged`, which is a result too: the matrix compares
+methods that fail, and it never runs under `on_failure = :error`.
 
 A problem without an exact solution is measured against the finest run of the same method instead,
 which [`attach_references!`](@ref) records once the selection's archives exist; this function then
