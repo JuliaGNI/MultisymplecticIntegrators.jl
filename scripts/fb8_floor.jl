@@ -5,14 +5,16 @@
 #
 #     julia --startup-file=no --project=. scripts/fb8_floor.jl
 using LinearAlgebra, Random
-using MultisymplecticIntegrators, SimpleSolvers, GeometricIntegratorsBase,
-      GeometricSolutions
+using MultisymplecticIntegrators, GeometricIntegratorsBase, GeometricSolutions
 import GeometricIntegratorsBase: GeometricIntegrator, cache, current, integrate!, reset!,
                                  solutionstep
 import GeometricBase: ntime, timesteps, parameters
+import GeometricSolvers
 const ROOT = joinpath(@__DIR__, "..")
 include(joinpath(ROOT, "test", "helpers", "problem_generator.jl"))
 const M = MultisymplecticIntegrators
+# FB8's solver: the full Newton step, the minimum-norm step of the SVD at the family's cut
+const FB8_NEWTON = GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization())
 
 T = Float64
 linear = [e.problem for e in generate_problems(T; rng = Xoshiro(SEED)) if e.potential == 2]
@@ -23,8 +25,7 @@ for form in (:abg, :tsr), i in (7, 9, 10)
     a = FixedBoundaryNetwork(Sx = 8, St = 10, bubble_form = form, mode = :last_layer,
         xspan = M.xspan(problem), nq = (6, 4), ncells = 20, D = M.components(problem))
     method = SpaceTimeGalerkin(a, FixedBoundary(); initial_guess = Continuation())
-    int = GeometricIntegrator(problem, method; solver = Newton(), max_iterations = 2,
-        verbosity = 0)
+    int = GeometricIntegrator(problem, method; solver = FB8_NEWTON, max_iterations = 2)
     c = cache(int)
     p = parameters(problem)
     solution = GeometricSolution(problem)
@@ -65,8 +66,8 @@ for form in (:abg, :tsr), i in (7, 9, 10)
         "cond·eps = $(round(eps(T) / kept, sigdigits = 3)), ",
         "eps·σ₁·‖x₀‖/‖r₀‖ = $(round(eps(T) * σ[1] * norm(x0) / norm(r0), sigdigits = 3))")
     for iterations in (1, 2, 3, 5)
-        s = integrate(problem, method; solver = Newton(), max_iterations = iterations,
-            f_reltol = M.fixed_boundary_f_reltol(T), verbosity = 0).stats
+        s = integrate(problem, method; solver = FB8_NEWTON, max_iterations = iterations,
+            f_reltol = M.fixed_boundary_f_reltol(T)).stats
         println("   max_iterations = $iterations: ratio per step = ",
             round.(s.residuals ./ s.initial_residuals, sigdigits = 3),
             ", iterations = ", s.iterations)
@@ -75,7 +76,7 @@ end
 
 # The census of every slab FB8 runs — `Wave` and the linear entries, both forms, both element
 # types: the rank and the floor that the SVD rule (singular values above `cut σ₁`) and the pivoted
-# QR rule (the leading run of `|Rᵢᵢ|` above `cut |R₁₁|`, as `LapackPivotedQR` counts it) give.
+# QR rule (the leading run of `|Rᵢᵢ|` above `cut |R₁₁|`) give.
 function census(T)
     cut = M.fixed_boundary_qr_cut(T)
     wave = M.Wave.problem(T = T, timespan = (zero(T), T(0.05)), timestep = T(0.05),
@@ -87,8 +88,8 @@ function census(T)
         a = FixedBoundaryNetwork(Sx = 8, St = 10, bubble_form = form, mode = :last_layer,
             xspan = M.xspan(problem), nq = (6, 4), ncells = 20, D = M.components(problem))
         method = SpaceTimeGalerkin(a, FixedBoundary(); initial_guess = Continuation())
-        int = GeometricIntegrator(problem, method; solver = Newton(), max_iterations = 2,
-            f_reltol = M.fixed_boundary_f_reltol(T), verbosity = 0)
+        int = GeometricIntegrator(problem, method; solver = FB8_NEWTON, max_iterations = 2,
+            f_reltol = M.fixed_boundary_f_reltol(T))
         c = cache(int)
         p = parameters(problem)
         solution = GeometricSolution(problem)

@@ -7,7 +7,7 @@
 # and runs nothing at top level.
 
 using MultisymplecticIntegrators
-using MultisymplecticIntegrators.GeometricSolvers: GeometricSolvers
+import GeometricSolvers
 
 """
 The values of the solver's regularisation that the scan runs, as the `λ` of a row.

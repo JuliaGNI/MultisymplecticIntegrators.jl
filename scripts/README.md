@@ -85,7 +85,7 @@ failed run.
 | `spline_matrix_model.jl` | the spline family's matrix rows: the three couplings on the four example problems at three resolutions each, 36 rows with distinct stems. |
 | `box_model.jl` | the box scheme's matrix rows: the Preissmann box scheme on the three problems whose density is in its class, at two resolutions each, with a `smoke` tag on two of them. |
 | `network_matrix_model.jl` | the multiplier network's matrix rows: both modes, `:all` and `:last_layer`, under the weak initial-and-boundary conditions and continued from the previous slab, on `Wave`, `SineGordon` and `VectorWave` at three time steps each, 18 rows. |
-| `network_regularisation_model.jl` | the multiplier network's regularisation scan: both modes on `Wave` at `h = 0.05`, each at the solver's `regularization_factor` `λ ∈ (0.0, 1e-8, 1e-5, 1e-2)`, 8 rows whose stems end in `-lambda<λ>`. Its problem and method are `network_matrix_model.jl`'s. |
+| `network_regularisation_model.jl` | the multiplier network's regularisation scan: both modes on `Wave` at `h = 0.05`, each with GeometricSolvers' `Newton` at `regularization = λ`, `λ ∈ (0.0, 1e-8, 1e-5, 1e-2)`, 8 rows whose stems end in `-lambda<λ>`. Its problem and method are `network_matrix_model.jl`'s. |
 | `symbolic_matrix_model.jl` | the symbolic family's matrix rows: the standing wave of `Wave` at its period over two periods, at three space resolutions of the trace basis, 3 rows. Its problem and method are `symbolic_model.jl`'s. |
 | `elm_matrix_model.jl` | the ELM family's matrix rows: the family's ansatz, guess and settings on `Wave` and `SineGordon` at three time steps each, 6 rows. Its method is `elm_model.jl`'s. |
 | `trialnn_matrix_model.jl` | the TrialNN family's matrix rows: the family's ansatz, coupling and guess on `Wave` and `SineGordon` at three time steps each, 6 rows. Its method is `trialnn_model.jl`'s. |
@@ -187,7 +187,9 @@ The `"benchmark"` kind is the matrix's row: one method on one problem at one res
 series for every stored step. `"status"` is `:ok`, `:unconverged` or `:failed`, and a row that
 failed is archived rather than dropped — `"exception"` names the exception's type, `"message"` the
 first line of its text, and `"failed_at_step"` the step that threw, `0` for the construction of the
-integrator, with the stats of the steps before it. `"converged"`, `"residuals"`,
+integrator, with the stats of the steps before it. A step whose solve returns the status `NONFINITE`
+or `SINGULAR` ends the run as a step that throws does: `"exception"` is then `"SolverStatus"` and
+`"message"` names the status's code. `"converged"`, `"residuals"`,
 `"initial_residuals"`, `"iterations"`, `"error"`, `"energy_drift"` and `"cost"` hold one entry per
 stored step; `"wall_per_step"` holds one entry per step after the first and `"wall_time"` their sum.
 `"error_kind"` is `"exact"` where the problem has an exact solution, and `"reference"` where it has
@@ -195,7 +197,7 @@ none: the finest row of a method on that problem records `NaN` and names itself 
 `"reference_stem"`, and each coarser row records its difference from that row at the times and nodes
 the two share. `"charge"` is the rotation charge of a density with that symmetry and `nothing` for
 one without it. `"parameters"` is the row's method-defining fields and not the problem's; a row of
-the network's regularisation scan adds the solver's `regularization_factor` to them.
+the network's regularisation scan adds the solver's `λ` to them, as `regularization_factor`.
 `"pid"`, `"load"`, `"threads"`, `"blas_threads"`, `"julia"` and `"check_bounds"` are what the timing
 means.
 

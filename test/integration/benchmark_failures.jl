@@ -43,6 +43,25 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
         @test empty["steps"] == 0
         @test isempty(empty["residuals"])
         @test isempty(empty["wall_per_step"])
+        # A row whose boundary data turn NaN at the third step: the step's solve returns
+        # `NONFINITE`, which ends the run before the step is copied, and the archive records the
+        # status in place of an exception, with the steps before it.
+        nan_side(side) = map(values -> fill(T(NaN), length(values)), side)
+        nonfinite = LagrangianPDEProblem(base.density; D = base.D,
+            ics_function = base.ics_function,
+            bcs_function = (t, params) -> t >= T(3) / 20 ?
+                                          map(nan_side, base.bcs_function(t, params)) :
+                                          base.bcs_function(t, params),
+            timespan = base.timespan, timestep = base.timestep, xspan = base.xspan,
+            xstep = base.xstep, params = base.params)
+        ended = benchmark_run(nonfinite, BoxScheme(), entry)
+        @test ended["status"] == :failed
+        @test ended["exception"] == "SolverStatus"
+        @test startswith(ended["message"], "GeometricSolvers returned NONFINITE")
+        @test ended["failed_at_step"] == 3
+        @test ended["steps"] == 2
+        @test length(ended["converged"]) == 2
+        @test length(ended["wall_per_step"]) == 1
         # A row whose method the problem does not support throws before its first step: the box
         # scheme refuses a density outside its class when the integrator is built, so the archive
         # holds no step and records the failure at step `0`.
