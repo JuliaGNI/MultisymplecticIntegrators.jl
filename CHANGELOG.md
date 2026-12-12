@@ -1499,6 +1499,18 @@ keeping.
 
 ### Bug Fixes
 
+- **`SimpleSplines` 0.4 is the floor, from 0.3.5, and the known issue K114 is closed.** The Low
+  Vlasov slabs evaluate a spline in place with `evaluate!`, which the package imports from
+  SimpleSplines as `spline_evaluate!`, and SimpleSplines 0.3.5 does not define it: the function
+  first appears in 0.4.0. At the old floor every Low Vlasov step failed with `UndefVarError:
+  spline_evaluate! not defined`, and the Downgrade job, which resolves each bound to the version it
+  names, reported 14 such errors. Of the 29 SimpleSplines names that `src/`, `ext/` and `test/`
+  use, 0.3.5 lacks only `evaluate!` and 0.4.0 lacks none; at 0.4.0 the three Low Vlasov problem
+  files pass 174, 231 and 237 tests. The bound of `Project.toml` is `SimpleSplines = "0.4, 0.5"`,
+  which supersedes the floor of the entry *`SimpleSplines` 0.3.5 is the floor* and the
+  `"0.3.5, 0.4, 0.5"` of the entry *Compat only: the bounds admit the latest releases of the
+  dependencies*. K114 is removed from `KNOWN_ISSUES.md`.
+
 - **Aqua's "Unbound type parameters" check passes again.** The internal helper
   `_low3d_scaled_prod`, which keeps a 3D3V Liouville weight as a significand and a binary exponent,
   took `factors::NTuple{N, T}`, whose `T` is unbound for an empty tuple. It now takes

@@ -965,19 +965,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: missing test
 - found: #109
 
-### K114 · The floor `SimpleSplines = "0.3.5"` has no `evaluate!`, so the Low Vlasov schemes fail at the `[compat]` floors.
-
-- location: `Project.toml` `SimpleSplines = "0.3.5, 0.4, 0.5"`
-- evidence: `src/MultisymplecticIntegrators.jl` imports `evaluate! as spline_evaluate!` from
-  SimpleSplines, and `src/couplings/low_variational.jl` calls it. SimpleSplines adds `evaluate!` in
-  0.4.0 (its `CHANGELOG.md`). The Downgrade job 150622180323 of #112 (Julia 1.13.5, SimpleSplines
-  0.3.5) errors 14 times with ``UndefVarError: `spline_evaluate!` not defined in
-  `MultisymplecticIntegrators` `` in `_low_step!`, at `test/problems/low_vlasov_1d1v.jl` and the
-  other Low Vlasov tests. The last Downgrade run of `main` that passed, 47828358877 on 2baacc6,
-  predates the import. A floor of `0.4` is the candidate fix; it is not verified.
-- kind: defect
-- found: #112
-
 ### K115 · The weight normalisation of the 1D1V and 2D2V seeding overflows or underflows at a large `f₀` or a strong velocity stretch.
 
 - location: `src/couplings/low_variational_2d.jl` `function _seed_low_2d_particles(`
