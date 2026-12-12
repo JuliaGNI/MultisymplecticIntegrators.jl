@@ -898,6 +898,72 @@ end
 
             res_zeroA = saddle_inf_sup(zeros(T, 4, 4), B_huge)
             @test res_zeroA.reduced_smin == zero(T) && isinf(res_zeroA.reduced_cond)
+
+            # Disparate scales between range(B') and ker(B) (support-restricted scaling)
+            big_s = T === Float32 ? 1.0f25 : 1e200
+            small_s = T === Float32 ? 1.0f-25 : 1e-200
+            A_disp = Matrix(Diagonal(T[big_s, small_s, T(2) * small_s]))
+            B_unit = T[one(T) zero(T) zero(T)]
+            res_disp = saddle_inf_sup(A_disp, B_unit)
+            assert_no_upcast(
+                (; res_disp.inf_sup, res_disp.reduced_smin, res_disp.reduced_cond,
+                    res_disp.full_smin, res_disp.full_cond),
+                T)
+            @test isapprox(res_disp.reduced_smin, small_s; rtol = 16 * eps(T))
+            @test isapprox(res_disp.reduced_cond, T(2); rtol = 16 * eps(T))
+
+            # Non-power-of-2 disparate scales and extreme-scale sweep on ker(B)
+            A_np2 = Matrix(Diagonal(T[T(2.7e8), T(1.3e-8), T(3.1e-8)]))
+            res_np2 = saddle_inf_sup(A_np2, B_unit)
+            assert_no_upcast(
+                (; res_np2.inf_sup, res_np2.reduced_smin, res_np2.reduced_cond,
+                    res_np2.full_smin, res_np2.full_cond),
+                T)
+            @test isapprox(res_np2.reduced_smin, T(1.3e-8); rtol = 16 * eps(T))
+            @test isapprox(res_np2.reduced_cond, T(3.1e-8) / T(1.3e-8); rtol = 16 * eps(T))
+
+            for s in (nextfloat(zero(T)), floatmin(T), T(1.3e-8), T(2.7e8))
+                s2 = T(2.7) * s
+                A_ext = Matrix(Diagonal(T[T(0.8) * floatmax(T), s, s2]))
+                res_ext = saddle_inf_sup(A_ext, B_unit)
+                assert_no_upcast(
+                    (; res_ext.inf_sup, res_ext.reduced_smin, res_ext.reduced_cond,
+                        res_ext.full_smin, res_ext.full_cond),
+                    T)
+                @test isapprox(res_ext.reduced_smin, s; rtol = 16 * eps(T))
+                @test isapprox(res_ext.reduced_cond, s2 / s; rtol = 16 * eps(T))
+            end
+
+            # Zero on ker(B) with huge nonzero entry on range(B')
+            A_zker = Matrix(Diagonal(T[T(1.3e20), zero(T), zero(T)]))
+            res_zker = saddle_inf_sup(A_zker, B_unit)
+            assert_no_upcast(
+                (; res_zker.inf_sup, res_zker.reduced_smin, res_zker.reduced_cond,
+                    res_zker.full_smin, res_zker.full_cond),
+                T)
+            @test res_zker.reduced_smin == zero(T) && isinf(res_zker.reduced_cond)
+
+            # 1x1 saddle (m = 0 and m = 1)
+            A_1 = reshape(T[2.5], 1, 1)
+            res_1_m0 = saddle_inf_sup(A_1, zeros(T, 0, 1))
+            assert_no_upcast(
+                (; res_1_m0.inf_sup, res_1_m0.reduced_smin, res_1_m0.reduced_cond,
+                    res_1_m0.full_smin, res_1_m0.full_cond),
+                T)
+            @test res_1_m0.m == 0 && res_1_m0.n == 1 && res_1_m0.surjective &&
+                  isinf(res_1_m0.inf_sup) && res_1_m0.null_dim == 1
+            @test isapprox(res_1_m0.reduced_smin, T(2.5); rtol = 16 * eps(T))
+            @test isapprox(res_1_m0.reduced_cond, one(T); rtol = 16 * eps(T))
+
+            res_1_m1 = saddle_inf_sup(A_1, reshape(T[1.7], 1, 1))
+            assert_no_upcast(
+                (; res_1_m1.inf_sup, res_1_m1.reduced_smin, res_1_m1.reduced_cond,
+                    res_1_m1.full_smin, res_1_m1.full_cond),
+                T)
+            @test res_1_m1.m == 1 && res_1_m1.n == 1 && res_1_m1.surjective &&
+                  res_1_m1.null_dim == 0
+            @test isapprox(res_1_m1.inf_sup, T(1.7); rtol = 16 * eps(T))
+            @test isnan(res_1_m1.reduced_smin) && isinf(res_1_m1.reduced_cond)
         end
 
         # Non-concrete and integer inputs
@@ -1056,6 +1122,77 @@ end
             assert_no_upcast((; res_zJ.residual, res_zJ.numerator, res_zJ.denominator), T)
             @test res_zJ.rank == 0 && res_zJ.relative
             @test isapprox(res_zJ.residual, one(T); rtol = 16 * eps(T))
+
+            # Weighted disparate-scale ap/ac without unweighted underflow
+            ap_wu = T === Float32 ? Float32[0.0f0, 1.0f-18] : Float64[0.0, 1e-130]
+            ac_wu = T === Float32 ? Float32[1.0f36, 0.0f0] : Float64[1e200, 0.0]
+            w_wu = T === Float32 ? Float32[1.0f-36, 1.0f36] : Float64[1e-308, 1e308]
+            exp_wu = T === Float32 ? 1.0f0 : 1e24
+            res_wu = normal_manifold_residual(
+                ap_wu, ac_wu, reshape(T[one(T), zero(T)], 2, 1), w_wu)
+            assert_no_upcast((; res_wu.residual, res_wu.numerator, res_wu.denominator), T)
+            @test res_wu.relative
+            @test isapprox(res_wu.denominator, exp_wu; rtol = 16 * eps(T))
+            @test isapprox(res_wu.numerator, exp_wu; rtol = 16 * eps(T))
+            @test isapprox(res_wu.numerator, res_wu.denominator; rtol = 16 * eps(T))
+            @test isapprox(res_wu.residual, one(T); rtol = 16 * eps(T))
+
+            # Weighted disparate-scale Jacobian columns without unweighted underflow
+            w_ju = T[nextfloat(zero(T)), floatmax(T)]
+            J_ju = T === Float32 ?
+                   Float32[ldexp(1.0f0, 127) 0.0f0; 0.0f0 ldexp(1.0f0, -23)] :
+                   Float64[ldexp(1.0, 1023) 0.0; 0.0 ldexp(1.0, -52)]
+            res_ju = normal_manifold_residual(
+                T[zero(T), one(T)], T[zero(T), zero(T)], J_ju, w_ju)
+            assert_no_upcast((; res_ju.residual, res_ju.numerator, res_ju.denominator), T)
+            @test res_ju.rank == 2
+            @test res_ju.residual ≤ 16 * eps(T)
+
+            # Non-power-of-2 disparate weighted probe
+            ap_np2 = T[zero(T), T(1.3e-8)]
+            ac_np2 = T[T(2.7e8), zero(T)]
+            J_np2 = reshape(T[T(3.1), zero(T)], 2, 1)
+            w_np2 = T[T(1.7e-16), T(2.3e16)]
+            res_np2 = normal_manifold_residual(ap_np2, ac_np2, J_np2, w_np2)
+            assert_no_upcast(
+                (; res_np2.residual, res_np2.numerator, res_np2.denominator), T)
+            @test res_np2.relative
+            @test isapprox(res_np2.residual, one(T); rtol = 16 * eps(T))
+            @test isapprox(res_np2.numerator, sqrt(T(2.3e16)) * T(1.3e-8); rtol = 16 *
+                                                                                  eps(T))
+
+            # Exact cancellation on a subnormal index must not pollute the residual exponent
+            ap_sub = T === Float32 ? Float32[nextfloat(0.0f0), 1.0f-30] :
+                     Float64[nextfloat(0.0), 1e-200]
+            ac_sub = T === Float32 ? Float32[nextfloat(0.0f0), 0.0f0] :
+                     Float64[nextfloat(0.0), 0.0]
+            w_sub = T === Float32 ? Float32[nextfloat(0.0f0), 1.0f-36] :
+                    Float64[nextfloat(0.0), 1e-300]
+            res_sub = normal_manifold_residual(
+                ap_sub, ac_sub, reshape(T[one(T), zero(T)], 2, 1), w_sub)
+            assert_no_upcast(
+                (; res_sub.residual, res_sub.numerator, res_sub.denominator), T)
+            @test res_sub.relative
+            @test isapprox(res_sub.residual, one(T); rtol = 16 * eps(T))
+
+            # 1-element (N = 1, p = 1) tangent and zero-ap extreme-scale sweep
+            for s in (nextfloat(zero(T)), floatmin(T), T(1.3e-8), T(1.3e8),
+                floatmax(T) / T(4))
+                res_1t = normal_manifold_residual(
+                    T[s], T[zero(T)], reshape(T[s], 1, 1), T[s])
+                assert_no_upcast(
+                    (; res_1t.residual, res_1t.numerator, res_1t.denominator), T)
+                @test res_1t.relative && res_1t.rank == 1
+                @test res_1t.residual ≤ 16 * eps(T)
+
+                res_1z = normal_manifold_residual(
+                    T[zero(T)], T[s], reshape(T[zero(T)], 1, 1), T[s])
+                assert_no_upcast(
+                    (; res_1z.residual, res_1z.numerator, res_1z.denominator), T)
+                @test !res_1z.relative && res_1z.rank == 0 &&
+                      res_1z.denominator == zero(T)
+                @test res_1z.residual == res_1z.numerator
+            end
         end
 
         # Non-concrete and integer inputs
@@ -1088,6 +1225,10 @@ end
             Float32[1, 2], Float32[0, 0], Float32[1; 2;;], Float32[1.0f0, -0.0f0])
         @test_throws r"^ArgumentError: normal_manifold_residual: .*finite" normal_manifold_residual(
             [NaN, 1.0, 2.0], [0.0, 0.0, 0.0], J2, [1.0, 1.0, 1.0])
+        @test_throws r"^ArgumentError: normal_manifold_residual: .*finite" normal_manifold_residual(
+            [1.0, 2.0, 3.0], [Inf, 0.0, 0.0], J2, [1.0, 1.0, 1.0])
+        @test_throws r"^ArgumentError: normal_manifold_residual: .*finite" normal_manifold_residual(
+            [1.0, 2.0, 3.0], [0.0, 0.0, 0.0], J2, [1.0, Inf, 1.0])
         @test_throws r"^ArgumentError: normal_manifold_residual: .*Bool" normal_manifold_residual(
             [true, false, true], [0.0, 0.0, 0.0], J2, [1.0, 1.0, 1.0])
         @test_throws r"^ArgumentError: normal_manifold_residual: .*real" normal_manifold_residual(
@@ -1356,7 +1497,15 @@ end
 
         audits = (symplecticity_defect, legendre_nondegeneracy, saddle_inf_sup,
             normal_manifold_residual, caustic_margin, gauge_nullity_audit,
-            pareto_frontier_summary)
+            pareto_frontier_summary,
+            MultisymplecticIntegrators._symplecticity_defect_typed,
+            MultisymplecticIntegrators._legendre_nondegeneracy_typed,
+            MultisymplecticIntegrators._saddle_inf_sup_typed,
+            MultisymplecticIntegrators._normal_manifold_residual_typed,
+            MultisymplecticIntegrators._caustic_margin_typed,
+            MultisymplecticIntegrators._gauge_nullity_audit_typed,
+            MultisymplecticIntegrators._weighted_split,
+            MultisymplecticIntegrators._split_diff)
         scanned = 0
         for fn in audits
             for m in methods(fn)
@@ -1365,6 +1514,6 @@ end
                 scanned += 1
             end
         end
-        @test scanned ≥ 7
+        @test scanned ≥ 15
     end
 end

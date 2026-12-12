@@ -734,14 +734,27 @@ end
     return isfinite(diff) ? diff / h : (a / h - b / h)
 end
 
-@inline function _ldexp_scaled(x::T, y::T, e::Int) where {T <: AbstractFloat}
-    (iszero(x) || iszero(y)) && return zero(T)
-    return ldexp(significand(x) * significand(y), exponent(x) + exponent(y) + e)
+@inline function _weighted_split(sw_m::T, sw_e::Int, x::T) where {T <: AbstractFloat}
+    iszero(x) && return (zero(T), 0, false)
+    mx, ex = frexp(x)
+    mp, ep = frexp(sw_m * mx)
+    return (mp, sw_e + ex + ep, true)
 end
 
-@inline function _ldexp_ratio(x::T, y::T, e::Int) where {T <: AbstractFloat}
-    iszero(x) && return zero(T)
-    return ldexp(significand(x) / significand(y), exponent(x) - exponent(y) + e)
+@inline function _split_diff(mp::T, ep::Int, nzp::Bool, mc::T, ec::Int,
+        nzc::Bool) where {T <: AbstractFloat}
+    if !nzp && !nzc
+        return (zero(T), 0, false)
+    elseif !nzc
+        return (mp, ep, true)
+    elseif !nzp
+        return (-mc, ec, true)
+    end
+    ei = max(ep, ec)
+    d = ldexp(mp, ep - ei) - ldexp(mc, ec - ei)
+    iszero(d) && return (zero(T), 0, false)
+    md, ed = frexp(d)
+    return (md, ei + ed, true)
 end
 
 function _copy_step_vec!(
@@ -927,15 +940,29 @@ function _saddle_inf_sup_typed(
         inf_sup = m > n ? zero(T) : sB_scaled[m] * scale_B
         null_dim = n - rank_B
         if null_dim > 0
-            scale_A = maximum(abs, Af)
-            if iszero(scale_A)
+            Z = view(F_B.V, :, (rank_B + 1):n)
+            idx = Int[]
+            sizehint!(idx, n)
+            for i in 1:n
+                has_nz = false
+                for j in 1:null_dim
+                    if !iszero(Z[i, j])
+                        has_nz = true
+                        break
+                    end
+                end
+                has_nz && push!(idx, i)
+            end
+            Z_sub = view(Z, idx, :)
+            A_sub = Af[idx, idx]
+            scale_sub = maximum(abs, A_sub)
+            if iszero(scale_sub)
                 reduced_smin = zero(T)
                 reduced_cond = T(Inf)
             else
-                Z = view(F_B.V, :, (rank_B + 1):n)
-                A_red_unit = transpose(Z) * (Af ./ scale_A) * Z
+                A_red_unit = transpose(Z_sub) * (A_sub ./ scale_sub) * Z_sub
                 smin_red_unit, _, reduced_cond, _, _ = _scaled_extreme_svdvals(A_red_unit)
-                reduced_smin = smin_red_unit * scale_A
+                reduced_smin = smin_red_unit * scale_sub
             end
         else
             reduced_smin = T(NaN)
@@ -1001,46 +1028,79 @@ function _normal_manifold_residual_typed(::Type{T}, a_pde::AbstractVector,
     end
     N, p = size(Jf)
     rtol_val = _resolve_rtol(T, "normal_manifold_residual", rtol, max(N, p))
-    sw = sqrt.(wf)
-    sw_scale = maximum(sw)
-    sw_unit = sw ./ sw_scale
-    a_max = max(maximum(abs, ap), maximum(abs, ac))
-    if iszero(a_max)
-        e_a = 0
-        e_vs = 0
-        v_has = false
-        vap = zeros(T, N)
-        v_dir = zeros(T, N)
-        d_max = zero(T)
-    else
-        e_a = exponent(a_max)
-        a_amp = ldexp(one(T), e_a)
-        vap = sw_unit .* (ap ./ a_amp)
-        vac = sw_unit .* (ac ./ a_amp)
-        d_max = maximum(abs, vap)
-        v_scaled = vap .- vac
-        v_sub_max = maximum(abs, v_scaled)
-        if iszero(v_sub_max)
-            e_vs = 0
-            v_has = false
-            v_dir = v_scaled
-        else
-            e_vs = exponent(v_sub_max)
-            v_has = true
-            v_dir = v_scaled ./ ldexp(one(T), e_vs)
+    sw_m = Vector{T}(undef, N)
+    sw_e = Vector{Int}(undef, N)
+    for i in 1:N
+        m_i, e_i = frexp(sqrt(wf[i]))
+        sw_m[i] = m_i
+        sw_e[i] = e_i
+    end
+    vap_m = Vector{T}(undef, N)
+    vap_e = Vector{Int}(undef, N)
+    vap_nz = Vector{Bool}(undef, N)
+    v_m = Vector{T}(undef, N)
+    v_e = Vector{Int}(undef, N)
+    v_nz = Vector{Bool}(undef, N)
+    has_vap = false
+    e_vap_max = 0
+    has_v = false
+    e_v_max = 0
+    for i in 1:N
+        mp, ep, nzp = _weighted_split(sw_m[i], sw_e[i], ap[i])
+        mc, ec, nzc = _weighted_split(sw_m[i], sw_e[i], ac[i])
+        vap_m[i] = mp
+        vap_e[i] = ep
+        vap_nz[i] = nzp
+        if nzp
+            e_vap_max = has_vap ? max(e_vap_max, ep) : ep
+            has_vap = true
+        end
+        mv, ev, nzv = _split_diff(mp, ep, nzp, mc, ec, nzc)
+        v_m[i] = mv
+        v_e[i] = ev
+        v_nz[i] = nzv
+        if nzv
+            e_v_max = has_v ? max(e_v_max, ev) : ev
+            has_v = true
         end
     end
-    J_scale = maximum(abs, Jf)
-    if iszero(J_scale)
+    v_dir = zeros(T, N)
+    if has_v
+        for i in 1:N
+            v_nz[i] && (v_dir[i] = ldexp(v_m[i], v_e[i] - e_v_max))
+        end
+    end
+    Jw_m = Matrix{T}(undef, N, p)
+    Jw_e = Matrix{Int}(undef, N, p)
+    Jw_nz = Matrix{Bool}(undef, N, p)
+    has_J = false
+    e_J_max = 0
+    for j in 1:p
+        for i in 1:N
+            mj, ej, nzj = _weighted_split(sw_m[i], sw_e[i], Jf[i, j])
+            Jw_m[i, j] = mj
+            Jw_e[i, j] = ej
+            Jw_nz[i, j] = nzj
+            if nzj
+                e_J_max = has_J ? max(e_J_max, ej) : ej
+                has_J = true
+            end
+        end
+    end
+    if !has_J
         rank = 0
         r_perp_dir = v_dir
     else
-        Jw_unit = sw_unit .* (Jf ./ J_scale)
-        Jw_unit ./= maximum(abs, Jw_unit)
+        Jw_unit = zeros(T, N, p)
+        for j in 1:p
+            for i in 1:N
+                Jw_nz[i, j] && (Jw_unit[i, j] = ldexp(Jw_m[i, j], Jw_e[i, j] - e_J_max))
+            end
+        end
         F = svd!(Jw_unit)
         smax = F.S[1]
         rank = count(s -> s > rtol_val * smax, F.S)
-        if rank == 0 || !v_has
+        if rank == 0 || !has_v
             r_perp_dir = v_dir
         else
             U = view(F.U, :, 1:rank)
@@ -1049,18 +1109,21 @@ function _normal_manifold_residual_typed(::Type{T}, a_pde::AbstractVector,
             r_perp_dir = r_perp_dir .- U * (transpose(U) * r_perp_dir)
         end
     end
-    num_dir = v_has ? T(norm(r_perp_dir)) : zero(T)
-    numerator = _ldexp_scaled(sw_scale, num_dir, e_a + e_vs)
-    if iszero(d_max)
+    num_dir = has_v ? T(norm(r_perp_dir)) : zero(T)
+    numerator = iszero(num_dir) ? zero(T) : ldexp(num_dir, e_v_max)
+    if !has_vap
         denominator = zero(T)
         relative = false
         residual = numerator
     else
-        e_d = exponent(d_max)
-        den_dir = T(norm(vap ./ ldexp(one(T), e_d)))
-        denominator = _ldexp_scaled(sw_scale, den_dir, e_a + e_d)
+        vap_dir = zeros(T, N)
+        for i in 1:N
+            vap_nz[i] && (vap_dir[i] = ldexp(vap_m[i], vap_e[i] - e_vap_max))
+        end
+        den_dir = T(norm(vap_dir))
+        denominator = iszero(den_dir) ? zero(T) : ldexp(den_dir, e_vap_max)
         relative = true
-        residual = _ldexp_ratio(num_dir, den_dir, e_vs - e_d)
+        residual = iszero(num_dir) ? zero(T) : ldexp(num_dir / den_dir, e_v_max - e_vap_max)
     end
     return (; residual, numerator, denominator, rank, relative)
 end
