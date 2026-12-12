@@ -7,13 +7,11 @@ using GeometricSolutions
 using LinearAlgebra: Diagonal, I, Symmetric, UpperTriangular, axpy!,
                      bunchkaufman, cholesky, dot, eigen, ldiv!, mul!, norm, qr, rdiv!
 using SimpleSplines
-using SimpleSolvers
 import GeometricSolvers
 import ForwardDiff: Dual, Tag, gradient, jacobian, partials as dual_partials, value
 using SparseArrays
 using Random: AbstractRNG, Xoshiro
 using Symbolics
-using Base: structdiff
 
 import SimpleSplines: SplineQuadrature, TensorProductBasis, TensorProductQuadrature,
                       BSplineBasis, Mesh, UniformMesh, evaluate,
@@ -21,24 +19,22 @@ import SimpleSplines: SplineQuadrature, TensorProductBasis, TensorProductQuadrat
                       basis, bases, basis_index, basis_integrals, basis_values,
                       breakpoints, degree, mesh, nbasis, ncells, quadrature_nodes,
                       quadrature_weights, l2_projection!, nodes as spline_nodes
-import SimpleSolvers: initial_residual, method, solve_with_status!, NonlinearSolverException
-import SimpleSolvers: config, isconverged
 import AbstractNeuralNetworks: Chain, Dense, NeuralNetwork, layers, params
 import NeuralNetworkParameters: flatten, mapparameters, unflatten
 import SymbolicNeuralNetworks: SymbolicNeuralNetwork, Jacobian, derivative,
                                build_flat_function, flat_parameter_gradient
 import GeometricBase: datatype, timetype, arrtype, equtype, timespan, timestep, parameters,
-                      periodicity, ntime, initialstate, timesteps, integrate, update!,
-                      nodes
+                      periodicity, ntime, initialstate, integrate, update!, nodes
 import GeometricEquations: initial_conditions, GeometricProblem, GeometricEquation,
                            compute_vectorfields!, problem, equation
-import GeometricIntegratorsBase: GeometricIntegrator, solutionstep, reset!, integrate!,
-                                 cache, current, default_extrapolation, NoExtrapolation
-import GeometricIntegratorsBase: Cache, CacheType, IntegratorCache, check_solver_status,
+import GeometricIntegratorsBase: GeometricIntegrator, reset!, cache, default_extrapolation,
+                                 NoExtrapolation
+import GeometricIntegratorsBase: Cache, CacheType, IntegratorCache,
                                  nlsolution, default_solver, default_options,
-                                 initial_guess!,
+                                 initial_guess!, method, init, solve!, solve_step!,
+                                 solver_options,
                                  integrate_step!, residual!, solver, initsolver,
-                                 solverstate, copy_internal_variables!, internal
+                                 copy_internal_variables!, internal
 import GeometricSolutions: ntimesteps
 
 # abstract types

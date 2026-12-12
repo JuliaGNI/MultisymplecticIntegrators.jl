@@ -518,7 +518,9 @@ nonlinear solver determines the step's unknowns, the cache records the solve, an
 writes the solved level into the solution and the cache.
 
 The convergence of the step is recorded under `residual ≤ f_abstol + f_reltol · r₀`, with the
-tolerances of the method's own solver options, exactly as the slab integrator records it.
+tolerances of the method's own solver options, exactly as the slab integrator records it. The step
+returns the `GeometricSolvers.SolverStatus` of `solve_step!`, which GeometricIntegratorsBase's run
+acts on; a step whose status is `NONFINITE` or `SINGULAR` records nothing and updates nothing.
 """
 function integrate_step!(sol, history, params,
         int::GeometricIntegrator{<:BoxScheme, <:LagrangianPDEProblem})
@@ -527,13 +529,12 @@ function integrate_step!(sol, history, params,
     c.steps == 0 && read_initial_level!(c, sol)
     boundary_data!(c, sol, p)
     x = nlsolution(int)
-    s = solver(int)
-    r₀ = guess_residual(config(s), x, sol, params, int)
-    status = solve_with_status!(x, s, solverstate(int), (sol, params, int))
-    check_solver_status(status, int)
-    record_step!(c, status, solverstate(int), r₀, config(s))
+    r₀ = guess_residual(x, sol, params, int)
+    status = solve_step!(int, sol, params)
+    ends_run(status) && return status
+    record_step!(c, status, r₀, solver(int).options)
     update!(sol, params, x, int)
-    return nothing
+    return status
 end
 
 # The first step of a run starts at the problem's initial data, which the solution step holds.

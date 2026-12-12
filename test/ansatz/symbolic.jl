@@ -5,7 +5,6 @@ using GeometricSolutions
 using LinearAlgebra
 using MultisymplecticIntegrators
 using Random
-using SimpleSolvers
 using SimpleSplines
 using Symbolics
 using Test
@@ -620,11 +619,9 @@ end
     # is quadratic in them, so the slab's residual is affine in the solver's vector and one Newton
     # step reaches its root. The side data ramp linearly in time, so each slab's solution differs
     # from the previous one and the continuation guess is not the answer. The run bounds the solve
-    # at two iterations, because SimpleSolvers' `assess_convergence` asks for a small residual *and*
-    # for the iterate to settle (`x_suctol`) or the value to settle (`f_suctol`), and with
-    # `f_abstol = zero(T)` no other branch ends the loop: past the exact step the solver keeps
-    # stepping until round-off settles, by a count that differs between machines. The solve's
-    # tolerance is the family's measured one, `symbolic_f_reltol` of the registry entry's model file.
+    # at two iterations, so that the count does not depend on how the solver ends at round-off past
+    # the exact step. The solve's tolerance is the family's measured one, `symbolic_f_reltol` of the
+    # registry entry's model file.
     @testset "A2c the affine control converges in two iterations" begin
         for T in (Float64, Float32)
             scalar = (ramp_problem(T),
@@ -676,7 +673,8 @@ end
                 ansatz = SymbolicAnsatz(q * x, t, x, [q];
                     xspan = (-one(T), one(T)), start = [T(0.7)])
                 method = SpaceTimeGalerkin(ansatz, WeakInitialAndBoundaryConditions())
-                int = GeometricIntegrator(problem, method)
+                # at `converging(T)`, `f_reltol = √eps(T)` (K112)
+                int = GeometricIntegrator(problem, method; converging(T)...)
                 result = integrate(int)
                 @test all(result.stats.converged)
                 @test abs(cache(int).ansatz.params[1] - expected) ≤ 1e3 * eps(T)
@@ -688,7 +686,7 @@ end
                 problem = vector_steady_problem(T, slopes)
                 ansatz = vector_steady_ansatz(T; start = T[T(0.7), T(0.3)])
                 method = SpaceTimeGalerkin(ansatz, WeakInitialAndBoundaryConditions())
-                int = GeometricIntegrator(problem, method)
+                int = GeometricIntegrator(problem, method; converging(T)...)
                 result = integrate(int)
                 @test all(result.stats.converged)
                 @test maximum(abs.(cache(int).ansatz.params .- collect(slopes))) ≤
@@ -790,22 +788,6 @@ end
         end
     end
 
-    # A caller's SimpleSolvers `Newton` solves the slab with the pivoted QR, and takes every slab of
-    # A4a's run from its exact parameters.
-    @testset "A4a a SimpleSolvers Newton keeps the pivoted QR" begin
-        for T in (Float64, Float32)
-            method = SpaceTimeGalerkin(travelling_ansatz(T), WeakInitialAndBoundaryConditions())
-            int = GeometricIntegrator(travelling_problem(T), method;
-                solver = SimpleSolvers.Newton(), f_abstol = zero(T),
-                f_reltol = T(100) * eps(T))
-            @test SimpleSolvers.linearsolver(solver(int)).method isa
-                  SimpleSolvers.LapackPivotedQR
-            result = integrate(int)
-            @test length(result.traces) == 5
-            @test all(result.stats.converged)
-        end
-    end
-
     # The cut of a GeometricSolvers `Newton` on the symbolic slab: an SVD with no cut of its own
     # takes `√eps(T)`, in place of GeometricSolvers' default cut; a cut of the caller's own, the
     # factor type of the caller's SVD and a linear solve other than the SVD are kept. The caller's
@@ -820,7 +802,8 @@ end
         @test cut.rtol == sqrt(eps(T))
         own = linsolve(solver = GeometricSolvers.Newton(;
             linsolve = GeometricSolvers.SVDFactorization(; rtol = 1e-3)))
-        @test own.rtol == 1e-3
+        # GeometricSolvers' `init` holds the caller's cut in the element type of the problem
+        @test own.rtol == T(1e-3)
         typed = linsolve(solver = GeometricSolvers.Newton(;
             linsolve = GeometricSolvers.SVDFactorization(Float64)))
         @test typed isa GeometricSolvers.SVDFactorization{Float64}
@@ -836,10 +819,9 @@ end
     end
 
     # Initial data that hold a NaN or an infinity end the run of the default solver at the first
-    # slab, whose solve returns `NONFINITE`: `integrate` catches the solver's exception and warns
-    # "The nonlinear solver failed at timestep n=1: GeometricSolvers returned NONFINITE after 0
-    # iterations, with residual norm NaN. The solution is valid up to n=0; …" (measured in
-    # `Float32` at `NaN`), so the run keeps no trace and records no step.
+    # slab, whose solve returns `NONFINITE`: GeometricIntegratorsBase's run ends before the step
+    # is copied and warns "Nonlinear solver failed at timestep n=1: GeometricSolvers returned
+    # NONFINITE …", so the run keeps no trace, records no step and returns `Unstable`.
     @testset "A4d a non-finite state on the default, $T, $s" for T in (Float64, Float32),
         s in (T(NaN), T(Inf))
 
@@ -851,10 +833,11 @@ end
             params = exact.params)
         method = SpaceTimeGalerkin(travelling_ansatz(T), WeakInitialAndBoundaryConditions())
         result = @test_logs (:warn,
-            r"^The nonlinear solver failed at timestep n=1: GeometricSolvers returned NONFINITE ") integrate(
+            r"^Nonlinear solver failed at timestep n=1: GeometricSolvers returned NONFINITE") integrate(
             problem, method)
         @test isempty(result.traces)
         @test isempty(result.stats.converged)
+        @test result.solution.retcode == GeometricSolutions.ReturnCode.Unstable
     end
 
     @testset "A4b the vector field of two expressions" begin

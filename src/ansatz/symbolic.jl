@@ -405,34 +405,14 @@ end
 """
     newton_cut(ansatz::SymbolicAnsatz, ::Type{T})
 
-A symbolic slab's SVD is cut at `√eps(T)`, the default cut of the pivoted QR that its SimpleSolvers
-`Newton` takes.
+A symbolic slab's SVD is cut at `√eps(T)`.
+
+The symbolic family solves its slab with a rank-revealing linear solve. The multiplier coupling's
+Jacobian is a saddle point whose constraint rows depend only on the field, so its rank is at most
+twice the parameter count: for the three-parameter travelling wave `p₁ sin(p₂x − p₃t̂)` on a trace
+basis of degree one and two cells, the first slab's `10 × 10` matrix has rank 6, and its four
+smallest singular values are at round-off. The minimum-norm step of the truncated SVD solves a
+consistent system exactly and drops the directions the rank does not carry, where a factorisation
+without rank detection loses the descent direction.
 """
 newton_cut(::SymbolicAnsatz, ::Type{T}) where {T} = sqrt(eps(T))
-
-"""
-    initsolver(solvermethod, method, caches)
-
-The symbolic family solves its slab with a rank-revealing linear solve: here a caller's
-SimpleSolvers `Newton` takes a pivoted QR, as the family's default GeometricSolvers `Newton` takes
-the cut SVD.
-
-The multiplier coupling's Jacobian is a saddle point whose constraint rows depend only on the
-field, so its rank is at most twice the parameter count: for the three-parameter travelling wave
-`p₁ sin(p₂x − p₃t̂)` on a trace basis of degree one and two cells, the first slab's `10 × 10`
-matrix has rank 6, and its four smallest singular values are at round-off. The minimum-norm step
-of a complete orthogonal factorization solves a consistent system exactly and drops the
-directions the rank does not carry, where a factorisation without rank detection loses the
-descent direction: started at its exact parameters, that run takes three to 29 iterations per
-slab with the ecosystem's LU and reaches the tolerance on its first slab alone in `Float64`,
-where the pivoted QR converges in two iterations at every slab in both precisions. A caller's
-`linear_solver_method` overrides the QR.
-"""
-function initsolver(solvermethod::Newton,
-        method::SpaceTimeGalerkin{<:SymbolicAnsatz}, caches::CacheDict; kwargs...)
-    options = merge((; linear_solver_method = SimpleSolvers.LapackPivotedQR()),
-        values(kwargs))
-    return invoke(initsolver,
-        Tuple{NonlinearSolverMethod, SpaceTimeGalerkin, CacheDict},
-        solvermethod, method, caches; options...)
-end

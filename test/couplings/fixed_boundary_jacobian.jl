@@ -6,7 +6,6 @@ using GeometricSolutions
 using LinearAlgebra: BLAS, ColumnNorm, diag, norm, qr
 using MultisymplecticIntegrators
 using Random
-using SimpleSolvers
 using Test
 
 import GeometricIntegratorsBase: GeometricIntegrator, cache, current, integrate!, reset!,
@@ -25,10 +24,9 @@ include("../helpers/fixed_boundary_setup.jl")
 @testset "FB2 the Jacobian is the derivative of the residual" begin
     rng = Xoshiro(11)
     drng = Xoshiro(12)
-    # `jacobian!` is SimpleSolvers' and writes the solver's own matrix, so it exists for a
-    # `NonlinearSolver`. The Levenberg–Marquardt a caller may name keeps no such matrix — it takes
-    # one SVD of the Jacobian at each accepted iterate — so the Jacobian of the residual is read
-    # through the family's default `Newton()` solver, on the same residual and the same block.
+    # The Jacobian of the residual is read by `jacobian_of`, the Jacobian that the problem of the
+    # Levenberg–Marquardt solver hands GeometricSolvers, on the slab of the family's default solver,
+    # with the same residual and the same block.
     #
     # N5's and N18's second check: the legs are `Wave`, `SineGordon` and all 24 seeded entries, in
     # both forms and both modes, at 16 vectors each, and at both element types. Each vector's `J` is
@@ -56,13 +54,12 @@ include("../helpers/fixed_boundary_setup.jl")
         for leg in legs, form in (:abg, :tsr), mode in (:all, :last_layer)
             problem = leg.problem
             ansatz = clause_ansatz(problem; form = form, mode = mode)
-            slab = fixed_slab(problem, ansatz; solver = Newton(), verbosity = 0)
+            slab = fixed_slab(problem, ansatz)
             reference = fixed_slab(leg.reference,
-                clause_ansatz(leg.reference; form = form, mode = mode);
-                solver = Newton(), verbosity = 0)
+                clause_ansatz(leg.reference; form = form, mode = mode))
             c = cache(slab.int)
-            s = solver(slab.int)
             p = parameters(problem)
+            step = (current(slab.solstep), p, slab.int)
             # at the slab's guess, as a run reaches the Jacobian: a `:last_layer` slab whose held
             # hidden layer is still zero has a zero Jacobian, whatever its residual is
             M.initial_guess!(current(slab.solstep), nothing, p, slab.int)
@@ -72,8 +69,7 @@ include("../helpers/fixed_boundary_setup.jl")
                 parameters(leg.reference), reference.int)
             for _ in 1:16
                 θ = 2 .* rand(rng, T, length(c.x)) .- 1
-                SimpleSolvers.jacobian!(s, θ, (current(slab.solstep), p, slab.int))
-                J = copy(SimpleSolvers.jacobianmatrix(s))
+                J = M.jacobian_of((b, z) -> M.residual!(b, z, step), θ, length(θ))
                 @test maximum(abs, J) ≥ T(1 // 100)
                 for _ in 1:3
                     d = T.(2 .* rand(drng, length(c.x)) .- 1)

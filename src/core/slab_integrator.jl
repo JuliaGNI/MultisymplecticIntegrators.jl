@@ -152,7 +152,7 @@ end
 
 The `Newton` with the caller's `linear_solver_method` as its `linsolve`, or as it is where the
 caller names none. Only a `GeometricSolvers.LinearMethod` is a linear solve of a GeometricSolvers
-`Newton`: a SimpleSolvers linear method is refused, not translated.
+`Newton`: any other value is refused with an `ArgumentError`.
 """
 with_linsolve(newton::GeometricSolvers.Newton, ::Nothing) = newton
 
@@ -175,7 +175,7 @@ function rebuild_newton(m::GeometricSolvers.Newton, linsolve)
 end
 
 """
-    initsolver(solvermethod::GeometricSolvers.Newton, method::SpaceTimeMethod, caches;
+    initsolver(solvermethod::GeometricSolvers.Newton, method::SpaceTimeMethod, caches, p;
         linear_solver_method = nothing, kwargs...)
 
 The solver of a slab or of the box scheme for a GeometricSolvers `Newton`: the caller's
@@ -184,92 +184,21 @@ and an `SVDFactorization` with no cut of its own then takes the method's [`newto
 the element type of the unknowns. The other options reach the solver as they are: the family's
 own `initsolver` for a GeometricSolvers method where it has one, GeometricIntegratorsBase's
 otherwise. A problem for which the method has no cache reaches that `initsolver` with the
-caller's method, which raises the ecosystem's `ArgumentError`.
+caller's method, which raises the ecosystem's `ArgumentError`. `p` is the prototype of the
+parameters of a step, which the solver is typed by.
+
+The direct linear solve of `linear_solver = true` keeps this solver too, and reads only the
+tolerances of its options.
 """
 function initsolver(solvermethod::GeometricSolvers.Newton, method::SpaceTimeMethod,
-        caches::CacheDict; linear_solver_method = nothing, kwargs...)
+        caches::CacheDict, p; linear_solver_method = nothing, kwargs...)
     x = nlsolution(caches)
     newton = ismissing(x) ? solvermethod :
              with_cut(with_linsolve(solvermethod, linear_solver_method),
         newton_cut(method, real(eltype(x))))
     return invoke(initsolver,
-        Tuple{GeometricSolvers.NonlinearMethod, typeof(method), CacheDict},
-        newton, method, caches; kwargs...)
-end
-
-"""
-    DirectLinearSolve{O}
-
-The solver of an integrator in the direct linear solve, `linear_solver = true`, of a SimpleSolvers
-nonlinear solver method: it holds the `options` that the method's solver would hold, and none of
-its buffers. The direct step solves with the factorisation that its cache holds, and reads only the
-tolerances `f_abstol` and `f_reltol` of these options, through `config`, to decide whether a step
-has converged.
-"""
-struct DirectLinearSolve{O} <: GeometricBase.AbstractSolver
-    options::O
-end
-
-config(s::DirectLinearSolve) = s.options
-
-"""
-    construction_keywords(solvermethod::NonlinearSolverMethod)
-
-The names of the keywords with which the solver of `solvermethod` builds its parts beside its
-`Options`, as SimpleSolvers 0.14 accepts them: `linear_solver_method`, `linesearch`, `jacobian`,
-`jacobian_prototype`, `refactorize` and `DF!` for `Newton`, which `QuasiNewton` builds, the same
-but `linesearch` for `DogLeg`, `jacobian` and `DF!` for `Picard`, and none for any other method,
-[`LevenbergMarquardt`](@ref) among them.
-"""
-construction_keywords(::NonlinearSolverMethod) = ()
-function construction_keywords(::Newton)
-    (:linear_solver_method, :linesearch, :jacobian, :jacobian_prototype, :refactorize,
-        :DF!)
-end
-function construction_keywords(::DogLeg)
-    (:linear_solver_method, :jacobian, :jacobian_prototype, :refactorize, :DF!)
-end
-construction_keywords(::Picard) = (:jacobian, :DF!)
-
-"""
-    direct_linear_solve(solvermethod, method, caches; kwargs...)
-
-The [`DirectLinearSolve`](@ref) of the direct linear solve: the SimpleSolvers `Options`, in the
-element type of the solver's vector, of the keywords that the integrator hands a nonlinear solver
-method — `default_options` of the method beneath the caller's own keywords. These are the options
-that the method's own solver would build, so the tolerances of a step are the same as under that
-solver. The keywords with which that solver builds its parts, its
-[`construction_keywords`](@ref), are accepted and dropped. Every other keyword reaches `Options`,
-so a keyword that the method's solver refuses raises the same `MethodError` as in the nonlinear
-solve. A problem for which the method has no cache raises the `ArgumentError` of the ecosystem's
-solver.
-"""
-function direct_linear_solve(
-        solvermethod::NonlinearSolverMethod, method::SpaceTimeGalerkin,
-        caches::CacheDict; kwargs...)
-    x = nlsolution(caches)
-    ismissing(x) && throw(ArgumentError(string(
-        nameof(typeof(method)), " does not support problems of type ",
-        nameof(typeof(equation(caches.problem))), ".")))
-    options = structdiff(values(kwargs), NamedTuple{construction_keywords(solvermethod)})
-    return DirectLinearSolve(SimpleSolvers.Options(eltype(x); options...))
-end
-
-"""
-    initsolver(solvermethod::NonlinearSolverMethod, method::SpaceTimeGalerkin, caches; kwargs...)
-
-The integrator's solver for a SimpleSolvers nonlinear solver method: the ecosystem's solver of the
-method, and, in the direct linear solve, only its options, in a [`DirectLinearSolve`](@ref). A
-family's own `initsolver` of a SimpleSolvers method passes on to this one. A GeometricSolvers
-method keeps its own solver in both modes, because that solver builds its buffers at its first
-solve, which the direct step never calls.
-"""
-function initsolver(solvermethod::NonlinearSolverMethod, method::SpaceTimeGalerkin,
-        caches::CacheDict; kwargs...)
-    method.linear_solver &&
-        return direct_linear_solve(solvermethod, method, caches; kwargs...)
-    return invoke(initsolver, Tuple{NonlinearSolverMethod, GeometricMethod, CacheDict},
-        solvermethod, method, caches; kwargs...)
+        Tuple{GeometricSolvers.NonlinearMethod, typeof(method), CacheDict, Any},
+        newton, method, caches, p; kwargs...)
 end
 
 """
@@ -835,8 +764,7 @@ end
 
 Whether a step's nonlinear solve converged: `residual ≤ f_abstol + f_reltol · initial_residual`,
 with the tolerances of the solver's `options`. The relative term counts only for a finite
-`initial_residual`, as in SimpleSolvers' own residual test, so the bound is finite and a residual
-of `Inf` or `NaN` never converges.
+`initial_residual`, so the bound is finite and a residual of `Inf` or `NaN` never converges.
 """
 function step_converged(residual, initial_residual, options)
     relative = isfinite(initial_residual) ? options.f_reltol * initial_residual :
@@ -845,47 +773,61 @@ function step_converged(residual, initial_residual, options)
 end
 
 """
-    guess_residual(options, x, sol, params, int)
+    guess_residual(x, sol, params, int)
 
-The norm of a step's residual at its guess `x`, evaluated before the solve where the solver's
-status does not carry it.
-
-A GeometricSolvers solver, whose `options` are a `GeometricSolvers.Options`, reports the residual
-norm at the iterate it returns and none at the guess: the residual is evaluated once at `x`, and
-its Euclidean norm `‖F(x)‖₂` returned. A SimpleSolvers solver keeps the initial residual in its
-state, so no residual is evaluated, and the answer is `nothing`.
+The norm of a step's residual at its guess `x`, evaluated before the solve, because the solver's
+status reports the residual norm at the iterate it returns and none at the guess: the residual is
+evaluated once at `x`, and its Euclidean norm `‖F(x)‖₂` returned.
 """
-guess_residual(options, x, sol, params, int) = nothing
-
-function guess_residual(::GeometricSolvers.Options, x, sol, params, int)
+function guess_residual(x, sol, params, int)
     b = similar(x)
     residual!(b, x, sol, params, int)
     return norm(b)
 end
 
 """
-    record_step!(cache, status, state, r₀, options)
+    record_step!(cache, status, r₀, options)
 
 Push the record of one solved step into the cache: the iterations, the residual, the initial
 residual, and the verdict of [`step_converged`](@ref) under the solver's `options`.
 
-The type of `options` chooses the record, as in [`guess_residual`](@ref). A SimpleSolvers status
-gives the residual as `rfₐ`, its `state` the initial residual. Under a `GeometricSolvers.Options`
-the residual is the status's `fnorm`, the initial residual `r₀`, the norm at the guess. The verdict
+The residual is the status's `fnorm`, the initial residual `r₀`, the norm at the guess. The verdict
 is the package's rule on the two norms, whatever GeometricSolvers' return code: its `SUCCESS` also
 ends a solve on a step or a rate test; its residual test is `fnorm ≤ max(f_abstol, f_reltol · r₀)`.
 """
-function record_step!(c, status, state, r₀, options)
-    residual, initial = step_norms(options, status, state, r₀)
+function record_step!(c, status::GeometricSolvers.SolverStatus, r₀, options)
     push!(c.iterations, status.iterations)
-    push!(c.residuals, convert(eltype(c.residuals), residual))
-    push!(c.initial_residuals, convert(eltype(c.initial_residuals), initial))
+    push!(c.residuals, convert(eltype(c.residuals), status.fnorm))
+    push!(c.initial_residuals, convert(eltype(c.initial_residuals), r₀))
     push!(c.converged, step_converged(last(c.residuals), last(c.initial_residuals), options))
     return nothing
 end
 
-step_norms(options, status, state, r₀) = (status.rfₐ, initial_residual(state))
-step_norms(::GeometricSolvers.Options, status, state, r₀) = (status.fnorm, r₀)
+"""
+    ends_run(status)
+
+Whether a step's status ends the run before its copy: `NONFINITE` or `SINGULAR`, the codes on
+which GeometricIntegratorsBase stops at every value of `on_failure`. Such a step records nothing
+and updates nothing, so its state stays out of the cache's record and of the next slab's datum.
+"""
+function ends_run(status::GeometricSolvers.SolverStatus)
+    return status.code == GeometricSolvers.NONFINITE ||
+           status.code == GeometricSolvers.SINGULAR
+end
+
+"""
+    direct_status(converged, residual, ::Type{T})
+
+The status of a step of the direct linear solve, which takes two solves and no iteration of a
+nonlinear solver: `SUCCESS` where the package's rule accepts the step, and `MAXITERS` otherwise,
+because the two solves are all the step takes. Its iteration count is 2 and its residual norm
+`residual`.
+"""
+function direct_status(converged::Bool, residual, ::Type{T}) where {T}
+    code = converged ? GeometricSolvers.SUCCESS : GeometricSolvers.MAXITERS
+    return GeometricSolvers.SolverStatus{T}(code, Int32(2), convert(T, residual), T(NaN),
+        Int32(0), false, false)
+end
 
 """
     factorise_held(held, J, method)
@@ -928,6 +870,10 @@ integrator's nonlinear solver (or, when `method.linear_solver` is `true`, two so
 that [`direct_method`](@ref) gives the ansatz: the solve from zero, `x = -J⁻¹ F(0)`, and one step of
 iterative refinement, `x ← x - J⁻¹ F(x)`) solves the slab, the cache records the solve, and the
 update writes the solution, the trace and the data the next slab starts from.
+
+The step returns the `GeometricSolvers.SolverStatus` of its solve, which GeometricIntegratorsBase's
+run acts on: that of `solve_step!`, or that of [`direct_status`](@ref) for the direct linear
+solve. A step whose status is `NONFINITE` or `SINGULAR` records nothing and updates nothing.
 """
 function integrate_step!(sol, history, params,
         int::GeometricIntegrator{<:SpaceTimeGalerkin, <:LagrangianPDEProblem})
@@ -937,7 +883,7 @@ function integrate_step!(sol, history, params,
     initial_guess!(sol, history, params, int)
     if m.linear_solver
         x = nlsolution(int)
-        s = solver(int)
+        options = solver(int).options
         residual!(c.linear_rhs, x, sol, params, int)
         r₀ = norm(c.linear_rhs)
         held = held_parameters(c.ansatz)
@@ -960,18 +906,17 @@ function integrate_step!(sol, history, params,
         push!(c.residuals, convert(eltype(c.residuals), rfₐ))
         push!(c.initial_residuals, convert(eltype(c.initial_residuals), r₀))
         push!(c.converged,
-            step_converged(last(c.residuals), last(c.initial_residuals), config(s)))
+            step_converged(last(c.residuals), last(c.initial_residuals), options))
         update!(sol, params, x, int)
-        return nothing
+        return direct_status(last(c.converged), rfₐ, eltype(c.residuals))
     end
     x = nlsolution(int)
-    s = solver(int)
-    r₀ = guess_residual(config(s), x, sol, params, int)
-    status = solve_with_status!(x, s, solverstate(int), (sol, params, int))
-    check_solver_status(status, int)
-    record_step!(c, status, solverstate(int), r₀, config(s))
+    r₀ = guess_residual(x, sol, params, int)
+    status = solve_step!(int, sol, params)
+    ends_run(status) && return status
+    record_step!(c, status, r₀, solver(int).options)
     update!(sol, params, x, int)
-    return nothing
+    return status
 end
 
 """

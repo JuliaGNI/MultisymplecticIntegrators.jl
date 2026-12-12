@@ -4,7 +4,6 @@ using GeometricSolutions
 using LinearAlgebra: BLAS, ColumnNorm, diag, norm, qr
 using MultisymplecticIntegrators
 using Random
-using SimpleSolvers
 using Test
 
 import GeometricIntegratorsBase: GeometricIntegrator, cache, current, integrate!, reset!,
@@ -33,8 +32,8 @@ include("../helpers/fixed_boundary_setup.jl")
     ansatz = FixedBoundaryNetwork(Sx = 8, St = 10, bubble_form = :abg, xspan = (0.0, 1.0),
         ncells = 20, nq = (6, 4))
     method = SpaceTimeGalerkin(ansatz, FixedBoundary(); initial_guess = Continuation())
-    int = GeometricIntegrator(problem, method; solver = Newton(), max_iterations = 60,
-        f_abstol = 0.0, f_reltol = fixed_boundary_f_reltol(Float64), verbosity = 0)
+    int = GeometricIntegrator(problem, method; max_iterations = 60,
+        f_abstol = 0.0, f_reltol = fixed_boundary_f_reltol(Float64))
     c = cache(int)
     solution = GeometricSolution(problem)
     solstep = solutionstep(int, solution[0])

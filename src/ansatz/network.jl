@@ -837,33 +837,17 @@ end
 """
     newton_cut(ansatz::NetworkAnsatz, ::Type{T})
 
-A network slab's SVD is cut at `√eps(T)`, the default cut of the pivoted QR that its SimpleSolvers
-`Newton` takes.
+A network slab's SVD is cut at `√eps(T)`.
+
+The network family solves its slab with a rank-revealing linear solve. A network's rows are its
+parameters, and the constraint rows of a multiplier coupling depend on the field alone, so the
+Jacobian is a saddle point whose rank is at most the number of parameters plus the number of
+constraints, and the constraint block reaches only the output weights in `:last_layer` mode. The
+minimum-norm step of the truncated SVD solves a consistent system exactly and drops the directions
+the rank does not carry, where a factorisation without rank detection loses the descent direction
+and raises on the zero pivot.
 """
 newton_cut(::NetworkAnsatz, ::Type{T}) where {T} = sqrt(eps(T))
-
-"""
-    initsolver(solvermethod, method, caches)
-
-The network family solves its slab with a rank-revealing linear solve: here a caller's
-SimpleSolvers `Newton` takes a pivoted QR, as the family's default GeometricSolvers `Newton` takes
-the cut SVD.
-
-A network's rows are its parameters, and the constraint rows of a multiplier coupling depend on the
-field alone, so the Jacobian is a saddle point whose rank is at most the number of parameters plus
-the number of constraints, and the constraint block reaches only the output weights in `:last_layer`
-mode. The minimum-norm step of a complete orthogonal factorization solves a consistent system exactly
-and drops the directions the rank does not carry, where a factorisation without rank detection loses
-the descent direction and raises on the zero pivot.
-"""
-function initsolver(solvermethod::Newton,
-        method::SpaceTimeGalerkin{<:NetworkAnsatz}, caches::CacheDict; kwargs...)
-    options = merge((; linear_solver_method = SimpleSolvers.LapackPivotedQR()),
-        values(kwargs))
-    return invoke(initsolver,
-        Tuple{NonlinearSolverMethod, SpaceTimeGalerkin, CacheDict},
-        solvermethod, method, caches; options...)
-end
 
 """
     evaluate!(sample, target, cache, ansatz::NetworkAnsatz, problem, sol)

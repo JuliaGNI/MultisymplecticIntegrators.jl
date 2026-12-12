@@ -56,22 +56,24 @@ result.stats
 
 ## The regularisation factor
 
-The solver option `regularization_factor = λ` is an option of SimpleSolvers' `Newton`, which a
-caller passes as `solver = SimpleSolvers.Newton()`; the default GeometricSolvers `Newton` of the
-method refuses it with a `MethodError`. Passed to [`integrate`](@ref) beside the method and that
-solver, it makes the `Newton` add `λ`, unscaled, to the diagonal of the slab Jacobian before each
-factorisation. It is a shift of the Newton matrix, not a Tikhonov term: the residual that a step
-drives to zero is unchanged. It has two exceptions:
+The regularisation `λ` is the field `regularization` of a GeometricSolvers `Newton`, which a
+caller passes as `solver = GeometricSolvers.Newton(; regularization = λ)`, beside the family's
+linear solve and globalization. The `Newton` adds `λ`, unscaled, to the diagonal of the slab
+Jacobian before each factorisation. It is a shift of the Newton matrix, not a Tikhonov term: the
+residual that a step drives to zero is unchanged. The option `regularization_factor` is refused
+with an `ArgumentError`. The shift has two exceptions:
 
 - the direct linear solve of `linear_solver = true` factorises the Jacobian without the shift, so
   `λ` has no effect there;
-- a [`LevenbergMarquardt`](@ref) solver, which a fixed-boundary network may be given, does not read
-  it.
+- a [`LevenbergMarquardt`](@ref) solver, which a fixed-boundary network may be given, has no such
+  field.
 
 ```@example network
-import SimpleSolvers
+import GeometricSolvers
+newton = GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization(),
+    globalization = GeometricSolvers.DogLeg(), regularization = 1e-8)
 result = integrate(problem, SpaceTimeGalerkin(ansatz, WeakInitialAndBoundaryConditions());
-    solver = SimpleSolvers.Newton(), regularization_factor = 1e-8)
+    solver = newton)
 result.stats
 ```
 

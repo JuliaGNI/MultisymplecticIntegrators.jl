@@ -1,0 +1,277 @@
+using GeometricBase
+using GeometricIntegratorsBase
+using GeometricSolutions
+using GeometricSolvers: GeometricSolvers
+using MultisymplecticIntegrators
+using Test
+
+import GeometricIntegratorsBase: cache, solutionstep, solver
+
+const M = MultisymplecticIntegrators
+const ReturnCode = GeometricSolutions.ReturnCode
+
+# The sine-Gordon slab of testset R1a of `test/integration/integrator_shell.jl`, over 3 steps.
+function sine_gordon_slab(::Type{T}) where {T}
+    problem = SineGordon.problem(T = T, timespan = (zero(T), T(0.15)), timestep = T(0.05),
+        xstep = T(0.05))
+    method = SpaceTimeGalerkin(TensorBSplineAnsatz(degree = 2, ncells = (2, 20),
+        xspan = (zero(T), one(T)), n = 3))
+    return problem, method
+end
+
+# A fixed-boundary network on a short wave, on the coarse rule of the family's tests.
+function fixed_boundary_slab(::Type{T}; steps = 2) where {T}
+    problem = Wave.problem(
+        T = T, timespan = (zero(T), T(0.05) * steps), timestep = T(0.05),
+        xstep = T(0.05), xspan = (zero(T), one(T)))
+    ansatz = FixedBoundaryNetwork(Sx = 8, St = 10, xspan = (zero(T), one(T)), ncells = 3,
+        nq = (6, 4), D = 1)
+    return problem, SpaceTimeGalerkin(ansatz, FixedBoundary())
+end
+
+@testset "A step returns its status to the run, $T" for T in (Float64, Float32)
+    problem, method = sine_gordon_slab(T)
+
+    # In `Float32` the default options end each step near the round-off of the slab, `6e-6` to
+    # `9e-6`, above `f_abstol = 8 eps(Float32)`, where GeometricSolvers ends a step at `SUCCESS` on
+    # one machine and at `LINESEARCH_FAILED` on another (K112 in `KNOWN_ISSUES.md`): a `Float32`
+    # step or run ends at either, and the run copies every step either way.
+    codes = T === Float64 ? (GeometricSolvers.SUCCESS,) :
+            (GeometricSolvers.SUCCESS, GeometricSolvers.LINESEARCH_FAILED)
+    retcodes = T === Float64 ? (ReturnCode.Success,) :
+               (ReturnCode.Success, ReturnCode.InternalLineSearchFailed)
+
+    @testset "a converging slab run" begin
+        result = integrate(problem, method)
+        @test result.solution.retcode in retcodes
+        @test result.solution.stats.naccept == 3
+        @test result.solution.stats.nnonliniter == sum(result.stats.iterations)
+        @test length(result.traces) == 3
+        @test eltype(result.solution.u[3]) === T
+        # one step on its own returns the status of its solve, in the element type of the problem
+        int = GeometricIntegrator(problem, method)
+        solution = GeometricSolution(problem)
+        solstep = solutionstep(int, solution[0])
+        reset!(solstep, timesteps(solution)[1])
+        status = integrate!(solstep, int)
+        @test status isa GeometricSolvers.SolverStatus{T}
+        @test status.code in codes
+        @test status.fnorm == last(cache(int).residuals)
+        # In `Float64` GeometricSolvers ends each step at `SUCCESS` near `1.5e-14`, which the
+        # package's rule rejects at the default `f_abstol = 8 eps(Float64)` and `f_reltol = 0`
+        # (K112 in `KNOWN_ISSUES.md`): the run accepts the step, and the callback throws its own
+        # `ErrorException` under `:error`.
+        if T === Float64
+            @test_throws r"^The nonlinear solve did not converge at timestep n=1: " integrate(
+                problem, method; on_failure = :error)
+        end
+    end
+
+    @testset "a converging box scheme run" begin
+        box = SineGordon.problem(T = T, timespan = (zero(T), T(0.15)), timestep = T(0.05),
+            xstep = T(0.05))
+        result = integrate(box, BoxScheme())
+        # In `Float32` GeometricSolvers ends each step at `LINESEARCH_FAILED` near `2e-5`, above
+        # the default `f_abstol = 8 eps(Float32)` of GeometricIntegratorsBase 0.8 (K112 in
+        # `KNOWN_ISSUES.md`); the run copies every step.
+        expected = T === Float64 ? ReturnCode.Success : ReturnCode.InternalLineSearchFailed
+        @test result.solution.retcode == expected
+        @test result.solution.stats.naccept == 3
+        @test result.solution.stats.nnonliniter == sum(result.stats.iterations)
+        @test length(result.traces) == 3
+        int = GeometricIntegrator(box, BoxScheme())
+        solution = GeometricSolution(box)
+        solstep = solutionstep(int, solution[0])
+        reset!(solstep, timesteps(solution)[1])
+        @test integrate!(solstep, int) isa GeometricSolvers.SolverStatus{T}
+        # a level that holds a NaN ends the step at `NONFINITE`, which records nothing
+        int = GeometricIntegrator(box, BoxScheme())
+        solstep = solutionstep(int, solution[0])
+        reset!(solstep, timesteps(solution)[1])
+        fill!(current(solstep).u, T(NaN))
+        status = integrate!(solstep, int)
+        @test status.code == GeometricSolvers.NONFINITE
+        @test isempty(cache(int).converged)
+    end
+
+    @testset "a capped run" begin
+        options = (max_iterations = 1, f_reltol = 100 * eps(T))
+        warned = @test_logs (:warn,) (:warn,) (:warn,) (:warn,) (:warn,) match_mode=:any integrate(
+            problem, method; on_failure = :warn, options...)
+        @test warned.solution.retcode ∉ (ReturnCode.Success, ReturnCode.Default)
+        @test warned.solution.retcode == ReturnCode.MaxIters
+        @test warned.solution.stats.naccept == 3
+        @test warned.solution.stats.nmaxiters == 3
+        # GeometricIntegratorsBase throws first, with its own message, at the first capped step
+        @test_throws ErrorException integrate(problem, method; on_failure = :error, options...)
+        @test_throws r"^Nonlinear solver failed at timestep n=1: GeometricSolvers returned MAXITERS" integrate(
+            problem, method; on_failure = :error, options...)
+    end
+end
+
+# A step ends the run before its record on the two codes on which GeometricIntegratorsBase stops
+# under either value of `on_failure`, and on no other code.
+@testset "the codes that end a run" begin
+    status(code) = GeometricSolvers.SolverStatus{Float64}(
+        code, Int32(1), 1.0, NaN, Int32(0),
+        false, false)
+    @test M.ends_run(status(GeometricSolvers.NONFINITE))
+    @test M.ends_run(status(GeometricSolvers.SINGULAR))
+    for code in (GeometricSolvers.SUCCESS, GeometricSolvers.MAXITERS,
+        GeometricSolvers.STALLED, GeometricSolvers.LINESEARCH_FAILED)
+        @test !M.ends_run(status(code))
+    end
+end
+
+@testset "Levenberg–Marquardt is a GeometricSolvers method, $T" for T in (Float64, Float32)
+    @test LevenbergMarquardt() isa GeometricSolvers.NonlinearMethod
+    @test !LevenbergMarquardt().variable_projection
+    @test LevenbergMarquardt(variable_projection = true).variable_projection
+    problem, method = fixed_boundary_slab(T)
+    reference = M.lm_method(T)
+
+    @testset "variable_projection = $projection" for projection in (false, true)
+        int = GeometricIntegrator(problem, method;
+            solver = LevenbergMarquardt(variable_projection = projection))
+        s = solver(int)
+        @test s isa GeometricSolvers.NonlinearSolver
+        # the fields of `lm_method(T)` that the package sets, as GeometricSolvers' `init` holds
+        # them in the element type of the problem
+        held = s.method
+        @test held isa GeometricSolvers.Newton
+        @test held.globalization isa GeometricSolvers.LevenbergMarquardt
+        for name in fieldnames(typeof(reference.globalization))
+            @test getfield(held.globalization, name) ==
+                  getfield(reference.globalization, name)
+        end
+        @test held.linsolve isa GeometricSolvers.SVDFactorization
+        @test held.linsolve.rtol == 0
+        # the options of the family's solve
+        o = s.options
+        @test o.x_abstol == 0
+        @test o.x_reltol == 0
+        @test o.g_tol == 0
+        @test o.max_stalls == 1
+        @test o.rate_test == false
+        @test o.max_iterations == M.LM_MAX_ITERATIONS == 300
+        @test o.f_abstol == 0
+        @test o.f_reltol == fixed_boundary_f_reltol(T)
+        # the problem: the joint system, or the system with the bubble's output weights eliminated
+        if projection
+            @test s.prob isa GeometricSolvers.BlockEliminated
+            @test collect(s.prob.inner) == M.variable_projection_indices(method)
+        else
+            @test s.prob isa GeometricSolvers.NonlinearProblem
+            @test !(s.prob isa GeometricSolvers.BlockEliminated)
+        end
+    end
+
+    @testset "a caller's options reach the solver" begin
+        int = GeometricIntegrator(problem, method; solver = LevenbergMarquardt(),
+            max_iterations = 7, f_abstol = T(1e-9), f_reltol = T(1e-3))
+        o = solver(int).options
+        @test o.max_iterations == 7
+        @test o.f_abstol == T(1e-9)
+        @test o.f_reltol == T(1e-3)
+    end
+
+    @testset "a removed option is refused" begin
+        @test_throws r"^ArgumentError: verbosity is a \w+ option, removed in GeometricIntegratorsBase 0\.8" GeometricIntegrator(
+            problem, method; solver = LevenbergMarquardt(), verbosity = 0)
+    end
+
+    # A negative or NaN tolerance is refused as for every GeometricSolvers method: `f_abstol` by
+    # GeometricIntegratorsBase, `f_reltol` by GeometricSolvers' options.
+    @testset "a negative or NaN tolerance is refused, $value" for value in (T(-1), T(NaN))
+        # both messages print the value as a `Float64`, in either element type
+        shown = Float64(value)
+        @test_throws Regex("^ArgumentError: f_abstol = $shown is refused: a GeometricSolvers " *
+                           "method needs a non-negative number") GeometricIntegrator(
+            problem, method; solver = LevenbergMarquardt(), f_abstol = value)
+        @test_throws Regex("^ArgumentError: f_reltol must be non-negative, got $shown") GeometricIntegrator(
+            problem, method; solver = LevenbergMarquardt(), f_reltol = value)
+    end
+
+    @testset "a zero tolerance passes unchanged" begin
+        for (fa, fr) in ((zero(T), T(1e-8)), (T(1e-9), zero(T)))
+            o = M.lm_options(T; f_abstol = fa, f_reltol = fr)
+            @test (o.f_abstol, o.f_reltol) == (fa, fr)
+        end
+    end
+
+    @testset "a step and a run" begin
+        result = integrate(problem, method; solver = LevenbergMarquardt(), max_iterations = 3)
+        @test length(result.traces) == 2
+        @test result.solution.stats.naccept == 2
+        @test result.solution.stats.nnonliniter == sum(result.stats.iterations)
+        @test all(≤(3), result.stats.iterations)
+    end
+
+    @testset "a guess whose residual is not finite ends the step" begin
+        int = GeometricIntegrator(problem, method; solver = LevenbergMarquardt())
+        solution = GeometricSolution(problem)
+        solstep = solutionstep(int, solution[0])
+        reset!(solstep, timesteps(solution)[1])
+        c = cache(int)
+        M.slab_bottom!(c, c.coupling, problem, ansatz(method), current(solstep))
+        fill!(nlsolution(int), T(NaN))
+        status = GeometricIntegratorsBase.solve_step!(int, current(solstep),
+            parameters(solstep))
+        @test status isa GeometricSolvers.SolverStatus{T}
+        @test status.code == GeometricSolvers.NONFINITE
+    end
+end
+
+@testset "a run of Levenberg–Marquardt whose guess is not finite ends at that step, $T" for T in (
+    Float64, Float32)
+    # The guess is finite on the first slab and NaN on the second, as in the testset "a failed
+    # nonlinear solve stops the run" of `test/integration/integrator_shell.jl`.
+    problem = Wave.problem(T = T, timespan = (zero(T), T(0.15)), timestep = T(0.05),
+        xstep = T(0.05))
+    guess = FitTo(TargetFunction((t, x, p) -> t > T(0.05) ? T(NaN) :
+                                              Wave.solution_u(t, x, p)))
+    method = SpaceTimeGalerkin(
+        TensorBSplineAnsatz(degree = 2, ncells = (2, 20), xspan = (zero(T), one(T)), n = 3);
+        initial_guess = guess)
+    int = GeometricIntegrator(problem, method; solver = LevenbergMarquardt())
+    stopped = @test_logs (:warn,
+        r"^Nonlinear solver failed at timestep n=2: GeometricSolvers returned NONFINITE") match_mode=:any integrate(
+        int)
+    @test stopped.solution.retcode == ReturnCode.Unstable
+    @test stopped.solution.stats.nnonfinite == 1
+    @test stopped.solution.stats.naccept == 1
+    @test length(stopped.traces) == 1
+    @test all(isfinite, stopped.solution.u[1])
+    @test all(entries -> length(entries) == 1, values(stopped.stats))
+    # the step that ends the run records nothing in the cache, whose record `stats` slices
+    @test length(cache(int).iterations) == 1
+    @test length(cache(int).converged) == 1
+end
+
+@testset "a step at SINGULAR ends the run before its record" begin
+    # The `:all` network of K99 in `KNOWN_ISSUES.md` with a caller's `GeometricSolvers.Newton()`,
+    # whose LU factorisation fails at the first step: the run ends there under `:warn`, and
+    # GeometricIntegratorsBase throws under `:error`; neither stores a trace or a record.
+    T = Float64
+    problem = Wave.problem(T = T, timespan = (zero(T), T(0.25)), timestep = T(0.05),
+        xstep = T(0.05))
+    ansatz = NetworkAnsatz(
+        S = 10, D = 1, mode = :all, xspan = (zero(T), one(T)), degree = 3,
+        ncells = (2, 5))
+    method = SpaceTimeGalerkin(ansatz, WeakInitialAndBoundaryConditions();
+        initial_guess = FitTo(InitialCondition(); method = OrthogonalGreedy()))
+    int = GeometricIntegrator(problem, method; solver = GeometricSolvers.Newton())
+    stopped = @test_logs (:warn,
+        r"^Nonlinear solver failed at timestep n=1: GeometricSolvers returned SINGULAR") match_mode=:any integrate(
+        int)
+    @test stopped.solution.retcode == ReturnCode.InternalLinearSolveFailed
+    @test stopped.solution.stats.nsingular == 1
+    @test stopped.solution.stats.naccept == 0
+    @test isempty(stopped.traces)
+    @test all(isempty, values(stopped.stats))
+    @test isempty(cache(int).converged)
+    thrown = GeometricIntegrator(problem, method; solver = GeometricSolvers.Newton())
+    @test_throws r"^Nonlinear solver failed at timestep n=1: GeometricSolvers returned SINGULAR" integrate(
+        thrown; on_failure = :error)
+    @test isempty(cache(thrown).converged)
+end

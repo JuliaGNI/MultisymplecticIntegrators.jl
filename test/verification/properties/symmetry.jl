@@ -3,7 +3,6 @@ using GeometricIntegratorsBase
 using GeometricSolutions
 using MultisymplecticIntegrators
 using Random
-using SimpleSolvers
 using Test
 
 import GeometricIntegratorsBase: GeometricIntegrator, cache, solver
@@ -27,7 +26,7 @@ end
         int = GeometricIntegrator(entry.problem, method)
         result = integrate(int)
         @test length(result.traces) == ntime(result.solution)
-        f_abstol = SimpleSolvers.config(solver(int)).f_abstol
+        f_abstol = solver(int).options.f_abstol
         # the last step's solved vector, decoded by the oracle's layout
         oracle = ActionOracle(entry.problem, method)
         ĉ, λ, μa, μb = decode(oracle, first_datum(oracle), copy(cache(int).x))

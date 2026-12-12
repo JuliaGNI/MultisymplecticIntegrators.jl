@@ -5,12 +5,10 @@ import GeometricSolvers
 using LinearAlgebra: BLAS, norm
 using MultisymplecticIntegrators
 using Random
-using SimpleSolvers
 using SimpleSplines
 using Test
 
 import GeometricIntegratorsBase: cache, current, solutionstep, solver, reset!
-import SimpleSolvers: config
 
 include("../helpers/testsetup.jl")
 include("../helpers/action_oracle.jl")
@@ -622,7 +620,7 @@ same_states(x, y) = axes(x) == axes(y) && all(n -> x[n] == y[n], eachindex(x))
             f_reltol = trained_f_reltol(T))
         c = cache(int)
         result = integrate(int)
-        options = config(solver(int))
+        options = solver(int).options
         # the default's GeometricSolvers solver holds the caller's tolerances, which the step reads
         @test options isa GeometricSolvers.Options{T}
         @test options.f_abstol == zero(T)
@@ -646,10 +644,11 @@ same_states(x, y) = axes(x) == axes(y) && all(n -> x[n] == y[n], eachindex(x))
         assert_no_upcast(c.x, T)
         record_ratio(:E3b, T, c.residuals ./ c.initial_residuals ./ eps(T), c.residuals,
             c.initial_residuals)
-        # at the integrator's default options, `f_reltol = √eps(Float64)`, every `Float64` step
-        # converges: its residual ratio is of order `1e-14`
+        # at `converging(Float64)`, `f_reltol = √eps(Float64)`, GeometricSolvers' own
+        # relative tolerance (K112), every `Float64` step converges: its
+        # residual ratio is of order `1e-14`
         if T == Float64
-            default = GeometricIntegrator(transport, make(true))
+            default = GeometricIntegrator(transport, make(true); converging(T)...)
             @test length(integrate(default).traces) == 3
             @test all(cache(default).converged)
         end

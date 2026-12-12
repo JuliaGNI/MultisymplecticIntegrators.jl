@@ -5,7 +5,6 @@ using LinearAlgebra: BLAS
 using MultisymplecticIntegrators
 using Random
 using SimpleSplines
-using SimpleSolvers
 using Symbolics
 using Test
 

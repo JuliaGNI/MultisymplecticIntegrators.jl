@@ -7,7 +7,6 @@ using GeometricSolutions
 using LinearAlgebra: BLAS, norm
 using MultisymplecticIntegrators
 using Random
-using SimpleSolvers
 using SimpleSplines
 using Test
 

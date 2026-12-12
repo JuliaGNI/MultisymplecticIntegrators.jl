@@ -1,5 +1,6 @@
 using GeometricBase
 using GeometricIntegratorsBase
+using GeometricSolutions: GeometricSolutions
 using MultisymplecticIntegrators
 using SimpleSplines
 using Test
@@ -7,8 +8,6 @@ using Test
 import GeometricIntegratorsBase: GeometricIntegrator, cache, solver
 import GeometricEquations
 import GeometricSolvers
-import SimpleSolvers
-import SimpleSolvers: config
 
 include("../helpers/testsetup.jl")
 include("../helpers/fem_stencil.jl")
@@ -28,8 +27,9 @@ function wave_run(::Type{T}; degree = 2, ncells = (2, 20), n = 3, timestep = T(0
     ansatz = TensorBSplineAnsatz(degree = degree, ncells = ncells,
         xspan = (zero(T), one(T)), n = n)
     method = SpaceTimeGalerkin(ansatz, CoefficientRestriction(); initial_guess = guess)
-    result = integrate(problem, method)
-    # the spline family must converge at every step, under its integrator's own tolerances
+    result = integrate(problem, method; converging(T)...)
+    # the spline family must converge at every step, under its integrator's own tolerances, at
+    # `converging(T)`, `f_reltol = √eps(T)` (K112)
     @test all(result.stats.converged)
     return problem, method, result
 end
@@ -117,7 +117,10 @@ end
                 timestep = T(0.05), xstep = T(0.025))
             @test abs(problem.params.c * problem.timestep / problem.xstep - one(T)) ≤
                   tolerance(T)
-            result = integrate(problem, SpaceTimeGalerkin(ansatz, CoefficientRestriction()))
+            # converging at `converging(T)`, `f_reltol = √eps(T)` (K112)
+            result = integrate(
+                problem, SpaceTimeGalerkin(ansatz, CoefficientRestriction());
+                converging(T)...)
             @test all(result.stats.converged)
             grid = collect(xgrid(problem))
             exact = [Wave.solution_u(t, x, rest) for x in grid]
@@ -207,7 +210,10 @@ end
             xspan = (zero(T), one(T)), n = 3, x_boundary = Free())
         problem = SineGordon.problem(T = T, timespan = (zero(T), T(0.15)),
             timestep = T(0.05), xstep = T(0.05))
-        int = GeometricIntegrator(problem, SpaceTimeGalerkin(ansatz, CoefficientRestriction()))
+        # converging at `converging(T)`, `f_reltol = √eps(T)` (K112)
+        int = GeometricIntegrator(
+            problem, SpaceTimeGalerkin(ansatz, CoefficientRestriction());
+            converging(T)...)
         result = integrate(int)
         c = cache(int)
         @test length(c.iterations) == 3
@@ -363,6 +369,7 @@ end
         @test !M.is_linear_density(vw_nl_density)
         @test !M.is_linear_density(nothing)
 
+        # the runs of the two modes converge at `converging(T)`, `f_reltol = √eps(T)` (K112)
         for T in (Float64, Float32)
             t1 = Wave.problem(T = T, timespan = (zero(T), T(0.25)), timestep = T(0.05),
                 xstep = T(0.25))
@@ -384,8 +391,8 @@ end
                 for pr in (prob1, prob2)
                     m_nl = SpaceTimeGalerkin(ansatz, coupling; linear_solver = false)
                     m_lin = SpaceTimeGalerkin(ansatz, coupling; linear_solver = true)
-                    int_nl = GeometricIntegrator(pr, m_nl)
-                    int_lin = GeometricIntegrator(pr, m_lin)
+                    int_nl = GeometricIntegrator(pr, m_nl; converging(T)...)
+                    int_lin = GeometricIntegrator(pr, m_lin; converging(T)...)
                     res_nl = integrate(int_nl)
                     res_lin = integrate(int_lin)
                     @test M.factorisations(int_lin) == 1
@@ -413,9 +420,11 @@ end
                     @test res_lin_2.solution.u == res_lin.solution.u
                 end
                 res_nl_0 = integrate(
-                    prob1, SpaceTimeGalerkin(ansatz, coupling; linear_solver = false))
+                    prob1, SpaceTimeGalerkin(ansatz, coupling; linear_solver = false);
+                    converging(T)...)
                 res_lin_0 = integrate(
-                    prob1, SpaceTimeGalerkin(ansatz, coupling; linear_solver = true))
+                    prob1, SpaceTimeGalerkin(ansatz, coupling; linear_solver = true);
+                    converging(T)...)
                 for cval in (zero(T), T(1e4))
                     ig = FitTo(TargetFunction((t, x, p) -> cval))
                     @test SpaceTimeGalerkin(
@@ -423,7 +432,8 @@ end
                     @test SpaceTimeGalerkin(ansatz, coupling;
                         initial_guess = ig, linear_solver = true).linear_solver === true
                     res_lin_ig = integrate(
-                        prob1, SpaceTimeGalerkin(ansatz, coupling, ig; linear_solver = true))
+                        prob1, SpaceTimeGalerkin(ansatz, coupling, ig; linear_solver = true);
+                        converging(T)...)
                     @test res_lin_ig.solution.u == res_lin_0.solution.u
                     for n in 1:5
                         scale = max(one(T), maximum(abs, res_nl_0.solution.u[n]))
@@ -502,82 +512,90 @@ end
             SpaceTimeGalerkin(ansatz, CoefficientRestriction(); linear_solver = true)
         end
 
-        # A non-finite datum gives a non-finite solve, which ends the run at its first step with
-        # the NaN warning of `integrate`; the direct mode itself throws nothing.
+        # A non-finite datum gives a non-finite solve, whose status is `MAXITERS`, and the NaN in
+        # the copied state ends the run at its first step with GeometricIntegratorsBase's warning;
+        # the direct mode itself throws nothing.
         for T in (Float64, Float32), s in (T(NaN), T(Inf))
 
             prob, method = scaled_wave_slab(T, s)
             run = @test_logs (
+                :warn, r"^GeometricSolvers returned MAXITERS at timestep n=1 ") (
                 :warn, r"^The nonlinear solve did not converge at timestep n=1") (
-                :warn, r"^The state holds a NaN at timestep n=1") integrate(prob, method)
+                :warn, r"^Solver encountered NaNs in solution at timestep n=1\.") integrate(
+                prob, method)
+            @test run.solution.retcode == GeometricSolutions.ReturnCode.Unstable
             @test length(run.traces) == 1
             @test run.stats.iterations == [2]
             @test run.stats.converged == [false]
         end
 
-        # The direct mode factorises in BigFloat, and solves a slab of one unknown.
+        # The direct mode factorises in BigFloat, and solves a slab of one unknown, at
+        # `converging(T)`, `f_reltol = √eps(T)` (K112).
         prob, method = scaled_wave_slab(BigFloat, one(BigFloat); steps = 2)
-        run = integrate(prob, method)
+        run = integrate(prob, method; converging(BigFloat)...)
         @test run.stats.iterations == [2, 2]
         @test run.stats.converged == [true, true]
         prob, method = scaled_wave_slab(
             Float64, 1.0; degree = 1, ncells = (1, 2), steps = 2)
         @test M.total_free_coefficients(method, prob) == 1
-        run = integrate(prob, method)
+        run = integrate(prob, method; converging(Float64)...)
         @test run.stats.iterations == [2, 2]
         @test run.stats.converged == [true, true]
     end
 
-    # The direct mode of a SimpleSolvers method builds no nonlinear solver: the integrator holds
-    # only the options that the method's solver would hold, and the step reads its tolerances there.
-    @testset "R3 the direct mode builds no nonlinear solver, $T" for T in (Float64, Float32)
+    # The direct mode holds the GeometricSolvers solver that the nonlinear mode holds, and its step
+    # reads the tolerances of that solver's options.
+    @testset "R3 the direct mode reads the solver's options, $T" for T in (Float64, Float32)
         prob = Wave.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
             xstep = T(0.05))
         ansatz = TensorBSplineAnsatz(degree = 2, ncells = (2, 20),
             xspan = (zero(T), one(T)), n = 3)
         m_lin = SpaceTimeGalerkin(ansatz; linear_solver = true)
         m_nl = SpaceTimeGalerkin(ansatz)
-        n = M.total_free_coefficients(m_lin, prob)
-        newton = SimpleSolvers.Newton()
+        newton = GeometricSolvers.Newton()
         int_lin = GeometricIntegrator(prob, m_lin; solver = newton)
         int_nl = GeometricIntegrator(prob, m_nl; solver = newton)
-        @test solver(int_lin) isa M.DirectLinearSolve
-        @test solver(int_nl) isa SimpleSolvers.NonlinearSolver
+        @test solver(int_lin) isa GeometricSolvers.NonlinearSolver
+        @test solver(int_nl) isa GeometricSolvers.NonlinearSolver
 
-        # the default tolerances are those of the ecosystem's Newton: `f_abstol = 8 eps(T)`, the
-        # floor of the ecosystem's scaling, which the method's `solversize` of zero leaves, and
-        # `f_reltol = √eps(T)`
-        options = config(solver(int_lin))
-        @test options isa SimpleSolvers.Options{T}
+        # the default tolerances are those of GeometricIntegratorsBase: `f_abstol = 8 eps(T)`, the
+        # floor of its scaling, which the method's `solversize` of zero leaves, and `f_reltol = 0`
+        options = solver(int_lin).options
+        @test options isa GeometricSolvers.Options{T}
         @test options.f_abstol == 8 * eps(T)
-        @test options.f_reltol == sqrt(eps(T))
-        @test options.f_abstol == config(solver(int_nl)).f_abstol
-        @test options.f_reltol == config(solver(int_nl)).f_reltol
+        @test options.f_reltol == 0
+        @test options.f_abstol == solver(int_nl).options.f_abstol
+        @test options.f_reltol == solver(int_nl).options.f_reltol
 
-        # the caller's tolerances reach the step, beside a Newton keyword that it drops
+        # the caller's tolerances reach the step, beside a Newton keyword
         loose = GeometricIntegrator(prob, m_lin; solver = newton, f_abstol = T(3e-3),
-            f_reltol = T(2e-2), linear_solver_method = SimpleSolvers.LapackPivotedQR())
-        @test config(solver(loose)).f_abstol == T(3e-3)
-        @test config(solver(loose)).f_reltol == T(2e-2)
+            f_reltol = T(2e-2), linear_solver_method = GeometricSolvers.SVDFactorization())
+        @test solver(loose).options.f_abstol == T(3e-3)
+        @test solver(loose).options.f_reltol == T(2e-2)
         run = integrate(loose)
         @test run.stats.converged == [true, true]
-        # and decide convergence: at zero tolerances no step converges
+        @test run.solution.retcode == GeometricSolutions.ReturnCode.Success
+        # and decide convergence: at zero tolerances no step converges, and the step's status is
+        # `MAXITERS`
         strict = @test_logs (
+            :warn, r"^GeometricSolvers returned MAXITERS at timestep n=1 ") (
             :warn, r"^The nonlinear solve did not converge at timestep n=1") (
+            :warn, r"^GeometricSolvers returned MAXITERS at timestep n=2 ") (
             :warn, r"^The nonlinear solve did not converge at timestep n=2") integrate(
             GeometricIntegrator(prob, m_lin; solver = newton, f_abstol = zero(T),
             f_reltol = zero(T)))
         @test strict.stats.converged == [false, false]
         @test all(>(0), strict.stats.residuals)
+        @test strict.solution.retcode == GeometricSolutions.ReturnCode.MaxIters
 
         # a keyword that the options do not know is refused
-        @test_throws r"^MethodError: no method matching (SimpleSolvers\.)?Options\(.*\bnot_an_option::" GeometricIntegrator(
+        @test_throws r"^MethodError: no method matching GeometricSolvers\.Options\(.*\bnot_an_option::" GeometricIntegrator(
             prob, m_lin; solver = newton, not_an_option = 1)
 
-        # Levenberg–Marquardt builds no solver of its own in the direct mode either
+        # Levenberg–Marquardt holds its solver in the direct mode too
         int_lm = GeometricIntegrator(prob, m_lin; solver = LevenbergMarquardt())
-        @test solver(int_lm) isa M.DirectLinearSolve
-        @test config(solver(int_lm)).f_abstol == options.f_abstol
+        @test solver(int_lm) isa GeometricSolvers.NonlinearSolver
+        @test solver(int_lm).method.globalization isa GeometricSolvers.LevenbergMarquardt
         @test integrate(int_lm).stats.converged == [true, true]
         # and refuses the projected variant on an ansatz that names no block, in both modes
         for m in (m_lin, m_nl)
@@ -585,35 +603,16 @@ end
                 prob, m; solver = LevenbergMarquardt(variable_projection = true))
         end
 
-        # a construction keyword is accepted in the direct mode exactly where the method's solver
-        # accepts it, and refused by `Options` in both modes elsewhere: Levenberg–Marquardt takes
-        # none, Picard only `jacobian` and `DF!`
-        keywords = (:linear_solver_method => SimpleSolvers.LapackPivotedQR(),
-            :linesearch => SimpleSolvers.Backtracking(T),
-            :jacobian => missing,
-            :jacobian_prototype => zeros(T, n, n),
-            :refactorize => 2,
-            Symbol("DF!") => missing)
-        for (s, accepted) in ((LevenbergMarquardt(), ()),
-                (SimpleSolvers.Picard(), (:jacobian, Symbol("DF!")))),
-            (k, v) in keywords, m in (m_lin, m_nl)
-            if k in accepted
-                @test GeometricIntegrator(prob, m; solver = s, (k => v,)...) isa
-                      GeometricIntegrator
-            else
-                @test_throws Regex("^MethodError: no method matching (SimpleSolvers\\.)?Options\\(.*\\b$(k)::") GeometricIntegrator(
-                    prob, m; solver = s, (k => v,)...)
-            end
+        # an option that GeometricIntegratorsBase 0.8 removed is refused in both modes, by every
+        # method
+        for s in (newton, LevenbergMarquardt(), GeometricSolvers.Picard()),
+            k in (:linesearch, :jacobian), m in (m_lin, m_nl)
+            @test_throws Regex("^ArgumentError: $(k) is a \\w+ option, removed in GeometricIntegratorsBase 0\\.8") GeometricIntegrator(
+                prob, m; solver = s, (k => missing,)...)
         end
 
-        # the other Newton construction keywords are dropped as well
-        dropped = GeometricIntegrator(prob, m_lin; solver = newton, refactorize = 2,
-            jacobian_prototype = zeros(T, n, n))
-        @test solver(dropped) isa M.DirectLinearSolve
-        @test config(solver(dropped)).f_reltol == options.f_reltol
-
         # a problem that the method has no cache for is refused in both modes, on the default and
-        # on a SimpleSolvers method
+        # on a caller's Newton
         ode = GeometricEquations.ODEProblem((v, t, x, params) -> (v .= x),
             (zero(T), one(T)), T(0.1), [one(T)])
         for m in (m_lin, m_nl), keywords in ((;), (; solver = newton))
@@ -621,13 +620,5 @@ end
             @test_throws r"^ArgumentError: SpaceTimeGalerkin does not support problems of type ODE\.$" GeometricIntegrator(
                 ode, m; keywords...)
         end
-
-        # the construction saves at least the Newton solver's Jacobian prototype and the matrix of
-        # its linear solver, two `n × n` arrays of `T`
-        GeometricIntegrator(prob, m_lin; solver = newton)
-        GeometricIntegrator(prob, m_nl; solver = newton)
-        a_lin = minimum(_ -> (@allocated GeometricIntegrator(prob, m_lin; solver = newton)), 1:3)
-        a_nl = minimum(_ -> (@allocated GeometricIntegrator(prob, m_nl; solver = newton)), 1:3)
-        @test a_nl - a_lin ≥ 2 * n^2 * sizeof(T)
     end
 end

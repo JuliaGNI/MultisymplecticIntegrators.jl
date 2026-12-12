@@ -1,5 +1,6 @@
 using GeometricBase: parameters
 using GeometricIntegratorsBase: GeometricIntegrator, cache
+using GeometricSolutions: GeometricSolutions
 using MultisymplecticIntegrators
 using Random: Xoshiro
 using SimpleSplines: Dirichlet
@@ -99,9 +100,9 @@ end
 
     @testset "a non-finite forcing ends the run unconverged: $value, D = $D" for value in (NaN, Inf),
         D in (1, 2)
-        # The forcing is not guarded: the residual is not finite, so the first step does not
-        # converge, and the run returns its record, which is empty. Under SimpleSolvers' `Newton`
-        # the two weak couplings raise from the linear solve instead (K63 in KNOWN_ISSUES.md).
+        # The forcing is not guarded: the residual is not finite, so the solve of the first step
+        # ends at `NONFINITE`, which ends the run before the step is copied, and the run returns
+        # its record, which is empty.
         forcing = (t, x, params) -> value
         problem = manufactured_problem(;
             D = D, timestep = 0.1, nx = 10, tend = 0.3, forcing = forcing)
@@ -109,7 +110,10 @@ end
             x_boundary = Dirichlet())
         for method in (SpaceTimeGalerkin(ansatz, CoefficientRestriction()), BoxScheme())
             int = GeometricIntegrator(problem, method)
-            result = @test_logs (:warn,) match_mode=:any integrate(int)
+            result = @test_logs (:warn,
+                r"^Nonlinear solver failed at timestep n=1: GeometricSolvers returned NONFINITE") integrate(
+                int)
+            @test result.solution.retcode == GeometricSolutions.ReturnCode.Unstable
             @test isempty(result.traces)
             @test isempty(result.stats.converged)
         end
