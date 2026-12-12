@@ -67,7 +67,10 @@ keeping.
     converged step pass `f_reltol = sqrt(eps(T))` at the call, so that the claim does not rest on
     the default.
   - `scripts/Project.toml` loses SimpleSolvers too, and bounds GeometricIntegratorsBase by `"0.8"`
-    and GeometricSolutions by `"0.7.4"`. It lists GeometricSolvers as a dependency, bounded by
+    and GeometricSolutions by `"0.7.4"`. Its `SimpleSplines` bound is the package's, `"0.4, 0.5"`,
+    not the `"0.3.5, 0.4, 0.5"` it repeated: 0.3.5 lacks `evaluate!`, which the package needs, and
+    the scripts environment includes the package by path, so the package's bound already decided
+    the resolution. It lists GeometricSolvers as a dependency, bounded by
     `"0.1.7"`, and `scripts/experiments.jl` and `scripts/network_regularisation_model.jl` import it
     directly, not through the `MultisymplecticIntegrators` module, so they do not depend on what
     that module exposes. `scripts/fb8_floor.jl` solves with FB8's solver, as test FB8 does:
