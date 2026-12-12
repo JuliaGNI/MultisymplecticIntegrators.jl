@@ -15,9 +15,7 @@ The default solver of the method is GeometricSolvers' `Newton` with the truncate
 `GeometricSolvers.SVDFactorization()` as its linear solve, cut at the family's
 [`fixed_boundary_qr_cut`](@ref), and the dogleg trust region `GeometricSolvers.DogLeg()`: its Newton
 direction is the minimum-norm step of the slab Jacobian. Its step at
-`BigFloat` throws (K104 in `KNOWN_ISSUES.md`). A caller may name SimpleSolvers' `Newton()`, which
-takes the minimum-norm step of a pivoted QR cut at the same value. That QR is LAPACK's, which
-refuses an element type LAPACK does not provide, such as `BigFloat`. A caller may name
+`BigFloat` throws (K104 in `KNOWN_ISSUES.md`). A caller may name
 [`LevenbergMarquardt`](@ref) instead, which damps the step by a shift on the singular values of the
 Jacobian; `LevenbergMarquardt(variable_projection = true)` eliminates the bubble's output weights in
 an inner solve. Both variants solve by GeometricSolvers' Newton method with its

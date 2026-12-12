@@ -28,6 +28,23 @@ abstract type SpaceTimeMethod <: GeometricMethod end
 default_extrapolation(::SpaceTimeMethod) = NoExtrapolation()
 
 """
+    default_options(method::SpaceTimeMethod, problem)
+
+The solver options of a space-time method: GeometricIntegratorsBase's `default_options`, with
+`f_reltol = √eps(T)` in the element type `T` of the problem in place of its `f_reltol = 0`.
+
+A step of a slab or of the box scheme ends at the round-off of its residual, which lies above
+GeometricIntegratorsBase's `f_abstol = 8 eps(T)`: about `1.5e-14` for the sine-Gordon slab in
+`Float64`. At `f_reltol = 0` the convergence rule of [`integrate`](@ref) rejects every such step.
+A family that needs other options, such as the fixed-boundary network, overrides this method.
+"""
+function default_options(method::SpaceTimeMethod, problem::GeometricProblem)
+    defaults = invoke(
+        default_options, Tuple{GeometricMethod, GeometricProblem}, method, problem)
+    return merge(defaults, (f_reltol = sqrt(eps(datatype(problem))),))
+end
+
+"""
     SlabCoupling
 
 Abstract type of a coupling of one slab.

@@ -108,8 +108,11 @@ then guesses its own unknowns.
 
 [`integrate_step!`](@ref) runs one slab: [`slab_bottom!`](@ref), the guess, the Newton solve, the
 record of the solve, and [`update!`](@ref), which evaluates the solved slab, writes the solution and
-the trace, and calls [`coupling_update!`](@ref). [`integrate`](@ref) drives the steps and returns
-the solution, the traces and the [`solve_stats`](@ref) of the run.
+the trace, and calls [`coupling_update!`](@ref); it returns the solve's `SolverStatus`. A status
+`NONFINITE` or `SINGULAR` skips the record and the update, and ends the run.
+[`integrate`](@ref) drives the steps through the run of GeometricIntegratorsBase, whose callback, a
+[`TraceCallback`](@ref), stores each step's trace, and returns the solution, the traces and the
+[`solve_stats`](@ref) of the run.
 
 ## The action form (U17)
 

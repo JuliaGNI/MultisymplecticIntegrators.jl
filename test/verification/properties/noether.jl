@@ -3,7 +3,6 @@ using GeometricIntegratorsBase
 using GeometricSolutions
 using MultisymplecticIntegrators
 using Random
-using SimpleSolvers
 using Test
 
 import GeometricIntegratorsBase: cache, integrate!, solver
@@ -38,7 +37,7 @@ function rotation_charges(entry::GeneratedProblem, coupling)
         push!(charges, sum(top[:, 1] .* p[:, 2] .- top[:, 2] .* p[:, 1]))
         datum = next_datum(oracle, datum, θ)
     end
-    return charges, SimpleSolvers.config(solver(slab.int)).f_abstol
+    return charges, solver(slab.int).options.f_abstol
 end
 
 @testset "A6a the rotation charge over a run, $T" for T in (Float64, Float32)

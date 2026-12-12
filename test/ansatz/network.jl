@@ -1,10 +1,10 @@
 using GeometricBase
 using GeometricIntegratorsBase
 using GeometricSolutions
+import GeometricSolvers
 using LinearAlgebra: BLAS, norm
 using MultisymplecticIntegrators
 using Random
-using SimpleSolvers
 using SimpleSplines
 using Test
 
@@ -291,25 +291,26 @@ end
         end
     end
 
-    # SimpleSolvers' `regularization_factor` reaches the step of its `Newton`: one Newton iteration
+    # The `regularization` of a GeometricSolvers `Newton` reaches the step: one Newton iteration
     # of N1's first slab at `λ = 0` and at `λ = 1e-2` solves two different linear systems, so the
-    # two steps' states differ by far more than round-off, and each integrator's options hold the
+    # two steps' states differ by far more than round-off, and each integrator's method holds the
     # `λ` it was built with. No convergence is asserted: one iteration of the `:all` mode is an
-    # unconverged iterate. The default GeometricSolvers `Newton` refuses the option, as it refuses
-    # `verbosity`.
+    # unconverged iterate. The removed options `regularization_factor` and `verbosity` are refused.
     @testset "N8 the regularization factor reaches the step" for T in (Float64, Float32)
         problem = wave_problem(T; timespan = (zero(T), T(0.05)))
         method = SpaceTimeGalerkin(network_ansatz(T), WeakInitialAndBoundaryConditions();
             initial_guess = FitTo(InitialCondition(); method = OrthogonalGreedy()))
         for (key, value) in (:regularization_factor => T(1e-2), :verbosity => 0)
-            pattern = Regex(
-                "^MethodError: no method matching GeometricSolvers\\.Options\\(.*\\b$(key)::")
+            pattern = Regex("^ArgumentError: $(key) is a \\w+ option, removed in " *
+                            "GeometricIntegratorsBase 0\\.8")
             @test_throws pattern GeometricIntegrator(problem, method; (key => value,)...)
         end
         states = map((zero(T), T(1e-2))) do λ
-            int = GeometricIntegrator(problem, method; solver = SimpleSolvers.Newton(),
-                max_iterations = 1, regularization_factor = λ)
-            @test SimpleSolvers.config(solver(int)).regularization_factor == λ
+            newton = GeometricSolvers.Newton(;
+                linsolve = GeometricSolvers.SVDFactorization(),
+                globalization = GeometricSolvers.DogLeg(), regularization = λ)
+            int = GeometricIntegrator(problem, method; solver = newton, max_iterations = 1)
+            @test solver(int).method.regularization == λ
             result = integrate(int)
             @test length(result.traces) == 1
             @test result.stats.iterations == [1]
@@ -320,15 +321,6 @@ end
         end
         plain, shifted = states
         @test norm(shifted - plain) > 100 * eps(T) * norm(plain)
-    end
-
-    # A caller's SimpleSolvers `Newton` solves a network slab with the pivoted QR at its own cut.
-    @testset "N8b a SimpleSolvers Newton keeps the pivoted QR" for T in (Float64, Float32)
-        int = GeometricIntegrator(wave_problem(T),
-            SpaceTimeGalerkin(network_ansatz(T), WeakInitialAndBoundaryConditions());
-            solver = SimpleSolvers.Newton())
-        @test SimpleSolvers.linearsolver(solver(int)).method isa
-              SimpleSolvers.LapackPivotedQR
     end
 
     @testset "N7 networks of one architecture share their kernels" for T in (Float64, Float32)

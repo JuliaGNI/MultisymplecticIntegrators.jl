@@ -38,11 +38,10 @@ else
             int, args = quality_entry(make, T, D, forced)
             if name == "box scheme"
                 @test_broken isempty(residual_reports(args))  # issue #70, K61
-                @test_broken isempty(cache_reports(int, T))  # issue #70, K61
             else
                 @test isempty(residual_reports(args))
-                @test isempty(cache_reports(int, T))
             end
+            @test isempty(cache_reports(int, T))
         end
     end
 end
