@@ -69,7 +69,7 @@ with an `ArgumentError`. The shift has two exceptions:
   field.
 
 ```@example network
-using MultisymplecticIntegrators.GeometricSolvers: GeometricSolvers
+import GeometricSolvers
 newton = GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization(),
     globalization = GeometricSolvers.DogLeg(), regularization = 1e-8)
 result = integrate(problem, SpaceTimeGalerkin(ansatz, WeakInitialAndBoundaryConditions());
