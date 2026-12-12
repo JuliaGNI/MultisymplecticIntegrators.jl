@@ -192,11 +192,9 @@ end
             short, slab; on_failure = :error, options...)
         @test_throws ErrorException integrate(
             GeometricIntegrator(short, slab; options...); on_failure = :error)
-        # a run that converges warns of nothing, under either policy; at `f_reltol = √eps(T)`,
-        # GeometricSolvers' own default, one iteration reaches the tolerance in `Float32`, with a
-        # residual of `2.7e-5` to `4.3e-5` of the initial one, and two in `Float64`. At the
-        # default options of GeometricIntegratorsBase 0.8, `f_reltol = 0`, the rule rejects these
-        # steps (K112 in `KNOWN_ISSUES.md`).
+        # a run that converges warns of nothing, under either policy; at `f_reltol = √eps(T)`, the
+        # default of a `SpaceTimeMethod`, one iteration reaches the tolerance in `Float32`, with a
+        # residual of `2.7e-5` to `4.3e-5` of the initial one, and two in `Float64`.
         converged = @test_logs integrate(short, slab; on_failure = :error,
             f_reltol = sqrt(eps(T)))
         @test converged.stats.converged == [true, true, true]

@@ -97,8 +97,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `[2.175, 32.10, 61.90, 92.79, 119.7]`, and `converged = false` at every step, in `Float64`: the
   coupling's `16` constraint rows reach only the `10` output weights, so the step's system is rank
   deficient by at least `6`. The run is measured at `f_abstol = 1.78e-15`, as in the options of the
-  §A entry, and `f_reltol = √eps(Float64) = 1.49e-8`, the solver's own default before
-  GeometricIntegratorsBase 0.8 (K112), not their `4.44e-16`, and does not meet
+  §A entry, and `f_reltol = √eps(Float64) = 1.49e-8`, the default of a `SpaceTimeMethod`, not
+  their `4.44e-16`, and does not meet
   them: its residuals stay near `1e-3`, at `4.3e-4`, `5.0e-5`, `3.8e-5`, `3.4e-5` and `1.9e-5` of
   the initial residual. The run does not use `network_f_reltol`; the last four ratios lie below its
   `1e-4`, which says nothing about convergence under the run's own settings. The run completes and
@@ -173,8 +173,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   seed 1234, `degree = 3` and `ncells = (10, 10)`, the old constructor's cells: it takes
   `iterations = [3, 3, 3, 3, 5]` at `residual = [9.61e-5, 8.91e-5, 1.55e-4, 2.21e-4, 3.87e-4]`,
   each from an initial residual of `[7.72, 6.92, 8.65, 10.43, 12.42]`, and `converged = false` at
-  every step under `f_reltol = √eps(Float64)`, the solver's own default before
-  GeometricIntegratorsBase 0.8 (K112). Its sup-norm deviation from the entry's
+  every step under `f_reltol = √eps(Float64)`, the default of a `SpaceTimeMethod`. Its sup-norm
+  deviation from the entry's
   `u` is `1.79e6`, measured in `Float64` in a cold process on `arm64-apple-darwin27.0.0`
   (`apple-m4`) at Julia 1.13.3, four BLAS threads and `--check-bounds=auto`. The record is that run
   and not a reference: the two are unconverged iterates of two architectures, one with two hidden
@@ -358,9 +358,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `trained_f_reltol(Float64) = 1.0e-2` (`test/helpers/testsetup.jl:51`); no test of
   `HardConstraintLifting` names an `f_reltol`, so the TrialNN rows take the network family's value.
   The run families call `integrate(problem, method)` with no solver keywords, so their steps solve
-  at GeometricIntegratorsBase's default options, `f_abstol = 8 eps = 1.78e-15` and `f_reltol = 0`
-  (K112), and their archives' convergence is judged on another rule than the matrix rows of the
-  same method.
+  at the default options of a `SpaceTimeMethod`, `f_abstol = 8 eps = 1.78e-15` and
+  `f_reltol = √eps = 1.49e-8`, and their archives' convergence is judged on another rule than the
+  matrix rows of the same method.
 - kind: defect
 - found: 2026-11-12
 
@@ -965,59 +965,93 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: missing test
 - found: #109
 
-### K112 · At the default options of GeometricIntegratorsBase 0.8, the package's rule rejects slab, box-scheme and direct-solve steps that end at round-off, and the box scheme and the direct solve end runs at a `retcode` other than `Success`.
+### K115 · The weight normalisation of the 1D1V and 2D2V seeding overflows or underflows at a large `f₀` or a strong velocity stretch.
 
-- location: `src/core/slab_integrator.jl` `function step_converged(`
-- evidence: GeometricIntegratorsBase 0.8's `default_options` gives
-  `f_abstol = max(8, solversize) eps(T)` and `f_reltol = 0`; the `solversize` of a
-  `SpaceTimeMethod` is GeometricIntegratorsBase's fallback 0 (the sine-Gordon slab below has 60
-  unknowns), so `f_abstol` is `1.78e-15` in `Float64` and `9.5e-7` in `Float32`. Over 3 steps
-  (`timestep = 0.05`, `xstep = 0.05`): the sine-Gordon slab of R1a
-  (`TensorBSplineAnsatz(degree = 2, ncells = (2, 20), n = 3)`) ends `Success`, residuals `1.3e-14`
-  to `1.6e-14` (`Float64`) and `6.4e-6` to `8.5e-6` (`Float32`), and the rule rejects every step;
-  `BoxScheme` on sine-Gordon ends `Success` in `Float64` (`4.3e-14` to `5.7e-14`, every step
-  rejected) and `InternalLineSearchFailed` in `Float32` (`1.9e-5` to `2.4e-5`); `BoxScheme` on Wave
-  ends `InternalLineSearchFailed` (`1.1e-14` to `1.4e-14`; `4.8e-6` to `7.2e-6`). The direct linear
-  solve (`linear_solver = true`, `TensorBSplineAnsatz(degree = 2, ncells = (2, 4), n = 3)` with
-  `Dirichlet()`, Wave, `xstep = 0.25`, 5 steps) ends `MaxIters`, residuals `1.5e-15` to `3.0e-15`
-  (3 of 5 steps rejected) and `1.1e-6` to `2.4e-6` (all rejected); the Newton slab on the same
-  problem ends `InternalLineSearchFailed` (`Float64`) and `Stalled` (`Float32`), with 1 of 5 steps
-  rejected. At `f_reltol = √eps(T)`, the effective tolerance before GeometricIntegratorsBase 0.8
-  (0.7.7 set no `f_reltol`, so the solvers' own default applied), every step above is accepted and
-  every run ends `Success`; the tests whose claim is a converging step pass it, through
-  `converging(T)` of `test/helpers/testsetup.jl` or at the call. The default `Float32` box-scheme
-  run of `test/integration/step_outcome.jl` asserts `InternalLineSearchFailed`. The default
-  `Float32` slab run of R1a, `Success` on this machine, ends `InternalLineSearchFailed` on the
-  Ubuntu runners of GitHub Actions (CI run 48930764569), so `step_outcome.jl` accepts either
-  `retcode` for it, and `SUCCESS` or `LINESEARCH_FAILED` for its first step; the testset "a
-  run that throws is a result" of `test/integration/benchmark_failures.jl` asserts that the
-  benchmark row `wave-box-h0.1`, the box scheme on Wave at the default options, is archived
-  `:unconverged`. (Julia 1.13.5,
-  GeometricIntegratorsBase 0.8.0, GeometricSolvers 0.1.7.)
-- kind: defect
-- found: 2026-12-12; a limit of the chosen form: the package keeps GeometricIntegratorsBase 0.8's
-  `default_options`, and a raised default tolerance is a later change
-
-### K113 · Aqua's check of unbound type parameters fails on `_low3d_scaled_prod`.
-
-- location: `src/couplings/low_variational_3d.jl` `function _low3d_scaled_prod(`
-- evidence: the signature `_low3d_scaled_prod(factors::NTuple{N, T}) where {N, T <: AbstractFloat}`
-  leaves `T` unbound for `N = 0`, and the testset "Unbound type parameters" of
-  `test/quality/aqua.jl` fails with
-  `Evaluated: isempty(Method[_low3d_scaled_prod(factors::NTuple{N, T}) where {N, T<:AbstractFloat} …])`,
-  in the `Julia 1` job of the CI run 48957664832 of #109 and locally (Julia 1.13.5).
+- location: `src/couplings/low_variational_2d.jl` `function _seed_low_2d_particles(`
+- evidence: both `_seed_low_2d_particles` and `_seed_low_particles`
+  (`src/couplings/low_variational.jl` `function _seed_low_particles(`) form the raw weights and
+  then divide by `sum(w)`, so a raw weight or their sum can leave the range of `T`. In `Float32`,
+  the 2D2V seeding gives `NaN` weights at `f₀ = 1f38`, and throws "integrates to zero" at
+  `velocity_stretch = 80`; the 1D1V seeding gives all-zero weights at `f₀ = 1f38`. The 3D3V seeding
+  does not have the defect: `_seed_low_3d_particles` carries each weight as a significand and a
+  binary exponent (`frexp`, `ldexp`) and normalises on those. The same normalisation is the fix.
 - kind: defect
 - found: #109
 
-### K114 · The floor `SimpleSplines = "0.3.5"` has no `evaluate!`, so the Low Vlasov schemes fail at the `[compat]` floors.
+### K116 · The shortcut threshold of the 2D2V cell-split path average is shared by both axes.
 
-- location: `Project.toml` `SimpleSplines = "0.3.5, 0.4, 0.5"`
-- evidence: `src/MultisymplecticIntegrators.jl` imports `evaluate! as spline_evaluate!` from
-  SimpleSplines, and `src/couplings/low_variational.jl` calls it. SimpleSplines adds `evaluate!` in
-  0.4.0 (its `CHANGELOG.md`). The Downgrade job 150622180323 of #112 (Julia 1.13.5, SimpleSplines
-  0.3.5) errors 14 times with ``UndefVarError: `spline_evaluate!` not defined in
-  `MultisymplecticIntegrators` `` in `_low_step!`, at `test/problems/low_vlasov_1d1v.jl` and the
-  other Low Vlasov tests. The last Downgrade run of `main` that passed, 47828358877 on 2baacc6,
-  predates the import. A floor of `0.4` is the candidate fix; it is not verified.
+- location: `src/couplings/low_variational_2d.jl` `scale = max(Lx, Ly, abs(x0), abs(y0), one(T))`
+- evidence: `_low2d_eval_grad_cellsplit!` takes the midpoint shortcut when both `|dx|` and `|dy|`
+  are below `16 * eps(T) * scale`, and `scale` is one number for both axes. In `Float32` with
+  `x0` at `2^20`, `scale` is about `2^20`, so a path that moves in `y` alone takes the midpoint
+  shortcut: the result is `1.2` where the exact value is `-0.19999999`. The 3D3V slab compares
+  each displacement with the scale of its own axis. The same comparison per axis is the fix.
 - kind: defect
-- found: #112
+- found: #109
+
+### K117 · The cell-split loops of the 1D1V and 2D2V paths can stall in `Float32`.
+
+- location: `src/couplings/low_variational.jl` `rem -= seg`
+- evidence: a call of `_low_eval_cellsplit_avg!` over a span of `2^25` in `Float32` did not return
+  in 90 s (probed). By reading, the loop `rem -= seg` stops shrinking when `seg` falls below the
+  spacing of the floats at `rem` or at `cur_x`. The 2D2V loop of `_low2d_eval_grad_cellsplit!`
+  (`src/couplings/low_variational_2d.jl` `tau_next = tau + dtau`) advances `tau` by the same kind
+  of step, and has the same defect by reading only; it is not probed. The 3D3V slab raises an
+  `ArgumentError` for such a span. The same guard is the fix.
+- kind: defect
+- found: #109
+
+### K118 · The 1D1V and 2D2V `integrate` convert `tol` without a check of the result.
+
+- location: `src/couplings/low_variational.jl` `convert(T, c.tol)`
+- evidence: `convert(T, c.tol)` in `_integrate_low` and in `_integrate_low_2d`
+  (`src/couplings/low_variational_2d.jl` `convert(T, c.tol)`) takes any value. In `Float32`,
+  `tol = 1e40` becomes `Inf` and `tol = 1e-50` becomes `0`; the fixed-point iteration then
+  accepts every iterate or none. This is by reading only for the 1D1V and 2D2V paths. The 3D3V
+  slab rejects both values. The same check is the fix.
+- kind: defect
+- found: #109
+
+### K119 · The docstrings of the 1D1V and 2D2V `integrate` say that `times` ends at `timespan(problem)[2]`.
+
+- location: `src/couplings/low_variational.jl` `step timestamps from`
+- evidence: `times` ends at the last whole step, which reaches `timespan(problem)[2]` only when
+  `timestep(problem)` divides the span. The 2D2V docstring
+  (`src/couplings/low_variational_2d.jl` `step timestamps from`) says the same. The docstring of
+  the 3D3V `integrate` states the last whole step.
+- kind: docs
+- found: #109
+
+### K120 · `prod(nparticles)` overflows `Int` silently in the 1D1V and 2D2V ansätze and their seeding.
+
+- location: `src/ansatz/low_flowmap_2d.jl` `nparticles::NTuple{4, Int}`
+- evidence: `LowFlowMap2DAnsatz` checks `iseven(prod(p))` and `_seed_low_2d_particles` computes
+  `np = nxp * nyp * nvxp * nvyp`; both wrap on overflow, and the wrapped product is used (probed
+  in 2D2V). `LowFlowMapAnsatz` (`src/ansatz/low_flowmap.jl` `nparticles::Tuple{Int, Int}`) takes
+  `p[1] * p[2]` and `npx * npv` the same way; the 1D1V case is by reading only. The 3D3V
+  constructor throws an `ArgumentError` on overflow. The same check is the fix.
+- kind: defect
+- found: #109
+
+### K121 · The 2D2V Poisson solve detects its constant mode with one absolute eigenvalue threshold, so a long axis loses physical modes.
+
+- location: `src/couplings/low_variational_2d.jl` `ltol = T(100) * eps(T) * lmax`
+- evidence: `_integrate_low_2d` drops each mode with `lam_x[i] + lam_y[j] ≤ ltol`, where `ltol`
+  is `100 * eps(T)` times the largest eigenvalue over both axes. The eigenvalues of an axis scale
+  as `1 / L²`, so the modes of a long axis lie below the threshold. Probed on a 3D3V slab with the
+  same threshold, on a `Float32` box `(1, 1, 400)`: the electric energy `E1` is `5.2e-13` where
+  about `1.05e5` is right. The 2D2V solve has the same threshold and is not probed. The 3D3V slab
+  zeroes one constant mode per axis. The same treatment is the fix.
+- kind: defect
+- found: #109
+
+### K122 · The docstring of `oblique_landau_2d` claims rotational invariance without its condition.
+
+- location: `src/problems/low_vlasov_problem.jl`
+  `rotational invariance matches 1D1V Landau damping at wavenumber`
+- evidence: the docstring says that for `B0 == 0` the run matches 1D1V Landau damping at
+  `‖k‖₂`. That holds for the unbounded Maxwellian only. The velocity domain is the cube
+  `[-vmax, vmax]²`, which is not rotation-invariant, so the match is approximate and its error
+  depends on `vmax`. The docstring needs the condition.
+- kind: docs
+- found: #109

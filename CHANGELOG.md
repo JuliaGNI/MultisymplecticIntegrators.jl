@@ -46,12 +46,17 @@ keeping.
     `ErrorException`, "Nonlinear solver failed at timestep n=…", before the package's rule. The
     warnings are GeometricIntegratorsBase's, "GeometricSolvers returned <code> at timestep n=…
     (failure k of this run)", and a step that the rule rejects still warns a second time (K97).
-  - The solver options are GeometricIntegratorsBase's `default_options`: `min_iterations = 1`,
-    `f_abstol = 8 eps(T)` and `f_reltol = 0`, where GeometricSolvers' own
-    `f_reltol = √eps(T)` applied before. Under the package's rule
-    `residual ≤ f_abstol + f_reltol · r₀`, a step that ends at round-off above `f_abstol` is
-    recorded as not converged, and a run at these options can warn at every step (K112). Pass
-    `f_reltol = sqrt(eps(T))` for the earlier tolerance.
+  - The solver options of a `SpaceTimeMethod` are the package's own `default_options`:
+    `min_iterations = 1`, `f_abstol = 8 eps(T)` and `f_reltol = √eps(T)`, with `T` the element type
+    of the problem. They are GeometricIntegratorsBase's `default_options` with its `f_reltol = 0`
+    replaced by the relative tolerance that GeometricSolvers applied before, so that a step that
+    ends at round-off above `f_abstol` converges under the package's rule
+    `residual ≤ f_abstol + f_reltol · r₀`; at `f_reltol = 0` every step of the sine-Gordon slab
+    (residual about `1.5e-14` in `Float64`) and of the box scheme would be recorded as not
+    converged. The options cover the slab of every ansatz, its direct linear solve included, and
+    the box scheme. The fixed-boundary network keeps the options of its family: `f_abstol = 0`, its
+    measured `f_reltol` and 300 iterations. A caller's `f_abstol` or `f_reltol` keyword replaces
+    the default.
   - `integrate_steps!`, `DirectLinearSolve` and the package's `initsolver` of a SimpleSolvers
     method are gone; `solver(integrator).options` replaces `config(solver(integrator))`. K63, K92
     and K93, which only a caller's SimpleSolvers `Newton` reached, are removed from
@@ -59,7 +64,8 @@ keeping.
     `GeometricSolvers.SolverStatus{T}` on the slab and the box scheme, where the extension of
     GeometricIntegratorsBase 0.7 gave the abstract `SolverStatus`.
   - The tests that ran a SimpleSolvers method are removed with it; the tests that assert a
-    converged step pass `f_reltol = sqrt(eps(T))`.
+    converged step pass `f_reltol = sqrt(eps(T))` at the call, so that the claim does not rest on
+    the default.
   - `scripts/Project.toml` loses SimpleSolvers too, and bounds GeometricIntegratorsBase by `"0.8"`
     and GeometricSolutions by `"0.7.4"`. It lists GeometricSolvers as a dependency, bounded by
     `"0.1.7"`, and `scripts/experiments.jl` and `scripts/network_regularisation_model.jl` import it
@@ -265,8 +271,8 @@ keeping.
     entry ends just above its `f_reltol = 1e-12`, where SimpleSolvers' `Newton()` converged it
     (K109).
   - At `f_reltol = √eps(T)`, GeometricSolvers' own default, in `Float32` a step can end after one
-    iteration where SimpleSolvers took two (K108); the default options are GeometricIntegratorsBase
-    0.8's, `f_reltol = 0` (the entry *The package runs on GeometricIntegratorsBase 0.8*).
+    iteration where SimpleSolvers took two (K108); `f_reltol = √eps(T)` is the default of a
+    `SpaceTimeMethod` (the entry *The package runs on GeometricIntegratorsBase 0.8*).
   - `regularization_factor` and `verbosity` raise GeometricIntegratorsBase's `ArgumentError` when
     the integrator is built; a network's regularisation is the field `regularization` of a
     `GeometricSolvers.Newton`.
@@ -295,6 +301,23 @@ keeping.
 
 ### New Features
 
+- **Structural diagnostic audits (`symplecticity_defect`, `legendre_nondegeneracy`,
+  `saddle_inf_sup`, `normal_manifold_residual`, `caustic_margin`, `gauge_nullity_audit`,
+  `pareto_frontier_summary`) and `Diagnostics` Makie plotting recipes (`plot_pareto_frontier`,
+  `plot_conditioning_history`, `plot_singular_spectrum`, `plot_vlasov_diagnostics`,
+  `plot_symplecticity_audit`).**
+  Adds seven pure `LinearAlgebra`, precision-generic (`Float32` and `Float64`) structural audits
+  with scale-safe SVD pre-scaling, pure relative rank thresholds, and full input validation:
+  4th-order Richardson canonical symplecticity checking, Legendre mass/pullback nondegeneracy,
+  Babuška–Brezzi saddle-point inf-sup and reduced-operator conditioning, quadrature-weighted
+  curvature-aware normal-manifold residual projection, generating-function caustic-margin auditing
+  checking both determinant and minimum real eigenvalue sign, parameter-Jacobian gauge nullity and
+  normalised singular spectrum, and deterministic `(dof, error, label)` Pareto frontier summaries.
+  Adds five matching `Diagnostics` plotting recipes (direct and `AbstractDict` forms, registered
+  in `Diagnostics.figures` under `"pareto"`, `"conditioning"`, `"spectrum"`, `"vlasov"`, and
+  `"symplecticity"`) in the `MultisymplecticIntegratorsPlots` extension using `PLOT_THEME` with no
+  per-plot style overrides, log-axis filtering of non-positive and non-finite points, and empty-axis
+  legend omission.
 - **1D1V, 2D2V, and 3D3V nonlinear Vlasov–Poisson Low Lagrangian flow-map variational slabs
   (`LowVlasovProblem`, `LowVlasov2DProblem`, `LowVlasov3DProblem`, `NonlinearVlasovPoisson`,
   `LowFlowMapAnsatz`, `LowFlowMap2DAnsatz`, `LowFlowMap3DAnsatz`, `LowVariationalCoupling`).**
@@ -1486,6 +1509,25 @@ keeping.
   that resolves with it.
 
 ### Bug Fixes
+
+- **`SimpleSplines` 0.4 is the floor, from 0.3.5, and the known issue K114 is closed.** The Low
+  Vlasov slabs evaluate a spline in place with `evaluate!`, which the package imports from
+  SimpleSplines as `spline_evaluate!`, and SimpleSplines 0.3.5 does not define it: the function
+  first appears in 0.4.0. At the old floor every Low Vlasov step failed with `UndefVarError:
+  spline_evaluate! not defined`, and the Downgrade job, which resolves each bound to the version it
+  names, reported 14 such errors. Of the 29 SimpleSplines names that `src/`, `ext/` and `test/`
+  use, 0.3.5 lacks only `evaluate!` and 0.4.0 lacks none; at 0.4.0 the three Low Vlasov problem
+  files pass 174, 231 and 237 tests. The bound of `Project.toml` is `SimpleSplines = "0.4, 0.5"`,
+  which supersedes the floor of the entry *`SimpleSplines` 0.3.5 is the floor* and the
+  `"0.3.5, 0.4, 0.5"` of the entry *Compat only: the bounds admit the latest releases of the
+  dependencies*. K114 is removed from `KNOWN_ISSUES.md`.
+
+- **Aqua's "Unbound type parameters" check passes again.** The internal helper
+  `_low3d_scaled_prod`, which keeps a 3D3V Liouville weight as a significand and a binary exponent,
+  took `factors::NTuple{N, T}`, whose `T` is unbound for an empty tuple. It now takes
+  `Tuple{T, Vararg{T}}`, which needs at least one factor; every call passes two to four. Its value
+  for one, two and three factors in `Float64` and `Float32` has a test against a `BigFloat`
+  product.
 
 - **A span of whole steps keeps its last step.** `ntime(problem)` and the time grid of
   `GeometricSolution(problem)` both came from the float range `t₀:h:t₁`, which drops the last step

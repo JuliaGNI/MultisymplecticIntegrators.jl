@@ -13,9 +13,8 @@ include("../../helpers/problem_generator.jl")
 # exact Jacobian solves it up to round-off.
 # The run bounds the iterations at two and asserts the convergence rule after them, with the
 # tolerances of the integrator's own solver; it compares no iteration count exactly, because a
-# count on a round-off edge differs between machines. The run solves at `f_reltol = √eps(T)`,
-# GeometricSolvers' own relative tolerance: the default `f_reltol = 0` of GeometricIntegratorsBase
-# 0.8 rejects steps at round-off (K112 in `KNOWN_ISSUES.md`).
+# count on a round-off edge differs between machines. The run solves at `f_reltol = √eps(T)`, the
+# default of a `SpaceTimeMethod`.
 @testset "A5a a linear density in two iterations, $T" for T in (Float64, Float32)
     entries = [e for e in generate_problems(T; rng = Xoshiro(SEED)) if e.potential == 2]
     @testset "$(entry.kind), $(nameof(typeof(coupling)))" for entry in entries,
