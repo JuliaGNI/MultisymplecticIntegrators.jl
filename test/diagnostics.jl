@@ -1,3 +1,4 @@
+using LinearAlgebra: Diagonal, I, norm, qr, svd
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: space_quadrature_nodes, space_quadrature_weights
 using Test
@@ -595,5 +596,674 @@ end
                 @test isapprox(only(charge), a * b; rtol = 8 * eps(T))
             end
         end
+    end
+
+    @testset "symplecticity_defect 4th-order Richardson canonical audit" begin
+        for T in (Float32, Float64)
+            # Symplectic Störmer-Verlet on 1-DOF and 2-DOF anharmonic oscillators with distinct ω
+            for (ω, α, q0, p0) in (
+                (T[0.7], T[0.35], T[0.4], T[-0.6]),
+                (T[0.7, 3.0], T[0.35, 0.8], T[0.4, -0.9], T[-0.6, 1.2])
+            )
+                h = T(0.15)
+                verlet(q, p) = begin
+                    phalf = p .- (h / T(2)) .* (ω .^ 2 .* q .+ α .* q .^ 3)
+                    q1 = q .+ h .* phalf
+                    p1 = phalf .- (h / T(2)) .* (ω .^ 2 .* q1 .+ α .* q1 .^ 3)
+                    return (q1, p1)
+                end
+                res = symplecticity_defect(verlet, q0, p0)
+                assert_no_upcast(res, T)
+                n = length(q0)
+                @test size(res.DPhi) == (2n, 2n)
+                @test res.defect < (T === Float64 ? T(1e-11) : T(1e-4))
+                @test res.det_err < (T === Float64 ? T(1e-11) : T(1e-4))
+
+                # Non-symplectic explicit Euler negative control (catches MU2 det_err and J sign)
+                h_eul = T(0.25)
+                euler(q, p) = (q .+ h_eul .* p, p .- h_eul .* (ω .^ 2 .* q))
+                res_eul = symplecticity_defect(euler, q0, p0)
+                assert_no_upcast(res_eul, T)
+                expected_defect = maximum(h_eul^2 .* ω .^ 2)
+                expected_det_err = abs(prod(one(T) .+ h_eul^2 .* ω .^ 2) - one(T))
+                @test res_eul.defect > T(1e-2)
+                @test isapprox(res_eul.defect, expected_defect; rtol = T === Float64 ?
+                                                                       1e-8 : 1e-3)
+                @test isapprox(res_eul.det_err, expected_det_err; rtol = T === Float64 ?
+                                                                         1e-8 : 1e-3)
+            end
+
+            # Cubic shear map: degree 3, so 4th-order Richardson is exact at eps_fd = 1e-2 (catches MU1 and MU2)
+            α_shear = T(1.3)
+            cubic_shear(q, p) = (q .+ p .+ α_shear .* p .^ 3, copy(p))
+            q0 = T[0.4, -0.7]
+            p0 = T[0.6, -1.1]
+            res_shear = symplecticity_defect(cubic_shear, q0, p0; eps_fd = T(1e-2))
+            assert_no_upcast(res_shear, T)
+            exact_DPhi = Matrix{T}(I, 4, 4)
+            exact_DPhi[1, 3] = one(T) + T(3) * α_shear * p0[1]^2
+            exact_DPhi[2, 4] = one(T) + T(3) * α_shear * p0[2]^2
+            @test norm(res_shear.DPhi - exact_DPhi, Inf) <
+                  (T === Float64 ? T(1e-11) : T(1e-4))
+            @test res_shear.defect < (T === Float64 ? T(1e-11) : T(1e-4))
+            @test res_shear.det_err < (T === Float64 ? T(1e-11) : T(1e-4))
+
+            # Extreme scales 1e-8 and 1e8 on a linear symplectic rotation (catches MU3 component scaling)
+            θ = T(0.73)
+            cθ, sθ = cos(θ), sin(θ)
+            rot_map(q, p) = (cθ .* q .+ sθ .* p, -sθ .* q .+ cθ .* p)
+            exact_rot = [cθ*I(2) sθ*I(2); -sθ*I(2) cθ*I(2)]
+            for scale in (T(1e-8), T(1e8))
+                qs = scale .* T[1.3, -0.7]
+                ps = scale .* T[-0.5, 2.1]
+                res_s = symplecticity_defect(rot_map, qs, ps)
+                assert_no_upcast(res_s, T)
+                tol = T === Float64 ? T(1e-10) : T(1e-3)
+                @test res_s.defect < tol
+                @test norm(res_s.DPhi - Matrix{T}(exact_rot), Inf) < tol
+            end
+        end
+
+        # Non-concrete and integer container promotion
+        rot_id(q, p) = (q .+ p, copy(p))
+        res_int = symplecticity_defect(rot_id, [1, 2], [3, 4])
+        assert_no_upcast(res_int, Float64)
+        @test res_int.defect < 1e-11
+        res_real = symplecticity_defect(rot_id, Real[1.0f0, 2.0f0], Real[3.0f0, 4.0f0])
+        assert_no_upcast(res_real, Float32)
+        res_any = symplecticity_defect(rot_id, Any[1, 2.5], Any[3.0, 4])
+        assert_no_upcast(res_any, Float64)
+
+        # Guards: DimensionMismatch and anchored ArgumentError
+        @test_throws r"^DimensionMismatch: symplecticity_defect: q0 has length" symplecticity_defect(
+            rot_id, [1.0, 2.0], [3.0])
+        @test_throws r"^ArgumentError: symplecticity_defect: .*empty" symplecticity_defect(
+            rot_id, Float64[], Float64[])
+        @test_throws r"^ArgumentError: symplecticity_defect: .*Bool" symplecticity_defect(
+            rot_id, [true], [false])
+        @test_throws r"^ArgumentError: symplecticity_defect: .*real" symplecticity_defect(
+            rot_id, [1.0 + 0.0im], [2.0 + 0.0im])
+        @test_throws r"^ArgumentError: symplecticity_defect: .*finite" symplecticity_defect(
+            rot_id, [NaN], [1.0])
+        @test_throws r"^ArgumentError: symplecticity_defect: .*finite" symplecticity_defect(
+            rot_id, [1.0], [Inf])
+        @test_throws r"^ArgumentError: symplecticity_defect: eps_fd" symplecticity_defect(
+            rot_id, [1.0], [1.0]; eps_fd = 0.0)
+        @test_throws r"^ArgumentError: symplecticity_defect: eps_fd" symplecticity_defect(
+            rot_id, [1.0], [1.0]; eps_fd = -1e-3)
+        @test_throws r"^ArgumentError: symplecticity_defect: eps_fd" symplecticity_defect(
+            rot_id, [1.0], [1.0]; eps_fd = NaN)
+        @test_throws r"^ArgumentError: symplecticity_defect: eps_fd" symplecticity_defect(
+            rot_id, [1.0], [1.0]; eps_fd = true)
+        # Underflow to 0f0 after conversion to Float32 (catches MU3)
+        @test_throws r"^ArgumentError: symplecticity_defect: eps_fd" symplecticity_defect(
+            rot_id, [1.0f0], [1.0f0]; eps_fd = 1e-46)
+        @test_throws r"^DimensionMismatch: symplecticity_defect: step_map returned lengths" symplecticity_defect(
+            (q, p) -> (vcat(q, q), p), [1.0], [1.0])
+        @test_throws r"^ArgumentError: symplecticity_defect: .*finite" symplecticity_defect(
+            (q, p) -> ([NaN], p), [1.0], [1.0])
+        @test_throws r"^ArgumentError: symplecticity_defect: .*2-tuple" symplecticity_defect(
+            (q, p) -> q, [1.0], [1.0])
+    end
+
+    @testset "legendre_nondegeneracy scale-safe conditioning audit" begin
+        for T in (Float32, Float64)
+            # Well-conditioned diagonal and rotated SPD (catches MU4)
+            D_mat = Matrix(Diagonal(T[0.7, 3.0, 5.2]))
+            res = legendre_nondegeneracy(D_mat)
+            assert_no_upcast((; res.smin, res.smax, res.cond), T)
+            @test res.nondegenerate isa Bool
+            @test res.nondegenerate
+            @test isapprox(res.smin, T(0.7); rtol = 16 * eps(T))
+            @test isapprox(res.smax, T(5.2); rtol = 16 * eps(T))
+            @test isapprox(res.cond, T(5.2) / T(0.7); rtol = 16 * eps(T))
+
+            # Rotated SPD matrix
+            Q = Matrix(qr(T[1.0 2.0 -1.0; -0.5 1.5 2.0; 2.0 -1.0 0.5]).Q)
+            M_spd = Q * D_mat * transpose(Q)
+            res_spd = legendre_nondegeneracy(M_spd)
+            assert_no_upcast((; res_spd.smin, res_spd.smax, res_spd.cond), T)
+            @test res_spd.nondegenerate
+            @test isapprox(res_spd.cond, T(5.2) / T(0.7); rtol = 32 * eps(T))
+
+            # Rank-deficient matrix (duplicate rows/columns)
+            M_sing = T[1.0 2.0 1.0; 2.0 4.0 2.0; 1.0 2.0 1.0]
+            res_sing = legendre_nondegeneracy(M_sing)
+            assert_no_upcast((; res_sing.smin, res_sing.smax, res_sing.cond), T)
+            @test !res_sing.nondegenerate
+            M_zero_row = T[1.5 0.0 0.0; 0.0 3.0 0.0; 0.0 0.0 0.0]
+            res_zr = legendre_nondegeneracy(M_zero_row)
+            @test !res_zr.nondegenerate
+            @test isinf(res_zr.cond)
+
+            # All-zero matrix
+            res_zero = legendre_nondegeneracy(zeros(T, 3, 3))
+            assert_no_upcast((; res_zero.smin, res_zero.smax, res_zero.cond), T)
+            @test res_zero.smin == zero(T)
+            @test res_zero.smax == zero(T)
+            @test isinf(res_zero.cond)
+            @test !res_zero.nondegenerate
+
+            # Extreme scale invariance
+            for c in (T(3.7e-8), T(2.9e8), sqrt(floatmax(T)), sqrt(floatmin(T)))
+                res_c = legendre_nondegeneracy(c .* M_spd)
+                assert_no_upcast((; res_c.smin, res_c.smax, res_c.cond), T)
+                @test res_c.nondegenerate
+                @test isapprox(res_c.cond, res_spd.cond; rtol = 16 * eps(T))
+            end
+
+            # 1x1 matrix and custom rtol bracketing
+            res_1 = legendre_nondegeneracy(reshape(T[2.5], 1, 1))
+            assert_no_upcast((; res_1.smin, res_1.smax, res_1.cond), T)
+            @test res_1.nondegenerate && res_1.cond == one(T)
+            M_cond100 = Matrix(Diagonal(T[0.01, 1.0]))
+            @test legendre_nondegeneracy(M_cond100; rtol = T(1e-3)).nondegenerate
+            @test !legendre_nondegeneracy(M_cond100; rtol = T(0.05)).nondegenerate
+        end
+
+        # Non-concrete and integer promotion
+        for M in ([2 0; 0 5], Real[2.0f0 0.0f0; 0.0f0 5.0f0], Any[2 0.0; 0 5])
+            res = legendre_nondegeneracy(M)
+            Texp = M isa Matrix{Real} ? Float32 : Float64
+            assert_no_upcast((; res.smin, res.smax, res.cond), Texp)
+            @test res.nondegenerate
+            @test isapprox(res.cond, Texp(2.5); rtol = 16 * eps(Texp))
+        end
+
+        # Guards
+        @test_throws r"^DimensionMismatch: legendre_nondegeneracy: M must be square" legendre_nondegeneracy(
+            ones(2, 3))
+        @test_throws r"^ArgumentError: legendre_nondegeneracy: .*empty" legendre_nondegeneracy(
+            zeros(0, 0))
+        @test_throws r"^ArgumentError: legendre_nondegeneracy: .*finite" legendre_nondegeneracy(
+            [1.0 NaN; 0.0 1.0])
+        @test_throws r"^ArgumentError: legendre_nondegeneracy: .*finite" legendre_nondegeneracy(
+            [1.0 Inf; 0.0 1.0])
+        @test_throws r"^ArgumentError: legendre_nondegeneracy: .*Bool" legendre_nondegeneracy(
+            [true false; false true])
+        @test_throws r"^ArgumentError: legendre_nondegeneracy: .*real" legendre_nondegeneracy(
+            [1.0+0im 0.0; 0.0 1.0+0im])
+        @test_throws r"^ArgumentError: legendre_nondegeneracy: rtol" legendre_nondegeneracy(
+            [1.0 0.0; 0.0 1.0]; rtol = -1e-6)
+        @test_throws r"^ArgumentError: legendre_nondegeneracy: rtol" legendre_nondegeneracy(
+            [1.0 0.0; 0.0 1.0]; rtol = NaN)
+        @test_throws r"^ArgumentError: legendre_nondegeneracy: rtol" legendre_nondegeneracy(
+            [1.0 0.0; 0.0 1.0]; rtol = true)
+    end
+
+    @testset "saddle_inf_sup Babuska-Brezzi audit" begin
+        for T in (Float32, Float64)
+            # Construct analytic saddle with distinct eigenvalues on range(B') vs ker(B) (catches MU6)
+            V = Matrix(qr(T[1.0 2.0 -1.0 0.5; -0.5 1.5 2.0 -1.0;
+                            2.0 -1.0 0.5 1.5; 0.3 -0.7 1.2 2.1]).Q)
+            U = Matrix(qr(T[1.0 -0.5; 0.8 1.2]).Q)
+            B = U * T[3.5 0.0 0.0 0.0; 0.0 1.2 0.0 0.0] * transpose(V)
+            # range(B') = V[:, 1:2] has A eigenvalues (10.0, 20.0); ker(B) = V[:, 3:4] has (0.7, 2.3)
+            A = V * Matrix(Diagonal(T[10.0, 20.0, 0.7, 2.3])) * transpose(V)
+
+            res = saddle_inf_sup(A, B)
+            assert_no_upcast(
+                (; res.inf_sup, res.reduced_smin, res.reduced_cond,
+                    res.full_smin, res.full_cond),
+                T)
+            @test res.m == 2 && res.n == 4 && res.rank_B == 2 && res.null_dim == 2
+            @test res.surjective
+            @test isapprox(res.inf_sup, T(1.2); rtol = 32 * eps(T))
+            @test isapprox(res.reduced_smin, T(0.7); rtol = 32 * eps(T))
+            @test isapprox(res.reduced_cond, T(2.3) / T(0.7); rtol = 64 * eps(T))
+            @test isfinite(res.full_smin) && res.full_smin > zero(T)
+            @test isfinite(res.full_cond) && res.full_cond > one(T)
+
+            # Over-constrained (m > n)
+            B_over = T[1.0 0.0; 0.0 1.0; 1.0 1.0; 2.0 -1.0]
+            A_small = Matrix(Diagonal(T[1.5, 2.5]))
+            res_over = saddle_inf_sup(A_small, B_over)
+            assert_no_upcast(
+                (; res_over.inf_sup, res_over.reduced_smin, res_over.reduced_cond,
+                    res_over.full_smin, res_over.full_cond),
+                T)
+            @test res_over.m == 4 && res_over.n == 2
+            @test !res_over.surjective
+            @test res_over.inf_sup == zero(T)
+
+            # Rank-deficient B (m <= n, rank_B < m)
+            B_def = vcat(B[1:1, :], T(2.0) .* B[1:1, :])
+            res_def = saddle_inf_sup(A, B_def)
+            @test res_def.rank_B == 1 && !res_def.surjective && res_def.null_dim == 3
+
+            # Fully constrained (m == n, null_dim == 0)
+            B_full = Matrix(Diagonal(T[1.5, 2.5, 3.5, 4.5]))
+            res_full = saddle_inf_sup(A, B_full)
+            assert_no_upcast(
+                (; res_full.inf_sup, res_full.reduced_smin, res_full.reduced_cond,
+                    res_full.full_smin, res_full.full_cond),
+                T)
+            @test res_full.null_dim == 0 && res_full.surjective
+            @test isnan(res_full.reduced_smin) && isinf(res_full.reduced_cond)
+
+            # Unconstrained (m == 0)
+            B_empty = zeros(T, 0, 4)
+            res_unc = saddle_inf_sup(A, B_empty)
+            assert_no_upcast(
+                (; res_unc.inf_sup, res_unc.reduced_smin, res_unc.reduced_cond,
+                    res_unc.full_smin, res_unc.full_cond),
+                T)
+            @test res_unc.m == 0 && res_unc.rank_B == 0 && res_unc.surjective
+            @test isinf(res_unc.inf_sup) && res_unc.inf_sup > zero(T)
+            @test res_unc.null_dim == 4
+            @test isapprox(res_unc.reduced_smin, res_unc.full_smin; rtol = 16 * eps(T))
+            @test isapprox(res_unc.reduced_cond, res_unc.full_cond; rtol = 16 * eps(T))
+
+            # Scale invariance of rank_B at small B and large A (catches MU5)
+            res_scaled = saddle_inf_sup(T(2.9e8) .* A, T(3.7e-8) .* B)
+            @test res_scaled.rank_B == 2 && res_scaled.surjective
+            res_scaled_rtol = saddle_inf_sup(A, T(3.7e-8) .* B; rtol = T(1e-6))
+            @test res_scaled_rtol.rank_B == 2 && res_scaled_rtol.surjective
+        end
+
+        # Non-concrete and integer inputs
+        res_int = saddle_inf_sup([2 0; 0 3], [1 0])
+        assert_no_upcast(
+            (; res_int.inf_sup, res_int.reduced_smin, res_int.reduced_cond,
+                res_int.full_smin, res_int.full_cond),
+            Float64)
+        @test res_int.surjective &&
+              isapprox(res_int.reduced_smin, 3.0; rtol = 16 * eps(Float64))
+        res_real = saddle_inf_sup(Real[2.0f0 0.0f0; 0.0f0 3.0f0], Real[1.0f0 0.0f0])
+        assert_no_upcast(
+            (; res_real.inf_sup, res_real.reduced_smin, res_real.reduced_cond,
+                res_real.full_smin, res_real.full_cond),
+            Float32)
+        res_any = saddle_inf_sup(Any[2 0; 0 3.0], Any[1 0])
+        assert_no_upcast(
+            (; res_any.inf_sup, res_any.reduced_smin, res_any.reduced_cond,
+                res_any.full_smin, res_any.full_cond),
+            Float64)
+
+        # Guards
+        @test_throws r"^DimensionMismatch: saddle_inf_sup: A must be square" saddle_inf_sup(
+            ones(2, 3), ones(1, 3))
+        @test_throws r"^DimensionMismatch: saddle_inf_sup: B has" saddle_inf_sup(
+            ones(3, 3), ones(1, 2))
+        @test_throws r"^ArgumentError: saddle_inf_sup: .*empty" saddle_inf_sup(
+            zeros(0, 0), zeros(0, 0))
+        @test_throws r"^ArgumentError: saddle_inf_sup: .*finite" saddle_inf_sup(
+            [1.0 NaN; 0.0 1.0], [1.0 0.0])
+        @test_throws r"^ArgumentError: saddle_inf_sup: .*finite" saddle_inf_sup(
+            [1.0 0.0; 0.0 1.0], [1.0 Inf])
+        @test_throws r"^ArgumentError: saddle_inf_sup: .*Bool" saddle_inf_sup(
+            [true false; false true], [1.0 0.0])
+        @test_throws r"^ArgumentError: saddle_inf_sup: .*real" saddle_inf_sup(
+            [1.0 0.0; 0.0 1.0], [1.0+0im 0.0])
+        @test_throws r"^ArgumentError: saddle_inf_sup: rtol" saddle_inf_sup(
+            [1.0 0.0; 0.0 1.0], [1.0 0.0]; rtol = -1e-5)
+    end
+
+    @testset "normal_manifold_residual reference-free curvature-aware projection" begin
+        for T in (Float32, Float64)
+            w = T[0.3, 1.7, 4.2, 0.8, 2.5]
+            J_u = T[1.0 0.2; -0.5 1.3; 0.7 -0.8; 1.2 0.6; -0.4 0.9]
+            c_tan = T[1.3, -0.7]
+            a_tan = J_u * c_tan
+            z = zeros(T, 5)
+
+            # (a) Purely tangent acceleration
+            res_tan = normal_manifold_residual(a_tan, z, J_u, w)
+            assert_no_upcast((; res_tan.residual, res_tan.numerator, res_tan.denominator), T)
+            @test res_tan.rank == 2 && res_tan.relative
+            @test res_tan.residual ≤ 16 * eps(T)
+
+            # (b) Exact L2_w-orthogonal component (catches MU8 unweighted projection)
+            F_orth = svd(transpose(Diagonal(w) * J_u); full = true)
+            r_perp = F_orth.V[:, 3] .* T(1.5)
+            # Confirm r_perp is w-orthogonal to J_u but not Euclidean-orthogonal
+            @test norm(transpose(J_u) * (w .* r_perp)) ≤ 32 * eps(T)
+            @test norm(transpose(J_u) * r_perp) > T(0.1)
+            a_pde = a_tan .+ r_perp
+            norm_w(x) = sqrt(sum(w .* x .^ 2))
+            expected_num = norm_w(r_perp)
+            expected_den = norm_w(a_pde)
+            res_orth = normal_manifold_residual(a_pde, z, J_u, w)
+            assert_no_upcast(
+                (;
+                    res_orth.residual, res_orth.numerator, res_orth.denominator), T)
+            @test res_orth.relative && res_orth.rank == 2
+            @test isapprox(res_orth.numerator, expected_num; rtol = 16 * eps(T))
+            @test isapprox(res_orth.denominator, expected_den; rtol = 16 * eps(T))
+            @test isapprox(res_orth.residual, expected_num / expected_den; rtol = 16 *
+                                                                                  eps(T))
+
+            # (c) Curvature cancellation: a_pde - a_curv ∈ col(J_u) (catches MU7)
+            res_curv = normal_manifold_residual(a_pde, r_perp, J_u, w)
+            assert_no_upcast(
+                (;
+                    res_curv.residual, res_curv.numerator, res_curv.denominator), T)
+            @test res_curv.relative
+            @test res_curv.residual ≤ 16 * eps(T)
+            @test isapprox(res_curv.denominator, expected_den; rtol = 16 * eps(T))
+
+            # (d) Rank-deficient J_u
+            J_def = hcat(J_u, T(0.5) .* J_u[:, 1] .- T(1.2) .* J_u[:, 2])
+            res_def = normal_manifold_residual(a_pde, z, J_def, w)
+            @test res_def.rank == 2
+            @test isapprox(res_def.residual, expected_num / expected_den; rtol = 16 *
+                                                                                 eps(T))
+
+            # (e) Zero a_pde fallback
+            res_zz = normal_manifold_residual(z, z, J_u, w)
+            assert_no_upcast((; res_zz.residual, res_zz.numerator, res_zz.denominator), T)
+            @test !res_zz.relative && res_zz.residual == zero(T) &&
+                  res_zz.numerator == zero(T) &&
+                  res_zz.denominator == zero(T)
+            res_zc = normal_manifold_residual(z, r_perp, J_u, w)
+            @test !res_zc.relative && res_zc.denominator == zero(T)
+            @test isapprox(res_zc.residual, expected_num; rtol = 16 * eps(T))
+            @test res_zc.residual == res_zc.numerator
+
+            # (f) Scale invariance under (a_pde, a_curv) -> c * (...) and weights -> c * weights
+            for c in (T(3.7e-8), T(2.9e8))
+                res_sa = normal_manifold_residual(c .* a_pde, c .* z, J_u, w)
+                @test isapprox(res_sa.residual, res_orth.residual; rtol = 32 * eps(T))
+                res_sw = normal_manifold_residual(a_pde, z, J_u, c .* w)
+                @test isapprox(res_sw.residual, res_orth.residual; rtol = 32 * eps(T))
+            end
+        end
+
+        # Non-concrete and integer inputs
+        res_int = normal_manifold_residual([1, 2, 3], [0, 0, 0], [1 0; 2 1; 3 0], [1, 2, 1])
+        assert_no_upcast((; res_int.residual, res_int.numerator, res_int.denominator), Float64)
+        @test res_int.residual ≤ 16 * eps(Float64)
+        res_real = normal_manifold_residual(
+            Real[1.0f0, 2.0f0], Real[0.0f0, 0.0f0], Real[1.0f0; 2.0f0;;], Real[1.0f0, 2.0f0])
+        assert_no_upcast((; res_real.residual, res_real.numerator, res_real.denominator), Float32)
+        res_any = normal_manifold_residual(Any[1, 2.0], Any[0, 0], Any[1; 2;;], Any[1, 2])
+        assert_no_upcast((; res_any.residual, res_any.numerator, res_any.denominator), Float64)
+
+        # Guards (catches MU8 non-positive weights guard)
+        J2 = [1.0 0.0; 0.0 1.0; 1.0 1.0]
+        @test_throws r"^DimensionMismatch: normal_manifold_residual: a_curv has length" normal_manifold_residual(
+            [1.0, 2.0], [0.0, 0.0, 0.0], J2, [1.0, 1.0, 1.0])
+        @test_throws r"^DimensionMismatch: normal_manifold_residual: J_u has" normal_manifold_residual(
+            [1.0, 2.0, 3.0], [0.0, 0.0, 0.0], ones(2, 2), [1.0, 1.0, 1.0])
+        @test_throws r"^DimensionMismatch: normal_manifold_residual: weights has length" normal_manifold_residual(
+            [1.0, 2.0, 3.0], [0.0, 0.0, 0.0], J2, [1.0, 1.0])
+        @test_throws r"^ArgumentError: normal_manifold_residual: .*empty" normal_manifold_residual(
+            Float64[], Float64[], zeros(0, 2), Float64[])
+        @test_throws r"^ArgumentError: normal_manifold_residual: .*empty" normal_manifold_residual(
+            [1.0, 2.0], [0.0, 0.0], zeros(2, 0), [1.0, 1.0])
+        @test_throws r"^ArgumentError: normal_manifold_residual: weights" normal_manifold_residual(
+            [1.0, 2.0, 3.0], [0.0, 0.0, 0.0], J2, [1.0, 0.0, 1.0])
+        @test_throws r"^ArgumentError: normal_manifold_residual: weights" normal_manifold_residual(
+            [1.0, 2.0, 3.0], [0.0, 0.0, 0.0], J2, [1.0, -0.5, 1.0])
+        @test_throws r"^ArgumentError: normal_manifold_residual: weights" normal_manifold_residual(
+            Float32[1, 2], Float32[0, 0], Float32[1; 2;;], Float32[1.0f0, -0.0f0])
+        @test_throws r"^ArgumentError: normal_manifold_residual: .*finite" normal_manifold_residual(
+            [NaN, 1.0, 2.0], [0.0, 0.0, 0.0], J2, [1.0, 1.0, 1.0])
+        @test_throws r"^ArgumentError: normal_manifold_residual: .*Bool" normal_manifold_residual(
+            [true, false, true], [0.0, 0.0, 0.0], J2, [1.0, 1.0, 1.0])
+        @test_throws r"^ArgumentError: normal_manifold_residual: .*real" normal_manifold_residual(
+            [1.0+0im, 2.0, 3.0], [0.0, 0.0, 0.0], J2, [1.0, 1.0, 1.0])
+        @test_throws r"^ArgumentError: normal_manifold_residual: rtol" normal_manifold_residual(
+            [1.0, 2.0, 3.0], [0.0, 0.0, 0.0], J2, [1.0, 1.0, 1.0]; rtol = -1e-4)
+    end
+
+    @testset "caustic_margin generating-function Jacobian audit" begin
+        for T in (Float32, Float64)
+            # (a) Free particle H_G = diag(0, 1)
+            res_free = caustic_margin(Matrix(Diagonal(T[0, 1])), T(0.7))
+            assert_no_upcast((; res_free.det_margin, res_free.min_real_eig, res_free.smin), T)
+            @test res_free.caustic_free isa Bool
+            @test isapprox(res_free.det_margin, one(T); rtol = 16 * eps(T))
+            @test isapprox(res_free.min_real_eig, one(T); rtol = 16 * eps(T))
+            @test res_free.caustic_free
+
+            # (b) Harmonic oscillator H_G = diag(ω^2, 1) (catches MU9 /2 and J)
+            ω = T(1.7)
+            h = T(0.8)
+            res_harm = caustic_margin(Matrix(Diagonal(T[ω ^ 2, 1])), h)
+            assert_no_upcast((; res_harm.det_margin, res_harm.min_real_eig, res_harm.smin), T)
+            @test isapprox(res_harm.det_margin, one(T) + (h * ω / T(2))^2; rtol = 16 *
+                                                                                  eps(T))
+            @test isapprox(res_harm.min_real_eig, one(T); rtol = 16 * eps(T))
+            @test res_harm.caustic_free
+
+            # (c) Inverted saddle H_G = diag(-κ, 1) with κ = 2.0 (catches MU9)
+            H_inv = Matrix(Diagonal(T[-2, 1]))
+            res_below = caustic_margin(H_inv, T(0.5))
+            @test isapprox(res_below.det_margin, T(0.875); rtol = 16 * eps(T))
+            @test res_below.caustic_free
+
+            res_at = caustic_margin(H_inv, sqrt(T(2)))
+            @test abs(res_at.det_margin) ≤ 16 * eps(T)
+            @test !res_at.caustic_free
+
+            res_past = caustic_margin(H_inv, T(2.0))
+            @test isapprox(res_past.det_margin, -one(T); rtol = 16 * eps(T))
+            @test res_past.min_real_eig < zero(T)
+            @test !res_past.caustic_free
+
+            # (d) 2D2V double inverted mode: det_margin > 0 yet min_real_eig < 0 (catches MU10)
+            H_2d = Matrix(Diagonal(T[-2, -2, 1, 1]))
+            res_2d = caustic_margin(H_2d, T(2.0))
+            assert_no_upcast((; res_2d.det_margin, res_2d.min_real_eig, res_2d.smin), T)
+            @test res_2d.det_margin > zero(T)
+            @test isapprox(res_2d.det_margin, one(T); rtol = 32 * eps(T))
+            @test res_2d.min_real_eig < zero(T)
+            @test !res_2d.caustic_free
+        end
+
+        # Non-concrete and integer promotion
+        for H in ([0 0; 0 1], Real[0.0f0 0.0f0; 0.0f0 1.0f0], Any[0 0; 0 1.0])
+            res = caustic_margin(H, 0.5)
+            Texp = H isa Matrix{Real} ? Float32 : Float64
+            assert_no_upcast((; res.det_margin, res.min_real_eig, res.smin), Texp)
+            @test res.caustic_free
+        end
+
+        # Guards
+        @test_throws r"^DimensionMismatch: caustic_margin: H_G must be square" caustic_margin(
+            ones(2, 4), 0.5)
+        @test_throws r"^ArgumentError: caustic_margin: .*empty" caustic_margin(zeros(0, 0), 0.5)
+        @test_throws r"^ArgumentError: caustic_margin: .*even" caustic_margin(ones(3, 3), 0.5)
+        @test_throws r"^ArgumentError: caustic_margin: h" caustic_margin(ones(2, 2), 0.0)
+        @test_throws r"^ArgumentError: caustic_margin: h" caustic_margin(ones(2, 2), -0.5)
+        @test_throws r"^ArgumentError: caustic_margin: h" caustic_margin(ones(2, 2), NaN)
+        @test_throws r"^ArgumentError: caustic_margin: h" caustic_margin(ones(2, 2), Inf)
+        @test_throws r"^ArgumentError: caustic_margin: h" caustic_margin(ones(2, 2), true)
+        @test_throws r"^ArgumentError: caustic_margin: h" caustic_margin(ones(2, 2), 1.0 +
+                                                                                     0.0im)
+        # Underflow to 0f0 in Float32
+        @test_throws r"^ArgumentError: caustic_margin: h" caustic_margin(
+            Matrix(Diagonal(Float32[1, 1])), 1e-46)
+        @test_throws r"^ArgumentError: caustic_margin: .*finite" caustic_margin(
+            [NaN 0.0; 0.0 1.0], 0.5)
+        @test_throws r"^ArgumentError: caustic_margin: .*Bool" caustic_margin(
+            [true false; false true], 0.5)
+        @test_throws r"^ArgumentError: caustic_margin: .*real" caustic_margin(
+            [1.0+0im 0.0; 0.0 1.0+0im], 0.5)
+        # Overflow-scale h * H_G
+        @test_throws r"^ArgumentError: caustic_margin: .*overflow" caustic_margin(
+            Matrix(Diagonal(Float32[1.0f30, 1.0f30])), 1.0f20)
+    end
+
+    @testset "gauge_nullity_audit rank and normalised SVD spectrum" begin
+        for T in (Float32, Float64)
+            # (a) Tall full-column-rank 5x3
+            U5 = Matrix(qr(T[1.0 0.2 -0.5; -0.4 1.3 0.7; 0.8 -0.6 1.1;
+                             0.3 0.9 -0.8; -1.1 0.5 0.4]).Q)
+            V3 = Matrix(qr(T[1.0 -0.3 0.6; 0.5 1.2 -0.4; -0.7 0.8 1.1]).Q)
+            J_tall = U5[:, 1:3] * Matrix(Diagonal(T[4.5, 2.0, 0.9])) * transpose(V3)
+            res = gauge_nullity_audit(J_tall)
+            assert_no_upcast((; res.cond, res.singular_values, res.normalized_spectrum), T)
+            @test res.rank == 3 && res.nullity == 0 && res.full_column_rank
+            @test isapprox(res.cond, T(4.5) / T(0.9); rtol = 32 * eps(T))
+            @test isapprox(res.normalized_spectrum[1], one(T); rtol = 16 * eps(T))
+            @test isapprox(res.normalized_spectrum[3], T(0.9) / T(4.5); rtol = 32 * eps(T))
+
+            # (b) 1D gauge nullspace
+            J_gauge = hcat(J_tall[:, 1:2], J_tall[:, 1] .+ T(0.7) .* J_tall[:, 2])
+            res_g = gauge_nullity_audit(J_gauge)
+            @test res_g.rank == 2 && res_g.nullity == 1 && !res_g.full_column_rank
+            @test isinf(res_g.cond)
+
+            # (c) Wide 2x4 matrix (catches MU11)
+            J_wide = T[2.0 -1.0 0.5 1.5; 0.3 1.7 -0.8 0.4]
+            res_w = gauge_nullity_audit(J_wide)
+            assert_no_upcast(
+                (;
+                    res_w.cond, res_w.singular_values, res_w.normalized_spectrum), T)
+            @test res_w.rank == 2 && res_w.nullity == 2 && !res_w.full_column_rank
+            @test isinf(res_w.cond)
+
+            # (d) All-zero matrix
+            res_z = gauge_nullity_audit(zeros(T, 3, 4))
+            assert_no_upcast(
+                (;
+                    res_z.cond, res_z.singular_values, res_z.normalized_spectrum), T)
+            @test res_z.rank == 0 && res_z.nullity == 4 && !res_z.full_column_rank
+            @test isinf(res_z.cond)
+            @test all(iszero, res_z.singular_values)
+            @test all(iszero, res_z.normalized_spectrum)
+
+            # (e) Extreme scale invariance
+            for c in (T(3.7e-8), T(2.9e8), sqrt(floatmax(T)), sqrt(floatmin(T)))
+                res_c = gauge_nullity_audit(c .* J_tall)
+                assert_no_upcast(
+                    (;
+                        res_c.cond, res_c.singular_values, res_c.normalized_spectrum), T)
+                @test res_c.rank == 3 && res_c.nullity == 0 && res_c.full_column_rank
+                @test isapprox(res_c.cond, res.cond; rtol = 16 * eps(T))
+                @test isapprox(res_c.normalized_spectrum, res.normalized_spectrum; rtol = 16 *
+                                                                                          eps(T))
+            end
+        end
+
+        # Non-concrete and integer inputs
+        for J in ([1 0; 0 2; 1 1], Real[1.0f0 0.0f0; 0.0f0 2.0f0], Any[1 0; 0 2.0])
+            res = gauge_nullity_audit(J)
+            Texp = J isa Matrix{Real} ? Float32 : Float64
+            assert_no_upcast((; res.cond, res.singular_values, res.normalized_spectrum), Texp)
+            @test res.full_column_rank
+        end
+
+        # Guards
+        @test_throws r"^ArgumentError: gauge_nullity_audit: .*empty" gauge_nullity_audit(zeros(0, 3))
+        @test_throws r"^ArgumentError: gauge_nullity_audit: .*empty" gauge_nullity_audit(zeros(3, 0))
+        @test_throws r"^ArgumentError: gauge_nullity_audit: .*finite" gauge_nullity_audit([
+                                                                                           1.0 NaN
+                                                                                           ])
+        @test_throws r"^ArgumentError: gauge_nullity_audit: .*Bool" gauge_nullity_audit([
+                                                                                         true false
+                                                                                         ])
+        @test_throws r"^ArgumentError: gauge_nullity_audit: .*real" gauge_nullity_audit([
+                                                                                         1.0+0im 2.0
+                                                                                         ])
+        @test_throws r"^ArgumentError: gauge_nullity_audit: rtol" gauge_nullity_audit(
+            [1.0 0.0; 0.0 1.0]; rtol = -1e-5)
+    end
+
+    @testset "pareto_frontier_summary 3-axis comparison table" begin
+        # Shuffled NamedTuple and Dict records (catches MU12 dominance, NaN, and sorting)
+        recs_nt = [
+            (label = "fine", dof = 64, error = 8e-4, rel_dE = 1e-6, cond_M = 25.0),
+            (label = "slow_mid", dof = 40, error = 1e-2, rel_dE = 2e-5, cond_M = 80.0),
+            (label = "failed", dof = 8, error = NaN, rel_dE = NaN, cond_M = NaN),
+            (label = "mid_bad", dof = 32, error = 9e-3, rel_dE = 3e-5, cond_M = 50.0),
+            (label = "coarse", dof = 16, error = 2e-2, rel_dE = 5e-5, cond_M = 12.0),
+            (label = "mid_tie", dof = 32, error = 5e-3, rel_dE = 1e-5, cond_M = 40.0),
+            (label = "mid", dof = 32, error = 5e-3, rel_dE = 1e-5, cond_M = 35.0),
+            (label = "diverged", dof = 16, error = Inf, rel_dE = Inf, cond_M = Inf)
+        ]
+        recs_dict = [Dict{String, Any}(
+                         "label" => r.label, "dof" => r.dof, "error" => r.error,
+                         "rel_dE" => r.rel_dE, "cond_M" => r.cond_M)
+                     for r in reverse(recs_nt)]
+
+        sum_nt = pareto_frontier_summary(recs_nt)
+        sum_dict = pareto_frontier_summary(recs_dict)
+
+        @test [r.label for r in sum_nt.rows] ==
+              [
+            "failed", "coarse", "diverged", "mid", "mid_tie", "mid_bad", "slow_mid", "fine"]
+        @test [r.label for r in sum_dict.rows] == [r.label for r in sum_nt.rows]
+        @test [r.on_frontier for r in sum_nt.rows] ==
+              [false, true, false, true, true, false, false, true]
+        @test [r.on_frontier for r in sum_dict.rows] == [r.on_frontier for r in sum_nt.rows]
+        @test sum_nt.frontier_indices == [2, 4, 5, 8]
+        @test sum_dict.frontier_indices == sum_nt.frontier_indices
+        @test all(r -> isnan(r.R_perp) && isnan(r.symp_defect), sum_nt.rows)
+
+        # Float32 preservation across all floating columns
+        recs_f32 = [
+            (label = "b", dof = 32, error = 5.0f-3, rel_dE = 1.0f-5, cond_M = 15.0f0,
+                R_perp = 2.0f-4, symp_defect = 3.0f-6),
+            (label = "a", dof = 16, error = 2.0f-2, rel_dE = 4.0f-5, cond_M = 8.0f0,
+                R_perp = 5.0f-4, symp_defect = 6.0f-6)
+        ]
+        sum_f32 = pareto_frontier_summary(recs_f32)
+        for r in sum_f32.rows
+            @test r.label isa String
+            @test r.on_frontier isa Bool
+            assert_no_upcast(
+                (;
+                    r.dof, r.error, r.rel_dE, r.cond_M, r.R_perp, r.symp_defect), Float32)
+        end
+        @test [r.label for r in sum_f32.rows] == ["a", "b"]
+        @test sum_f32.frontier_indices == [1, 2]
+
+        # Guards
+        @test_throws r"^ArgumentError: pareto_frontier_summary: .*empty" pareto_frontier_summary(
+            NamedTuple[])
+        @test_throws r"^ArgumentError: pareto_frontier_summary: .*missing required" pareto_frontier_summary(
+            [(label = "a", dof = 10)])
+        @test_throws r"^ArgumentError: pareto_frontier_summary: .*label" pareto_frontier_summary(
+            [(label = 123, dof = 10, error = 1e-2)])
+        @test_throws r"^ArgumentError: pareto_frontier_summary: .*dof" pareto_frontier_summary(
+            [(label = "a", dof = 0, error = 1e-2)])
+        @test_throws r"^ArgumentError: pareto_frontier_summary: .*dof" pareto_frontier_summary(
+            [(label = "a", dof = -5, error = 1e-2)])
+        @test_throws r"^ArgumentError: pareto_frontier_summary: .*dof" pareto_frontier_summary(
+            [(label = "a", dof = NaN, error = 1e-2)])
+        @test_throws r"^ArgumentError: pareto_frontier_summary: .*error" pareto_frontier_summary(
+            [(label = "a", dof = 10, error = -1e-3)])
+        @test_throws r"^ArgumentError: pareto_frontier_summary: .*rel_dE" pareto_frontier_summary(
+            [(label = "a", dof = 10, error = 1e-3, rel_dE = -1e-5)])
+        @test_throws r"^ArgumentError: pareto_frontier_summary: .*Bool" pareto_frontier_summary(
+            [(label = "a", dof = true, error = 1e-3)])
+        @test_throws r"^ArgumentError: pareto_frontier_summary: .*Bool" pareto_frontier_summary(
+            [(label = "a", dof = 10, error = false)])
+        @test_throws r"^ArgumentError: pareto_frontier_summary: .*record" pareto_frontier_summary(
+            [42])
+    end
+
+    @testset "structural audits inference and zero Core.Box IR scan" begin
+        for T in (Float32, Float64)
+            step_id(q, p) = (q .+ T(0.1) .* p, copy(p))
+            @inferred symplecticity_defect(step_id, T[0.5, -0.3], T[0.2, 0.4])
+            @inferred legendre_nondegeneracy(Matrix(Diagonal(T[1, 2, 3])))
+            @inferred saddle_inf_sup(Matrix(Diagonal(T[1, 2, 3])), T[1 0 0; 0 1 0])
+            @inferred normal_manifold_residual(
+                T[1, 2, 3], T[0, 0, 0], T[1 0; 0 1; 1 1], T[1, 2, 1])
+            @inferred caustic_margin(Matrix(Diagonal(T[1, 1])), T(0.5))
+            @inferred gauge_nullity_audit(T[1 0; 0 2; 1 1])
+            recs = [
+                (label = "a", dof = 10, error = T(1e-2)),
+                (label = "b", dof = 20, error = T(2e-3))
+            ]
+            @inferred pareto_frontier_summary(recs)
+        end
+
+        audits = (symplecticity_defect, legendre_nondegeneracy, saddle_inf_sup,
+            normal_manifold_residual, caustic_margin, gauge_nullity_audit,
+            pareto_frontier_summary)
+        scanned = 0
+        for fn in audits
+            for m in methods(fn)
+                ir = string(Base.uncompressed_ir(m))
+                @test !occursin("Core.Box", ir)
+                scanned += 1
+            end
+        end
+        @test scanned ≥ 7
     end
 end

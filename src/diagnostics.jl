@@ -593,3 +593,737 @@ function multisymplectic_residual(problem::LagrangianPDEProblem{T}, ::BoxScheme,
     end
     return out
 end
+
+# ---- structural diagnostic audits --------------------------------------------
+
+@inline function _audit_raw_eltype(fn::AbstractString, A::AbstractArray{E}) where {E}
+    if E === Bool
+        throw(ArgumentError("$fn: Bool entries are not supported"))
+    elseif isconcretetype(E)
+        E <: Real || throw(ArgumentError(
+            "$fn: expected real numeric entries, got element type $E"))
+        return E
+    end
+    return _audit_abstract_eltype(fn, A)
+end
+
+function _audit_abstract_eltype(fn::AbstractString, A::AbstractArray)
+    Tacc = Union{}
+    for x in A
+        x isa Bool && throw(ArgumentError("$fn: Bool entries are not supported"))
+        x isa Real || throw(ArgumentError(
+            "$fn: expected real numeric entries, got $(typeof(x))"))
+        Tacc = promote_type(Tacc, typeof(x))
+    end
+    return Tacc
+end
+
+@inline function _audit_float_type(fn::AbstractString, A::AbstractArray)
+    R = _audit_raw_eltype(fn, A)
+    return R === Union{} ? Float64 : float(R)
+end
+
+@inline function _audit_float_type(fn::AbstractString, A::AbstractArray, B::AbstractArray)
+    R = promote_type(_audit_raw_eltype(fn, A), _audit_raw_eltype(fn, B))
+    return R === Union{} ? Float64 : float(R)
+end
+
+@inline function _audit_float_type(fn::AbstractString, A::AbstractArray, B::AbstractArray,
+        C::AbstractArray, D::AbstractArray)
+    R1 = promote_type(_audit_raw_eltype(fn, A), _audit_raw_eltype(fn, B))
+    R2 = promote_type(_audit_raw_eltype(fn, C), _audit_raw_eltype(fn, D))
+    R = promote_type(R1, R2)
+    return R === Union{} ? Float64 : float(R)
+end
+
+function _to_finite_vector(
+        ::Type{T}, fn::AbstractString, name::AbstractString,
+        v::AbstractVector) where {
+        T <: AbstractFloat}
+    out = Vector{T}(undef, length(v))
+    k = 1
+    for x in v
+        x isa Bool && throw(ArgumentError("$fn: $name must not contain Bool entries"))
+        x isa Real || throw(ArgumentError(
+            "$fn: $name must contain real numeric entries, got $(typeof(x))"))
+        val = T(x)
+        isfinite(val) || throw(ArgumentError("$fn: $name must contain only finite entries"))
+        out[k] = val
+        k += 1
+    end
+    return out
+end
+
+function _to_finite_matrix(
+        ::Type{T}, fn::AbstractString, name::AbstractString,
+        M::AbstractMatrix) where {
+        T <: AbstractFloat}
+    m, n = size(M)
+    out = Matrix{T}(undef, m, n)
+    cj = 1
+    for j in axes(M, 2)
+        ci = 1
+        for i in axes(M, 1)
+            x = M[i, j]
+            x isa Bool && throw(ArgumentError("$fn: $name must not contain Bool entries"))
+            x isa Real || throw(ArgumentError(
+                "$fn: $name must contain real numeric entries, got $(typeof(x))"))
+            val = T(x)
+            isfinite(val) ||
+                throw(ArgumentError("$fn: $name must contain only finite entries"))
+            out[ci, cj] = val
+            ci += 1
+        end
+        cj += 1
+    end
+    return out
+end
+
+function _resolve_rtol(::Type{T}, fn::AbstractString, rtol, default_scale::Int) where {
+        T <: AbstractFloat}
+    rtol === nothing && return T(default_scale) * eps(T)
+    rtol isa Bool && throw(ArgumentError("$fn: rtol must not be Bool"))
+    rtol isa Real || throw(ArgumentError(
+        "$fn: rtol must be a real scalar, got $(typeof(rtol))"))
+    isfinite(rtol) && rtol ≥ zero(rtol) || throw(ArgumentError(
+        "$fn: rtol must be finite and non-negative, got $rtol"))
+    r = T(rtol)
+    isfinite(r) && r ≥ zero(T) || throw(ArgumentError(
+        "$fn: rtol must be finite and non-negative in $T, got $rtol"))
+    return r
+end
+
+function _resolve_positive_step(
+        ::Type{T}, fn::AbstractString, name::AbstractString, val) where {T <: AbstractFloat}
+    val isa Bool && throw(ArgumentError("$fn: $name must not be Bool"))
+    val isa Real || throw(ArgumentError(
+        "$fn: $name must be a real scalar, got $(typeof(val))"))
+    isfinite(val) && val > zero(val) || throw(ArgumentError(
+        "$fn: $name must be finite and strictly positive, got $val"))
+    v = T(val)
+    isfinite(v) && v > zero(T) || throw(ArgumentError(
+        "$fn: $name must be finite and strictly positive after conversion to $T, got $val"))
+    return v
+end
+
+function _canonical_J(::Type{T}, d::Int) where {T <: AbstractFloat}
+    J = zeros(T, 2 * d, 2 * d)
+    for i in 1:d
+        J[i, d + i] = one(T)
+        J[d + i, i] = -one(T)
+    end
+    return J
+end
+
+function _scaled_extreme_svdvals(A::Matrix{T}) where {T <: AbstractFloat}
+    scale = maximum(abs, A)
+    if iszero(scale)
+        return (zero(T), zero(T), T(Inf), zero(T), zero(T))
+    end
+    s_scaled = svdvals(A ./ scale)
+    smax_scaled = s_scaled[1]
+    smin_scaled = s_scaled[end]
+    smin = smin_scaled * scale
+    smax = smax_scaled * scale
+    cnd = iszero(smin_scaled) ? T(Inf) : smax_scaled / smin_scaled
+    return (smin, smax, cnd, smin_scaled, smax_scaled)
+end
+
+function _eval_step_map!(z_out::Vector{T}, step_map::F, q::Vector{T}, p::Vector{T},
+        d::Int) where {T <: AbstractFloat, F}
+    out = step_map(q, p)
+    out isa Tuple && length(out) == 2 || throw(ArgumentError(
+        "symplecticity_defect: step_map must return a 2-tuple (q1, p1)"))
+    q1, p1 = out
+    q1 isa AbstractVector && p1 isa AbstractVector || throw(ArgumentError(
+        "symplecticity_defect: step_map must return a 2-tuple of vectors (q1, p1)"))
+    length(q1) == d && length(p1) == d || throw(DimensionMismatch(
+        "symplecticity_defect: step_map returned lengths ($(length(q1)), $(length(p1))), " *
+        "expected ($d, $d)"))
+    k = 1
+    for x in q1
+        x isa Bool && throw(ArgumentError(
+            "symplecticity_defect: step_map output must not contain Bool entries"))
+        x isa Real || throw(ArgumentError(
+            "symplecticity_defect: step_map output must contain real entries"))
+        val = T(x)
+        isfinite(val) || throw(ArgumentError(
+            "symplecticity_defect: step_map returned non-finite output"))
+        z_out[k] = val
+        k += 1
+    end
+    for x in p1
+        x isa Bool && throw(ArgumentError(
+            "symplecticity_defect: step_map output must not contain Bool entries"))
+        x isa Real || throw(ArgumentError(
+            "symplecticity_defect: step_map output must contain real entries"))
+        val = T(x)
+        isfinite(val) || throw(ArgumentError(
+            "symplecticity_defect: step_map returned non-finite output"))
+        z_out[k] = val
+        k += 1
+    end
+    return z_out
+end
+
+function _symplecticity_defect_typed(::Type{T}, step_map::F, q0::AbstractVector,
+        p0::AbstractVector, eps_fd) where {T <: AbstractFloat, F}
+    qf = _to_finite_vector(T, "symplecticity_defect", "q0", q0)
+    pf = _to_finite_vector(T, "symplecticity_defect", "p0", p0)
+    d = length(qf)
+    h_base = eps_fd === nothing ? eps(T)^(one(T) / T(5)) :
+             _resolve_positive_step(T, "symplecticity_defect", "eps_fd", eps_fd)
+    n2 = 2 * d
+    DPhi = Matrix{T}(undef, n2, n2)
+    q_work = copy(qf)
+    p_work = copy(pf)
+    zp2 = Vector{T}(undef, n2)
+    zp1 = Vector{T}(undef, n2)
+    zm1 = Vector{T}(undef, n2)
+    zm2 = Vector{T}(undef, n2)
+    two = T(2)
+    eight = T(8)
+    twelve = T(12)
+    for j in 1:n2
+        is_q = j ≤ d
+        idx = is_q ? j : j - d
+        z0_j = is_q ? qf[idx] : pf[idx]
+        δ = h_base * max(one(T), abs(z0_j))
+        isfinite(δ) && δ > zero(T) && isfinite(z0_j + two * δ) &&
+        isfinite(z0_j - two * δ) || throw(ArgumentError(
+            "symplecticity_defect: finite-difference step overflowed or vanished at component $j"))
+        if is_q
+            q_work[idx] = z0_j + two * δ
+            _eval_step_map!(zp2, step_map, q_work, p_work, d)
+            q_work[idx] = z0_j + δ
+            _eval_step_map!(zp1, step_map, q_work, p_work, d)
+            q_work[idx] = z0_j - δ
+            _eval_step_map!(zm1, step_map, q_work, p_work, d)
+            q_work[idx] = z0_j - two * δ
+            _eval_step_map!(zm2, step_map, q_work, p_work, d)
+            q_work[idx] = z0_j
+        else
+            p_work[idx] = z0_j + two * δ
+            _eval_step_map!(zp2, step_map, q_work, p_work, d)
+            p_work[idx] = z0_j + δ
+            _eval_step_map!(zp1, step_map, q_work, p_work, d)
+            p_work[idx] = z0_j - δ
+            _eval_step_map!(zm1, step_map, q_work, p_work, d)
+            p_work[idx] = z0_j - two * δ
+            _eval_step_map!(zm2, step_map, q_work, p_work, d)
+            p_work[idx] = z0_j
+        end
+        inv_12δ = one(T) / (twelve * δ)
+        for i in 1:n2
+            DPhi[i, j] = (-zp2[i] + eight * zp1[i] - eight * zm1[i] + zm2[i]) * inv_12δ
+        end
+    end
+    J = _canonical_J(T, d)
+    defect = T(norm(transpose(DPhi) * J * DPhi - J, Inf))
+    det_err = abs(T(det(DPhi)) - one(T))
+    return (; defect, det_err, DPhi)
+end
+
+"""
+    symplecticity_defect(step_map, q0, p0; eps_fd = nothing) -> (; defect, det_err, DPhi)
+
+Audit the symplecticity of a one-step canonical map `(q1, p1) = step_map(q, p)` at `(q0, p0)`.
+
+The Jacobian `DPhi` of size `2d × 2d` is evaluated with the 4th-order Richardson central
+difference stencil `(-f(+2δ) + 8f(+δ) - 8f(-δ) + f(-2δ)) / (12δ)` using component-scaled step
+`δⱼ = h_base * max(1, |z₀ⱼ|)` with default `h_base = eps(T)^(1/5)`. Returns `(; defect, det_err,
+DPhi)` in concrete floating element type `T`, where `defect = norm(DPhi' * J * DPhi - J, Inf)` is
+the largest absolute entry of the symplectic error matrix for `J = [0 I; -I 0]` and
+`det_err = abs(det(DPhi) - 1)`.
+
+Throws `DimensionMismatch` if `q0` and `p0` differ in length or `step_map` returns vectors of the
+wrong length, and `ArgumentError` on empty, `Bool`, non-real, or non-finite inputs or outputs, on
+non-2-tuple `step_map` results, or on non-positive or non-finite `eps_fd` (after conversion to `T`).
+"""
+function symplecticity_defect(step_map::F, q0::AbstractVector, p0::AbstractVector;
+        eps_fd = nothing) where {F}
+    d = length(q0)
+    d == length(p0) || throw(DimensionMismatch(
+        "symplecticity_defect: q0 has length $d and p0 has length $(length(p0))"))
+    d ≥ 1 || throw(ArgumentError("symplecticity_defect: q0 and p0 must be non-empty"))
+    T = _audit_float_type("symplecticity_defect", q0, p0)
+    return _symplecticity_defect_typed(T, step_map, q0, p0, eps_fd)
+end
+
+function _legendre_nondegeneracy_typed(
+        ::Type{T}, M::AbstractMatrix, rtol) where {T <: AbstractFloat}
+    Mf = _to_finite_matrix(T, "legendre_nondegeneracy", "M", M)
+    n = size(Mf, 1)
+    rtol_val = _resolve_rtol(T, "legendre_nondegeneracy", rtol, n)
+    smin, smax, cnd, smin_scaled, smax_scaled = _scaled_extreme_svdvals(Mf)
+    nondegenerate = !iszero(smax_scaled) && (smin_scaled > rtol_val * smax_scaled)
+    return (; smin, smax, cond = cnd, nondegenerate)
+end
+
+"""
+    legendre_nondegeneracy(M; rtol = nothing) -> (; smin, smax, cond, nondegenerate)
+
+Audit the scale-safe conditioning and nondegeneracy of a square mass or pullback matrix `M`.
+
+Normalises `M` by `maximum(abs, M)` before computing singular values so extreme scales do not
+overflow or underflow. Returns `(; smin, smax, cond, nondegenerate)` with `smin`, `smax`, and
+`cond` in concrete floating element type `T`, scale-invariant `cond = smax / smin` (`Inf` when
+singular or zero), and `nondegenerate = (smin_scaled > rtol * smax_scaled)` with default
+`rtol = size(M, 1) * eps(T)`.
+
+Throws `DimensionMismatch` if `M` is not square, and `ArgumentError` if `M` is empty, contains
+`Bool`, non-real, or non-finite entries, or if `rtol` is negative, `Bool`, or non-finite.
+"""
+function legendre_nondegeneracy(M::AbstractMatrix; rtol = nothing)
+    m, n = size(M)
+    m == n || throw(DimensionMismatch(
+        "legendre_nondegeneracy: M must be square, got size ($m, $n)"))
+    n ≥ 1 || throw(ArgumentError("legendre_nondegeneracy: M must be non-empty"))
+    T = _audit_float_type("legendre_nondegeneracy", M)
+    return _legendre_nondegeneracy_typed(T, M, rtol)
+end
+
+function _saddle_inf_sup_typed(
+        ::Type{T}, A::AbstractMatrix, B::AbstractMatrix, rtol) where {T <: AbstractFloat}
+    Af = _to_finite_matrix(T, "saddle_inf_sup", "A", A)
+    Bf = _to_finite_matrix(T, "saddle_inf_sup", "B", B)
+    n = size(Af, 1)
+    m = size(Bf, 1)
+    rtol_val = _resolve_rtol(T, "saddle_inf_sup", rtol, max(m, n))
+    if m == 0
+        smin_A, _, cond_A, _, _ = _scaled_extreme_svdvals(Af)
+        return (;
+            m,
+            n,
+            rank_B = 0,
+            surjective = true,
+            inf_sup = T(Inf),
+            null_dim = n,
+            reduced_smin = smin_A,
+            reduced_cond = cond_A,
+            full_smin = smin_A,
+            full_cond = cond_A)
+    end
+    scale_B = maximum(abs, Bf)
+    if iszero(scale_B)
+        rank_B = 0
+        surjective = false
+        inf_sup = zero(T)
+        null_dim = n
+        reduced_smin, _, reduced_cond, _, _ = _scaled_extreme_svdvals(Af)
+    else
+        F_B = svd(Bf ./ scale_B; full = true)
+        sB_scaled = F_B.S
+        sB_max = sB_scaled[1]
+        rank_B = count(s -> s > rtol_val * sB_max, sB_scaled)
+        surjective = (rank_B == m)
+        inf_sup = m > n ? zero(T) : sB_scaled[m] * scale_B
+        null_dim = n - rank_B
+        if null_dim > 0
+            Z = F_B.V[:, (rank_B + 1):n]
+            A_red = transpose(Z) * Af * Z
+            reduced_smin, _, reduced_cond, _, _ = _scaled_extreme_svdvals(A_red)
+        else
+            reduced_smin = T(NaN)
+            reduced_cond = T(Inf)
+        end
+    end
+    K = zeros(T, n + m, n + m)
+    K[1:n, 1:n] .= Af
+    K[1:n, (n + 1):(n + m)] .= transpose(Bf)
+    K[(n + 1):(n + m), 1:n] .= Bf
+    full_smin, _, full_cond, _, _ = _scaled_extreme_svdvals(K)
+    return (;
+        m,
+        n,
+        rank_B,
+        surjective,
+        inf_sup,
+        null_dim,
+        reduced_smin,
+        reduced_cond,
+        full_smin,
+        full_cond)
+end
+
+"""
+    saddle_inf_sup(A, B; rtol = nothing) -> (; m, n, rank_B, surjective, inf_sup, null_dim, reduced_smin, reduced_cond, full_smin, full_cond)
+
+Audit the Babuška–Brezzi well-posedness of a discrete saddle-point operator `[A B'; B 0]`, where
+`A` is `n × n` (`n ≥ 1`) and `B` is `m × n` (`m ≥ 0`).
+
+Determines `rank_B` with the pure relative singular-value threshold `s > rtol * smax(B)` (default
+`rtol = max(m, n) * eps(T)`), checks constraint surjectivity (`rank_B == m`), computes the inf-sup
+constant `inf_sup` (`Inf` when `m == 0`, `0` when `m > n`, else the `m`-th singular value of `B`),
+and evaluates the reduced operator `Z' * A * Z` on `ker(B)` whenever `null_dim = n - rank_B > 0`
+(`reduced_smin = NaN`, `reduced_cond = Inf` when `null_dim == 0`). All floating fields preserve
+concrete element type `T`.
+
+Throws `DimensionMismatch` if `A` is not square or `size(B, 2) != size(A, 1)`, and `ArgumentError`
+if `n == 0`, if `A` or `B` contains `Bool`, non-real, or non-finite entries, or if `rtol` is
+negative, `Bool`, or non-finite.
+"""
+function saddle_inf_sup(A::AbstractMatrix, B::AbstractMatrix; rtol = nothing)
+    n1, n2 = size(A)
+    n1 == n2 || throw(DimensionMismatch(
+        "saddle_inf_sup: A must be square, got size ($n1, $n2)"))
+    size(B, 2) == n1 || throw(DimensionMismatch(
+        "saddle_inf_sup: B has $(size(B, 2)) columns, expected $n1 to match A"))
+    n1 ≥ 1 || throw(ArgumentError("saddle_inf_sup: A must be non-empty"))
+    T = _audit_float_type("saddle_inf_sup", A, B)
+    return _saddle_inf_sup_typed(T, A, B, rtol)
+end
+
+function _normal_manifold_residual_typed(::Type{T}, a_pde::AbstractVector,
+        a_curv::AbstractVector, J_u::AbstractMatrix, weights::AbstractVector,
+        rtol) where {T <: AbstractFloat}
+    ap = _to_finite_vector(T, "normal_manifold_residual", "a_pde", a_pde)
+    ac = _to_finite_vector(T, "normal_manifold_residual", "a_curv", a_curv)
+    Jf = _to_finite_matrix(T, "normal_manifold_residual", "J_u", J_u)
+    wf = _to_finite_vector(T, "normal_manifold_residual", "weights", weights)
+    for w in wf
+        w > zero(T) || throw(ArgumentError(
+            "normal_manifold_residual: weights must be strictly positive after conversion to $T, got $w"))
+    end
+    N, p = size(Jf)
+    rtol_val = _resolve_rtol(T, "normal_manifold_residual", rtol, max(N, p))
+    w_scale = maximum(wf)
+    sw_unit = sqrt.(wf ./ w_scale)
+    Jw_unit = sw_unit .* Jf
+    v_unit = sw_unit .* (ap .- ac)
+    d_unit = sw_unit .* ap
+    j_scale = maximum(abs, Jw_unit)
+    if iszero(j_scale)
+        rank = 0
+        r_perp_unit = v_unit
+    else
+        F = svd(Jw_unit ./ j_scale)
+        smax = F.S[1]
+        rank = count(s -> s > rtol_val * smax, F.S)
+        if rank == 0
+            r_perp_unit = v_unit
+        else
+            U = view(F.U, :, 1:rank)
+            r_perp_unit = v_unit .- U * (transpose(U) * v_unit)
+            # Second projection pass keeps tangent cancellation at machine round-off.
+            r_perp_unit = r_perp_unit .- U * (transpose(U) * r_perp_unit)
+        end
+    end
+    num_unit = T(norm(r_perp_unit))
+    den_unit = T(norm(d_unit))
+    sw_scale = sqrt(w_scale)
+    numerator = sw_scale * num_unit
+    denominator = sw_scale * den_unit
+    if iszero(den_unit)
+        relative = false
+        residual = numerator
+    else
+        relative = true
+        residual = num_unit / den_unit
+    end
+    return (; residual, numerator, denominator, rank, relative)
+end
+
+"""
+    normal_manifold_residual(a_pde, a_curv, J_u, weights; rtol = nothing) -> (; residual, numerator, denominator, rank, relative)
+
+Compute the reference-free quadrature-weighted normal-manifold residual
+`R_⊥ = ‖(I - P_{T_u M})(a_pde - a_curv)‖_{L²_w} / ‖a_pde‖_{L²_w}` via a rank-revealing SVD of
+`Diagonal(sqrt.(weights)) * J_u`.
+
+When `‖a_pde‖_{L²_w} == 0`, sets `relative = false` and returns the absolute residual `numerator`
+(`0` when both `a_pde` and `a_curv` vanish). All floating fields preserve concrete element type `T`.
+
+Throws `DimensionMismatch` on inconsistent lengths or row counts, and `ArgumentError` on empty
+inputs, non-positive or non-finite weights (after conversion to `T`), `Bool`, non-real, or
+non-finite entries, or invalid `rtol`.
+"""
+function normal_manifold_residual(a_pde::AbstractVector, a_curv::AbstractVector,
+        J_u::AbstractMatrix, weights::AbstractVector; rtol = nothing)
+    N = length(a_pde)
+    length(a_curv) == N || throw(DimensionMismatch(
+        "normal_manifold_residual: a_curv has length $(length(a_curv)), expected $N"))
+    size(J_u, 1) == N || throw(DimensionMismatch(
+        "normal_manifold_residual: J_u has $(size(J_u, 1)) rows, expected $N"))
+    length(weights) == N || throw(DimensionMismatch(
+        "normal_manifold_residual: weights has length $(length(weights)), expected $N"))
+    N ≥ 1 && size(J_u, 2) ≥ 1 || throw(ArgumentError(
+        "normal_manifold_residual: inputs must be non-empty"))
+    T = _audit_float_type("normal_manifold_residual", a_pde, a_curv, J_u, weights)
+    return _normal_manifold_residual_typed(T, a_pde, a_curv, J_u, weights, rtol)
+end
+
+function _caustic_margin_typed(::Type{T}, H_G::AbstractMatrix, h) where {T <: AbstractFloat}
+    Hf = _to_finite_matrix(T, "caustic_margin", "H_G", H_G)
+    h_T = _resolve_positive_step(T, "caustic_margin", "h", h)
+    n = size(Hf, 1)
+    d = n ÷ 2
+    J = _canonical_J(T, d)
+    M_c = Matrix{T}(I, n, n) - (h_T / T(2)) * (J * Hf)
+    all(isfinite, M_c) || throw(ArgumentError(
+        "caustic_margin: generating-function Jacobian overflowed to non-finite entries"))
+    det_margin = T(det(M_c))
+    isfinite(det_margin) || throw(ArgumentError(
+        "caustic_margin: determinant overflowed to a non-finite value"))
+    eigs = eigvals(M_c)
+    min_real_eig = T(minimum(real, eigs))
+    isfinite(min_real_eig) || throw(ArgumentError(
+        "caustic_margin: eigenvalues overflowed to non-finite values"))
+    smin, _, _, _, _ = _scaled_extreme_svdvals(M_c)
+    caustic_free = (det_margin > zero(T)) && (min_real_eig > zero(T))
+    return (; det_margin, min_real_eig, smin, caustic_free)
+end
+
+"""
+    caustic_margin(H_G, h) -> (; det_margin, min_real_eig, smin, caustic_free)
+
+Audit the generating-function Jacobian `M_c = I_{2d} - (h / 2) * J_{2d} * H_G` for caustic freedom,
+where `H_G` is an even-dimensional `2d × 2d` (`d ≥ 1`) Hessian matrix and `h > 0` is the time step.
+
+Returns `(; det_margin, min_real_eig, smin, caustic_free)` in concrete floating element type `T`,
+with `det_margin = det(M_c)`, `min_real_eig = minimum(real, eigvals(M_c))`, smallest singular value
+`smin`, and `caustic_free = (det_margin > 0) && (min_real_eig > 0)`. Checking both signs prevents
+even-multiplicity eigenvalue sign flips in higher dimensions from passing as caustic-free.
+
+Throws `DimensionMismatch` if `H_G` is not square, and `ArgumentError` if `H_G` is empty, has odd
+dimension, contains `Bool`, non-real, or non-finite entries, if `h` is `Bool`, non-real, non-finite,
+or non-positive after conversion to `T`, or if `M_c` overflows.
+"""
+function caustic_margin(H_G::AbstractMatrix, h)
+    m, n = size(H_G)
+    m == n || throw(DimensionMismatch(
+        "caustic_margin: H_G must be square, got size ($m, $n)"))
+    n ≥ 1 || throw(ArgumentError("caustic_margin: H_G must be non-empty"))
+    iseven(n) || throw(ArgumentError(
+        "caustic_margin: H_G must have even dimension 2d, got $n"))
+    T = _audit_float_type("caustic_margin", H_G)
+    return _caustic_margin_typed(T, H_G, h)
+end
+
+function _gauge_nullity_audit_typed(
+        ::Type{T}, J::AbstractMatrix, rtol) where {T <: AbstractFloat}
+    Jf = _to_finite_matrix(T, "gauge_nullity_audit", "J", J)
+    m, n = size(Jf)
+    k = min(m, n)
+    rtol_val = _resolve_rtol(T, "gauge_nullity_audit", rtol, max(m, n))
+    scale = maximum(abs, Jf)
+    if iszero(scale)
+        return (;
+            rank = 0,
+            nullity = n,
+            full_column_rank = false,
+            cond = T(Inf),
+            singular_values = zeros(T, k),
+            normalized_spectrum = zeros(T, k))
+    end
+    s_scaled = svdvals(Jf ./ scale)
+    smax_scaled = s_scaled[1]
+    singular_values = s_scaled .* scale
+    normalized_spectrum = s_scaled ./ smax_scaled
+    rank = count(s -> s > rtol_val * smax_scaled, s_scaled)
+    nullity = n - rank
+    full_column_rank = (rank == n)
+    cnd = (full_column_rank && s_scaled[end] > zero(T)) ? smax_scaled / s_scaled[end] :
+          T(Inf)
+    return (; rank, nullity, full_column_rank, cond = cnd, singular_values,
+        normalized_spectrum)
+end
+
+"""
+    gauge_nullity_audit(J; rtol = nothing) -> (; rank, nullity, full_column_rank, cond, singular_values, normalized_spectrum)
+
+Audit the column rank, gauge nullity, and normalised singular-value spectrum of an `m × n`
+parameter Jacobian `J`.
+
+Normalises `J` by `maximum(abs, J)` before computing its singular values so extreme scales do not
+overflow or underflow. Returns `(; rank, nullity, full_column_rank, cond, singular_values,
+normalized_spectrum)` in concrete floating element type `T`, where `nullity = n - rank`,
+`full_column_rank = (rank == n)`, `cond = singular_values[1] / singular_values[end]` when
+full column rank and positive (else `Inf`), and `normalized_spectrum = singular_values ./
+singular_values[1]` (or zeros when `J == 0`).
+
+Throws `ArgumentError` if `J` is empty, contains `Bool`, non-real, or non-finite entries, or if
+`rtol` is negative, `Bool`, or non-finite.
+"""
+function gauge_nullity_audit(J::AbstractMatrix; rtol = nothing)
+    isempty(J) && throw(ArgumentError("gauge_nullity_audit: J must be non-empty"))
+    T = _audit_float_type("gauge_nullity_audit", J)
+    return _gauge_nullity_audit_typed(T, J, rtol)
+end
+
+@inline _pareto_fold_types(::Type{Tacc}) where {Tacc} = Tacc
+
+@inline function _pareto_fold_types(::Type{Tacc}, ::Type{S}, rest...) where {Tacc, S}
+    next = (S <: Real && S !== Bool && isconcretetype(S)) ? promote_type(Tacc, S) : Tacc
+    return _pareto_fold_types(next, rest...)
+end
+
+@inline function _pareto_nt_float_type(::Type{NT}) where {NT <: NamedTuple}
+    R = _pareto_fold_types(Union{}, fieldtypes(NT)...)
+    return R === Union{} ? Float64 : float(R)
+end
+
+@inline _record_has(rec::NamedTuple, key::Symbol, ::String) = haskey(rec, key)
+@inline _record_get(rec::NamedTuple, key::Symbol, ::String) = rec[key]
+function _record_has(rec::AbstractDict, key::Symbol, skey::String)
+    haskey(rec, skey) ||
+        haskey(rec, key)
+end
+function _record_get(rec::AbstractDict, key::Symbol, skey::String)
+    haskey(rec, skey) ? rec[skey] :
+    rec[key]
+end
+
+function _pareto_dynamic_float_type(records::AbstractVector)
+    Tacc = Union{}
+    numeric_keys = ((:dof, "dof"), (:error, "error"), (:rel_dE, "rel_dE"),
+        (:cond_M, "cond_M"), (:R_perp, "R_perp"), (:symp_defect, "symp_defect"))
+    for rec in records
+        rec isa Union{NamedTuple, AbstractDict} || throw(ArgumentError(
+            "pareto_frontier_summary: each record must be a NamedTuple or AbstractDict, got $(typeof(rec))"))
+        for (ksym, kstr) in numeric_keys
+            _record_has(rec, ksym, kstr) || continue
+            val = _record_get(rec, ksym, kstr)
+            val === nothing && continue
+            val isa Bool && throw(ArgumentError(
+                "pareto_frontier_summary: field $kstr must not be Bool"))
+            val isa Real || throw(ArgumentError(
+                "pareto_frontier_summary: field $kstr must be real, got $(typeof(val))"))
+            Tacc = promote_type(Tacc, typeof(val))
+        end
+    end
+    return Tacc === Union{} ? Float64 : float(Tacc)
+end
+
+function _pareto_nonneg_field(::Type{T}, rec, ksym::Symbol, kstr::String;
+        required::Bool) where {T <: AbstractFloat}
+    if !_record_has(rec, ksym, kstr)
+        required && throw(ArgumentError(
+            "pareto_frontier_summary: record is missing required key \"$kstr\""))
+        return T(NaN)
+    end
+    val = _record_get(rec, ksym, kstr)
+    if val === nothing
+        required && throw(ArgumentError(
+            "pareto_frontier_summary: required field \"$kstr\" must not be nothing"))
+        return T(NaN)
+    end
+    val isa Bool && throw(ArgumentError(
+        "pareto_frontier_summary: field \"$kstr\" must not be Bool"))
+    val isa Real || throw(ArgumentError(
+        "pareto_frontier_summary: field \"$kstr\" must be real, got $(typeof(val))"))
+    v = T(val)
+    v < zero(T) && throw(ArgumentError(
+        "pareto_frontier_summary: field \"$kstr\" must be non-negative, got $val"))
+    return v
+end
+
+function _pareto_sort_key(r)
+    tier = isfinite(r.error) ? 0 : (isinf(r.error) ? 1 : 2)
+    err_key = isfinite(r.error) ? r.error : zero(r.error)
+    return (r.dof, tier, err_key, r.label)
+end
+
+function _pareto_summary_typed(::Type{T}, records::AbstractVector) where {T <:
+                                                                          AbstractFloat}
+    n = length(records)
+    RawRow = NamedTuple{(:label, :dof, :error, :rel_dE, :cond_M, :R_perp, :symp_defect),
+        Tuple{String, T, T, T, T, T, T}}
+    parsed = Vector{RawRow}(undef, n)
+    idx = 1
+    for rec in records
+        rec isa Union{NamedTuple, AbstractDict} || throw(ArgumentError(
+            "pareto_frontier_summary: each record must be a NamedTuple or AbstractDict, got $(typeof(rec))"))
+        _record_has(rec, :label, "label") || throw(ArgumentError(
+            "pareto_frontier_summary: record is missing required key \"label\""))
+        lbl_raw = _record_get(rec, :label, "label")
+        lbl_raw isa AbstractString || throw(ArgumentError(
+            "pareto_frontier_summary: field \"label\" must be a string, got $(typeof(lbl_raw))"))
+        label = String(lbl_raw)
+        _record_has(rec, :dof, "dof") || throw(ArgumentError(
+            "pareto_frontier_summary: record is missing required key \"dof\""))
+        dof_raw = _record_get(rec, :dof, "dof")
+        dof_raw isa Bool && throw(ArgumentError(
+            "pareto_frontier_summary: field \"dof\" must not be Bool"))
+        dof_raw isa Real || throw(ArgumentError(
+            "pareto_frontier_summary: field \"dof\" must be a positive finite real, got $(typeof(dof_raw))"))
+        dof_val = T(dof_raw)
+        isfinite(dof_raw) && dof_raw > zero(dof_raw) && isfinite(dof_val) &&
+        dof_val > zero(T) || throw(ArgumentError(
+            "pareto_frontier_summary: field \"dof\" must be finite and positive, got $dof_raw"))
+        err_val = _pareto_nonneg_field(T, rec, :error, "error"; required = true)
+        rel_dE = _pareto_nonneg_field(T, rec, :rel_dE, "rel_dE"; required = false)
+        cond_M = _pareto_nonneg_field(T, rec, :cond_M, "cond_M"; required = false)
+        R_perp = _pareto_nonneg_field(T, rec, :R_perp, "R_perp"; required = false)
+        symp_defect = _pareto_nonneg_field(
+            T, rec, :symp_defect, "symp_defect"; required = false)
+        parsed[idx] = (label = label, dof = dof_val, error = err_val, rel_dE = rel_dE,
+            cond_M = cond_M, R_perp = R_perp, symp_defect = symp_defect)
+        idx += 1
+    end
+    sort!(parsed; by = _pareto_sort_key)
+    Row = NamedTuple{
+        (:label, :dof, :error, :rel_dE, :cond_M, :R_perp, :symp_defect, :on_frontier),
+        Tuple{String, T, T, T, T, T, T, Bool}}
+    rows = Vector{Row}(undef, n)
+    frontier_indices = Int[]
+    min_err_prev_dof = T(Inf)
+    i = 1
+    while i ≤ n
+        d_cur = parsed[i].dof
+        j = i
+        min_err_cur = T(Inf)
+        while j ≤ n && parsed[j].dof == d_cur
+            ej = parsed[j].error
+            if isfinite(ej) && ej < min_err_cur
+                min_err_cur = ej
+            end
+            j += 1
+        end
+        for k in i:(j - 1)
+            rk = parsed[k]
+            on_f = isfinite(rk.error) && (rk.error < min_err_prev_dof) &&
+                   (rk.error == min_err_cur)
+            rows[k] = (
+                label = rk.label, dof = rk.dof, error = rk.error, rel_dE = rk.rel_dE,
+                cond_M = rk.cond_M, R_perp = rk.R_perp, symp_defect = rk.symp_defect,
+                on_frontier = on_f)
+            on_f && push!(frontier_indices, k)
+        end
+        if min_err_cur < min_err_prev_dof
+            min_err_prev_dof = min_err_cur
+        end
+        i = j
+    end
+    return (; rows, frontier_indices)
+end
+
+"""
+    pareto_frontier_summary(records) -> (; rows, frontier_indices)
+
+Assemble and sort a 3-axis Pareto comparison table from a non-empty vector of `NamedTuple` or
+`AbstractDict` run records.
+
+Each record must carry `label` (string), `dof` (positive finite real or integer), and `error`
+(non-negative real, `Inf`, or `NaN`), and may carry `rel_dE`, `cond_M`, `R_perp`, and
+`symp_defect` (defaulting to `T(NaN)`). Preserves `Float32` without upcasting when all floating
+fields are `Float32`. Sorts `rows` deterministically by `(dof, error, label)` with non-finite
+`error` entries ordered after finite values, and sets `on_frontier = true` iff the row has finite
+`error` and is not Pareto-dominated on `(dof, error)` by any other finite row.
+
+Throws `ArgumentError` if `records` is empty, if any element is neither a `NamedTuple` nor an
+`AbstractDict`, if a required key is missing, or if any field has an invalid type or sign.
+"""
+function pareto_frontier_summary(records::AbstractVector{NT}) where {NT <: NamedTuple}
+    isempty(records) && throw(ArgumentError(
+        "pareto_frontier_summary: records must be non-empty"))
+    T = isconcretetype(NT) ? _pareto_nt_float_type(NT) : _pareto_dynamic_float_type(records)
+    return _pareto_summary_typed(T, records)
+end
+
+function pareto_frontier_summary(records::AbstractVector)
+    isempty(records) && throw(ArgumentError(
+        "pareto_frontier_summary: records must be non-empty"))
+    T = _pareto_dynamic_float_type(records)
+    return _pareto_summary_typed(T, records)
+end
