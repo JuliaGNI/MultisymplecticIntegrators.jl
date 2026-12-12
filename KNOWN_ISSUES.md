@@ -354,8 +354,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `scripts/trialnn_model.jl:80`
 - evidence: a network family solves at `f_abstol = 0` and a relative `f_reltol` that it measures
   on its affine control. The network family measured
-  `network_f_reltol(Float64) = 1.0e-4` (`test/helpers/testsetup.jl:66`) and the ELM family
-  `trained_f_reltol(Float64) = 1.0e-2` (`test/helpers/testsetup.jl:51`); no test of
+  `network_f_reltol(Float64) = 1.0e-4` (`test/helpers/testsetup.jl`
+  `network_f_reltol(::Type{Float64})`) and the ELM family `trained_f_reltol(Float64) = 1.0e-2`
+  (`test/helpers/testsetup.jl` `trained_f_reltol(::Type{Float64})`); no test of
   `HardConstraintLifting` names an `f_reltol`, so the TrialNN rows take the network family's value.
   The run families call `integrate(problem, method)` with no solver keywords, so their steps solve
   at the default options of a `SpaceTimeMethod`, `f_abstol = 8 eps = 1.78e-15` and
@@ -887,7 +888,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K108 · The default solver stops a linear B-spline slab after one Newton step, and in `Float32` that step leaves the error of A3a's finest mesh above the discretisation error.
 
-- location: `test/couplings/weak_multipliers.jl:433-471` (A3a)
+- location: `test/couplings/weak_multipliers.jl` `@testset "A3a the two bases agree` (A3a)
 - evidence: A3a's slab (`wave_ansatz(T; ncells = (2, cells), x_boundary = Free())` under
   `WeakInitialAndBoundaryConditions`, `cells ∈ (5, 10, 20)`) is linear, and the default
   GeometricSolvers `Newton` accepts it after one iteration at GeometricIntegratorsBase's
@@ -902,7 +903,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K109 · The first `Float64` step of the registry's symbolic entry does not converge on the default solver.
 
-- location: `test/ansatz/symbolic.jl:901` (A5a)
+- location: `test/ansatz/symbolic.jl` `@testset "A5a the entry's parameters` (A5a)
 - evidence: A5a integrates the entry's `symbolic_problem` with `symbolic_method` at
   `f_abstol = 0` and `f_reltol = symbolic_f_reltol(T)`, `1e-12` in `Float64`. On the default
   GeometricSolvers `Newton` with `DogLeg()` the two `Float64` steps take 5 and 3 iterations and end
@@ -1035,13 +1036,14 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   true (`NONFINITE`, `SINGULAR`), and otherwise copies the state into the solution and goes on. A
   direct linear step returns only `SUCCESS` or `MAXITERS`, so a `NaN` state of such a step is
   copied, the row goes on and is archived `:ok` or `:unconverged`. `integrate` runs
-  GeometricIntegratorsBase's `solve!`, which checks the copied state for a `NaN`, ends the run with
-  `ReturnCode.Unstable` and throws (GeometricIntegratorsBase 0.8.0, `src/integrate.jl`,
-  `# check for NaNs`). The archive schema has no field for this end, so the fix needs a decision on
-  how to archive such a row. The recommended fix: after `copy!(solution, current(solstep), n)`,
-  test the copied state for a `NaN` and end the row as a failed row, archived `:failed` with
-  `"exception" = "NonFiniteState"` and a `"message"` that names the step, with a test that runs a
-  direct linear row on a problem whose step state is `NaN` and asserts the row, the exception and
-  the step.
+  GeometricIntegratorsBase's `solve!`, which checks the copied state for a `NaN` and, under the
+  default `on_failure = :warn`, ends the run with `ReturnCode.Unstable` and a warning
+  (GeometricIntegratorsBase 0.8.0, `src/integrate.jl:313`, `# check for NaNs`); under `:error`
+  the `MAXITERS` of the step throws first. The archive schema has no field for this end, so the
+  fix needs a decision on how to archive such a row. The recommended fix: after
+  `copy!(solution, current(solstep), n)`, test the copied state for a `NaN` and end the row as a
+  failed row, archived `:failed` with `"exception" = "NonFiniteState"` and a `"message"` that names
+  the step, with a test that runs a direct linear row on a problem whose step state is `NaN` and
+  asserts the row, the exception and the step.
 - kind: defect
 - found: 2026-12-12
