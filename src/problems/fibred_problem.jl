@@ -5,10 +5,13 @@
     vspan(ansatz::LowFlowMapAnsatz)
     vspan(problem::LowVlasov2DProblem)
     vspan(ansatz::LowFlowMap2DAnsatz)
+    vspan(problem::LowVlasov3DProblem)
+    vspan(ansatz::LowFlowMap3DAnsatz)
 
 The velocity domain of a Vlasov–Poisson problem or ansatz: `(0, Vmax)` for even-parity fibred
-problems, `(vmin, vmax)` for 1D1V Low flow-map problems, and `((vxmin, vxmax), (vymin, vymax))`
-for 2D2V Low flow-map problems.
+problems, `(vmin, vmax)` for 1D1V Low flow-map problems, `((vxmin, vxmax), (vymin, vymax))` for
+2D2V Low flow-map problems, and `((vxmin, vxmax), (vymin, vymax), (vzmin, vzmax))` for 3D3V Low
+flow-map problems.
 """
 function vspan end
 

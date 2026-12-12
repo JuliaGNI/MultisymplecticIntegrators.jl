@@ -2,10 +2,13 @@
     LowVariationalCoupling(; scheme = :midpoint, tol = nothing, max_iterations = 40)
 
 Implicit variational slab coupling for a 1D1V (`t + x + v`) [`LowFlowMapAnsatz`](@ref)
-on a [`LowVlasovProblem`](@ref), and for a 2D2V [`LowFlowMap2DAnsatz`](@ref) on a
-[`LowVlasov2DProblem`](@ref). The schemes below are written for 1D1V; in 2D2V each position and
-velocity equation holds for both components, with `∇ϕ` in place of `ϕ'`, and the Poisson equation
-is `K_x Φ M_y + M_x Φ K_y = b_1 - ∑ w_p B(X_p, Y_p)`.
+on a [`LowVlasovProblem`](@ref), for a 2D2V [`LowFlowMap2DAnsatz`](@ref) on a
+[`LowVlasov2DProblem`](@ref), and for a 3D3V [`LowFlowMap3DAnsatz`](@ref) on a
+[`LowVlasov3DProblem`](@ref). The schemes below are written for 1D1V; in 2D2V and 3D3V each
+position and velocity equation holds for every component, with `∇ϕ` in place of `ϕ'`, and the
+Poisson equation is `K_x Φ M_y + M_x Φ K_y = b_1 - ∑ w_p B(X_p, Y_p)` in 2D2V and
+`(K_x ⊗ M_y ⊗ M_z + M_x ⊗ K_y ⊗ M_z + M_x ⊗ M_y ⊗ K_z) Φ = b_1 - ∑ w_p B(X_p, Y_p, Z_p)` in
+3D3V.
 
 Three discrete time-integration schemes are supported, each enforcing the exact zero-mean periodic
 discrete Poisson equation `K_x ϕ = b_1 - ∑ w_p B(X_p)` and preserving non-negative Liouville
