@@ -1256,6 +1256,22 @@ function gauge_nullity_audit(J::AbstractMatrix; rtol = nothing)
     return _gauge_nullity_audit_typed(T, J, rtol)
 end
 
+@inline function _pareto_nt_field_static(::Type{NT}, ::Val{K}) where {NT <: NamedTuple, K}
+    hasfield(NT, K) || return true
+    S = fieldtype(NT, K)
+    return S === Nothing || (S <: Real && isconcretetype(S))
+end
+
+@inline function _pareto_nt_is_static(::Type{NT}) where {NT <: NamedTuple}
+    return isconcretetype(NT) &&
+           _pareto_nt_field_static(NT, Val(:dof)) &&
+           _pareto_nt_field_static(NT, Val(:error)) &&
+           _pareto_nt_field_static(NT, Val(:rel_dE)) &&
+           _pareto_nt_field_static(NT, Val(:cond_M)) &&
+           _pareto_nt_field_static(NT, Val(:R_perp)) &&
+           _pareto_nt_field_static(NT, Val(:symp_defect))
+end
+
 @inline function _pareto_nt_key_type(::Type{NT}, ::Val{K}) where {NT <: NamedTuple, K}
     if hasfield(NT, K)
         S = fieldtype(NT, K)
@@ -1432,7 +1448,8 @@ Throws `ArgumentError` if `records` is empty, if any element is neither a `Named
 function pareto_frontier_summary(records::AbstractVector{NT}) where {NT <: NamedTuple}
     isempty(records) && throw(ArgumentError(
         "pareto_frontier_summary: records must be non-empty"))
-    T = isconcretetype(NT) ? _pareto_nt_float_type(NT) : _pareto_dynamic_float_type(records)
+    T = _pareto_nt_is_static(NT) ? _pareto_nt_float_type(NT) :
+        _pareto_dynamic_float_type(records)
     return _pareto_summary_typed(T, records)
 end
 

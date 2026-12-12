@@ -1453,6 +1453,28 @@ end
                     r.dof, r.error, r.rel_dE, r.cond_M, r.R_perp, r.symp_defect), Float32)
         end
 
+        # NamedTuple with Union/abstract Pareto numeric field must inspect runtime values
+        # instead of silently dropping the field from type promotion and downcasting to Float32
+        NTUnion = NamedTuple{(:label, :dof, :error, :rel_dE),
+            Tuple{String, Int, Float32, Union{Float64, Nothing}}}
+        recs_union = NTUnion[
+            (label = "a", dof = 16, error = 1.0f-2, rel_dE = 1e-100),
+            (label = "b", dof = 32, error = 2.0f-3, rel_dE = nothing)
+        ]
+        sum_union = pareto_frontier_summary(recs_union)
+        @test sum_union.rows[1].rel_dE isa Float64
+        @test sum_union.rows[1].rel_dE == 1e-100
+        @test isnan(sum_union.rows[2].rel_dE) && sum_union.rows[2].rel_dE isa Float64
+
+        NTAny = NamedTuple{(:label, :dof, :error), Tuple{String, Int, Any}}
+        recs_any_f32 = NTAny[(label = "a", dof = 16, error = 1.0f-2)]
+        sum_any_f32 = pareto_frontier_summary(recs_any_f32)
+        assert_no_upcast(
+            (;
+                sum_any_f32.rows[1].dof, sum_any_f32.rows[1].error,
+                sum_any_f32.rows[1].rel_dE, sum_any_f32.rows[1].cond_M,
+                sum_any_f32.rows[1].R_perp, sum_any_f32.rows[1].symp_defect), Float32)
+
         # Guards
         @test_throws r"^ArgumentError: pareto_frontier_summary: .*empty" pareto_frontier_summary(
             NamedTuple[])
