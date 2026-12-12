@@ -260,3 +260,30 @@ end
         thrown; on_failure = :error)
     @test isempty(cache(thrown).converged)
 end
+
+# A time span shorter than one step holds no complete step: `integrate` takes no run and returns the
+# initial solution with no trace and no record, under either value of `on_failure`.
+@testset "an integration of no complete step, $T" for T in (Float64, Float32)
+    problem = Wave.problem(T = T, timespan = (zero(T), T(0.01)), timestep = T(0.1),
+        xstep = T(0.05))
+    initial = GeometricSolution(problem)
+    @test ntime(initial) == 0
+    methods = (
+        SpaceTimeGalerkin(TensorBSplineAnsatz(degree = 2, ncells = (2, 20),
+            xspan = (zero(T), one(T)), n = 3)),
+        BoxScheme())
+    @testset "$(nameof(typeof(method))), on_failure = $on_failure" for (method, on_failure) in Iterators.product(
+        methods, (:warn, :error))
+        result = @test_logs integrate(problem, method; on_failure)
+        @test ntime(result.solution) == 0
+        @test result.solution.u[0] == initial.u[0]
+        @test eltype(result.solution.u[0]) === T
+        @test result.solution.retcode == ReturnCode.Default
+        @test result.solution.stats.naccept == 0
+        @test result.solution.stats.nnonliniter == 0
+        @test isempty(result.traces)
+        int = GeometricIntegrator(problem, method)
+        @test eltype(result.traces) === typeof(M.top_trace(cache(int)))
+        @test all(isempty, values(result.stats))
+    end
+end

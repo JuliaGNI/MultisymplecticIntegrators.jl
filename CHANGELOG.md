@@ -39,7 +39,10 @@ keeping.
     GeometricIntegratorsBase's `init` and `solve!` with a callback that stores the trace and applies
     the package's convergence rule. The value of `integrate` keeps its form,
     `(; solution, traces, stats)`; `solution.retcode` and `solution.stats` are now the run's
-    `ReturnCode` and `IntegrationStats`, beside the package's own `stats`.
+    `ReturnCode` and `IntegrationStats`, beside the package's own `stats`. A time span that holds
+    no complete step, such as `timespan = (0.0, 0.01)` with `timestep = 0.1`, starts no run, because
+    `init` refuses the empty range; `integrate` returns the initial solution as before, with
+    `ReturnCode.Default`, zero `IntegrationStats`, and empty `traces` and `stats`.
   - A step whose status is `NONFINITE` or `SINGULAR` ends the run before it is copied, under
     `on_failure = :warn` as under `:error`. Under `:error`, a step that GeometricSolvers ends at
     `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` ends the run with GeometricIntegratorsBase's

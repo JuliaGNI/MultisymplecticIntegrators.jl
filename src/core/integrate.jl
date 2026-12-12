@@ -54,7 +54,9 @@ The steps are GeometricIntegratorsBase's run: `integrate` builds it with
 into the solution, because the trace of a step exists only while its cache does, and applies the
 rule above to the step's record. Every call starts a new run: the integrator's cache is reset
 first, so its first slab takes the problem's initial data and the steps it records belong to this
-run alone. The keyword arguments other than `on_failure` go to the integrator's constructor, and
+run alone. A problem whose time span holds no complete step, `ntime(solution) == 0`, takes no
+run: `integrate` returns the initial solution, with `ReturnCode.Default` and empty `traces` and
+`stats`. The keyword arguments other than `on_failure` go to the integrator's constructor, and
 to nothing else.
 
 Each step returns the `GeometricSolvers.SolverStatus` of its solve, and the run acts on it.
@@ -129,7 +131,8 @@ function integrate(
     solution = GeometricSolution(problem(integrator))
     traces = sizehint!(Vector{typeof(top_trace(c))}(), ntime(solution))
     callback = TraceCallback(c, traces, on_failure)
-    solve!(init(solution, integrator, 1, ntime(solution); on_failure, callback))
+    ntime(solution) > 0 &&
+        solve!(init(solution, integrator, 1, ntime(solution); on_failure, callback))
     record = solve_stats(c)
     stats = record === nothing ? nothing : map(entries -> entries[1:length(traces)], record)
     return (; solution, traces, stats)
