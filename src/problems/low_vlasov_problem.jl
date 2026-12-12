@@ -518,8 +518,11 @@ end
 
 Build a [`LowVlasov3DProblem`](@ref) for 3D3V oblique nonlinear Landau damping with wavevector
 `k = (kₓ, k_y, k_z)`. The default Pythagorean quadruple wavevector `(1/6, 1/3, 1/3)` has exact
-magnitude `‖k‖₂ = 0.5`, so by rotational invariance `E_pot / (Lₓ L_y L_z)` matches 1D1V Landau
-damping at `k = 0.5`.
+magnitude `‖k‖₂ = 0.5`. For the unbounded Maxwellian, rotational invariance makes
+`E_pot / (Lₓ L_y L_z)` equal to that of 1D1V Landau damping at `k = 0.5`. The velocity cube
+`[-vmax, vmax]³` is not rotation-invariant: along `k / ‖k‖₂` it reaches
+`vmax (|kₓ| + |k_y| + |k_z|) / ‖k‖₂`, `5 vmax / 3` for the default wavevector, so at finite
+`vmax` the match is approximate and depends on the truncated Maxwellian tail.
 """
 function oblique_landau_3d(; T::Type{<:AbstractFloat} = Float64,
         k = (one(T) / T(6), one(T) / T(3), one(T) / T(3)), alpha = T(0.5),

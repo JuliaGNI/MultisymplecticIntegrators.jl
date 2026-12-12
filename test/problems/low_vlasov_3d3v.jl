@@ -170,6 +170,13 @@ include("../helpers/nonlinear_vp_reference.jl")
         @test_throws r"^ArgumentError: nparticles entries must be ≥ 1" LowFlowMap3DAnsatz(;
             ncells = 4, xspan = x3, vspan = v3,
             nparticles = (2, 0, 2, 2, 2, 2), seeding = :tensor)
+        # Each of these products wraps to 0 in Int.
+        @testset "nparticles product overflow, :$seeding" for (seeding, np) in (
+            (:tensor, (2^32, 2^32, 1, 1, 1, 1)), (:hybrid, (2^21, 2^21, 2^21, 2)),
+            (:halton, (2^32, 2^32, 2, 1, 1, 1)))
+            @test_throws r"^ArgumentError: nparticles product overflows Int" LowFlowMap3DAnsatz(;
+                ncells = 4, xspan = x3, vspan = v3, nparticles = np, seeding = seeding)
+        end
         @test_throws r"^ArgumentError: velocity_stretch must be finite and non-negative" LowFlowMap3DAnsatz(;
             ncells = 4, xspan = x3, vspan = v3, nparticles = 8, velocity_stretch = -1.0)
         @test_throws r"^ArgumentError: velocity_stretch = 800.0 overflows sinh" LowFlowMap3DAnsatz(;
@@ -240,8 +247,9 @@ include("../helpers/nonlinear_vp_reference.jl")
         Ly = xspan(prob)[2][2] - xspan(prob)[2][1]
         Lz = xspan(prob)[3][2] - xspan(prob)[3][1]
         vol3 = Lx * Ly * Lz
-        # By rotational invariance, an oblique 3D wave with wavevector `k` matches the 1D1V
-        # electric energy density `E_pot / L` at wavenumber `‖k‖₂ = 0.5`.
+        # By rotational invariance of the unbounded Maxwellian, an oblique 3D wave with
+        # wavevector `k` matches the 1D1V electric energy density `E_pot / L` at wavenumber
+        # `‖k‖₂ = 0.5`; the velocity cube truncation makes the match approximate.
         f0_1d(x, v) = (1.0 + 0.5 * cos(0.5 * x)) * exp(-0.5 * v^2) / sqrt(2.0 * Float64(pi))
         L_ref = 4.0 * Float64(pi)
         ed_ref = reference_nonlinear_vp(f0_1d, L_ref, 5.5, 5.0, 0.1; Nx = 48, Nv = 96).E_pot ./
@@ -370,6 +378,33 @@ include("../helpers/nonlinear_vp_reference.jl")
             @test res_s.max_iterations <= 10
             @test isapprox(res_s.electric_energy, res_0.electric_energy; rtol)
         end
+    end
+
+    @testset "Box with one long axis: constant Poisson mode found per axis" begin
+        # A charge along z lives in the modes of the z axis alone, whose eigenvalues scale as
+        # 1/Lz². On a uniform z mesh the field energy at t = 0 then scales as Lz³, so the unit
+        # cube is the reference. At Lz = 400 in Float32 the lowest z eigenvalues lie below
+        # 100 eps(T) times the largest x eigenvalue, so one threshold on the eigenvalue sum
+        # would drop them and leave the field energy at rounding level.
+        f0_z(x, y, z, vx, vy, vz, p) = (1 + p.α * cos(p.k * z)) *
+                                       exp(-(vx^2 + vy^2 + vz^2) / 2)
+        function long_z_run(Lz::T) where {T}
+            xs = ((zero(T), one(T)), (zero(T), one(T)), (zero(T), Lz))
+            vs = ((-T(4), T(4)), (-T(4), T(4)), (-T(4), T(4)))
+            prob = LowVlasov3DProblem(; initial_distribution = f0_z,
+                params = (k = T(2) * T(π) / Lz, α = T(0.5)), timespan = (zero(T), T(0.1)),
+                timestep = T(0.1), xspan = xs, vspan = vs)
+            ans = LowFlowMap3DAnsatz(; degree = (2, 2, 2), ncells = (4, 4, 4), xspan = xs,
+                vspan = vs, nparticles = 2)
+            return integrate(prob, SpaceTimeGalerkin(ans))
+        end
+        Lz = 400.0f0
+        ref = long_z_run(one(Lz))
+        res = long_z_run(Lz)
+        @test ref.converged
+        @test res.converged
+        @test isapprox(res.electric_energy[1] / Lz^3, ref.electric_energy[1];
+            rtol = 32 * eps(Float32))
     end
 
     @testset "Coupled 3D3V two-stream, GeneralMesh asymmetric plasma, Float32, and JET" begin

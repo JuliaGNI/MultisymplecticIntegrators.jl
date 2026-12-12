@@ -151,6 +151,13 @@ function LowFlowMap3DAnsatz(; degree = (3, 3, 3), ncells = nothing, xspan = noth
             p6
         end
     end
+    # The seeding sizes its marker arrays by `prod(np)`, which wraps silently on overflow.
+    ntot = 1
+    for k in np
+        ntot ≤ typemax(Int) ÷ k ||
+            throw(ArgumentError("nparticles product overflows Int, got $np"))
+        ntot *= k
+    end
 
     beta = convert(Tx, velocity_stretch)
     (isfinite(beta) && beta ≥ zero(Tx)) || throw(ArgumentError(

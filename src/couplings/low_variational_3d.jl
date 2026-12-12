@@ -882,12 +882,17 @@ function _integrate_low_3d(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DAnsatz
     @inbounds for k in 1:nz, j in 1:ny, i in 1:nx
         b1_3d[i, j, k] = b1_x[i] * b1_y[j] * b1_z[k]
     end
-    lmax = max(maximum(lam_x), maximum(lam_y), maximum(lam_z), one(T))
-    ltol = T(100) * eps(T) * lmax
+    # Each axis has one constant mode, its smallest eigenvalue, which is zero up to the rounding of
+    # that axis's own spectrum. The eigenvalues of an axis scale as 1/L², so the constant mode is
+    # set to zero per axis rather than cut by one threshold on the sum, which on a box with one
+    # long axis would also cut that axis's lowest physical modes.
+    for lam in (lam_x, lam_y, lam_z)
+        lam[argmin(lam)] = zero(T)
+    end
     inv_lam = zeros(T, nx, ny, nz)
     @inbounds for k in 1:nz, j in 1:ny, i in 1:nx
         s = lam_x[i] + lam_y[j] + lam_z[k]
-        if s > ltol
+        if s > zero(T)
             inv_lam[i, j, k] = inv(s)
         end
     end
