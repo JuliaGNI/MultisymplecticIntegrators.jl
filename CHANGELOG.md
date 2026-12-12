@@ -246,21 +246,24 @@ keeping.
   eigenbasis 2D and 3D Poisson solvers), deterministic tensor-midpoint, reflection-paired
   2D/4D/6D Halton (`seeding = :halton`), and 3D3V quiet-start hybrid (`seeding = :hybrid`,
   deterministic 3D spatial midpoint × reflection-paired 3D Halton velocity) phase-space
-  characteristics with optional smooth core-concentrating `velocity_stretch`, and three
-  variational time schemes in `Float32` and `Float64`. On all three slabs a `velocity_stretch`
-  whose `sinh` overflows the element type is rejected with an `ArgumentError`.
-  The quadrature node count `n` defaults to `degree + 1` on all three slabs. The 1D1V slab requires
-  `n ≥ degree`, so that the stiffness matrix and the electric field energy are integrated exactly;
-  the 2D2V and 3D3V slabs require `n ≥ degree + 1` per axis, because their field energy also uses
-  the mass matrices, whose degree-2d integrand is exact only for `n ≥ d + 1`. The schemes are
-  `scheme = :midpoint`; exact cell-split Gauss–Legendre `:energy_conserving`, which
-  conserves total energy and the discrete Gauss law to machine precision once its per-step
+  characteristics with optional smooth core-concentrating `velocity_stretch`, an optional uniform
+  external out-of-plane magnetic field `B0` on the 2D2V slab only (`LowVlasov2DProblem(; B0)` and
+  the 2D2V presets, with exact closed-form Cayley/Gauss Lorentz velocity updates; the 1D1V and
+  3D3V slabs have no `B0`), the preset `NonlinearVlasovPoisson.bernstein_2d`, and three variational
+  time schemes in `Float32` and `Float64`. On all three slabs a `velocity_stretch` whose `sinh`
+  overflows the element type is rejected with an `ArgumentError`. The quadrature node count `n`
+  defaults to `degree + 1` on all three slabs. The 1D1V slab requires `n ≥ degree`, so that the
+  stiffness matrix and the electric field energy are integrated exactly; the 2D2V and 3D3V slabs
+  require `n ≥ degree + 1` per axis, because their field energy also uses the mass matrices, whose
+  degree-2d integrand is exact only for `n ≥ d + 1`. The schemes are `scheme = :midpoint`; exact
+  cell-split Gauss–Legendre `:energy_conserving`, which conserves total energy and the discrete
+  Gauss law to machine precision, for arbitrary `B0` on the 2D2V slab, once its per-step
   fixed-point iteration converges, at any spline `degree ≥ 2`, though a large time step can keep
   the iteration from converging; and 2-stage symplectic `:gauss4`, which is 4th-order only for
-  spline `degree ≥ 5` (lower degrees show knot-crossing order reduction). On every slab,
-  all three schemes stop their fixed-point iteration on the change of the displacement from the
-  step's start position, so the default `tol = 100 * eps(T)` is also met on an `xspan` far from
-  the origin.
+  spline `degree ≥ 5` (lower degrees show knot-crossing order reduction). On every slab, all three
+  schemes stop their fixed-point iteration on the change of the displacement from the step's start
+  position, so the default `tol = 100 * eps(T)` is also met on an `xspan` far from the origin. On
+  the 2D2V slab this stop includes the Lorentz solve, so it holds for `B0 ≠ 0` too.
 - **2+1D (`t + x + v`) fibred variational slab for linearised split-parity Vlasov–Poisson
   (`FibredLagrangianProblem`, `LinearisedParityVlasov`, `FibredSpaceTimeAnsatz`,
   `FibredSchurCoupling`, `resonant_velocity_mesh`, `vspan`).** Implements periodic-in-`x` ×
