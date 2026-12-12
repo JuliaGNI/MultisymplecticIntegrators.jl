@@ -205,10 +205,11 @@ end
 
 The part of an affine slab's residual at `θ` that lies outside the range the solver keeps, relative to
 that residual: the least ratio any step from `θ` can reach. The Jacobian is the central difference of
-the residual at unit steps, which is exact for an affine residual. Its range is taken as the
-solver's `LapackPivotedQR` takes it: the leading columns of `Q` of a column-pivoted QR, as long a run
-as the moduli of `R`'s diagonal exceed `cut` times the first. An SVD's rank rule is a different
-one, and at `Float32` it keeps up to four directions fewer on these slabs (`scripts/fb8_floor.jl`).
+the residual at unit steps, which is exact for an affine residual. Its range is taken from a
+column-pivoted QR: the leading columns of `Q`, as long a run as the moduli of `R`'s diagonal exceed
+`cut` times the first. An SVD's rank rule, which the solver's `SVDFactorization` applies, is a
+different one, and at `Float32` it keeps up to four directions fewer on these slabs
+(`scripts/fb8_floor.jl`).
 A residual that does not depend on `θ` has rank `0` and floor `1`.
 """
 function residual_floor(int, θ::AbstractVector{T}, params, cut) where {T}

@@ -777,7 +777,8 @@ end
 
 The norm of a step's residual at its guess `x`, evaluated before the solve, because the solver's
 status reports the residual norm at the iterate it returns and none at the guess: the residual is
-evaluated once at `x`, and its Euclidean norm `‖F(x)‖₂` returned.
+evaluated once at `x`, and its Euclidean norm `‖F(x)‖₂` returned. [`step_residual`](@ref) calls it
+at the iterate of a solve that eliminates a block.
 """
 function guess_residual(x, sol, params, int)
     b = similar(x)
@@ -786,18 +787,38 @@ function guess_residual(x, sol, params, int)
 end
 
 """
-    record_step!(cache, status, r₀, options)
+    step_residual(prob, status, x, sol, params, int)
+
+The norm `‖F(x)‖₂` of the whole system's residual at the iterate `x` that a solve of the problem
+`prob` returns with `status`. Where `prob` is the whole system, that norm is the status's `fnorm`.
+A `GeometricSolvers.BlockEliminated`, the problem of `LevenbergMarquardt(variable_projection =
+true)`, reports in `fnorm` the norm of its outer equations alone, so for it the residual is
+evaluated once at `x`.
+"""
+function step_residual(prob, status::GeometricSolvers.SolverStatus, x, sol, params, int)
+    return status.fnorm
+end
+
+function step_residual(::GeometricSolvers.BlockEliminated, ::GeometricSolvers.SolverStatus,
+        x, sol, params, int)
+    return guess_residual(x, sol, params, int)
+end
+
+"""
+    record_step!(cache, status, r, r₀, options)
 
 Push the record of one solved step into the cache: the iterations, the residual, the initial
 residual, and the verdict of [`step_converged`](@ref) under the solver's `options`.
 
-The residual is the status's `fnorm`, the initial residual `r₀`, the norm at the guess. The verdict
-is the package's rule on the two norms, whatever GeometricSolvers' return code: its `SUCCESS` also
-ends a solve on a step or a rate test; its residual test is `fnorm ≤ max(f_abstol, f_reltol · r₀)`.
+The iterations are the status's, the residual `r` is the whole system's norm at the returned
+iterate, as [`step_residual`](@ref) gives it, and the initial residual `r₀` the norm at the guess.
+The verdict is the package's rule on the two norms, whatever GeometricSolvers' return code: its
+`SUCCESS` also ends a solve on a step or a rate test; its residual test is
+`fnorm ≤ max(f_abstol, f_reltol · r₀)`.
 """
-function record_step!(c, status::GeometricSolvers.SolverStatus, r₀, options)
+function record_step!(c, status::GeometricSolvers.SolverStatus, r, r₀, options)
     push!(c.iterations, status.iterations)
-    push!(c.residuals, convert(eltype(c.residuals), status.fnorm))
+    push!(c.residuals, convert(eltype(c.residuals), r))
     push!(c.initial_residuals, convert(eltype(c.initial_residuals), r₀))
     push!(c.converged, step_converged(last(c.residuals), last(c.initial_residuals), options))
     return nothing
@@ -914,7 +935,8 @@ function integrate_step!(sol, history, params,
     r₀ = guess_residual(x, sol, params, int)
     status = solve_step!(int, sol, params)
     ends_run(status) && return status
-    record_step!(c, status, r₀, solver(int).options)
+    rf = step_residual(solver(int).prob, status, x, sol, params, int)
+    record_step!(c, status, rf, r₀, solver(int).options)
     update!(sol, params, x, int)
     return status
 end
