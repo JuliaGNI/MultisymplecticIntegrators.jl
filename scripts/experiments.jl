@@ -444,7 +444,7 @@ function fixed_boundary_run(entry)
     method = fixed_boundary_method(entry)
     solvermethod = fixed_boundary_solver_method(entry.solve)
     seconds = @elapsed result = integrate(problem, method; solver = solvermethod,
-        fixed_boundary_solver_keywords(entry)..., verbosity = 0)
+        fixed_boundary_solver_keywords(entry)...)
     stats = result.stats
     report(entry.label, "$(length(result.traces)) steps, " *
                         "$(count(stats.converged)) converged")

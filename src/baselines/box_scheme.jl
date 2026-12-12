@@ -532,7 +532,8 @@ function integrate_step!(sol, history, params,
     r₀ = guess_residual(x, sol, params, int)
     status = solve_step!(int, sol, params)
     ends_run(status) && return status
-    record_step!(c, status, r₀, solver(int).options)
+    rf = step_residual(solver(int).prob, status, x, sol, params, int)
+    record_step!(c, status, rf, r₀, solver(int).options)
     update!(sol, params, x, int)
     return status
 end

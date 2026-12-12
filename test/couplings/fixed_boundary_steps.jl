@@ -335,6 +335,56 @@ end
     end
 end
 
+# The projected solve of `LevenbergMarquardt(variable_projection = true)`, with an inner solve that
+# stops short: one inner Newton step on a decomposition cut at half the largest singular value. The
+# inner equations then keep a residual, which the `fnorm` of a `BlockEliminated`, the norm of the
+# outer equations alone, leaves out; under the package's own inner solve that residual is many
+# orders of magnitude below the outer one, and FB6 cannot tell the two norms apart.
+struct TruncatedInner <: GeometricSolvers.NonlinearMethod end
+
+function GeometricIntegratorsBase.initsolver(::TruncatedInner,
+        method::SpaceTimeGalerkin{<:FixedBoundaryNetwork},
+        caches::GeometricIntegratorsBase.CacheDict, p; options...)
+    projected = GeometricIntegratorsBase.initsolver(
+        LevenbergMarquardt(variable_projection = true), method, caches, p; options...)
+    x = GeometricIntegratorsBase.nlsolution(caches)
+    T = eltype(x)
+    be = projected.prob
+    short = GeometricSolvers.BlockEliminated(be.prob, be.inner; inner_eqs = be.inner_eqs,
+        inner_method = GeometricSolvers.Newton(;
+            linsolve = GeometricSolvers.SVDFactorization(; rtol = T(0.5))),
+        inner_options = GeometricSolvers.Options(T; max_iterations = 1))
+    return GeometricSolvers.init(short, x, projected.method, p; options = projected.options)
+end
+
+@testset "FB6 the record of a projected step whose inner equations keep a residual" begin
+    for name in (:wave, :sinegordon), max_iterations in (1, 3)
+
+        problem = PROBLEMS[name]()
+        a = FixedBoundaryNetwork(Sx = 8, St = 10, xspan = xspan(problem), ncells = 20,
+            nq = (6, 4), D = components(problem))
+        m = SpaceTimeGalerkin(a, FixedBoundary(); initial_guess = FitTo(Predictor()))
+        int = GeometricIntegrator(problem, m; solver = TruncatedInner(), max_iterations)
+        @test solver(int).prob isa GeometricSolvers.BlockEliminated
+        c = cache(int)
+        p = parameters(problem)
+        solution = GeometricSolution(problem)
+        solstep = solutionstep(int, solution[0])
+        reset!(solstep, timesteps(solution)[1])
+        status = integrate!(solstep, int)
+        r₁ = norm(slab_residual(int, c.x, p))
+        # the fixture reaches the case: the inner equations keep most of the residual
+        @test status.fnorm < r₁ / 10
+        # the record is the whole system's norm at the returned iterate, from `residual!` here
+        @test abs(c.residuals[end] - r₁) ≤ 8 * eps(Float64) * max(1, r₁)
+        # the solver's iteration count and verdict stay its own
+        @test c.iterations[end] == status.iterations
+        @test status.code == GeometricSolvers.MAXITERS
+        @test c.converged[end] == M.step_converged(
+            c.residuals[end], c.initial_residuals[end], solver(int).options)
+    end
+end
+
 # ---- FB7 -----------------------------------------------------------------------------
 
 @testset "FB7 the parts of the LM solves" begin

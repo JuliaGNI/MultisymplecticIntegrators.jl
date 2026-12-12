@@ -360,7 +360,9 @@ keeping.
   runs on GeometricIntegratorsBase 0.8*). GeometricSolvers' `Newton` is the default of every
   family (Breaking Changes). The slab integrator and
   the box scheme record the solve's `iterations`, its `fnorm` as the residual, and the norm of the
-  residual at the step's guess, evaluated once before the solve, as the initial residual; the step's
+  residual at the step's guess, evaluated once before the solve, as the initial residual; a solve
+  that eliminates a block reports the norm of its outer equations as `fnorm`, so its residual is the
+  whole system's norm, evaluated once at the iterate it returns. The step's
   verdict is `step_converged` on these norms, not GeometricSolvers' return code. A fixed-boundary
   network solves at its family's `f_reltol`, `f_abstol = 0` and cap of 300 iterations. The options
   `regularization_factor` and `verbosity` are refused with GeometricIntegratorsBase's
