@@ -48,7 +48,9 @@ keeping.
   - `integrate_steps!`, `DirectLinearSolve` and the package's `initsolver` of a SimpleSolvers
     method are gone; `solver(integrator).options` replaces `config(solver(integrator))`. K63, K92
     and K93, which only a caller's SimpleSolvers `Newton` reached, are removed from
-    `KNOWN_ISSUES.md`.
+    `KNOWN_ISSUES.md`, and so is K98: the status of `solve_step!` infers the concrete
+    `GeometricSolvers.SolverStatus{T}` on the slab and the box scheme, where the extension of
+    GeometricIntegratorsBase 0.7 gave the abstract `SolverStatus`.
   - The tests that ran a SimpleSolvers method are removed with it; the tests that assert a
     converged step pass `f_reltol = sqrt(eps(T))`.
 
@@ -265,8 +267,8 @@ keeping.
     `default_solver`.
   - `scripts/network_regularisation_model.jl` passes
     `solver = GeometricSolvers.Newton(; regularization = λ)`, and the manual's example of the
-    option in `docs/src/network.md` does too. `scripts/action_residual_spike.jl` checks and times the package's forward-mode Jacobian,
-    `jacobian_of`, where it read SimpleSolvers' Jacobian from the integrator's solver.
+    option in `docs/src/network.md` does too. `scripts/action_residual_spike.jl` checks and times
+    the package's forward-mode Jacobian, `jacobian_of`, where it read SimpleSolvers' Jacobian from the integrator's solver.
   - The tests that read SimpleSolvers' Jacobian of a default-built solver take `jacobian_of`, and
     the unused imports of `jacobian!` and `jacobianmatrix` go, which removes K103.
 
@@ -357,8 +359,8 @@ keeping.
   with finite norms, where SimpleSolvers' norm was `Inf`. Such a step is recorded as converged under
   the package's relative rule `residual ≤ f_abstol + f_reltol · r₀`: its residual is the round-off
   of one Newton step at the scale of the guess, far below `f_reltol · r₀`. A step that ends at
-  `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` can warn twice (K97). The symbolic and the network ansatz keep a caller's
-  linear solve but for the cut of an `SVDFactorization` that names none, so
+  `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` can warn twice (K97). The symbolic and the network
+  ansatz keep a caller's linear solve but for the cut of an `SVDFactorization` that names none, so
   `GeometricSolvers.Newton()`, with its default `LUFactorization`, ends their run at step 1 with
   `SINGULAR`, and a rank-revealing `linsolve` such as `SVDFactorization` is needed (K99).
   `test/integration/geometric_solvers.jl` and two testsets of

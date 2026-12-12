@@ -224,7 +224,8 @@ function lm_options(::Type{T}; max_iterations::Integer = LM_MAX_ITERATIONS,
     # takes no step, and a cap past `typemax(Int32)` is one that no solve reaches
     cap = clamp(max_iterations, 0, typemax(Int32))
     # GeometricSolvers refuses a NaN or negative tolerance; with one, neither tolerance stops the
-    # solve, and `lm_solve!`'s verdict reads the caller's values
+    # solve, `lm_solve!`'s verdict reads the caller's values, and the record of an integrator's
+    # step reads these zeros
     usable = f_abstol ≥ 0 && f_reltol ≥ 0
     abstol, reltol = usable ? (f_abstol, f_reltol) : (zero(T), zero(T))
     fixed = (; x_abstol = zero(T), x_reltol = zero(T), g_tol = zero(T), max_stalls = 1,

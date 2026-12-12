@@ -194,8 +194,8 @@ if !@isdefined(FixedBoundaryData)
     The relative rank cut of the SVD that a Newton step of the family takes, at element type `T`:
     the `SVDFactorization` of a GeometricSolvers `Newton` that names no cut of its own.
 
-    `Float64` is `1e-12`. The QR's own default `√eps(T) = 1.49e-8` drops two singular
-    directions of a slab's Jacobian in which the residual stalls, so the cut is the floor the step
+    `Float64` is `1e-12`, measured on a pivoted QR: its default cut `√eps(T) = 1.49e-8` drops two
+    singular directions of a slab's Jacobian in which the residual stalls, so the cut is the floor the step
     reaches rather than the factorization's guess. Another element type takes `10 eps(T)`, the same
     floor in its own round-off: a cut below it would keep directions that the factorization at that
     precision cannot resolve.

@@ -129,8 +129,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   SimpleSolvers 0.14, in `Float64`, over three slab steps unless a count is named, with `tanh` and
   a degree-3 trace basis on `(2, n)` cells. The package's solver runs at its defaults of
   `4adae16`, `f_abstol = 8 eps = 1.78e-15` and `f_reltol = 1.49e-8`, and the Levenberg–Marquardt
-  variant stops on the relative test `r ≤ 1.49e-8 r₀` alone. The layer case is the linear-layer Klein–Gordon
-  case of a FEEC–FDTD benchmark at 5 GHz (`h = 0.1499`, 71 space intervals), whose density depends
+  variant stops on the relative test `r ≤ 1.49e-8 r₀` alone. The layer case is the linear-layer
+  Klein–Gordon case of a FEEC–FDTD benchmark at 5 GHz (`h = 0.1499`, 71 space intervals), whose density depends
   on the position; the package does not hold that problem. The slab has no root: 97–100 % of the
   residual left at the stall is outside the range of the slab Jacobian. On `Wave` at `S = 10` with
   5 cells the steps stop at `r/r₀ = 1.5e-3, 6.2e-5, 7.0e-5`, with a constraint block of 16 × 10;
@@ -188,8 +188,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   added, at Julia 1.13 and SimpleSolvers 0.14, in `Float64`, over three slab steps, at `S = 20`,
   `tanh` and a degree-3 trace basis on `(2, n)` cells, with the package's solver at its defaults
   of `4adae16`, `f_abstol = 8 eps = 1.78e-15` and `f_reltol = 1.49e-8`. The layer case is the
-  linear-layer Klein–Gordon case of a FEEC–FDTD benchmark at 5 GHz (`h = 0.1499`, 71 space intervals), whose
-  density depends on the position; the package does not hold that problem. The slab has no root.
+  linear-layer Klein–Gordon case of a FEEC–FDTD benchmark at 5 GHz (`h = 0.1499`, 71 space
+  intervals), whose density depends on the position; the package does not hold that problem. The slab has no root.
   On `Wave` with 5 cells the steps stop at `r/r₀ = 1.9e-5, 1.0e-5, 1.3e-5`, with a constraint block
   of 16 × 20 of rank 15; on the layer case with 71 cells the block is 82 × 20 of rank 18, 17 and 4,
   and `‖r‖` goes `0.033 → 0.15 → 30`.
@@ -226,8 +226,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   position-dependent density parameter added, at Julia 1.13 and SimpleSolvers 0.14, in `Float64`,
   over three slab steps, at `S = 10`, `tanh` and a degree-3 trace basis on `(2, n)` cells. The
   package's solver runs at its defaults of `4adae16`, `f_abstol = 8 eps = 1.78e-15` and
-  `f_reltol = 1.49e-8`, and the Levenberg–Marquardt and variable-projection variants stop on the relative test
-  `r ≤ 1.49e-8 r₀` alone. The layer case is the linear-layer Klein–Gordon case of a FEEC–FDTD
+  `f_reltol = 1.49e-8`, and the Levenberg–Marquardt and variable-projection variants stop on the
+  relative test `r ≤ 1.49e-8 r₀` alone. The layer case is the linear-layer Klein–Gordon case of a FEEC–FDTD
   benchmark at 5 GHz (`h = 0.1499`, 71 space intervals), whose density depends on the position; the
   package does not hold that problem. Variable projection converges on `Wave` at every step, in 17
   to 79 trials, with the error of the unconverged run: `8.8e-2` after step 3, against `9.1e-2` for
@@ -314,9 +314,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `GeometricSolution(problem)` builds at `BigFloat`. The entry names its own `f_reltol =
   big"1e-8"`, because the family measures no tolerance at `BigFloat` and refuses a caller there
   that names none, and `fixed_boundary_solver_keywords` hands the entry's value to the solver, so
-  an integrator that names `LevenbergMarquardt()` builds, as "FB18" builds it; under the default
-  `Newton()` the build stops earlier, at SimpleSolvers' refusal of `LapackPivotedQR` at `BigFloat`
-  (FB8). The entry stays in the registry and in the build-only testset "FB18", which builds it and
+  an integrator that names `LevenbergMarquardt()` builds, as "FB18" builds it, and so does one on
+  the family's default GeometricSolvers `Newton` (FB8). The entry stays in the registry and in the build-only testset "FB18", which builds it and
   never runs it. GeometricSolvers 0.1.0 defines the dense SVD's `factorize!!` for a
   `StridedMatrix{<:BlasFloat}` only (`src/linear/dense.jl:330`).
 - kind: defect
@@ -588,9 +587,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - location: `src/core/slab_integrator.jl` `function default_solver(::SpaceTimeGalerkin)`
 - evidence: `default_solver(::SpaceTimeGalerkin)` gives GeometricSolvers' `Newton`, and the
   package gives the solver no Jacobian of its own, so the `Newton` builds it by GeometricSolvers'
-  chunked forward-mode differentiation over the whole slab residual into a dense matrix;
-  SimpleSolvers' `Newton()`, which a caller may name, builds it with `ForwardDiff.jacobian!` the
-  same way. Under `linear_solver = true` the step takes the same dense Jacobian from `jacobian_of`
+  chunked forward-mode differentiation over the whole slab residual into a dense matrix. Under
+  `linear_solver = true` the step takes the same dense Jacobian from `jacobian_of`
   and factorises it in a dense `GeometricSolvers.LinearSolver` (`src/core/slab_integrator.jl`
   `J = jacobian_of((b, z) -> residual!(b, z, sol, params, int)`). The fixed-boundary network's
   `LevenbergMarquardt` takes `ForwardDiff`'s `jacobian` of the residual as well
@@ -735,25 +733,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - found: 2026-12-02; a limit of the chosen form: the change that brings in GeometricSolvers
   methods keeps both warnings and records the doubled one
 
-### K98 · A step on a GeometricSolvers method dispatches `check_solver_status` and `record_step!` at run time, because the seam's status infers the abstract `SolverStatus`.
-
-- location: `src/core/slab_integrator.jl:970-972`, `src/baselines/box_scheme.jl:532-534`;
-  GeometricIntegratorsBase 0.7.3, `ext/GeometricIntegratorsBaseGeometricSolversExt.jl:28`,
-  `:77-79`
-- evidence: the extension holds the built solver as `held::Base.RefValue{Any}`, so
-  `solve_with_status!` infers the abstract `GeometricSolvers.SolverStatus`. `check_solver_status`
-  and `record_step!` then dispatch at run time, and each runs on the concrete status, so every
-  recorded value is right. The cost is 464 B per step: with a `::GeometricSolvers.SolverStatus{R}`
-  assertion in the extension, a step allocates 12508 B in place of 12972 B on the B-spline slab
-  and 8380 B in place of 8844 B on the box scheme, and the step time is unchanged within noise
-  (Julia 1.13.4). Reading the status from `state.status` in this package changes neither the bytes
-  nor the time. The fix is that assertion in the extension. The default solver of every family is
-  a GeometricSolvers `Newton`, so every step of a run that names no solver pays it.
-- kind: not verified
-- found: 2026-12-03; a limit of the chosen form: the change that brings in GeometricSolvers
-  methods asserts no type at the call, because no pinned inference or allocation test of the
-  package covers `integrate_step!`
-
 ### K99 · A caller's `GeometricSolvers.Newton()` ends a run of the symbolic or the network ansatz at its first step with `SINGULAR`.
 
 - location: `src/core/integrate.jl` (the `integrate` docstring)
@@ -790,9 +769,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   GeometricSolvers 0.1.3). Under the network's default GeometricSolvers `Newton` the integrator
   builds at `BigFloat`, and `integrate` of a `:last_layer` network (`S = 4`, `degree = 3`,
   `ncells = (2, 5)`) with `linear_solver = true` on a `BigFloat` `Wave` raises this `MethodError`
-  at its first step (GeometricSolvers 0.1.4); under `solver = SimpleSolvers.Newton()` the run stops
-  earlier, when the integrator is built, at SimpleSolvers' refusal of `LapackPivotedQR` at
-  `BigFloat`. A B-spline direct run at `BigFloat` factorises with
+  at its first step (GeometricSolvers 0.1.4). A B-spline direct run at `BigFloat` factorises with
   GeometricSolvers' generic LU and converges (R2 of `test/ansatz/tensor_bspline.jl`).
 - kind: upstream
 - found: 2026-12-04, one issue with K53; a limit of the chosen form: the network's linear method is
@@ -854,8 +831,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `degree = 3`, `ncells = (2, 5)`, `quadrature_order = 4`) and a fixed-boundary slab
   (`Sx = St = 4`, `ncells = 3`, `xstep = 0.05`, `f_reltol = big"1e-30"`) throw `MethodError: no
   method matching factorize!!(::GeometricSolvers.DenseSVD{Matrix{BigFloat}, …}` at the first
-  step. Under `solver = SimpleSolvers.Newton()` the three are refused when the integrator is built,
-  because LAPACK's pivoted QR refuses `BigFloat`, as on `6a1252f`. The B-spline slab
+  step. The B-spline slab
   (`degree = 2`, `ncells = (2, 4)`, `n = 3`, `x_boundary = Dirichlet()`,
   `CoefficientRestriction()`, `xstep = 0.25`) and the box scheme converge on the default in one
   iteration, and on SimpleSolvers' `Newton()` in two (Julia 1.13.4, GeometricSolvers 0.1.5,
