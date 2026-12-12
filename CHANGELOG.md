@@ -238,6 +238,23 @@ keeping.
 
 ### New Features
 
+- **Structural diagnostic audits (`symplecticity_defect`, `legendre_nondegeneracy`,
+  `saddle_inf_sup`, `normal_manifold_residual`, `caustic_margin`, `gauge_nullity_audit`,
+  `pareto_frontier_summary`) and `Diagnostics` Makie plotting recipes (`plot_pareto_frontier`,
+  `plot_conditioning_history`, `plot_singular_spectrum`, `plot_vlasov_diagnostics`,
+  `plot_symplecticity_audit`).**
+  Adds seven pure `LinearAlgebra`, precision-generic (`Float32` and `Float64`) structural audits
+  with scale-safe SVD pre-scaling, pure relative rank thresholds, and full input validation:
+  4th-order Richardson canonical symplecticity checking, Legendre mass/pullback nondegeneracy,
+  Babuška–Brezzi saddle-point inf-sup and reduced-operator conditioning, quadrature-weighted
+  curvature-aware normal-manifold residual projection, generating-function caustic-margin auditing
+  checking both determinant and minimum real eigenvalue sign, parameter-Jacobian gauge nullity and
+  normalised singular spectrum, and deterministic `(dof, error, label)` Pareto frontier summaries.
+  Adds five matching `Diagnostics` plotting recipes (direct and `AbstractDict` forms, registered
+  in `Diagnostics.figures` under `"pareto"`, `"conditioning"`, `"spectrum"`, `"vlasov"`, and
+  `"symplecticity"`) in the `MultisymplecticIntegratorsPlots` extension using `PLOT_THEME` with no
+  per-plot style overrides, log-axis filtering of non-positive and non-finite points, and empty-axis
+  legend omission.
 - **1D1V, 2D2V, and 3D3V nonlinear Vlasov–Poisson Low Lagrangian flow-map variational slabs
   (`LowVlasovProblem`, `LowVlasov2DProblem`, `LowVlasov3DProblem`, `NonlinearVlasovPoisson`,
   `LowFlowMapAnsatz`, `LowFlowMap2DAnsatz`, `LowFlowMap3DAnsatz`, `LowVariationalCoupling`).**

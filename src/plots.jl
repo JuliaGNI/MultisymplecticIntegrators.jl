@@ -1,28 +1,31 @@
 """
     MultisymplecticIntegrators.Diagnostics
 
-Figures for the integrators of this package: a space-time plot of a solution, the energy error of
-several runs over time, an animation of the field, and the dispatcher that turns one archived run
-into the figure its kind asks for.
+Figures for the integrators and structural audits of this package: a space-time plot of a
+solution, the energy error of several runs over time, an animation of the field, 3-axis Pareto
+frontiers, conditioning histories, singular-value spectra, Vlasov conservation panels,
+symplecticity audits, and the dispatcher that turns one archived run into the figure its kind asks
+for.
 
 The methods are implemented in the `MultisymplecticIntegratorsPlots` extension, which loads
 together with `Makie` or a backend such as `CairoMakie`. The declarations here hold the API and its
 documentation, so that each name is documented whether or not a backend is loaded, and the
 extension documents no name a second time.
 
-# Why a submodule rather than three more exports
+# Why a submodule rather than top-level exports
 
 `plot_solution` and `plot_energy_error` are names `GeometricProblems` already exports —
 `plot_solution` from its problem submodules and `plot_energy_error` from its own `Diagnostics`.
-Exporting them from this package's top level would make them ambiguous in any scope that also does
-`using GeometricProblems.Wave`-style imports, which is what a script integrating a problem naturally
-writes. The extension therefore defines `Diagnostics.plot_solution`, which extends the declaration
-rather than shadowing a name, and a caller reaches it as
-`MultisymplecticIntegrators.Diagnostics.plot_solution`.
+Exporting plotting names from this package's top level would risk clashes in any scope that also
+imports problem submodules. The extension therefore defines `Diagnostics.plot_*`, which extends
+the declaration rather than shadowing a name, and a caller reaches it through
+`MultisymplecticIntegrators.Diagnostics`.
 """
 module Diagnostics
 
-export plot_theme, plot_solution, plot_energy_error, animate_solution, figures
+export plot_theme, plot_solution, plot_energy_error, animate_solution, figures,
+       plot_pareto_frontier, plot_conditioning_history, plot_singular_spectrum,
+       plot_vlasov_diagnostics, plot_symplecticity_audit
 
 """
     plot_theme()
@@ -100,19 +103,99 @@ either; a title is drawn before the time.
 function animate_solution end
 
 """
+    plot_pareto_frontier(dofs, errors; labels = nothing, cond_M = nothing, rel_dE = nothing, path = nothing, title = nothing, figsize = nothing)
+    plot_pareto_frontier(data::AbstractDict; path = nothing, title = nothing, figsize = nothing)
+
+Plot solution error against degree-of-freedom count on log-log axes, with optional secondary panels
+for pullback conditioning `cond_M` and relative energy drift `rel_dE`.
+
+`dofs` is either one shared DOF vector or one vector per series; `errors`, `cond_M`, and `rel_dE`
+hold one vector per series. Non-positive or non-finite entries are dropped from logarithmic axes,
+and legends are omitted for any panel with no drawable series.
+
+The dictionary form reads an archive whose `"kind"` is `"pareto"`, requiring `"dofs"` and
+`"errors"` and accepting optional `"labels"`, `"cond_M"`, `"rel_dE"`, and `"title"`.
+"""
+function plot_pareto_frontier end
+
+"""
+    plot_conditioning_history(times, cond_M; labels = nothing, smin_M = nothing, R_perp = nothing, path = nothing, title = nothing, figsize = nothing)
+    plot_conditioning_history(data::AbstractDict; path = nothing, title = nothing, figsize = nothing)
+
+Plot the time history of pullback conditioning `κ(M)` on a logarithmic vertical axis, with
+optional secondary panels for smallest singular value `smin_M` and normal-manifold residual
+`R_perp`.
+
+`times` is either one shared time vector or one vector per series. Non-positive or non-finite
+vertical values (and non-finite times) are dropped, and legends are omitted for empty panels.
+
+The dictionary form reads an archive whose `"kind"` is `"conditioning"`, requiring `"t"` and
+`"cond_M"` and accepting optional `"labels"`, `"smin_M"`, `"R_perp"`, and `"title"`.
+"""
+function plot_conditioning_history end
+
+"""
+    plot_singular_spectrum(spectra; labels = nothing, normalized = true, path = nothing, title = nothing, figsize = nothing)
+    plot_singular_spectrum(data::AbstractDict; path = nothing, title = nothing, figsize = nothing)
+
+Plot one or more singular-value spectra against mode index on a logarithmic vertical axis.
+
+When `normalized = true`, each series is scaled by its largest positive finite singular value so
+the spectrum starts at `1`. Non-positive and non-finite entries are dropped, and the legend is
+omitted if no series has a drawable point.
+
+The dictionary form reads an archive whose `"kind"` is `"spectrum"`, requiring `"spectra"` and
+accepting optional `"labels"`, `"normalized"`, and `"title"`.
+"""
+function plot_singular_spectrum end
+
+"""
+    plot_vlasov_diagnostics(times, energy_err; labels = nothing, gauss_err = nothing, extra_invariant = nothing, extra_label = "invariant drift", path = nothing, title = nothing, figsize = nothing)
+    plot_vlasov_diagnostics(data::AbstractDict; path = nothing, title = nothing, figsize = nothing)
+
+Plot Vlasov conservation histories on logarithmic vertical axes: relative energy error
+`energy_err`, with optional secondary panels for discrete Gauss-law residual `gauss_err` and an
+additional invariant drift `extra_invariant` labelled by `extra_label`.
+
+`times` is either one shared time vector or one vector per series. Non-positive and non-finite
+vertical values are dropped, and legends are omitted on empty panels.
+
+The dictionary form reads an archive whose `"kind"` is `"vlasov"`, requiring `"t"` and
+`"energy_err"` and accepting optional `"labels"`, `"gauss_err"`, `"extra_invariant"`,
+`"extra_label"`, and `"title"`.
+"""
+function plot_vlasov_diagnostics end
+
+"""
+    plot_symplecticity_audit(labels, defects; det_err = nothing, path = nothing, title = nothing, figsize = nothing)
+    plot_symplecticity_audit(data::AbstractDict; path = nothing, title = nothing, figsize = nothing)
+
+Plot symplecticity defects `‖DΦᵀ J DΦ − J‖_∞` per labelled method as scatter markers on a
+logarithmic vertical axis, with an optional secondary panel for determinant errors
+`det_err = |det(DΦ) − 1|`.
+
+Non-positive and non-finite entries are dropped, and legends are omitted on empty panels.
+
+The dictionary form reads an archive whose `"kind"` is `"symplecticity"`, requiring `"labels"` and
+`"defects"` and accepting optional `"det_err"` and `"title"`.
+"""
+function plot_symplecticity_audit end
+
+"""
     figures(data) -> Figure
 
-The figure one archive earns: a `"solution"` archive draws as a space-time plot, a `D`-component
-solution as one panel per component, and an `"energy"` archive as the energy error of its series.
+The figure one archive earns, dispatched on `data["kind"]`:
 
-`data` is a run's archive as a plain dictionary — the schema is documented in
-`scripts/README.md`. Its `"kind"` selects the shape of figure, and a kind this module cannot draw
-is refused rather than guessed at: two figures drawn from the wrong keys look like a result.
+  - `"solution"`: [`plot_solution`](@ref)
+  - `"energy"`: [`plot_energy_error`](@ref)
+  - `"pareto"`: [`plot_pareto_frontier`](@ref)
+  - `"conditioning"`: [`plot_conditioning_history`](@ref)
+  - `"spectrum"`: [`plot_singular_spectrum`](@ref)
+  - `"vlasov"`: [`plot_vlasov_diagnostics`](@ref)
+  - `"symplecticity"`: [`plot_symplecticity_audit`](@ref)
 
-This is what makes a renderer a dispatcher — glob a run directory, hand each archive over, save
-what comes back — rather than a second registry of which experiment produces which picture, kept in
-step with the first by hand. Naming the file is the caller's, from the archive's `"stem"`: the
-figure does not know where output goes.
+`data` is a run's archive as a plain dictionary. Its `"kind"` selects the shape of figure, and a
+missing or unrecognised `"kind"` raises an `ArgumentError` rather than guessing.
 """
 function figures end
 
