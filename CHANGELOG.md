@@ -57,6 +57,13 @@ keeping.
     GeometricIntegratorsBase 0.7 gave the abstract `SolverStatus`.
   - The tests that ran a SimpleSolvers method are removed with it; the tests that assert a
     converged step pass `f_reltol = sqrt(eps(T))`.
+  - `scripts/Project.toml` loses SimpleSolvers too, and bounds GeometricIntegratorsBase by `"0.8"`
+    and GeometricSolutions by `"0.7.4"`. `scripts/fb8_floor.jl` solves with the fixed-boundary
+    family's default solver in place of SimpleSolvers' `Newton()`, and neither it nor the
+    fixed-boundary run of `scripts/experiments.jl` passes `verbosity`. The benchmark driver's
+    `drive_steps` reads the status of each step: a step whose solve returns `NONFINITE` or
+    `SINGULAR` ends the row as a step that throws does, archived `:failed` with
+    `"exception" = "SolverStatus"` and the status in `"message"`.
 
 - **The package is rebuilt on the current GeometricBase stack, and every integrator family is back
   under a new name.** A method is a `SpaceTimeGalerkin` of an ansatz, a coupling and an initial
