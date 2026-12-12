@@ -195,10 +195,10 @@ if !@isdefined(FixedBoundaryData)
     the `SVDFactorization` of a GeometricSolvers `Newton` that names no cut of its own.
 
     `Float64` is `1e-12`, measured on a pivoted QR: its default cut `√eps(T) = 1.49e-8` drops two
-    singular directions of a slab's Jacobian in which the residual stalls, so the cut is the floor the step
-    reaches rather than the factorization's guess. Another element type takes `10 eps(T)`, the same
-    floor in its own round-off: a cut below it would keep directions that the factorization at that
-    precision cannot resolve.
+    singular directions of a slab's Jacobian in which the residual stalls, so the cut is the floor
+    the step reaches rather than the factorization's guess. Another element type takes `10 eps(T)`,
+    the same floor in its own round-off: a cut below it would keep directions that the
+    factorization at that precision cannot resolve.
     """
     fixed_boundary_qr_cut(::Type{Float64}) = 1e-12
     fixed_boundary_qr_cut(::Type{T}) where {T} = 10 * eps(T)
@@ -398,7 +398,7 @@ else
     @doc """
         newton_cut(ansatz::FixedBoundaryNetwork, ::Type{T})
 
-    A fixed-boundary slab's SVD is cut at [`fixed_boundary_qr_cut`](@ref), as its pivoted QR is.
+    A fixed-boundary slab's SVD is cut at [`fixed_boundary_qr_cut`](@ref).
     """
     newton_cut(::FixedBoundaryNetwork, ::Type{T}) where {T} = fixed_boundary_qr_cut(T)
 
