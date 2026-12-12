@@ -185,10 +185,323 @@ function Diagnostics.animate_solution(problem::M.LagrangianPDEProblem, result; p
     return figure
 end
 
+# ---- shared helpers for multi-panel log-axis recipes -------------------------
+
+function _is_nested_series(xs)
+    return eltype(xs) <: AbstractVector || (!isempty(xs) && first(xs) isa AbstractVector)
+end
+
+function _series_x(xs, i::Int, nseries::Int, fn::AbstractString, xname::AbstractString)
+    if _is_nested_series(xs)
+        length(xs) == nseries || throw(ArgumentError(
+            "$fn: $nseries series against $(length(xs)) $xname vectors"))
+        return collect(xs[i])
+    end
+    return collect(xs)
+end
+
+function _validate_series_panel(
+        fn::AbstractString, xs, ys, xname::AbstractString, yname::AbstractString,
+        nseries::Int)
+    length(ys) == nseries || throw(ArgumentError(
+        "$fn: $nseries primary series against $(length(ys)) $yname series"))
+    for (i, series) in enumerate(ys)
+        x = _series_x(xs, i, nseries, fn, xname)
+        y = collect(series)
+        length(x) == length(y) || throw(ArgumentError(
+            "$fn: series $i has $(length(y)) $yname values against $(length(x)) $xname values"))
+    end
+    return nothing
+end
+
+function _draw_log_panel!(fig, row::Int, xs, ys, labels, fn::AbstractString,
+        xname::AbstractString; xlabel::AbstractString, ylabel::AbstractString,
+        xscale = identity)
+    ax = Axis(fig[row, 1]; xlabel = xlabel, ylabel = ylabel, xscale = xscale,
+        yscale = log10)
+    drawn = 0
+    nseries = length(ys)
+    for (i, series) in enumerate(ys)
+        x = _series_x(xs, i, nseries, fn, xname)
+        y = collect(series)
+        keep = if xscale === log10
+            [k
+             for k in eachindex(y)
+             if isfinite(x[k]) && x[k] > 0 && isfinite(y[k]) && y[k] > 0]
+        else
+            [k for k in eachindex(y) if isfinite(x[k]) && isfinite(y[k]) && y[k] > 0]
+        end
+        isempty(keep) && continue
+        lbl = labels === nothing ? "run $i" : string(labels[i])
+        if length(keep) == 1
+            scatter!(ax, x[keep], y[keep]; label = lbl)
+        else
+            lines!(ax, x[keep], y[keep]; label = lbl)
+        end
+        drawn += 1
+    end
+    iszero(drawn) || Legend(fig[row, 2], ax; framevisible = false)
+    return drawn
+end
+
+# ---- Pareto frontier ---------------------------------------------------------
+
+function Diagnostics.plot_pareto_frontier(dofs, errors; labels = nothing, cond_M = nothing,
+        rel_dE = nothing, path = nothing, title = nothing, figsize = nothing)
+    nseries = length(errors)
+    labels === nothing || length(labels) == nseries ||
+        throw(ArgumentError(
+            "plot_pareto_frontier: $nseries error series against $(length(labels)) labels"))
+    _validate_series_panel("plot_pareto_frontier", dofs, errors, "dof", "error", nseries)
+    cond_M === nothing || _validate_series_panel(
+        "plot_pareto_frontier", dofs, cond_M, "dof", "cond_M", nseries)
+    rel_dE === nothing || _validate_series_panel(
+        "plot_pareto_frontier", dofs, rel_dE, "dof", "rel_dE", nseries)
+    panels = 1 + (cond_M !== nothing ? 1 : 0) + (rel_dE !== nothing ? 1 : 0)
+    heading = title === nothing ? "" : title
+    figure = with_theme(PLOT_THEME) do
+        fig = Figure(size = _figsize(figsize, panels))
+        isempty(heading) || Label(fig[0, 1], heading; tellwidth = false)
+        row = 1
+        _draw_log_panel!(fig, row, dofs, errors, labels, "plot_pareto_frontier", "dof";
+            xlabel = "DOF", ylabel = "error", xscale = log10)
+        if cond_M !== nothing
+            row += 1
+            _draw_log_panel!(fig, row, dofs, cond_M, labels, "plot_pareto_frontier", "dof";
+                xlabel = "DOF", ylabel = "κ(M)", xscale = log10)
+        end
+        if rel_dE !== nothing
+            row += 1
+            _draw_log_panel!(fig, row, dofs, rel_dE, labels, "plot_pareto_frontier", "dof";
+                xlabel = "DOF", ylabel = "|ΔH / H₀|", xscale = log10)
+        end
+        fig
+    end
+    path === nothing || save(path, figure)
+    return figure
+end
+
+function Diagnostics.plot_pareto_frontier(data::AbstractDict; path = nothing,
+        title = nothing, figsize = nothing)
+    dofs = data["dofs"]
+    errors = data["errors"]
+    labels = get(data, "labels", nothing)
+    cond_M = get(data, "cond_M", nothing)
+    rel_dE = get(data, "rel_dE", nothing)
+    heading = title === nothing ? get(data, "title", "") : title
+    return Diagnostics.plot_pareto_frontier(dofs, errors; labels = labels, cond_M = cond_M,
+        rel_dE = rel_dE, path = path, title = heading, figsize = figsize)
+end
+
+# ---- conditioning history ----------------------------------------------------
+
+function Diagnostics.plot_conditioning_history(times, cond_M; labels = nothing,
+        smin_M = nothing, R_perp = nothing, path = nothing, title = nothing,
+        figsize = nothing)
+    nseries = length(cond_M)
+    labels === nothing || length(labels) == nseries ||
+        throw(ArgumentError(
+            "plot_conditioning_history: $nseries series against $(length(labels)) labels"))
+    _validate_series_panel(
+        "plot_conditioning_history", times, cond_M, "time", "cond_M", nseries)
+    smin_M === nothing || _validate_series_panel(
+        "plot_conditioning_history", times, smin_M, "time", "smin_M", nseries)
+    R_perp === nothing || _validate_series_panel(
+        "plot_conditioning_history", times, R_perp, "time", "R_perp", nseries)
+    panels = 1 + (smin_M !== nothing ? 1 : 0) + (R_perp !== nothing ? 1 : 0)
+    heading = title === nothing ? "" : title
+    figure = with_theme(PLOT_THEME) do
+        fig = Figure(size = _figsize(figsize, panels))
+        isempty(heading) || Label(fig[0, 1], heading; tellwidth = false)
+        row = 1
+        _draw_log_panel!(fig, row, times, cond_M, labels, "plot_conditioning_history",
+            "time"; xlabel = "t", ylabel = "κ(M)")
+        if smin_M !== nothing
+            row += 1
+            _draw_log_panel!(fig, row, times, smin_M, labels, "plot_conditioning_history",
+                "time"; xlabel = "t", ylabel = "σ_min(M)")
+        end
+        if R_perp !== nothing
+            row += 1
+            _draw_log_panel!(fig, row, times, R_perp, labels, "plot_conditioning_history",
+                "time"; xlabel = "t", ylabel = "R_⊥")
+        end
+        fig
+    end
+    path === nothing || save(path, figure)
+    return figure
+end
+
+function Diagnostics.plot_conditioning_history(data::AbstractDict; path = nothing,
+        title = nothing, figsize = nothing)
+    times = data["t"]
+    cond_M = data["cond_M"]
+    labels = get(data, "labels", nothing)
+    smin_M = get(data, "smin_M", nothing)
+    R_perp = get(data, "R_perp", nothing)
+    heading = title === nothing ? get(data, "title", "") : title
+    return Diagnostics.plot_conditioning_history(times, cond_M; labels = labels,
+        smin_M = smin_M, R_perp = R_perp, path = path, title = heading, figsize = figsize)
+end
+
+# ---- singular spectrum -------------------------------------------------------
+
+function Diagnostics.plot_singular_spectrum(spectra; labels = nothing, normalized = true,
+        path = nothing, title = nothing, figsize = nothing)
+    nseries = length(spectra)
+    labels === nothing || length(labels) == nseries ||
+        throw(ArgumentError(
+            "plot_singular_spectrum: $nseries spectra against $(length(labels)) labels"))
+    heading = title === nothing ? "" : title
+    ylabel = normalized ? "σᵢ / σ₁" : "σᵢ"
+    figure = with_theme(PLOT_THEME) do
+        fig = Figure(size = _figsize(figsize, 1))
+        isempty(heading) || Label(fig[0, 1], heading; tellwidth = false)
+        ax = Axis(fig[1, 1]; xlabel = "mode index", ylabel = ylabel, yscale = log10)
+        drawn = 0
+        for (i, raw) in enumerate(spectra)
+            vals = collect(raw)
+            keep = [k for k in eachindex(vals) if isfinite(vals[k]) && vals[k] > 0]
+            isempty(keep) && continue
+            y = float.(vals[keep])
+            if normalized
+                y = y ./ maximum(y)
+            end
+            lbl = labels === nothing ? "series $i" : string(labels[i])
+            if length(keep) == 1
+                scatter!(ax, keep, y; label = lbl)
+            else
+                lines!(ax, keep, y; label = lbl)
+            end
+            drawn += 1
+        end
+        iszero(drawn) || Legend(fig[1, 2], ax; framevisible = false)
+        fig
+    end
+    path === nothing || save(path, figure)
+    return figure
+end
+
+function Diagnostics.plot_singular_spectrum(data::AbstractDict; path = nothing,
+        title = nothing, figsize = nothing)
+    spectra = data["spectra"]
+    labels = get(data, "labels", nothing)
+    normalized = get(data, "normalized", true)
+    heading = title === nothing ? get(data, "title", "") : title
+    return Diagnostics.plot_singular_spectrum(spectra; labels = labels,
+        normalized = normalized, path = path, title = heading, figsize = figsize)
+end
+
+# ---- Vlasov diagnostics ------------------------------------------------------
+
+function Diagnostics.plot_vlasov_diagnostics(times, energy_err; labels = nothing,
+        gauss_err = nothing, extra_invariant = nothing, extra_label = "invariant drift",
+        path = nothing, title = nothing, figsize = nothing)
+    nseries = length(energy_err)
+    labels === nothing || length(labels) == nseries ||
+        throw(ArgumentError(
+            "plot_vlasov_diagnostics: $nseries series against $(length(labels)) labels"))
+    _validate_series_panel(
+        "plot_vlasov_diagnostics", times, energy_err, "time", "energy_err", nseries)
+    gauss_err === nothing || _validate_series_panel(
+        "plot_vlasov_diagnostics", times, gauss_err, "time", "gauss_err", nseries)
+    extra_invariant === nothing || _validate_series_panel(
+        "plot_vlasov_diagnostics", times, extra_invariant, "time", "extra_invariant",
+        nseries)
+    panels = 1 + (gauss_err !== nothing ? 1 : 0) + (extra_invariant !== nothing ? 1 : 0)
+    heading = title === nothing ? "" : title
+    figure = with_theme(PLOT_THEME) do
+        fig = Figure(size = _figsize(figsize, panels))
+        isempty(heading) || Label(fig[0, 1], heading; tellwidth = false)
+        row = 1
+        _draw_log_panel!(fig, row, times, energy_err, labels, "plot_vlasov_diagnostics",
+            "time"; xlabel = "t", ylabel = "|ΔE / E₀|")
+        if gauss_err !== nothing
+            row += 1
+            _draw_log_panel!(fig, row, times, gauss_err, labels, "plot_vlasov_diagnostics",
+                "time"; xlabel = "t", ylabel = "‖r_Gauss‖")
+        end
+        if extra_invariant !== nothing
+            row += 1
+            _draw_log_panel!(fig, row, times, extra_invariant, labels,
+                "plot_vlasov_diagnostics", "time"; xlabel = "t",
+                ylabel = string(extra_label))
+        end
+        fig
+    end
+    path === nothing || save(path, figure)
+    return figure
+end
+
+function Diagnostics.plot_vlasov_diagnostics(data::AbstractDict; path = nothing,
+        title = nothing, figsize = nothing)
+    times = data["t"]
+    energy_err = data["energy_err"]
+    labels = get(data, "labels", nothing)
+    gauss_err = get(data, "gauss_err", nothing)
+    extra_invariant = get(data, "extra_invariant", nothing)
+    extra_label = get(data, "extra_label", "invariant drift")
+    heading = title === nothing ? get(data, "title", "") : title
+    return Diagnostics.plot_vlasov_diagnostics(times, energy_err; labels = labels,
+        gauss_err = gauss_err, extra_invariant = extra_invariant,
+        extra_label = extra_label, path = path, title = heading, figsize = figsize)
+end
+
+# ---- symplecticity audit -----------------------------------------------------
+
+function Diagnostics.plot_symplecticity_audit(labels, defects; det_err = nothing,
+        path = nothing, title = nothing, figsize = nothing)
+    n = length(labels)
+    n ≥ 1 || throw(ArgumentError("plot_symplecticity_audit: labels must be non-empty"))
+    length(defects) == n || throw(ArgumentError(
+        "plot_symplecticity_audit: $n labels against $(length(defects)) defects"))
+    det_err === nothing || length(det_err) == n ||
+        throw(ArgumentError(
+            "plot_symplecticity_audit: $n labels against $(length(det_err)) det_err values"))
+    panels = det_err === nothing ? 1 : 2
+    heading = title === nothing ? "" : title
+    ticks = (collect(1:n), [string(l) for l in labels])
+    dvals = collect(defects)
+    evals = det_err === nothing ? nothing : collect(det_err)
+    figure = with_theme(PLOT_THEME) do
+        fig = Figure(size = _figsize(figsize, panels))
+        isempty(heading) || Label(fig[0, 1], heading; tellwidth = false)
+        ax1 = Axis(fig[1, 1]; xlabel = "method", ylabel = "‖DΦᵀ J DΦ − J‖_∞",
+            yscale = log10, xticks = ticks)
+        keep1 = [k for k in eachindex(dvals) if isfinite(dvals[k]) && dvals[k] > 0]
+        if !isempty(keep1)
+            scatter!(ax1, keep1, dvals[keep1]; label = "‖DΦᵀ J DΦ − J‖_∞")
+            Legend(fig[1, 2], ax1; framevisible = false)
+        end
+        if evals !== nothing
+            ax2 = Axis(fig[2, 1]; xlabel = "method", ylabel = "|det(DΦ) − 1|",
+                yscale = log10, xticks = ticks)
+            keep2 = [k for k in eachindex(evals) if isfinite(evals[k]) && evals[k] > 0]
+            if !isempty(keep2)
+                scatter!(ax2, keep2, evals[keep2]; label = "|det(DΦ) − 1|")
+                Legend(fig[2, 2], ax2; framevisible = false)
+            end
+        end
+        fig
+    end
+    path === nothing || save(path, figure)
+    return figure
+end
+
+function Diagnostics.plot_symplecticity_audit(data::AbstractDict; path = nothing,
+        title = nothing, figsize = nothing)
+    labels = data["labels"]
+    defects = data["defects"]
+    det_err = get(data, "det_err", nothing)
+    heading = title === nothing ? get(data, "title", "") : title
+    return Diagnostics.plot_symplecticity_audit(labels, defects; det_err = det_err,
+        path = path, title = heading, figsize = figsize)
+end
+
 # ---- figures from an archive --------------------------------------------------
 #
-# The layer above the three figures: given one archive, draw the figure its kind asks for. The
-# archive is a plain dictionary of flat keys — see the schema in `scripts/README.md` — so this knows
+# The layer above the figures: given one archive, draw the figure its kind asks for. The archive
+# is a plain dictionary of flat keys — see the schema in `scripts/README.md` — so this knows
 # nothing about how a run was stored or which study made it, and nothing about where the figure is
 # saved.
 
@@ -200,9 +513,20 @@ function Diagnostics.figures(data::AbstractDict)
         return Diagnostics.plot_solution(data)
     elseif kind == "energy"
         return Diagnostics.plot_energy_error(data)
+    elseif kind == "pareto"
+        return Diagnostics.plot_pareto_frontier(data)
+    elseif kind == "conditioning"
+        return Diagnostics.plot_conditioning_history(data)
+    elseif kind == "spectrum"
+        return Diagnostics.plot_singular_spectrum(data)
+    elseif kind == "vlasov"
+        return Diagnostics.plot_vlasov_diagnostics(data)
+    elseif kind == "symplecticity"
+        return Diagnostics.plot_symplecticity_audit(data)
     end
-    throw(ArgumentError("the archive has kind \"$(kind)\", and this module draws \"solution\" " *
-                        "and \"energy\""))
+    throw(ArgumentError(
+        "the archive has kind \"$(kind)\", and this module draws \"solution\", \"energy\", " *
+        "\"pareto\", \"conditioning\", \"spectrum\", \"vlasov\", and \"symplecticity\""))
 end
 
 end

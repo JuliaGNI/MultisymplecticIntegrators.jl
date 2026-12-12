@@ -262,6 +262,268 @@ end
             @test all(series -> all(isfinite, series.y), drawn.cost)
             @test all(series -> all(isfinite, series.y), drawn.time)
         end
+
+        @testset "Diagnostics plotting exports stay inside submodule" begin
+            new_plots = (:plot_pareto_frontier, :plot_conditioning_history,
+                :plot_singular_spectrum, :plot_vlasov_diagnostics,
+                :plot_symplecticity_audit)
+            top_exports = names(MultisymplecticIntegrators)
+            diag_exports = names(Diagnostics)
+            for sym in new_plots
+                @test !(sym in top_exports)
+                @test sym in diag_exports
+            end
+        end
+
+        @testset "five new Diagnostics recipes render, save PDF, and enforce PLOT_THEME" begin
+            function assert_theme_compliant(fig::Figure; expected_axes::Int, titled::Bool)
+                axes = filter(x -> x isa Axis, fig.content)
+                @test length(axes) == expected_axes
+                @test all(ax -> ax.xlabelsize[] == 22, axes)
+                @test all(ax -> ax.ylabelsize[] == 22, axes)
+                @test all(ax -> ax.xticklabelsize[] == 16, axes)
+                @test all(ax -> ax.yticklabelsize[] == 16, axes)
+                @test all(ax -> ax.titlesize[] == 20, axes)
+                headings = filter(x -> x isa Label, fig.content)
+                if titled
+                    @test length(headings) == 1
+                    @test only(headings).font[] == Diagnostics.plot_theme().Label.font[]
+                    @test only(headings).fontsize[] == 18
+                else
+                    @test isempty(headings)
+                end
+                palette = Diagnostics.plot_theme().palette.color[]
+                for ax in axes
+                    for (idx, plt) in enumerate(ax.scene.plots)
+                        @test plt.color[] == palette[mod1(idx, length(palette))]
+                        if plt isa Lines
+                            @test plt.linewidth[] == 2
+                        elseif plt isa Scatter
+                            @test all(==(10), plt.markersize[])
+                        end
+                    end
+                end
+            end
+
+            # 1. plot_pareto_frontier (1, 2, and 3 panels)
+            dofs = [[16, 32, 64], [12, 24, 48]]
+            errs = [[2e-2, 5e-3, 8e-4], [1e-2, 2e-3, 3e-4]]
+            conds = [[10.0, 25.0, 60.0], [8.0, 15.0, 30.0]]
+            dEs = [[1e-4, 2e-5, 3e-6], [5e-5, 1e-5, 1e-6]]
+            p_path = joinpath(directory, "pareto.pdf")
+            fig_p3 = Diagnostics.plot_pareto_frontier(dofs, errs;
+                labels = ["spline", "nonlinear"], cond_M = conds, rel_dE = dEs,
+                path = p_path, title = "Pareto")
+            @test fig_p3 isa Figure && isfile(p_path) && filesize(p_path) > 0
+            assert_theme_compliant(fig_p3; expected_axes = 3, titled = true)
+            fig_p1 = Diagnostics.plot_pareto_frontier(dofs, errs; labels = [
+                "spline", "nonlinear"])
+            assert_theme_compliant(fig_p1; expected_axes = 1, titled = false)
+            fig_p2 = Diagnostics.plot_pareto_frontier(dofs, errs; cond_M = conds)
+            assert_theme_compliant(fig_p2; expected_axes = 2, titled = false)
+
+            # 2. plot_conditioning_history (1, 2, and 3 panels)
+            ts = [0.0, 0.25, 0.5, 0.75, 1.0]
+            c_hist = [[10.0, 12.0, 15.0, 14.0, 18.0], [5.0, 6.0, 5.5, 7.0, 6.5]]
+            s_hist = [[0.2, 0.18, 0.15, 0.16, 0.12], [0.4, 0.35, 0.38, 0.3, 0.32]]
+            r_hist = [[1e-4, 2e-4, 1.5e-4, 3e-4, 2e-4], [5e-5, 4e-5, 6e-5, 5e-5, 7e-5]]
+            c_path = joinpath(directory, "conditioning.pdf")
+            fig_c3 = Diagnostics.plot_conditioning_history(ts, c_hist;
+                labels = ["a", "b"], smin_M = s_hist, R_perp = r_hist,
+                path = c_path, title = "Conditioning")
+            @test fig_c3 isa Figure && isfile(c_path) && filesize(c_path) > 0
+            assert_theme_compliant(fig_c3; expected_axes = 3, titled = true)
+            fig_c1 = Diagnostics.plot_conditioning_history(ts, c_hist)
+            assert_theme_compliant(fig_c1; expected_axes = 1, titled = false)
+
+            # 3. plot_singular_spectrum (normalized = true and false)
+            specs = [[10.0, 4.0, 1.0, 0.2, 1e-3], [8.0, 3.0, 0.5, 1e-2, 1e-5]]
+            s_path = joinpath(directory, "spectrum.pdf")
+            fig_s = Diagnostics.plot_singular_spectrum(specs;
+                labels = ["full", "reduced"], normalized = true, path = s_path, title = "Spectrum")
+            @test fig_s isa Figure && isfile(s_path) && filesize(s_path) > 0
+            assert_theme_compliant(fig_s; expected_axes = 1, titled = true)
+            ax_norm = only(filter(x -> x isa Axis, fig_s.content))
+            fig_s_raw = Diagnostics.plot_singular_spectrum(specs; normalized = false)
+            assert_theme_compliant(fig_s_raw; expected_axes = 1, titled = false)
+            ax_raw = only(filter(x -> x isa Axis, fig_s_raw.content))
+            @test ax_norm.ylabel[] != ax_raw.ylabel[]
+            @test isapprox(ax_norm.scene.plots[1][1][][1][2], 1.0; rtol = 16 * eps(Float64))
+            @test isapprox(ax_raw.scene.plots[1][1][][1][2], 10.0; rtol = 16 * eps(Float64))
+
+            # 4. plot_vlasov_diagnostics (1 and 3 panels)
+            e_vl = [[1e-12, 2e-12, 1.5e-12, 3e-12, 2.5e-12], [1e-6, 2e-6, 3e-6, 4e-6, 5e-6]]
+            g_vl = [
+                [1e-14, 1.2e-14, 1.1e-14, 1.3e-14, 1.2e-14], [
+                    1e-8, 2e-8, 1.5e-8, 3e-8, 2e-8]]
+            x_vl = [
+                [1e-10, 1.5e-10, 1.2e-10, 1.8e-10, 1.4e-10], [
+                    1e-5, 2e-5, 2.5e-5, 3e-5, 3.5e-5]]
+            v_path = joinpath(directory, "vlasov.pdf")
+            fig_v3 = Diagnostics.plot_vlasov_diagnostics(ts, e_vl;
+                labels = ["variational", "midpoint"], gauss_err = g_vl, extra_invariant = x_vl,
+                extra_label = "|ΔP|", path = v_path, title = "Vlasov")
+            @test fig_v3 isa Figure && isfile(v_path) && filesize(v_path) > 0
+            assert_theme_compliant(fig_v3; expected_axes = 3, titled = true)
+            fig_v1 = Diagnostics.plot_vlasov_diagnostics(ts, e_vl)
+            assert_theme_compliant(fig_v1; expected_axes = 1, titled = false)
+
+            # 5. plot_symplecticity_audit (1 and 2 panels, scatter on log10)
+            m_labels = ["Verlet", "Gauss4", "Euler"]
+            defects = [1e-14, 3e-15, 2e-2]
+            det_errs = [2e-15, 1e-15, 4e-2]
+            symp_path = joinpath(directory, "symplecticity.pdf")
+            fig_symp2 = Diagnostics.plot_symplecticity_audit(m_labels, defects;
+                det_err = det_errs, path = symp_path, title = "Symplecticity")
+            @test fig_symp2 isa Figure && isfile(symp_path) && filesize(symp_path) > 0
+            assert_theme_compliant(fig_symp2; expected_axes = 2, titled = true)
+            symp_axes = filter(x -> x isa Axis, fig_symp2.content)
+            @test all(ax -> ax.yscale[] === log10, symp_axes)
+            @test all(ax -> all(p -> p isa Scatter, ax.scene.plots), symp_axes)
+            fig_symp1 = Diagnostics.plot_symplecticity_audit(m_labels, defects)
+            assert_theme_compliant(fig_symp1; expected_axes = 1, titled = false)
+        end
+
+        @testset "Diagnostics.figures dispatches all seven archive kinds and refuses invalid ones" begin
+            archives = [
+                ("pareto",
+                    Dict{String, Any}(
+                        "kind" => "pareto", "title" => "Pareto archive",
+                        "dofs" => [[16, 32]], "errors" => [[1e-2, 1e-3]],
+                        "labels" => ["m1"], "cond_M" => [[10.0, 20.0]], "rel_dE" =>
+                            [[1e-5, 2e-6]]),
+                    3),
+                ("conditioning",
+                    Dict{String, Any}(
+                        "kind" => "conditioning", "title" => "Cond archive",
+                        "t" => [0.0, 0.5, 1.0], "cond_M" => [[10.0, 12.0, 11.0]],
+                        "smin_M" => [[0.2, 0.18, 0.19]], "R_perp" => [[1e-4, 2e-4, 1.5e-4]],
+                        "labels" => ["m1"]),
+                    3),
+                ("spectrum",
+                    Dict{String, Any}(
+                        "kind" => "spectrum", "title" => "Spec archive",
+                        "spectra" => [[10.0, 2.0, 0.5]], "labels" => ["m1"]),
+                    1),
+                ("vlasov",
+                    Dict{String, Any}(
+                        "kind" => "vlasov", "title" => "Vlasov archive",
+                        "t" => [0.0, 0.5, 1.0], "energy_err" => [[1e-12, 2e-12, 1.5e-12]],
+                        "gauss_err" => [[1e-14, 1e-14, 1e-14]],
+                        "extra_invariant" => [[1e-10, 2e-10, 1e-10]], "labels" => ["m1"]),
+                    3),
+                ("symplecticity",
+                    Dict{String, Any}(
+                        "kind" => "symplecticity", "title" => "Symp archive",
+                        "labels" => ["Verlet", "Euler"], "defects" => [1e-14, 1e-2],
+                        "det_err" => [1e-15, 2e-2]),
+                    2)
+            ]
+
+            for (kind, arch, n_axes) in archives
+                fig = Diagnostics.figures(arch)
+                @test fig isa Figure
+                @test length(filter(x -> x isa Axis, fig.content)) == n_axes
+                @test length(filter(x -> x isa Label, fig.content)) == 1
+                @test_throws r"^KeyError: key \"(dofs|t|spectra|labels)\" not found$" Diagnostics.figures(
+                    Dict{String, Any}("kind" => kind))
+            end
+
+            # Unknown and missing kinds (catches MU13)
+            @test_throws r"^ArgumentError: the archive has no \"kind\"" Diagnostics.figures(
+                Dict{String, Any}("stem" => "x"))
+            @test_throws r"^ArgumentError: the archive has kind \"phase-portrait\"" Diagnostics.figures(
+                Dict{String, Any}("kind" => "phase-portrait"))
+            @test_throws r"^ArgumentError: the archive has kind \"nothing\"" Diagnostics.figures(
+                Dict{String, Any}("kind" => nothing))
+            @test_throws r"^ArgumentError: the archive has kind \"42\"" Diagnostics.figures(
+                Dict{String, Any}("kind" => 42))
+        end
+
+        @testset "log-axis zero/negative/NaN dropping and empty-axis legend omission" begin
+            # Mixed valid and invalid points drop invalid values cleanly; all-zero omits Legend (catches MU14)
+            fig_p_mix = Diagnostics.plot_pareto_frontier(
+                [[0, 16, 32, -4]], [[1e-2, 0.0, 1e-3, NaN]]; labels = ["mix"])
+            @test length(only(filter(x -> x isa Axis, fig_p_mix.content)).scene.plots) == 1
+            @test length(filter(x -> x isa Legend, fig_p_mix.content)) == 1
+            fig_p_zero = Diagnostics.plot_pareto_frontier(
+                [[16, 32]], [[0.0, NaN]]; labels = ["zero"],
+                cond_M = [[0.0, -1.0]], rel_dE = [[0.0, 0.0]])
+            @test all(ax -> isempty(ax.scene.plots), filter(x -> x isa Axis, fig_p_zero.content))
+            @test isempty(filter(x -> x isa Legend, fig_p_zero.content))
+
+            fig_c_mix = Diagnostics.plot_conditioning_history(
+                [0.0, 0.5, 1.0], [[0.0, 10.0, NaN]]; labels = ["mix"])
+            @test length(only(filter(x -> x isa Axis, fig_c_mix.content)).scene.plots) == 1
+            fig_c_zero = Diagnostics.plot_conditioning_history(
+                [0.0, 0.5], [[0.0, -1.0]]; labels = ["zero"],
+                smin_M = [[0.0, NaN]], R_perp = [[0.0, 0.0]])
+            @test all(ax -> isempty(ax.scene.plots), filter(x -> x isa Axis, fig_c_zero.content))
+            @test isempty(filter(x -> x isa Legend, fig_c_zero.content))
+
+            fig_s_mix = Diagnostics.plot_singular_spectrum([[10.0, 0.0, -1.0, NaN, 2.0]]; labels = ["mix"])
+            @test length(only(filter(x -> x isa Axis, fig_s_mix.content)).scene.plots) == 1
+            fig_s_zero = Diagnostics.plot_singular_spectrum([[0.0, -1.0, NaN]]; labels = ["zero"])
+            @test isempty(only(filter(x -> x isa Axis, fig_s_zero.content)).scene.plots)
+            @test isempty(filter(x -> x isa Legend, fig_s_zero.content))
+
+            fig_v_mix = Diagnostics.plot_vlasov_diagnostics(
+                [0.0, 0.5, 1.0], [[0.0, 1e-6, NaN]]; labels = ["mix"])
+            @test length(only(filter(x -> x isa Axis, fig_v_mix.content)).scene.plots) == 1
+            fig_v_zero = Diagnostics.plot_vlasov_diagnostics(
+                [0.0, 0.5], [[0.0, 0.0]]; labels = ["zero"],
+                gauss_err = [[0.0, NaN]], extra_invariant = [[-1.0, 0.0]])
+            @test all(ax -> isempty(ax.scene.plots), filter(x -> x isa Axis, fig_v_zero.content))
+            @test isempty(filter(x -> x isa Legend, fig_v_zero.content))
+
+            fig_symp_mix = Diagnostics.plot_symplecticity_audit(
+                ["a", "b", "c"], [0.0, 1e-12, NaN])
+            @test length(only(filter(x -> x isa Axis, fig_symp_mix.content)).scene.plots) ==
+                  1
+            fig_symp_zero = Diagnostics.plot_symplecticity_audit(
+                ["a", "b"], [0.0, -1.0]; det_err = [0.0, NaN])
+            @test all(ax -> isempty(ax.scene.plots), filter(x -> x isa Axis, fig_symp_zero.content))
+            @test isempty(filter(x -> x isa Legend, fig_symp_zero.content))
+        end
+
+        @testset "five new recipes guard mismatched lengths and invalid inputs" begin
+            @test_throws r"^ArgumentError: plot_pareto_frontier:" Diagnostics.plot_pareto_frontier(
+                [[16, 32]], [[1e-2, 1e-3]]; labels = ["a", "b"])
+            @test_throws r"^ArgumentError: plot_pareto_frontier:" Diagnostics.plot_pareto_frontier(
+                [[16]], [[1e-2, 1e-3]])
+            @test_throws r"^ArgumentError: plot_pareto_frontier:" Diagnostics.plot_pareto_frontier(
+                [[16, 32]], [[1e-2, 1e-3]]; cond_M = [[1.0, 2.0], [3.0, 4.0]])
+            @test_throws r"^ArgumentError: plot_pareto_frontier:" Diagnostics.plot_pareto_frontier(
+                [[16, 32]], [[1e-2, 1e-3]]; rel_dE = [[1.0]])
+
+            @test_throws r"^ArgumentError: plot_conditioning_history:" Diagnostics.plot_conditioning_history(
+                [0.0, 1.0], [[1.0, 2.0]]; labels = ["a", "b"])
+            @test_throws r"^ArgumentError: plot_conditioning_history:" Diagnostics.plot_conditioning_history(
+                [0.0, 1.0], [[1.0]])
+            @test_throws r"^ArgumentError: plot_conditioning_history:" Diagnostics.plot_conditioning_history(
+                [0.0, 1.0], [[1.0, 2.0]]; smin_M = [[0.1]])
+            @test_throws r"^ArgumentError: plot_conditioning_history:" Diagnostics.plot_conditioning_history(
+                [0.0, 1.0], [[1.0, 2.0]]; R_perp = [[0.1, 0.2], [0.3, 0.4]])
+
+            @test_throws r"^ArgumentError: plot_singular_spectrum:" Diagnostics.plot_singular_spectrum(
+                [[1.0, 0.5]]; labels = ["a", "b"])
+
+            @test_throws r"^ArgumentError: plot_vlasov_diagnostics:" Diagnostics.plot_vlasov_diagnostics(
+                [0.0, 1.0], [[1e-6, 2e-6]]; labels = ["a", "b"])
+            @test_throws r"^ArgumentError: plot_vlasov_diagnostics:" Diagnostics.plot_vlasov_diagnostics(
+                [0.0, 1.0], [[1e-6]])
+            @test_throws r"^ArgumentError: plot_vlasov_diagnostics:" Diagnostics.plot_vlasov_diagnostics(
+                [0.0, 1.0], [[1e-6, 2e-6]]; gauss_err = [[1e-8]])
+            @test_throws r"^ArgumentError: plot_vlasov_diagnostics:" Diagnostics.plot_vlasov_diagnostics(
+                [0.0, 1.0], [[1e-6, 2e-6]]; extra_invariant = [[1e-8, 2e-8], [3e-8, 4e-8]])
+
+            @test_throws r"^ArgumentError: plot_symplecticity_audit:" Diagnostics.plot_symplecticity_audit(
+                String[], Float64[])
+            @test_throws r"^ArgumentError: plot_symplecticity_audit:" Diagnostics.plot_symplecticity_audit(
+                ["a", "b"], [1e-12])
+            @test_throws r"^ArgumentError: plot_symplecticity_audit:" Diagnostics.plot_symplecticity_audit(
+                ["a", "b"], [1e-12, 1e-10]; det_err = [1e-14])
+        end
     finally
         rm(directory; recursive = true, force = true)
     end
