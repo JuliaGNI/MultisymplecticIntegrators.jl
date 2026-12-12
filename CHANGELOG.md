@@ -70,9 +70,11 @@ keeping.
     `KNOWN_ISSUES.md`, and so is K98: the status of `solve_step!` infers the concrete
     `GeometricSolvers.SolverStatus{T}` on the slab and the box scheme, where the extension of
     GeometricIntegratorsBase 0.7 gave the abstract `SolverStatus`.
-  - The tests that ran a SimpleSolvers method are removed with it; the tests that assert a
-    converged step run at the default options of a `SpaceTimeMethod`, and test R3 of
-    `test/ansatz/tensor_bspline.jl` pins that default, `f_reltol == sqrt(eps(T))`.
+  - The tests that ran a SimpleSolvers method are removed with it. The test helpers `converging(T)`
+    and `converging_reltol(T)` are removed too: the call sites that passed them no longer name
+    `f_reltol = sqrt(eps(T))` and run at the default `f_reltol` of a `SpaceTimeMethod`, and test R3
+    of `test/ansatz/tensor_bspline.jl` pins that default, `options.f_reltol == sqrt(eps(T))`.
+    A test that passes its own options keeps them.
   - `scripts/Project.toml` loses SimpleSolvers too, and bounds GeometricIntegratorsBase by `"0.8"`
     and GeometricSolutions by `"0.7.4"`. Its `ForwardDiff` bound is the package's, `"1.4"`, not
     `"0.10, 1"`. Its `SimpleSplines` bound is the package's, `"0.4, 0.5"`,
