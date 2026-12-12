@@ -133,7 +133,7 @@ end
         # Three runs of one linear problem whose potential is not zero. Their data differ, so two
         # differences of them are two solutions of the scheme's linearisation, and the law is
         # asserted on them and not on the method's own record of it.
-        # The runs converge at `converging(T)`, `f_reltol = √eps(T)` (K111).
+        # The runs converge at `converging(T)`, `f_reltol = √eps(T)` (K112).
         h = T(1) / 20
         dx = T(1) / 20
         base = integrate(massive_problem(; T = T, A1 = 0.8, h = h, dx = dx), BoxScheme();
@@ -234,7 +234,7 @@ end
         @test any(!, capped.stats.converged)
         @test all(isfinite, capped.stats.residuals)
         @test all(isfinite, capped.stats.initial_residuals)
-        # the uncapped run converges at `converging(T)`, `f_reltol = √eps(T)` (K111)
+        # the uncapped run converges at `converging(T)`, `f_reltol = √eps(T)` (K112)
         _, solved = box_run("SineGordon"; h = T(1) / 20, dx = T(1) / 20, span = T(1) / 10,
             converging(T)...)
         @test all(solved.stats.converged)

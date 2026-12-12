@@ -645,7 +645,7 @@ same_states(x, y) = axes(x) == axes(y) && all(n -> x[n] == y[n], eachindex(x))
         record_ratio(:E3b, T, c.residuals ./ c.initial_residuals ./ eps(T), c.residuals,
             c.initial_residuals)
         # at `converging(Float64)`, `f_reltol = √eps(Float64)`, GeometricSolvers' own
-        # relative tolerance (K111), every `Float64` step converges: its
+        # relative tolerance (K112), every `Float64` step converges: its
         # residual ratio is of order `1e-14`
         if T == Float64
             default = GeometricIntegrator(transport, make(true); converging(T)...)

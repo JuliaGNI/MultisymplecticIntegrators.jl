@@ -96,7 +96,7 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
         @test ghosted["steps"] == 0
         # the row beside it runs to its end: the box scheme on `Wave` at GeometricIntegratorsBase
         # 0.8's default options, whose rule rejects steps at round-off, so the row is archived
-        # `:unconverged` (K111 in `KNOWN_ISSUES.md`)
+        # `:unconverged` (K112 in `KNOWN_ISSUES.md`)
         @test load(joinpath(selection_dir, "wave-box-h0.1.jld2"))["status"] == :unconverged
         # The child's own exit code reaches the archive. A row whose benchmark ends its process
         # cannot be registered in the tree's own registry, so the driver reads the row from a copy

@@ -71,7 +71,7 @@ network_f_reltol(::Type{Float32}) = 1.0e-2
 
 The solver options of a test whose claim is a converging step: `f_reltol = √eps(T)`,
 GeometricSolvers' own relative tolerance. GeometricIntegratorsBase's default options,
-`f_abstol = 8 eps(T)` and `f_reltol = 0`, reject steps that end at the round-off of the slab (K111
+`f_abstol = 8 eps(T)` and `f_reltol = 0`, reject steps that end at the round-off of the slab (K112
 in `KNOWN_ISSUES.md`).
 """
 converging(::Type{T}) where {T} = (; f_reltol = sqrt(eps(T)))

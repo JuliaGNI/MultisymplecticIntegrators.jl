@@ -34,7 +34,7 @@ end
 
     # In `Float32` the default options end each step near the round-off of the slab, `6e-6` to
     # `9e-6`, above `f_abstol = 8 eps(Float32)`, where GeometricSolvers ends a step at `SUCCESS` on
-    # one machine and at `LINESEARCH_FAILED` on another (K111 in `KNOWN_ISSUES.md`): a `Float32`
+    # one machine and at `LINESEARCH_FAILED` on another (K112 in `KNOWN_ISSUES.md`): a `Float32`
     # step or run ends at either, and the run copies every step either way.
     codes = T === Float64 ? (GeometricSolvers.SUCCESS,) :
             (GeometricSolvers.SUCCESS, GeometricSolvers.LINESEARCH_FAILED)
@@ -59,7 +59,7 @@ end
         @test status.fnorm == last(cache(int).residuals)
         # In `Float64` GeometricSolvers ends each step at `SUCCESS` near `1.5e-14`, which the
         # package's rule rejects at the default `f_abstol = 8 eps(Float64)` and `f_reltol = 0`
-        # (K111 in `KNOWN_ISSUES.md`): the run accepts the step, and the callback throws its own
+        # (K112 in `KNOWN_ISSUES.md`): the run accepts the step, and the callback throws its own
         # `ErrorException` under `:error`.
         if T === Float64
             @test_throws r"^The nonlinear solve did not converge at timestep n=1: " integrate(
@@ -72,7 +72,7 @@ end
             xstep = T(0.05))
         result = integrate(box, BoxScheme())
         # In `Float32` GeometricSolvers ends each step at `LINESEARCH_FAILED` near `2e-5`, above
-        # the default `f_abstol = 8 eps(Float32)` of GeometricIntegratorsBase 0.8 (K111 in
+        # the default `f_abstol = 8 eps(Float32)` of GeometricIntegratorsBase 0.8 (K112 in
         # `KNOWN_ISSUES.md`); the run copies every step.
         expected = T === Float64 ? ReturnCode.Success : ReturnCode.InternalLineSearchFailed
         @test result.solution.retcode == expected
