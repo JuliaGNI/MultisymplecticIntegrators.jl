@@ -21,7 +21,11 @@ keeping.
   `GeometricEquations = "0.21.9"` and `GeometricSolvers = "0.1.7"`, because `init` of
   GeometricSolvers 0.1.5 and 0.1.6 throws an `UndefVarError` in its dual-type walk over the cache
   field `Union{Nothing, GeometricSolvers.LinearSolver}` when the integrator of a `SpaceTimeGalerkin`
-  is built; `SimpleSolvers` leaves `Project.toml`, `test/Project.toml` and `docs/Project.toml`.
+  is built; `SimpleSolvers` leaves `Project.toml`, `test/Project.toml` and `docs/Project.toml`. The
+  floor 0.1.7 also holds GeometricSolvers' fix of the dual-type walk on `ForwardDiff.Dual` leaves in
+  the FFT plan of a periodic basis on a uniform mesh, so the Newton solve of such a slab runs on
+  Julia 1.14 and later, the `PERIODIC_NEWTON_BROKEN` gate and its `@test_broken` branches of the
+  tests are gone, and K110 is removed from `KNOWN_ISSUES.md`.
   What a caller sees:
   - A solver is a GeometricSolvers method or the package's `LevenbergMarquardt`, which is now a
     `GeometricSolvers.NonlinearMethod` (it was a SimpleSolvers `NonlinearSolverMethod`). Its
@@ -67,10 +71,11 @@ keeping.
     `GeometricSolvers.SolverStatus{T}` on the slab and the box scheme, where the extension of
     GeometricIntegratorsBase 0.7 gave the abstract `SolverStatus`.
   - The tests that ran a SimpleSolvers method are removed with it; the tests that assert a
-    converged step pass `f_reltol = sqrt(eps(T))` at the call, so that the claim does not rest on
-    the default.
+    converged step run at the default options of a `SpaceTimeMethod`, and test R3 of
+    `test/ansatz/tensor_bspline.jl` pins that default, `f_reltol == sqrt(eps(T))`.
   - `scripts/Project.toml` loses SimpleSolvers too, and bounds GeometricIntegratorsBase by `"0.8"`
-    and GeometricSolutions by `"0.7.4"`. Its `SimpleSplines` bound is the package's, `"0.4, 0.5"`,
+    and GeometricSolutions by `"0.7.4"`. Its `ForwardDiff` bound is the package's, `"1.4"`, not
+    `"0.10, 1"`. Its `SimpleSplines` bound is the package's, `"0.4, 0.5"`,
     not the `"0.3.5, 0.4, 0.5"` it repeated: 0.3.5 lacks `evaluate!`, which the package needs, and
     the scripts environment includes the package by path, so the package's bound already decided
     the resolution. It lists GeometricSolvers as a dependency, bounded by
@@ -1227,8 +1232,8 @@ keeping.
   `test/integration/geometric_solvers.jl` runs the direct mode on
   `GeometricSolvers.Newton()` and tests `factorise_held`.
 - **Compat only: the bounds admit the latest releases of the dependencies.** `Project.toml` and
-  `scripts/Project.toml` admit `SimpleSplines` 0.5 (`"0.3.5, 0.4, 0.5"`), and
-  `scripts/Project.toml`, which admitted only 0.3, now admits 0.4 too; each floor stays.
+  `scripts/Project.toml` admit `SimpleSplines` 0.5 (`"0.4, 0.5"`), and
+  `scripts/Project.toml`, which admitted only 0.3, now admits 0.4 too; 0.4 is the floor of both.
   SimpleSplines 0.5 throws an `ArgumentError` for a mesh that 0.4 built silently and wrong — an
   overflowing domain length, or breakpoints that are not finite and strictly increasing — and
   fixes the derivatives of a periodic basis at the seam. `TensorBSplineAnsatz` builds its meshes
@@ -1524,9 +1529,8 @@ keeping.
   names, reported 14 such errors. Of the 29 SimpleSplines names that `src/`, `ext/` and `test/`
   use, 0.3.5 lacks only `evaluate!` and 0.4.0 lacks none; at 0.4.0 the three Low Vlasov problem
   files pass 174, 231 and 237 tests. The bound of `Project.toml` is `SimpleSplines = "0.4, 0.5"`,
-  which supersedes the floor of the entry *`SimpleSplines` 0.3.5 is the floor* and the
-  `"0.3.5, 0.4, 0.5"` of the entry *Compat only: the bounds admit the latest releases of the
-  dependencies*. K114 is removed from `KNOWN_ISSUES.md`.
+  which supersedes the floor of the entry *`SimpleSplines` 0.3.5 is the floor*. K114 is removed
+  from `KNOWN_ISSUES.md`.
 
 - **Aqua's "Unbound type parameters" check passes again.** The internal helper
   `_low3d_scaled_prod`, which keeps a 3D3V Liouville weight as a significand and a binary exponent,

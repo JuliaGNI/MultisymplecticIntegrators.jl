@@ -27,9 +27,8 @@ function wave_run(::Type{T}; degree = 2, ncells = (2, 20), n = 3, timestep = T(0
     ansatz = TensorBSplineAnsatz(degree = degree, ncells = ncells,
         xspan = (zero(T), one(T)), n = n)
     method = SpaceTimeGalerkin(ansatz, CoefficientRestriction(); initial_guess = guess)
-    result = integrate(problem, method; converging(T)...)
-    # the spline family must converge at every step, under its integrator's own tolerances, at
-    # `converging(T)`, `f_reltol = √eps(T)`
+    result = integrate(problem, method)
+    # the spline family must converge at every step, under its integrator's own tolerances
     @test all(result.stats.converged)
     return problem, method, result
 end
@@ -117,10 +116,8 @@ end
                 timestep = T(0.05), xstep = T(0.025))
             @test abs(problem.params.c * problem.timestep / problem.xstep - one(T)) ≤
                   tolerance(T)
-            # converging at `converging(T)`, `f_reltol = √eps(T)`
             result = integrate(
-                problem, SpaceTimeGalerkin(ansatz, CoefficientRestriction());
-                converging(T)...)
+                problem, SpaceTimeGalerkin(ansatz, CoefficientRestriction()))
             @test all(result.stats.converged)
             grid = collect(xgrid(problem))
             exact = [Wave.solution_u(t, x, rest) for x in grid]
@@ -210,10 +207,8 @@ end
             xspan = (zero(T), one(T)), n = 3, x_boundary = Free())
         problem = SineGordon.problem(T = T, timespan = (zero(T), T(0.15)),
             timestep = T(0.05), xstep = T(0.05))
-        # converging at `converging(T)`, `f_reltol = √eps(T)`
         int = GeometricIntegrator(
-            problem, SpaceTimeGalerkin(ansatz, CoefficientRestriction());
-            converging(T)...)
+            problem, SpaceTimeGalerkin(ansatz, CoefficientRestriction()))
         result = integrate(int)
         c = cache(int)
         @test length(c.iterations) == 3
@@ -369,7 +364,6 @@ end
         @test !M.is_linear_density(vw_nl_density)
         @test !M.is_linear_density(nothing)
 
-        # the runs of the two modes converge at `converging(T)`, `f_reltol = √eps(T)`
         for T in (Float64, Float32)
             t1 = Wave.problem(T = T, timespan = (zero(T), T(0.25)), timestep = T(0.05),
                 xstep = T(0.25))
@@ -391,8 +385,8 @@ end
                 for pr in (prob1, prob2)
                     m_nl = SpaceTimeGalerkin(ansatz, coupling; linear_solver = false)
                     m_lin = SpaceTimeGalerkin(ansatz, coupling; linear_solver = true)
-                    int_nl = GeometricIntegrator(pr, m_nl; converging(T)...)
-                    int_lin = GeometricIntegrator(pr, m_lin; converging(T)...)
+                    int_nl = GeometricIntegrator(pr, m_nl)
+                    int_lin = GeometricIntegrator(pr, m_lin)
                     res_nl = integrate(int_nl)
                     res_lin = integrate(int_lin)
                     @test M.factorisations(int_lin) == 1
@@ -420,11 +414,9 @@ end
                     @test res_lin_2.solution.u == res_lin.solution.u
                 end
                 res_nl_0 = integrate(
-                    prob1, SpaceTimeGalerkin(ansatz, coupling; linear_solver = false);
-                    converging(T)...)
+                    prob1, SpaceTimeGalerkin(ansatz, coupling; linear_solver = false))
                 res_lin_0 = integrate(
-                    prob1, SpaceTimeGalerkin(ansatz, coupling; linear_solver = true);
-                    converging(T)...)
+                    prob1, SpaceTimeGalerkin(ansatz, coupling; linear_solver = true))
                 for cval in (zero(T), T(1e4))
                     ig = FitTo(TargetFunction((t, x, p) -> cval))
                     @test SpaceTimeGalerkin(
@@ -432,8 +424,7 @@ end
                     @test SpaceTimeGalerkin(ansatz, coupling;
                         initial_guess = ig, linear_solver = true).linear_solver === true
                     res_lin_ig = integrate(
-                        prob1, SpaceTimeGalerkin(ansatz, coupling, ig; linear_solver = true);
-                        converging(T)...)
+                        prob1, SpaceTimeGalerkin(ansatz, coupling, ig; linear_solver = true))
                     @test res_lin_ig.solution.u == res_lin_0.solution.u
                     for n in 1:5
                         scale = max(one(T), maximum(abs, res_nl_0.solution.u[n]))
@@ -529,16 +520,15 @@ end
             @test run.stats.converged == [false]
         end
 
-        # The direct mode factorises in BigFloat, and solves a slab of one unknown, at
-        # `converging(T)`, `f_reltol = √eps(T)`.
+        # The direct mode factorises in BigFloat, and solves a slab of one unknown.
         prob, method = scaled_wave_slab(BigFloat, one(BigFloat); steps = 2)
-        run = integrate(prob, method; converging(BigFloat)...)
+        run = integrate(prob, method)
         @test run.stats.iterations == [2, 2]
         @test run.stats.converged == [true, true]
         prob, method = scaled_wave_slab(
             Float64, 1.0; degree = 1, ncells = (1, 2), steps = 2)
         @test M.total_free_coefficients(method, prob) == 1
-        run = integrate(prob, method; converging(Float64)...)
+        run = integrate(prob, method)
         @test run.stats.iterations == [2, 2]
         @test run.stats.converged == [true, true]
     end

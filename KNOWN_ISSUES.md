@@ -916,34 +916,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - found: 2026-12-05; a limit of the chosen form: the default takes `GeometricSolvers.DogLeg()`
   at the stop of its options
 
-### K110 · On Julia 1.14 and later, a Newton solve of a periodic B-spline slab on a uniform mesh throws a `MethodError` from GeometricSolvers 0.1.6's dual-type walk.
-
-- location: `test/problems/space_dependent_and_periodic.jl:291`, `test/ansatz/comoving_spline.jl:142`,
-  `:161` and `:211`; the gate `PERIODIC_NEWTON_BROKEN` at `test/helpers/testsetup.jl:8`
-- evidence: a periodic basis on a `UniformMesh` caches its mass as a `SimpleSplines.CirculantMass`,
-  which holds an `AbstractFFTs.ScaledPlan`; on any other mesh it does not (SimpleSplines 0.5.0,
-  `src/mass.jl:579`). GeometricSolvers 0.1.6 walks the type of the solve's arguments for
-  `ForwardDiff.Dual` leaves. On Julia 1.14 and later the walk
-  takes a `TypeVar` field type of the plan's `UnionAll` body for a type and throws
-  `MethodError: no method matching _collect_dual_types!(::Vector{DataType}, ::TypeVar,
-  ::IdSet{Any})` at `src/nonlinear/implicit.jl:56` of that release. With only GeometricSolvers and
-  FFTW loaded, `GeometricSolvers._has_dual_in_type(typeof(plan_rfft(zeros(8))))` throws it on
-  Julia 1.15.0-DEV.1245 and returns `false` on 1.13.5 (GeometricSolvers 0.1.6, FFTW 1.10.0,
-  AbstractFFTs 1.5.0); CI's `Julia pre` job, 1.14.0-beta2, fails the testset "Periodic
-  LinearTransport and SineGordon" with it, at the uniform periodic `LinearTransport` run. The
-  periodic `SineGordon` run of the same testset, on a `GradedMesh`, converges on 1.15.0-DEV.1245.
-  GeometricSolvers' pull request #186 fixes the walk on its `main`, where the same call returns
-  `false` on 1.15.0-DEV.1245, and no registered release holds that fix:
-  JuliaGNI/GeometricSolvers.jl#189. The same `MethodError` fails CI's `Julia pre` job in
-  `test/ansatz/comoving_spline.jl`, at the runs of a `CoMovingSplineAnsatz` and of a periodic
-  `TensorBSplineAnsatz` on a `UniformMesh`, and these runs fail on 1.15.0-DEV.1245 too; the
-  file's runs on a `GeneralMesh` converge. The
-  `LinearTransport` run and these three uniform-mesh runs are `@test_broken` where
-  `VERSION ≥ v"1.14.0-"` and GeometricSolvers is older than 0.1.7, and run in full on every other
-  version.
-- kind: upstream
-- found: #102; the runs of `test/ansatz/comoving_spline.jl`: #104
-
 ### K111 · The oblique 3D3V Landau testset bounds the error of its hybrid run loosely and the error of its Halton run not at all.
 
 - location: `test/problems/low_vlasov_3d3v.jl` `Oblique 3D3V nonlinear Landau`
@@ -1055,3 +1027,21 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   depends on `vmax`. The docstring needs the condition.
 - kind: docs
 - found: #109
+
+### K123 · The benchmark driver does not end a row on a `NaN` in a copied state, where `integrate` ends the run.
+
+- location: `scripts/benchmark.jl` `function drive_steps(`
+- evidence: `drive_steps` ends a row on a step that throws and on a status for which `ends_run` is
+  true (`NONFINITE`, `SINGULAR`), and otherwise copies the state into the solution and goes on. A
+  direct linear step returns only `SUCCESS` or `MAXITERS`, so a `NaN` state of such a step is
+  copied, the row goes on and is archived `:ok` or `:unconverged`. `integrate` runs
+  GeometricIntegratorsBase's `solve!`, which checks the copied state for a `NaN`, ends the run with
+  `ReturnCode.Unstable` and throws (GeometricIntegratorsBase 0.8.0, `src/integrate.jl`,
+  `# check for NaNs`). The archive schema has no field for this end, so the fix needs a decision on
+  how to archive such a row. The recommended fix: after `copy!(solution, current(solstep), n)`,
+  test the copied state for a `NaN` and end the row as a failed row, archived `:failed` with
+  `"exception" = "NonFiniteState"` and a `"message"` that names the step, with a test that runs a
+  direct linear row on a problem whose step state is `NaN` and asserts the row, the exception and
+  the step.
+- kind: defect
+- found: 2026-12-12
