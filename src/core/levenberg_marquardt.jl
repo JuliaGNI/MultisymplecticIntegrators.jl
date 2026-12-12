@@ -1,8 +1,10 @@
 """
-    LevenbergMarquardt(; variable_projection = false) <: NonlinearSolverMethod
+    LevenbergMarquardt(; variable_projection = false) <: GeometricSolvers.NonlinearMethod
 
 The Levenberg–Marquardt nonlinear solver of a fixed-boundary network slab, solved by the
-`LevenbergMarquardt` globalization of GeometricSolvers' Newton method.
+`LevenbergMarquardt` globalization of GeometricSolvers' Newton method. The integrator's solver is
+a `GeometricSolvers.NonlinearSolver` of the method [`lm_method`](@ref) at the element type of the
+problem, which its `initsolver` builds.
 
 The step is damped by a shift on the singular values of the Jacobian,
 
@@ -14,11 +16,12 @@ from the uncut singular value decomposition of the Jacobian, with the identity a
 matrix. `μ` starts at `1e-6`, is divided by 3 after an accepted step down to `1e-15` (to
 `4 eps(Float32)` in `Float32`, GeometricSolvers' floor), and multiplied by 4 after a rejected
 one. A trial point whose residual is not finite is rejected, and a guess whose residual is not
-finite ends the step at once with no iteration. The solve stops on
-GeometricSolvers' residual test with the integrator's `f_abstol` and `f_reltol`, at
-`max_iterations` (300 by default), or at the first step whose `μ` passes `1e12`; its verdict is the
-rule of `step_converged`. Its iteration count is the number of steps, and its residual is `‖F‖` of
-the whole system, so the slab's record path is the one every family uses.
+finite ends the step with GeometricSolvers' status `NONFINITE`, which ends the run. The solve stops
+on GeometricSolvers' residual test with the integrator's `f_abstol` and `f_reltol`, at
+`max_iterations` (300 by default), or at the first step whose `μ` passes `1e12`; every other test
+of GeometricSolvers is off. The step's verdict is the rule of `step_converged`. Its iteration count
+is the number of steps, and its residual is `‖F‖` of the whole system, so the slab's record path is
+the one every family uses.
 
 With `variable_projection = true` the bubble's output weights are eliminated by GeometricSolvers'
 `BlockEliminated`: an inner Newton solve brings their own residuals below the larger of the
@@ -37,7 +40,7 @@ integrate(problem, SpaceTimeGalerkin(FixedBoundaryNetwork(xspan = (0.0, 1.0)), F
     solver = LevenbergMarquardt(variable_projection = true))
 ```
 """
-struct LevenbergMarquardt <: NonlinearSolverMethod
+struct LevenbergMarquardt <: GeometricSolvers.NonlinearMethod
     variable_projection::Bool
 end
 
@@ -65,68 +68,6 @@ const LM_MAX_ITERATIONS = 300
 
 """The relative singular value below which a decomposition's rank stops."""
 const LM_TRUNCATION = 1e-12
-
-"""
-    LevenbergMarquardtSolver{ST, XT} <: AbstractSolver
-
-The solver object of one integrator: the options the integrator was handed, a zero vector of the
-solution's type and length for the state, the flag of the projected variant, and the positions in
-the solver's vector of the unknowns that the projection eliminates, or `nothing` for a method that
-names none.
-"""
-struct LevenbergMarquardtSolver{ST, XT <: AbstractVector{ST}} <:
-       GeometricBase.AbstractSolver
-    config::Options{ST}
-    zero::XT
-    variable_projection::Bool
-    projected::Union{Nothing, Vector{Int}}
-end
-
-config(s::LevenbergMarquardtSolver) = s.config
-
-"""
-    LevenbergMarquardtState{ST} <: AbstractSolverState
-
-What one solve keeps between its iterations: the iteration count, the iterate, and the initial
-residual `‖F(x₀)‖` that the convergence rule is relative to.
-"""
-mutable struct LevenbergMarquardtState{ST, XT <: AbstractVector{ST}} <:
-               GeometricBase.AbstractSolverState
-    iterations::Int
-    x::XT
-    r₀::ST
-end
-
-function LevenbergMarquardtState(s::LevenbergMarquardtSolver{ST}) where {ST}
-    return LevenbergMarquardtState{ST, typeof(s.zero)}(0, copy(s.zero), ST(NaN))
-end
-
-SimpleSolvers.SolverState(s::LevenbergMarquardtSolver) = LevenbergMarquardtState(s)
-
-"""The initial residual `‖F(x₀)‖` of the solve, which the convergence rule is relative to."""
-initial_residual(state::LevenbergMarquardtState) = state.r₀
-
-"""
-    LevenbergMarquardtStatus{ST}
-
-The outcome of one Levenberg–Marquardt solve: its number of steps, its final residual, its
-initial residual, and whether it converged.
-"""
-struct LevenbergMarquardtStatus{ST}
-    iterations::Int
-    rfₐ::ST
-    rf₀::ST
-    converged::Bool
-end
-
-isconverged(status::LevenbergMarquardtStatus) = status.converged
-
-function Base.show(io::IO, status::LevenbergMarquardtStatus)
-    print(io, "LevenbergMarquardtStatus(",
-        status.converged ? "converged" : "not converged", ", iterations = ",
-        status.iterations, ", residual = ", status.rfₐ, ", initial residual = ", status.rf₀,
-        ")")
-end
 
 """
     jacobian_of(f!, x, n)
@@ -211,7 +152,8 @@ Levenberg–Marquardt, and return `x`. The solve is the one that
 zero rows.
 
 One routine serves both fits of the family, the datum's and the level's, so that one damping
-schedule and one acceptance rule hold for both; the slab's solve is [`lm_solve!`](@ref).
+schedule and one acceptance rule hold for both; the slab's solve is the solver that the
+`initsolver` of [`LevenbergMarquardt`](@ref) builds.
 """
 function least_squares!(x::AbstractVector, f!, n::Integer;
         iterations::Integer = 400, μ₀ = LM_MU_START, μ_min = 1e-12)
@@ -242,14 +184,42 @@ function lm_setup(x::AbstractVector{T}, f!, n::Integer;
         f_abstol = zero(T), f_reltol = sqrt(eps(T)),
         projected::Union{Nothing, Vector{Int}} = nothing) where {T}
     joint = GeometricSolvers.NonlinearProblem(lm_functions(f!, n)...)
-    problem = if projected === nothing || isempty(projected)
-        joint
-    else
-        inner_method = GeometricSolvers.Newton(;
-            linsolve = GeometricSolvers.SVDFactorization(; rtol = T(LM_TRUNCATION)))
-        GeometricSolvers.BlockEliminated(joint, projected; inner_eqs = projected,
-            inner_method)
-    end
+    return (; problem = lm_problem(joint, projected, T), method = lm_method(T; μ₀),
+        options = lm_options(T; max_iterations, f_abstol, f_reltol))
+end
+
+"""
+    lm_problem(joint, projected, T)
+
+The problem of a Levenberg–Marquardt solve at element type `T`: the square system `joint` where
+`projected` is `nothing` or empty, and otherwise `joint` with the block of `projected` eliminated
+on its own equations by a `GeometricSolvers.BlockEliminated`, by Newton's method on a
+decomposition cut at [`LM_TRUNCATION`](@ref), with GeometricSolvers' default inner stop.
+"""
+function lm_problem(joint, projected::Union{Nothing, Vector{Int}}, ::Type{T}) where {T}
+    (projected === nothing || isempty(projected)) && return joint
+    inner_method = GeometricSolvers.Newton(;
+        linsolve = GeometricSolvers.SVDFactorization(; rtol = T(LM_TRUNCATION)))
+    return GeometricSolvers.BlockEliminated(joint, projected; inner_eqs = projected,
+        inner_method)
+end
+
+"""
+    lm_options(T; max_iterations, f_abstol, f_reltol, options...)
+
+The `GeometricSolvers.Options` of a Levenberg–Marquardt solve at element type `T`: GeometricSolvers'
+residual test with `f_abstol` and `f_reltol`, the cap `max_iterations`, and a stop at the first
+step that stalls (`max_stalls = 1`); the step tests `x_abstol`, `x_reltol` and `g_tol` and the rate
+test are off. The other `options` reach GeometricSolvers as GeometricIntegratorsBase passes the
+options of an integrator on, so that an option that GeometricIntegratorsBase 0.8 removed is
+refused with the `ArgumentError` that names its replacement.
+
+A negative `max_iterations` caps at no step, and one past `typemax(Int32)`, GeometricSolvers'
+count, at `typemax(Int32)`. Where `f_abstol` or `f_reltol` is NaN or negative, both go to
+GeometricSolvers as zero, so that only the cap or a stalled step ends the solve.
+"""
+function lm_options(::Type{T}; max_iterations::Integer = LM_MAX_ITERATIONS,
+        f_abstol = zero(T), f_reltol = sqrt(eps(T)), options...) where {T}
     # GeometricSolvers counts steps in an `Int32` and refuses a negative cap; a cap below zero
     # takes no step, and a cap past `typemax(Int32)` is one that no solve reaches
     cap = clamp(max_iterations, 0, typemax(Int32))
@@ -257,10 +227,11 @@ function lm_setup(x::AbstractVector{T}, f!, n::Integer;
     # solve, and `lm_solve!`'s verdict reads the caller's values
     usable = f_abstol ≥ 0 && f_reltol ≥ 0
     abstol, reltol = usable ? (f_abstol, f_reltol) : (zero(T), zero(T))
-    options = GeometricSolvers.Options(T; f_abstol = abstol, f_reltol = reltol,
-        x_abstol = zero(T), x_reltol = zero(T), g_tol = zero(T), max_iterations = cap,
-        max_stalls = 1, rate_test = false)
-    return (; problem, method = lm_method(T; μ₀), options)
+    fixed = (; x_abstol = zero(T), x_reltol = zero(T), g_tol = zero(T), max_stalls = 1,
+        rate_test = false)
+    return solver_options(T;
+        merge(fixed, values(options),
+            (; f_abstol = abstol, f_reltol = reltol, max_iterations = cap))...)
 end
 
 """
@@ -298,27 +269,6 @@ function lm_solve!(x::AbstractVector{T}, f!, n::Integer;
 end
 
 """
-    solve_with_status!(x, solver, state, params)
-
-Solve one slab by Levenberg–Marquardt and return its [`LevenbergMarquardtStatus`](@ref). `params`
-is the tuple `(sol, params, int)` that the record path hands to `residual!`.
-"""
-function solve_with_status!(x::AbstractVector{T}, s::LevenbergMarquardtSolver{T},
-        state::LevenbergMarquardtState{T}, params) where {T}
-    f!(b, z) = residual!(b, z, params)
-    options = config(s)
-    result = lm_solve!(x, f!, length(x);
-        max_iterations = options.max_iterations, f_abstol = options.f_abstol,
-        f_reltol = options.f_reltol,
-        projected = s.variable_projection ? s.projected : nothing)
-    state.iterations = result.iterations
-    state.r₀ = convert(T, result.initial_residual)
-    copyto!(state.x, x)
-    return LevenbergMarquardtStatus{T}(result.iterations, convert(T, result.residual),
-        convert(T, result.initial_residual), result.converged)
-end
-
-"""
     variable_projection_indices(method)
 
 The positions, in the solver's vector, of the unknowns that the projected variant eliminates. A
@@ -327,23 +277,35 @@ method that keeps no block of its own answers `nothing`.
 variable_projection_indices(::GeometricMethod) = nothing
 
 """
-    initsolver(solvermethod::LevenbergMarquardt, method::GeometricMethod, caches; kwargs...)
+    initsolver(solvermethod::LevenbergMarquardt, method::GeometricMethod, caches, p; options...)
 
-Build the Levenberg–Marquardt solver of one integrator from the options the integrator was handed,
-with the family's defaults underneath them. A method that names no block for the projected variant
-refuses it rather than silently solving the whole system.
+Build the Levenberg–Marquardt solver of one integrator: the `GeometricSolvers.NonlinearSolver` of
+[`lm_method`](@ref) at the element type `T` of the solver's vector, on the joint system of the
+integrator's residual and its Jacobian, or, with `variable_projection = true`, on that system with
+the block of [`variable_projection_indices`](@ref) eliminated, as [`lm_problem`](@ref) builds it.
+Its options are those of [`lm_options`](@ref), from the options the integrator was handed, which
+`GeometricIntegrator` merges over `default_options`. `p` is the prototype of the parameters
+`(sol, params, int)` of a step, which the residual and its Jacobian pass on to `residual!`.
+
+A method that names no block for the projected variant refuses it rather than silently solving
+the whole system, and a problem for which the method has no cache raises the `ArgumentError` of
+the ecosystem.
 """
 function initsolver(solvermethod::LevenbergMarquardt, method::GeometricMethod,
-        caches::CacheDict; kwargs...)
+        caches::CacheDict, p; options...)
     x = nlsolution(caches)
     ismissing(x) && throw(ArgumentError(string(
         nameof(typeof(method)), " does not support problems of type ",
         nameof(typeof(equation(caches.problem))), ".")))
     T = eltype(x)
     projected = projected_block(solvermethod, method)
-    options = merge(default_options(method, caches.problem), values(kwargs))
-    return LevenbergMarquardtSolver{T, typeof(x)}(Options(T; options...), x,
-        solvermethod.variable_projection, projected)
+    n = length(x)
+    F!(r, z, q) = residual!(r, z, q)
+    J!(Jm, z, q) = copyto!(Jm, jacobian_of((b, y) -> residual!(b, y, q), z, n))
+    joint = GeometricSolvers.NonlinearProblem(F!, J!)
+    problem = lm_problem(joint, solvermethod.variable_projection ? projected : nothing, T)
+    return GeometricSolvers.init(problem, x, lm_method(T), p;
+        options = lm_options(T; options...))
 end
 
 """
@@ -360,21 +322,4 @@ function projected_block(solvermethod::LevenbergMarquardt, method::GeometricMeth
                             "block it eliminates; $(nameof(typeof(method))) names none"))
     end
     return projected
-end
-
-"""
-    initsolver(solvermethod::LevenbergMarquardt, method::SpaceTimeGalerkin, caches; kwargs...)
-
-The Levenberg–Marquardt solver of a slab integrator, and, in the direct linear solve, only its
-options, in a [`DirectLinearSolve`](@ref), as for every SimpleSolvers method. The direct linear
-solve refuses `variable_projection = true` on a method that names no block, as the solver does.
-"""
-function initsolver(solvermethod::LevenbergMarquardt, method::SpaceTimeGalerkin,
-        caches::CacheDict; kwargs...)
-    if method.linear_solver
-        projected_block(solvermethod, method)
-        return direct_linear_solve(solvermethod, method, caches; kwargs...)
-    end
-    return invoke(initsolver, Tuple{LevenbergMarquardt, GeometricMethod, CacheDict},
-        solvermethod, method, caches; kwargs...)
 end

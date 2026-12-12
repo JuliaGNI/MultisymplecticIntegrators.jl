@@ -270,12 +270,12 @@ end
 using MultisymplecticIntegrators: Continuation, FitTo, FixedBoundary, FixedBoundaryNetwork,
                                   LevenbergMarquardt, Predictor, SpaceTimeGalerkin,
                                   integrate
-using SimpleSolvers: Newton
+using MultisymplecticIntegrators.GeometricSolvers: GeometricSolvers
 
 """
 The branches of the fixed-boundary family: the dead branch — the previous level continued and solved
-by Newton in `(α, β, γ)` — and the live branch's four combinations of the bubble's form and its
-solve, each started by the predictor.
+by the family's default GeometricSolvers `Newton` in `(α, β, γ)` — and the live branch's four
+combinations of the bubble's form and its solve, each started by the predictor.
 """
 const FIXED_BOUNDARY_BRANCHES = (
     (name = "dead", form = :abg, solve = :newton),
@@ -292,11 +292,14 @@ const FIXED_BOUNDARY_STEPS = (0.1, 0.05, 0.025)
 """
     fixed_boundary_solver_method(solve)
 
-The solver method of a branch's solve: `Newton()` for `:newton`, Levenberg–Marquardt for `:joint`,
+The solver method of a branch's solve: the family's default solver for `:newton`, GeometricSolvers'
+`Newton` with the truncated SVD of `SVDFactorization` and the dogleg trust region of `DogLeg`,
+which the family's `initsolver` cuts at `fixed_boundary_qr_cut`; Levenberg–Marquardt for `:joint`;
 and Levenberg–Marquardt with the bubble's output weights eliminated for `:projected`.
 """
 function fixed_boundary_solver_method(solve::Symbol)
-    solve === :newton && return Newton()
+    solve === :newton && return GeometricSolvers.Newton(;
+        linsolve = GeometricSolvers.SVDFactorization(), globalization = GeometricSolvers.DogLeg())
     solve === :joint && return LevenbergMarquardt()
     solve === :projected && return LevenbergMarquardt(variable_projection = true)
     throw(ArgumentError("the fixed-boundary family has no solve `$(solve)`; it takes " *
@@ -431,10 +434,10 @@ end
 The registry's `run` for the fixed-boundary family: integrate one entry with the solver its branch
 names and return the archive of its per-step record.
 
-The solver is `Newton()` on the dead branch, and Levenberg–Marquardt on the live one — joint, or
-with the bubble's output weights eliminated. The convergence flags are the run's own record and not
-an assertion: no live-branch variant of this method converges, and an entry that did not converge is
-a result of the probe.
+The solver is the family's default GeometricSolvers `Newton` on the dead branch, and
+Levenberg–Marquardt on the live one — joint, or with the bubble's output weights eliminated. The
+convergence flags are the run's own record and not an assertion: no live-branch variant of this
+method converges, and an entry that did not converge is a result of the probe.
 """
 function fixed_boundary_run(entry)
     problem = fixed_boundary_problem(entry)

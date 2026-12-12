@@ -48,57 +48,62 @@ not converged warns with `on_failure = :warn`, the default, and throws an `Error
 `on_failure = :error`; both name the step. Any other value of `on_failure` throws an
 `ArgumentError` before the first step.
 
-The steps are driven one at a time, because the trace of a step exists only while its cache does.
-Every call starts a new run: the integrator's cache is reset first, so its first slab takes the
-problem's initial data and the steps it records belong to this run alone.
-As in the ecosystem's `integrate!`, a step whose state holds a NaN ends the run with a warning;
-`traces` then ends at that step, and the solution holds the NaN there. A step whose nonlinear solve
-raises a `NonlinearSolverException` ends the run with a warning too; `traces` then ends at the step
-before it, and the solution is valid up to that step only. The keyword arguments other than
-`on_failure` go to the integrator's constructor, and to nothing else.
+The steps are GeometricIntegratorsBase's run: `integrate` builds it with
+`init(solution, integrator, 1, ntime(solution); on_failure, callback)` and takes its steps with
+`solve!`. The callback, a [`TraceCallback`](@ref), stores the trace of each step that the run copies
+into the solution, because the trace of a step exists only while its cache does, and applies the
+rule above to the step's record. Every call starts a new run: the integrator's cache is reset
+first, so its first slab takes the problem's initial data and the steps it records belong to this
+run alone. The keyword arguments other than `on_failure` go to the integrator's constructor, and
+to nothing else.
 
-The default solver of every method is GeometricSolvers' `Newton`, which GeometricIntegratorsBase's
-GeometricSolvers extension solves the steps with: with the LU of
+Each step returns the `GeometricSolvers.SolverStatus` of its solve, and the run acts on it.
+`solution.retcode` and `solution.stats` are the run's: `ReturnCode.Success` where no step failed,
+and the `IntegrationStats` of the run, whose `naccept` counts the steps copied into the solution.
+They are a record of their own beside the package's `stats` above. `on_failure` goes to the run
+as well as to the rule above:
+
+- a step whose status is `NONFINITE` or `SINGULAR` ends the run before it is copied, under either
+  value of `on_failure`, with GeometricIntegratorsBase's warning under `:warn` and its
+  `ErrorException` under `:error`; `traces` then ends at the step before it, and the solution is
+  valid up to that step only;
+- a step whose status is `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` is copied under `:warn`, with
+  GeometricIntegratorsBase's warning at the failures 1, 2, 4, 8, … of the run beside the warning of
+  the rule above where the rule rejects the step (K97 in `KNOWN_ISSUES.md`); under `:error` it
+  ends the run with GeometricIntegratorsBase's `ErrorException`, `Nonlinear solver failed at
+  timestep n=…`, before it is copied and before the rule above is applied, so the package's
+  `ErrorException` is thrown only for a step that the run accepts and the rule rejects;
+- a step whose state holds a NaN ends the run after it is copied, with GeometricIntegratorsBase's
+  warning under `:warn` and its `ErrorException` under `:error`; `traces` then ends at that step,
+  and the solution holds the NaN there.
+
+The default solver of every method is GeometricSolvers' `Newton`: with the LU of
 `GeometricSolvers.LUFactorization` as its linear solve for a tensor B-spline ansatz and the box
 scheme, and with the truncated SVD of `GeometricSolvers.SVDFactorization` for a symbolic, a network
 and a fixed-boundary network ansatz, cut at `√eps(T)` for the first two and at
 [`fixed_boundary_qr_cut`](@ref) for the third. It globalises the Newton step by the dogleg trust
 region of `GeometricSolvers.DogLeg`. A step records the solve's `iterations`, its `fnorm` as the
 residual, and the norm of the residual at the step's guess as `r₀`, and the rule above decides
-convergence, whatever GeometricSolvers' return code. The options are GeometricSolvers' own: every
-method but a fixed-boundary network solves at `f_reltol = √eps(T)` and `max_iterations = 100` of
-`GeometricSolvers.Options`, beside the ecosystem's `f_abstol` and `min_iterations = 1`, and a
-fixed-boundary network at its family's options, with a cap of 300 iterations. A solve that returns
-`NONFINITE` or `SINGULAR` raises a `NonlinearSolverException`, which ends the run as above. A solve
-that ends at `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` warns from the extension, at the
-occurrences 1, 2, 4, 8, … of such a code in one solver, beside the warning of `integrate` for a
-step that has not converged (K97 in `KNOWN_ISSUES.md`). At `BigFloat` a step of the truncated SVD
-throws a `MethodError` (K104 in `KNOWN_ISSUES.md`).
+convergence, whatever GeometricSolvers' return code. Every method but a fixed-boundary network
+solves at GeometricIntegratorsBase's `default_options`, `min_iterations = 1`,
+`f_abstol = max(8, n) eps(T)` for a system of `n` unknowns and `f_reltol = 0`, and at the other
+defaults of `GeometricSolvers.Options`; a fixed-boundary network solves at its family's options,
+with a cap of 300 iterations. At `BigFloat` a step of the truncated SVD throws a `MethodError`
+(K104 in `KNOWN_ISSUES.md`).
 
-The keyword `solver` takes another GeometricSolvers method, or a SimpleSolvers method. A
-`GeometricSolvers.Newton` that a caller names gets the same cut where its linear solve is an
-`SVDFactorization` with no cut of its own, and keeps any other linear solve:
-`GeometricSolvers.Newton()` solves with its `LUFactorization`, which on the symbolic and the network
-ansatz ends the run at the first step with `SINGULAR` (K99 in `KNOWN_ISSUES.md`). The option
-`linear_solver_method` replaces the linear solve of a `GeometricSolvers.Newton`, before the cut,
-and must be a linear method of GeometricSolvers, or the integrator's constructor raises an
-`ArgumentError`. The SimpleSolvers options `regularization_factor` and `verbosity` raise a
-`MethodError` there with a GeometricSolvers method, and `linear_solver_method` with a
-GeometricSolvers method other than `Newton`. The direct linear solve of `linear_solver = true`
-takes either kind of solver, and reads only the tolerances of its options: for a SimpleSolvers
-method the integrator builds no nonlinear solver but a [`DirectLinearSolve`](@ref), which holds the
-`Options` that the method's solver would hold, and for a GeometricSolvers method its solver, which
-builds nothing before its first solve.
-
-With `solver = SimpleSolvers.Newton()`, a step takes SimpleSolvers' line search, and LAPACK's
-pivoted QR on the symbolic, the network and the fixed-boundary ansatz, at the cut
-[`fixed_boundary_qr_cut`](@ref) for the third. Its option `regularization_factor = λ` then makes
-the `Newton` add `λ`, unscaled, to the diagonal of the slab Jacobian before each factorisation; the
-[`LevenbergMarquardt`](@ref) solver a fixed-boundary network may be given does not read it. It is a
-shift of the Newton matrix, not a Tikhonov term of a least-squares step: the residual that a step
-drives to zero is unchanged. The direct linear solve of `linear_solver = true` factorises the
-Jacobian without the shift, so `λ` has no effect there. On a fixed-boundary network the shift can
-leave a step unconverged where the same step converges without it.
+The keyword `solver` takes another GeometricSolvers method, or the [`LevenbergMarquardt`](@ref)
+method of a fixed-boundary network. A `GeometricSolvers.Newton` that a caller names gets the same
+cut where its linear solve is an `SVDFactorization` with no cut of its own, and keeps any other
+linear solve: `GeometricSolvers.Newton()` solves with its `LUFactorization`, which on the symbolic
+and the network ansatz ends the run at the first step with `SINGULAR` (K99 in `KNOWN_ISSUES.md`).
+The option `linear_solver_method` replaces the linear solve of a `GeometricSolvers.Newton`, before
+the cut, and must be a linear method of GeometricSolvers, or the integrator's constructor raises an
+`ArgumentError`. An option that GeometricIntegratorsBase 0.8 removed, such as
+`regularization_factor` or `verbosity`, and `linear_solver_method` with a method other than
+`GeometricSolvers.Newton`, raise the `ArgumentError` of GeometricIntegratorsBase that names the
+replacement. The direct linear solve of
+`linear_solver = true` keeps the integrator's solver, which builds nothing before its first solve,
+and reads only the tolerances of its options.
 """
 function integrate(problem::LagrangianPDEProblem, method::SpaceTimeMethod;
         on_failure = :warn, kwargs...)
@@ -118,41 +123,39 @@ function integrate(
     c = cache(integrator)
     reset!(c)
     solution = GeometricSolution(problem(integrator))
-    steps = ntime(solution)
-    sample = top_trace(c)
-    traces = sizehint!(Vector{typeof(sample)}(), steps)
-    solstep = solutionstep(integrator, solution[0])
-    return integrate_steps!(solution, solstep, traces, integrator, c, on_failure)
-end
-
-function integrate_steps!(solution, solstep, traces, integrator, c, on_failure)
-    steps = ntime(solution)
-    for n in 1:steps
-        reset!(solstep, timesteps(solution)[n])
-        try
-            integrate!(solstep, integrator)
-        catch e
-            e isa NonlinearSolverException || rethrow()
-            @warn "The nonlinear solver failed at timestep n=$(n): $(e.msg). " *
-                  "The solution is valid up to n=$(n - 1); later entries were never computed."
-            break
-        end
-        copy!(solution, current(solstep), n)
-        push!(traces, deepcopy(top_trace(c)))
-        record = solve_stats(c)
-        if record !== nothing && !record.converged[n]
-            message = "The nonlinear solve did not converge at timestep n=$(n): residual " *
-                      "$(record.residuals[n]) after $(record.iterations[n]) iterations, from " *
-                      "an initial residual of $(record.initial_residuals[n])."
-            on_failure === :error && error(message)
-            @warn message
-        end
-        if isnan(current(solstep))
-            @warn "The state holds a NaN at timestep n=$(n); the integration stops there."
-            break
-        end
-    end
+    traces = sizehint!(Vector{typeof(top_trace(c))}(), ntime(solution))
+    callback = TraceCallback(c, traces, on_failure)
+    solve!(init(solution, integrator, 1, ntime(solution); on_failure, callback))
     record = solve_stats(c)
     stats = record === nothing ? nothing : map(entries -> entries[1:length(traces)], record)
     return (; solution, traces, stats)
+end
+
+"""
+    TraceCallback(cache, traces, on_failure)
+
+The callback of the run of [`integrate`](@ref), which GeometricIntegratorsBase calls as
+`callback(run, n, status)` after it copies step `n` into the solution: it stores a copy of the
+step's [`top_trace`](@ref) in `traces`, and applies the package's convergence rule to the step's
+record in [`solve_stats`](@ref), with a warning under `on_failure = :warn` and an
+`ErrorException` under `:error` for a step that has not converged.
+"""
+struct TraceCallback{C, V}
+    cache::C
+    traces::V
+    on_failure::Symbol
+end
+
+function (callback::TraceCallback)(run, n, status)
+    c = callback.cache
+    push!(callback.traces, deepcopy(top_trace(c)))
+    record = solve_stats(c)
+    if record !== nothing && !record.converged[n]
+        message = "The nonlinear solve did not converge at timestep n=$(n): residual " *
+                  "$(record.residuals[n]) after $(record.iterations[n]) iterations, from " *
+                  "an initial residual of $(record.initial_residuals[n])."
+        callback.on_failure === :error && error(message)
+        @warn message
+    end
+    return nothing
 end

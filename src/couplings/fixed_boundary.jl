@@ -191,9 +191,8 @@ if !@isdefined(FixedBoundaryData)
     @doc """
         fixed_boundary_qr_cut(::Type{T})
 
-    The relative rank cut of the pivoted QR and of the SVD that a Newton step of the family takes,
-    at element type `T`: the QR of a SimpleSolvers `Newton()` and the `SVDFactorization` of a
-    GeometricSolvers `Newton` that names no cut of its own.
+    The relative rank cut of the SVD that a Newton step of the family takes, at element type `T`:
+    the `SVDFactorization` of a GeometricSolvers `Newton` that names no cut of its own.
 
     `Float64` is `1e-12`. The QR's own default `√eps(T) = 1.49e-8` drops two singular
     directions of a slab's Jacobian in which the residual stalls, so the cut is the floor the step
@@ -388,11 +387,8 @@ else
     `GeometricSolvers.SVDFactorization` as its linear solve, which the slab's `initsolver` cuts at
     [`fixed_boundary_qr_cut`](@ref), `1e-12` at `Float64`: under a full Newton step, the SVD's own
     default cut leaves steps of `Wave` at `h = 0.05` unconverged, with a field error of `1.3` after
-    20 steps against `6.6e-4`. A caller's SimpleSolvers `Newton()` takes the minimum-norm step of a
-    pivoted QR cut at the same value. That SimpleSolvers `Newton()`, from the `Continuation()`
-    guess on the quadrature of `ncells = 20` cells, converges at steps where Levenberg–Marquardt
-    stops above the tolerance; on the coarser `ncells = 3` it stalls at its cap where
-    [`LevenbergMarquardt`](@ref), which a caller may name, reduces the residual by six orders (K94).
+    20 steps against `6.6e-4`. [`LevenbergMarquardt`](@ref) is the solver a caller may name instead
+    (K94).
     """
     function default_solver(::SpaceTimeGalerkin{<:FixedBoundaryNetwork})
         return GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization(),
@@ -411,9 +407,9 @@ else
 
     The family's solver options: a step converges on the rule of `step_converged` at
     `f_abstol = 0` and the element type's own relative tolerance, and a solve is capped at 300
-    iterations. They are the defaults of the family's `Newton`, GeometricSolvers' or
-    SimpleSolvers', and of the [`LevenbergMarquardt`](@ref) a caller may name instead, so that an
-    affine control and a dead branch are measured under one rule.
+    iterations. They are the defaults of the family's GeometricSolvers `Newton`, and of the
+    [`LevenbergMarquardt`](@ref) a caller may name instead, so that an affine control and a dead
+    branch are measured under one rule.
 
     The tolerance is handed on as `nothing`, because `GeometricIntegrator` merges these defaults
     into the caller's keywords before any solver is built: the family's `initsolver` resolves it from
@@ -429,49 +425,33 @@ else
     end
 
     @doc """
-        initsolver(solvermethod::NonlinearSolverMethod, method, caches; kwargs...)
+        initsolver(solvermethod::GeometricSolvers.NonlinearMethod, method, caches, p; kwargs...)
 
-    A fixed-boundary integrator's solver, built from the options the integrator was handed: the
-    family's tolerance is resolved here, in the one method every SimpleSolvers nonlinear solver of
-    the family reaches.
+    A fixed-boundary integrator's solver for a GeometricSolvers method, built from the options the
+    integrator was handed, with the family's tolerance resolved here.
 
     [`default_options`](@ref) hands `f_reltol` on as `nothing`, because `GeometricIntegrator` merges
     those defaults into the caller's keywords before any solver is built. Here the caller's own
-    keywords are known: a caller who names a tolerance keeps it, and one who names none is solved at
-    [`fixed_boundary_f_reltol`](@ref) of the problem's element type, whichever nonlinear solver it
-    named.
-    """
-    function initsolver(solvermethod::NonlinearSolverMethod,
-            method::SpaceTimeGalerkin{<:FixedBoundaryNetwork}, caches::CacheDict; kwargs...)
-        options = resolved_f_reltol(values(kwargs), eltype(nlsolution(caches)))
-        return invoke(initsolver,
-            Tuple{NonlinearSolverMethod, SpaceTimeGalerkin, CacheDict},
-            solvermethod, method, caches; options...)
-    end
-
-    @doc """
-        initsolver(solvermethod::GeometricSolvers.NonlinearMethod, method, caches; kwargs...)
-
-    A fixed-boundary integrator's solver for a GeometricSolvers method, its tolerance resolved as
-    for a SimpleSolvers method: a caller who names an `f_reltol` keeps it, and one who names none is
-    solved at [`fixed_boundary_f_reltol`](@ref) of the problem's element type, or refused at an
-    element type the family has not measured. The family's other options, `f_abstol = 0` and the cap
-    of 300 iterations, reach the solver as the caller's own options do.
+    keywords are known: a caller who names an `f_reltol` keeps it, and one who names none is solved
+    at [`fixed_boundary_f_reltol`](@ref) of the problem's element type, or refused at an element
+    type the family has not measured. The family's other options, `f_abstol = 0` and the cap of 300
+    iterations, reach the solver as the caller's own options do.
 
     A `GeometricSolvers.Newton` reaches this method with its linear solve settled: an
     `SVDFactorization` with no cut of its own is cut at [`fixed_boundary_qr_cut`](@ref) first. Any
     other method is used as given, with the linear solve it names.
     """
     function initsolver(solvermethod::GeometricSolvers.NonlinearMethod,
-            method::SpaceTimeGalerkin{<:FixedBoundaryNetwork}, caches::CacheDict; kwargs...)
+            method::SpaceTimeGalerkin{<:FixedBoundaryNetwork}, caches::CacheDict, p;
+            kwargs...)
         options = resolved_f_reltol(values(kwargs), eltype(nlsolution(caches)))
         return invoke(initsolver,
-            Tuple{GeometricSolvers.NonlinearMethod, GeometricMethod, CacheDict},
-            solvermethod, method, caches; options...)
+            Tuple{GeometricSolvers.NonlinearMethod, GeometricMethod, CacheDict, Any},
+            solvermethod, method, caches, p; options...)
     end
 
     @doc """
-        initsolver(solvermethod::GeometricSolvers.Newton, method, caches; kwargs...)
+        initsolver(solvermethod::GeometricSolvers.Newton, method, caches, p; kwargs...)
 
     A fixed-boundary integrator's solver for a GeometricSolvers `Newton`: the slab's method for a
     `Newton` settles its linear solve and its cut, and the family's method for a GeometricSolvers
@@ -479,53 +459,29 @@ else
     otherwise both apply.
     """
     function initsolver(solvermethod::GeometricSolvers.Newton,
-            method::SpaceTimeGalerkin{<:FixedBoundaryNetwork}, caches::CacheDict; kwargs...)
+            method::SpaceTimeGalerkin{<:FixedBoundaryNetwork}, caches::CacheDict, p;
+            kwargs...)
         return invoke(initsolver,
-            Tuple{GeometricSolvers.Newton, SpaceTimeGalerkin, CacheDict},
-            solvermethod, method, caches; kwargs...)
+            Tuple{GeometricSolvers.Newton, SpaceTimeGalerkin, CacheDict, Any},
+            solvermethod, method, caches, p; kwargs...)
     end
 
     @doc """
-        initsolver(solvermethod::LevenbergMarquardt, method, caches; kwargs...)
+        initsolver(solvermethod::LevenbergMarquardt, method, caches, p; kwargs...)
 
     The Levenberg–Marquardt solver a caller may name, its tolerance resolved as above.
 
-    It is a method of its own because the slab integrator's Levenberg–Marquardt method and the
-    family's method for every nonlinear solver would otherwise both apply to this method and this
-    solver, and this one is more specific than either.
+    It is a method of its own because the method of [`LevenbergMarquardt`](@ref) for every
+    `GeometricMethod` and the family's method for every GeometricSolvers method would otherwise both
+    apply to this method and this solver, and this one is more specific than either.
     """
     function initsolver(solvermethod::LevenbergMarquardt,
-            method::SpaceTimeGalerkin{<:FixedBoundaryNetwork}, caches::CacheDict; kwargs...)
+            method::SpaceTimeGalerkin{<:FixedBoundaryNetwork}, caches::CacheDict, p;
+            kwargs...)
         options = resolved_f_reltol(values(kwargs), eltype(nlsolution(caches)))
-        return invoke(initsolver, Tuple{LevenbergMarquardt, SpaceTimeGalerkin, CacheDict},
-            solvermethod, method, caches; options...)
-    end
-
-    @doc """
-        initsolver(solvermethod::Newton, method, caches; kwargs...)
-
-    A fixed-boundary slab's rows are the derivative of a discrete action, so its Jacobian is a
-    saddle point whose rank is below its size: `Newton()` takes the minimum-norm step of a complete
-    orthogonal factorization, as the multiplier network does.
-
-    The factorization's rank cut is [`fixed_boundary_qr_cut`](@ref), which the default cut `√eps(T)`
-    would leave the step's residual stalled above. A caller's own `linear_solver_method` still
-    overrides it.
-    """
-    function initsolver(
-            solvermethod::Newton, method::SpaceTimeGalerkin{<:FixedBoundaryNetwork},
-            caches::CacheDict; kwargs...)
-        T = eltype(nlsolution(caches))
-        options = resolved_f_reltol(
-            merge(
-                (;
-                    linear_solver_method = SimpleSolvers.LapackPivotedQR(
-                    rtol = fixed_boundary_qr_cut(T))),
-                values(kwargs)),
-            T)
-        return invoke(initsolver,
-            Tuple{NonlinearSolverMethod, SpaceTimeGalerkin, CacheDict},
-            solvermethod, method, caches; options...)
+        return invoke(
+            initsolver, Tuple{LevenbergMarquardt, GeometricMethod, CacheDict, Any},
+            solvermethod, method, caches, p; options...)
     end
 
     @doc """

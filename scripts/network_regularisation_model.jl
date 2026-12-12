@@ -7,12 +7,12 @@
 # and runs nothing at top level.
 
 using MultisymplecticIntegrators
-import SimpleSolvers
+using MultisymplecticIntegrators.GeometricSolvers: GeometricSolvers
 
 """
-The values of the solver's `regularization_factor` that the scan runs, as the `λ` of a row.
-SimpleSolvers' `Newton` adds `λ` to the diagonal of the whole slab Jacobian before each
-factorisation, unscaled; `0.0` is that `Newton`'s plain solve.
+The values of the solver's regularisation that the scan runs, as the `λ` of a row.
+GeometricSolvers' `Newton` with `regularization = λ` adds `λ` to the diagonal of the whole slab
+Jacobian before each factorisation, unscaled; `0.0` is that `Newton`'s plain solve.
 """
 const NETWORK_REGULARISATION_FACTORS = (0.0, 1e-8, 1e-5, 1e-2)
 
@@ -21,10 +21,10 @@ The scan's rows: both modes of the network on `Wave` at `h = 0.05`, at every val
 `NETWORK_REGULARISATION_FACTORS`, 8 in all. A row's `parameters` are the network family's, with the
 row's `regularization_factor` beside them.
 
-A row's `solver` is SimpleSolvers' `Newton()`, `f_abstol = 0`, the relative tolerance that the
-network family measured on its affine control, `1e-4` of `network_f_reltol(Float64)` in
-`test/helpers/testsetup.jl`, and the row's `regularization_factor`, an option of that `Newton`
-which the package's default GeometricSolvers `Newton` refuses.
+A row's `solver` is GeometricSolvers' `Newton` with the truncated SVD of `SVDFactorization`, the
+dogleg trust region of `DogLeg` and `regularization = λ`, the row's `regularization_factor`, at
+`f_abstol = 0` and the relative tolerance that the network family measured on its affine control,
+`1e-4` of `network_f_reltol(Float64)` in `test/helpers/testsetup.jl`.
 """
 const NETWORK_REGULARISATION = [(stem = "wave-$(network.method)-h0.05-lambda$(λ)",
                                     label = "wave, $(network.method), h = 0.05, λ = $(λ)",
@@ -33,9 +33,12 @@ const NETWORK_REGULARISATION = [(stem = "wave-$(network.method)-h0.05-lambda$(λ
                                     tag = :matrix, resolution = (timestep = 0.05,),
                                     parameters = (S = 10, mode = network.mode, degree = 3,
                                         ncells = (2, 5), D = 1, regularization_factor = λ),
-                                    solver = (solver = SimpleSolvers.Newton(),
-                                        f_abstol = 0.0, f_reltol = 1e-4,
-                                        regularization_factor = λ))
+                                    solver = (
+                                        solver = GeometricSolvers.Newton(;
+                                            linsolve = GeometricSolvers.SVDFactorization(),
+                                            globalization = GeometricSolvers.DogLeg(),
+                                            regularization = λ),
+                                        f_abstol = 0.0, f_reltol = 1e-4))
                                 for network in NETWORK_METHODS,
 λ in NETWORK_REGULARISATION_FACTORS]
 
