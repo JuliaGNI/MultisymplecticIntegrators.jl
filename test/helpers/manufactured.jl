@@ -142,10 +142,8 @@ const BOX_SPACE_STEP = 1 / 640
 const PERIOD = 4.0
 const LONG_TIME = (h = 0.05, tend = 40.0, nx = 20, p = 2, box_xstep = 0.05)
 
-# The runs below solve at `f_reltol = √eps(T)`, GeometricSolvers' own relative tolerance: their
-# ladders assert that every step converges, and the default
-# `f_reltol = 0` of GeometricIntegratorsBase 0.8 rejects steps at round-off (K112 in
-# `KNOWN_ISSUES.md`).
+# The runs below solve at `f_reltol = √eps(T)`, the default of a `SpaceTimeMethod`, named at the
+# call because their ladders assert that every step converges.
 converging_reltol(::Type{T}) where {T} = sqrt(eps(T))
 
 # One slab run of the manufactured problem to `tend`, one time cell per slab: the top trace at the

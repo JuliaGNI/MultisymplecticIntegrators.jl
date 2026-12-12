@@ -32,18 +32,13 @@ end
 @testset "A step returns its status to the run, $T" for T in (Float64, Float32)
     problem, method = sine_gordon_slab(T)
 
-    # In `Float32` the default options end each step near the round-off of the slab, `6e-6` to
-    # `9e-6`, above `f_abstol = 8 eps(Float32)`, where GeometricSolvers ends a step at `SUCCESS` on
-    # one machine and at `LINESEARCH_FAILED` on another (K112 in `KNOWN_ISSUES.md`): a `Float32`
-    # step or run ends at either, and the run copies every step either way.
-    codes = T === Float64 ? (GeometricSolvers.SUCCESS,) :
-            (GeometricSolvers.SUCCESS, GeometricSolvers.LINESEARCH_FAILED)
-    retcodes = T === Float64 ? (ReturnCode.Success,) :
-               (ReturnCode.Success, ReturnCode.InternalLineSearchFailed)
-
+    # At the default options of a `SpaceTimeMethod`, `f_reltol = √eps(T)`, each step ends at
+    # `SUCCESS` well above the round-off of the slab, and the package's rule accepts it, in either
+    # element type: the run ends at `Success` and warns of nothing under `:error`.
     @testset "a converging slab run" begin
-        result = integrate(problem, method)
-        @test result.solution.retcode in retcodes
+        result = @test_logs integrate(problem, method; on_failure = :error)
+        @test result.solution.retcode == ReturnCode.Success
+        @test result.stats.converged == [true, true, true]
         @test result.solution.stats.naccept == 3
         @test result.solution.stats.nnonliniter == sum(result.stats.iterations)
         @test length(result.traces) == 3
@@ -55,27 +50,17 @@ end
         reset!(solstep, timesteps(solution)[1])
         status = integrate!(solstep, int)
         @test status isa GeometricSolvers.SolverStatus{T}
-        @test status.code in codes
+        @test status.code == GeometricSolvers.SUCCESS
         @test status.fnorm == last(cache(int).residuals)
-        # In `Float64` GeometricSolvers ends each step at `SUCCESS` near `1.5e-14`, which the
-        # package's rule rejects at the default `f_abstol = 8 eps(Float64)` and `f_reltol = 0`
-        # (K112 in `KNOWN_ISSUES.md`): the run accepts the step, and the callback throws its own
-        # `ErrorException` under `:error`.
-        if T === Float64
-            @test_throws r"^The nonlinear solve did not converge at timestep n=1: " integrate(
-                problem, method; on_failure = :error)
-        end
+        @test only(cache(int).converged)
     end
 
     @testset "a converging box scheme run" begin
         box = SineGordon.problem(T = T, timespan = (zero(T), T(0.15)), timestep = T(0.05),
             xstep = T(0.05))
-        result = integrate(box, BoxScheme())
-        # In `Float32` GeometricSolvers ends each step at `LINESEARCH_FAILED` near `2e-5`, above
-        # the default `f_abstol = 8 eps(Float32)` of GeometricIntegratorsBase 0.8 (K112 in
-        # `KNOWN_ISSUES.md`); the run copies every step.
-        expected = T === Float64 ? ReturnCode.Success : ReturnCode.InternalLineSearchFailed
-        @test result.solution.retcode == expected
+        result = @test_logs integrate(box, BoxScheme(); on_failure = :error)
+        @test result.solution.retcode == ReturnCode.Success
+        @test result.stats.converged == [true, true, true]
         @test result.solution.stats.naccept == 3
         @test result.solution.stats.nnonliniter == sum(result.stats.iterations)
         @test length(result.traces) == 3

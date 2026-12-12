@@ -118,8 +118,7 @@ end
 end
 
 @testset "the box scheme" begin
-    # at `f_reltol = √eps`: at the default `f_reltol = 0` each step of the box scheme ends at
-    # LINESEARCH_FAILED near a residual of `1e-14` (K112 in `KNOWN_ISSUES.md`)
+    # at `f_reltol = √eps`, the default of a `SpaceTimeMethod`
     problem = wave(Float64)
     reltol = sqrt(eps(Float64))
     int = GeometricIntegrator(problem, BoxScheme(); solver = GS.Newton(), f_reltol = reltol)
@@ -181,8 +180,7 @@ end
     # its residual of 6e185 (2.4e24), and in Float64 its field's difference of about 1e185 from a
     # run from the exact guess, are the round-off of one Newton step at that scale, far below
     # `f_reltol · r₀`. Each step is recorded as converged, and the run logs no warning. The run
-    # takes `f_reltol = √eps(T)`: at the default `f_reltol = 0` GeometricSolvers iterates on at
-    # the round-off of that scale (K112 in `KNOWN_ISSUES.md`).
+    # takes `f_reltol = √eps(T)`, the default of a `SpaceTimeMethod`.
     big = T === Float64 ? T(1e200) : T(1e30)
     guess = FitTo(TargetFunction((t, x, p) -> t > T(0.05) ? big : Wave.solution_u(t, x, p)))
     run = @test_logs integrate(

@@ -29,7 +29,7 @@ function wave_run(::Type{T}; degree = 2, ncells = (2, 20), n = 3, timestep = T(0
     method = SpaceTimeGalerkin(ansatz, CoefficientRestriction(); initial_guess = guess)
     result = integrate(problem, method; converging(T)...)
     # the spline family must converge at every step, under its integrator's own tolerances, at
-    # `converging(T)`, `f_reltol = √eps(T)` (K112)
+    # `converging(T)`, `f_reltol = √eps(T)`
     @test all(result.stats.converged)
     return problem, method, result
 end
@@ -117,7 +117,7 @@ end
                 timestep = T(0.05), xstep = T(0.025))
             @test abs(problem.params.c * problem.timestep / problem.xstep - one(T)) ≤
                   tolerance(T)
-            # converging at `converging(T)`, `f_reltol = √eps(T)` (K112)
+            # converging at `converging(T)`, `f_reltol = √eps(T)`
             result = integrate(
                 problem, SpaceTimeGalerkin(ansatz, CoefficientRestriction());
                 converging(T)...)
@@ -210,7 +210,7 @@ end
             xspan = (zero(T), one(T)), n = 3, x_boundary = Free())
         problem = SineGordon.problem(T = T, timespan = (zero(T), T(0.15)),
             timestep = T(0.05), xstep = T(0.05))
-        # converging at `converging(T)`, `f_reltol = √eps(T)` (K112)
+        # converging at `converging(T)`, `f_reltol = √eps(T)`
         int = GeometricIntegrator(
             problem, SpaceTimeGalerkin(ansatz, CoefficientRestriction());
             converging(T)...)
@@ -369,7 +369,7 @@ end
         @test !M.is_linear_density(vw_nl_density)
         @test !M.is_linear_density(nothing)
 
-        # the runs of the two modes converge at `converging(T)`, `f_reltol = √eps(T)` (K112)
+        # the runs of the two modes converge at `converging(T)`, `f_reltol = √eps(T)`
         for T in (Float64, Float32)
             t1 = Wave.problem(T = T, timespan = (zero(T), T(0.25)), timestep = T(0.05),
                 xstep = T(0.25))
@@ -530,7 +530,7 @@ end
         end
 
         # The direct mode factorises in BigFloat, and solves a slab of one unknown, at
-        # `converging(T)`, `f_reltol = √eps(T)` (K112).
+        # `converging(T)`, `f_reltol = √eps(T)`.
         prob, method = scaled_wave_slab(BigFloat, one(BigFloat); steps = 2)
         run = integrate(prob, method; converging(BigFloat)...)
         @test run.stats.iterations == [2, 2]
@@ -558,12 +558,14 @@ end
         @test solver(int_lin) isa GeometricSolvers.NonlinearSolver
         @test solver(int_nl) isa GeometricSolvers.NonlinearSolver
 
-        # the default tolerances are those of GeometricIntegratorsBase: `f_abstol = 8 eps(T)`, the
-        # floor of its scaling, which the method's `solversize` of zero leaves, and `f_reltol = 0`
+        # the default tolerances are those of a `SpaceTimeMethod`: GeometricIntegratorsBase's
+        # `f_abstol = 8 eps(T)`, the floor of its scaling, which the method's `solversize` of zero
+        # leaves, and `f_reltol = √eps(T)`
         options = solver(int_lin).options
         @test options isa GeometricSolvers.Options{T}
         @test options.f_abstol == 8 * eps(T)
-        @test options.f_reltol == 0
+        @test options.f_reltol == sqrt(eps(T))
+        @test options.min_iterations == 1
         @test options.f_abstol == solver(int_nl).options.f_abstol
         @test options.f_reltol == solver(int_nl).options.f_reltol
 

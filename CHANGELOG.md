@@ -46,12 +46,17 @@ keeping.
     `ErrorException`, "Nonlinear solver failed at timestep n=…", before the package's rule. The
     warnings are GeometricIntegratorsBase's, "GeometricSolvers returned <code> at timestep n=…
     (failure k of this run)", and a step that the rule rejects still warns a second time (K97).
-  - The solver options are GeometricIntegratorsBase's `default_options`: `min_iterations = 1`,
-    `f_abstol = 8 eps(T)` and `f_reltol = 0`, where GeometricSolvers' own
-    `f_reltol = √eps(T)` applied before. Under the package's rule
-    `residual ≤ f_abstol + f_reltol · r₀`, a step that ends at round-off above `f_abstol` is
-    recorded as not converged, and a run at these options can warn at every step (K112). Pass
-    `f_reltol = sqrt(eps(T))` for the earlier tolerance.
+  - The solver options of a `SpaceTimeMethod` are the package's own `default_options`:
+    `min_iterations = 1`, `f_abstol = 8 eps(T)` and `f_reltol = √eps(T)`, with `T` the element type
+    of the problem. They are GeometricIntegratorsBase's `default_options` with its `f_reltol = 0`
+    replaced by the relative tolerance that GeometricSolvers applied before, so that a step that
+    ends at round-off above `f_abstol` converges under the package's rule
+    `residual ≤ f_abstol + f_reltol · r₀`; at `f_reltol = 0` every step of the sine-Gordon slab
+    (residual about `1.5e-14` in `Float64`) and of the box scheme would be recorded as not
+    converged. The options cover the slab of every ansatz, its direct linear solve included, and
+    the box scheme. The fixed-boundary network keeps the options of its family: `f_abstol = 0`, its
+    measured `f_reltol` and 300 iterations. A caller's `f_abstol` or `f_reltol` keyword replaces
+    the default.
   - `integrate_steps!`, `DirectLinearSolve` and the package's `initsolver` of a SimpleSolvers
     method are gone; `solver(integrator).options` replaces `config(solver(integrator))`. K63, K92
     and K93, which only a caller's SimpleSolvers `Newton` reached, are removed from
@@ -59,7 +64,8 @@ keeping.
     `GeometricSolvers.SolverStatus{T}` on the slab and the box scheme, where the extension of
     GeometricIntegratorsBase 0.7 gave the abstract `SolverStatus`.
   - The tests that ran a SimpleSolvers method are removed with it; the tests that assert a
-    converged step pass `f_reltol = sqrt(eps(T))`.
+    converged step pass `f_reltol = sqrt(eps(T))` at the call, so that the claim does not rest on
+    the default.
 
 - **The package is rebuilt on the current GeometricBase stack, and every integrator family is back
   under a new name.** A method is a `SpaceTimeGalerkin` of an ansatz, a coupling and an initial
@@ -254,8 +260,8 @@ keeping.
     entry ends just above its `f_reltol = 1e-12`, where SimpleSolvers' `Newton()` converged it
     (K109).
   - At `f_reltol = √eps(T)`, GeometricSolvers' own default, in `Float32` a step can end after one
-    iteration where SimpleSolvers took two (K108); the default options are GeometricIntegratorsBase
-    0.8's, `f_reltol = 0` (the entry *The package runs on GeometricIntegratorsBase 0.8*).
+    iteration where SimpleSolvers took two (K108); `f_reltol = √eps(T)` is the default of a
+    `SpaceTimeMethod` (the entry *The package runs on GeometricIntegratorsBase 0.8*).
   - `regularization_factor` and `verbosity` raise GeometricIntegratorsBase's `ArgumentError` when
     the integrator is built; a network's regularisation is the field `regularization` of a
     `GeometricSolvers.Newton`.

@@ -114,8 +114,7 @@ function box_scheme_tangent(problem::LagrangianPDEProblem{T}, s0, s1, δ) where 
     return (u = u, v = v, w = w), cond(Jx)
 end
 
-# The runs whose steps the residual reads converge at `converging(T)`, `f_reltol = √eps(T)` (K112 in
-# `KNOWN_ISSUES.md`).
+# The runs whose steps the residual reads converge at `converging(T)`, `f_reltol = √eps(T)`.
 @testset "Local discrete multisymplectic 2-form residual" begin
     @testset "Wave, VectorWave, SineGordon, and LinearLayer" for T in (Float64, Float32)
         tol = T === Float64 ? T(1e-12) : T(1e-4)

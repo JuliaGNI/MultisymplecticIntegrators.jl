@@ -97,8 +97,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `[2.175, 32.10, 61.90, 92.79, 119.7]`, and `converged = false` at every step, in `Float64`: the
   coupling's `16` constraint rows reach only the `10` output weights, so the step's system is rank
   deficient by at least `6`. The run is measured at `f_abstol = 1.78e-15`, as in the options of the
-  §A entry, and `f_reltol = √eps(Float64) = 1.49e-8`, the solver's own default before
-  GeometricIntegratorsBase 0.8 (K112), not their `4.44e-16`, and does not meet
+  §A entry, and `f_reltol = √eps(Float64) = 1.49e-8`, the default of a `SpaceTimeMethod`, not
+  their `4.44e-16`, and does not meet
   them: its residuals stay near `1e-3`, at `4.3e-4`, `5.0e-5`, `3.8e-5`, `3.4e-5` and `1.9e-5` of
   the initial residual. The run does not use `network_f_reltol`; the last four ratios lie below its
   `1e-4`, which says nothing about convergence under the run's own settings. The run completes and
@@ -173,8 +173,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   seed 1234, `degree = 3` and `ncells = (10, 10)`, the old constructor's cells: it takes
   `iterations = [3, 3, 3, 3, 5]` at `residual = [9.61e-5, 8.91e-5, 1.55e-4, 2.21e-4, 3.87e-4]`,
   each from an initial residual of `[7.72, 6.92, 8.65, 10.43, 12.42]`, and `converged = false` at
-  every step under `f_reltol = √eps(Float64)`, the solver's own default before
-  GeometricIntegratorsBase 0.8 (K112). Its sup-norm deviation from the entry's
+  every step under `f_reltol = √eps(Float64)`, the default of a `SpaceTimeMethod`. Its sup-norm
+  deviation from the entry's
   `u` is `1.79e6`, measured in `Float64` in a cold process on `arm64-apple-darwin27.0.0`
   (`apple-m4`) at Julia 1.13.3, four BLAS threads and `--check-bounds=auto`. The record is that run
   and not a reference: the two are unconverged iterates of two architectures, one with two hidden
@@ -358,9 +358,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `trained_f_reltol(Float64) = 1.0e-2` (`test/helpers/testsetup.jl:51`); no test of
   `HardConstraintLifting` names an `f_reltol`, so the TrialNN rows take the network family's value.
   The run families call `integrate(problem, method)` with no solver keywords, so their steps solve
-  at GeometricIntegratorsBase's default options, `f_abstol = 8 eps = 1.78e-15` and `f_reltol = 0`
-  (K112), and their archives' convergence is judged on another rule than the matrix rows of the
-  same method.
+  at the default options of a `SpaceTimeMethod`, `f_abstol = 8 eps = 1.78e-15` and
+  `f_reltol = √eps = 1.49e-8`, and their archives' convergence is judged on another rule than the
+  matrix rows of the same method.
 - kind: defect
 - found: 2026-11-12
 
@@ -964,39 +964,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `julia --startup-file=no` process on `0178b09`, Julia 1.13.5, `--check-bounds=auto`.
 - kind: missing test
 - found: #109
-
-### K112 · At the default options of GeometricIntegratorsBase 0.8, the package's rule rejects slab, box-scheme and direct-solve steps that end at round-off, and the box scheme and the direct solve end runs at a `retcode` other than `Success`.
-
-- location: `src/core/slab_integrator.jl` `function step_converged(`
-- evidence: GeometricIntegratorsBase 0.8's `default_options` gives
-  `f_abstol = max(8, solversize) eps(T)` and `f_reltol = 0`; the `solversize` of a
-  `SpaceTimeMethod` is GeometricIntegratorsBase's fallback 0 (the sine-Gordon slab below has 60
-  unknowns), so `f_abstol` is `1.78e-15` in `Float64` and `9.5e-7` in `Float32`. Over 3 steps
-  (`timestep = 0.05`, `xstep = 0.05`): the sine-Gordon slab of R1a
-  (`TensorBSplineAnsatz(degree = 2, ncells = (2, 20), n = 3)`) ends `Success`, residuals `1.3e-14`
-  to `1.6e-14` (`Float64`) and `6.4e-6` to `8.5e-6` (`Float32`), and the rule rejects every step;
-  `BoxScheme` on sine-Gordon ends `Success` in `Float64` (`4.3e-14` to `5.7e-14`, every step
-  rejected) and `InternalLineSearchFailed` in `Float32` (`1.9e-5` to `2.4e-5`); `BoxScheme` on Wave
-  ends `InternalLineSearchFailed` (`1.1e-14` to `1.4e-14`; `4.8e-6` to `7.2e-6`). The direct linear
-  solve (`linear_solver = true`, `TensorBSplineAnsatz(degree = 2, ncells = (2, 4), n = 3)` with
-  `Dirichlet()`, Wave, `xstep = 0.25`, 5 steps) ends `MaxIters`, residuals `1.5e-15` to `3.0e-15`
-  (3 of 5 steps rejected) and `1.1e-6` to `2.4e-6` (all rejected); the Newton slab on the same
-  problem ends `InternalLineSearchFailed` (`Float64`) and `Stalled` (`Float32`), with 1 of 5 steps
-  rejected. At `f_reltol = √eps(T)`, the effective tolerance before GeometricIntegratorsBase 0.8
-  (0.7.7 set no `f_reltol`, so the solvers' own default applied), every step above is accepted and
-  every run ends `Success`; the tests whose claim is a converging step pass it, through
-  `converging(T)` of `test/helpers/testsetup.jl` or at the call. The default `Float32` box-scheme
-  run of `test/integration/step_outcome.jl` asserts `InternalLineSearchFailed`. The default
-  `Float32` slab run of R1a, `Success` on this machine, ends `InternalLineSearchFailed` on the
-  Ubuntu runners of GitHub Actions (CI run 48930764569), so `step_outcome.jl` accepts either
-  `retcode` for it, and `SUCCESS` or `LINESEARCH_FAILED` for its first step; the testset "a
-  run that throws is a result" of `test/integration/benchmark_failures.jl` asserts that the
-  benchmark row `wave-box-h0.1`, the box scheme on Wave at the default options, is archived
-  `:unconverged`. (Julia 1.13.5,
-  GeometricIntegratorsBase 0.8.0, GeometricSolvers 0.1.7.)
-- kind: defect
-- found: 2026-12-12; a limit of the chosen form: the package keeps GeometricIntegratorsBase 0.8's
-  `default_options`, and a raised default tolerance is a later change
 
 ### K113 · Aqua's check of unbound type parameters fails on `_low3d_scaled_prod`.
 
