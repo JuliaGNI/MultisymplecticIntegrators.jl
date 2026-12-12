@@ -270,7 +270,7 @@ end
 using MultisymplecticIntegrators: Continuation, FitTo, FixedBoundary, FixedBoundaryNetwork,
                                   LevenbergMarquardt, Predictor, SpaceTimeGalerkin,
                                   integrate
-using MultisymplecticIntegrators.GeometricSolvers: GeometricSolvers
+import GeometricSolvers
 
 """
 The branches of the fixed-boundary family: the dead branch — the previous level continued and solved

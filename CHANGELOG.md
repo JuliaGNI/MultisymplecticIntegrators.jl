@@ -69,6 +69,20 @@ keeping.
   - The tests that ran a SimpleSolvers method are removed with it; the tests that assert a
     converged step pass `f_reltol = sqrt(eps(T))` at the call, so that the claim does not rest on
     the default.
+  - `scripts/Project.toml` loses SimpleSolvers too, and bounds GeometricIntegratorsBase by `"0.8"`
+    and GeometricSolutions by `"0.7.4"`. Its `SimpleSplines` bound is the package's, `"0.4, 0.5"`,
+    not the `"0.3.5, 0.4, 0.5"` it repeated: 0.3.5 lacks `evaluate!`, which the package needs, and
+    the scripts environment includes the package by path, so the package's bound already decided
+    the resolution. It lists GeometricSolvers as a dependency, bounded by
+    `"0.1.7"`, and `scripts/experiments.jl` and `scripts/network_regularisation_model.jl` import it
+    directly, not through the `MultisymplecticIntegrators` module, so they do not depend on what
+    that module exposes. `scripts/fb8_floor.jl` solves with FB8's solver, as test FB8 does:
+    `GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization())`, the full Newton
+    step, the minimum-norm step of the SVD at the family's cut, with no DogLeg globalisation.
+    Neither it nor the fixed-boundary run of `scripts/experiments.jl` passes `verbosity`. The
+    benchmark driver's `drive_steps` reads the status of each step: a step whose solve returns
+    `NONFINITE` or `SINGULAR` ends the row as a step that throws does, archived `:failed` with
+    `"exception" = "SolverStatus"` and the status in `"message"`.
 
 - **The package is rebuilt on the current GeometricBase stack, and every integrator family is back
   under a new name.** A method is a `SpaceTimeGalerkin` of an ansatz, a coupling and an initial

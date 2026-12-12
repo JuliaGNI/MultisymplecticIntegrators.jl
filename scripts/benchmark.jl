@@ -72,7 +72,9 @@ The steps are driven here rather than by [`integrate`](@ref), because the matrix
 costs: every step after the first is timed and the first is not, since it carries the compilation of
 the method's own code. A step that throws ends the run with `status = :failed`, the name of the
 exception's type, the first line of its message and the number of the step, and the steps before it
-stand.
+stand. A step whose solve returns the status `NONFINITE` or `SINGULAR` ends the run in the same way,
+before the step is copied, as it ends the run of [`integrate`](@ref): its exception is
+`"SolverStatus"`, and its message names the status's code, its iterations and its residual norm.
 
 The construction of the integrator is outside this function's `try`: a row whose method the problem
 does not support is a failure of the row before a step runs, and the caller records it with
@@ -92,11 +94,18 @@ function drive_steps(problem::LagrangianPDEProblem, method::SpaceTimeMethod;
     for n in 1:steps
         reset!(solstep, timesteps(solution)[n])
         started = time_ns()
-        try
+        status = try
             integrate!(solstep, integrator)
         catch raised
             return (; solution, traces, stats = solve_stats(c), wall, status = :failed,
                 exception = string(nameof(typeof(raised))), message = failure_message(raised),
+                failed_at_step = n)
+        end
+        if MultisymplecticIntegrators.ends_run(status)
+            return (; solution, traces, stats = solve_stats(c), wall, status = :failed,
+                exception = "SolverStatus",
+                message = "GeometricSolvers returned $(status.code) after " *
+                          "$(status.iterations) iterations, with residual norm $(status.fnorm)",
                 failed_at_step = n)
         end
         elapsed = (time_ns() - started) / 1.0e9
@@ -127,9 +136,10 @@ are recorded per stored step, and the run's cost and the time of every step afte
 them. A run that throws is archived rather than dropped: its `"status"` is `:failed`, `"exception"`
 names the exception's type, `"message"` holds the first line of its text, `"failed_at_step"` the
 number of the step that threw — `0` for the construction of the integrator — and the stats of the
-steps before it. A run that completes with a step that did not converge leaves
-`"status" = :unconverged`, which is a result too: the matrix compares methods that fail, and it
-never runs under `on_failure = :error`.
+steps before it. A step whose solve returns `NONFINITE` or `SINGULAR` is archived the same way, with
+`"exception" = "SolverStatus"` and the status in `"message"`. A run that completes with a step
+that did not converge leaves `"status" = :unconverged`, which is a result too: the matrix compares
+methods that fail, and it never runs under `on_failure = :error`.
 
 A problem without an exact solution is measured against the finest run of the same method instead,
 which [`attach_references!`](@ref) records once the selection's archives exist; this function then
