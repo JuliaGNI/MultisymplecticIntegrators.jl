@@ -335,6 +335,8 @@ end
     end
 end
 
+# ---- FB6b ----------------------------------------------------------------------------
+
 # The projected solve of `LevenbergMarquardt(variable_projection = true)`, with an inner solve that
 # stops short: one inner Newton step on a decomposition cut at half the largest singular value. The
 # inner equations then keep a residual, which the `fnorm` of a `BlockEliminated`, the norm of the
@@ -357,7 +359,7 @@ function GeometricIntegratorsBase.initsolver(::TruncatedInner,
     return GeometricSolvers.init(short, x, projected.method, p; options = projected.options)
 end
 
-@testset "FB6 the record of a projected step whose inner equations keep a residual" begin
+@testset "FB6b the record of a projected step whose inner equations keep a residual" begin
     for name in (:wave, :sinegordon), max_iterations in (1, 3)
 
         problem = PROBLEMS[name]()

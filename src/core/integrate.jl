@@ -86,7 +86,8 @@ scheme, and with the truncated SVD of `GeometricSolvers.SVDFactorization` for a 
 and a fixed-boundary network ansatz, cut at `√eps(T)` for the first two and at
 [`fixed_boundary_qr_cut`](@ref) for the third. It globalises the Newton step by the dogleg trust
 region of `GeometricSolvers.DogLeg`. A step records the solve's `iterations`, its `fnorm` as the
-residual, and the norm of the residual at the step's guess as `r₀`, and the rule above decides
+residual (the whole system's norm at the returned iterate for a block-eliminating solve, which
+[`step_residual`](@ref) computes), and the norm of the residual at the step's guess as `r₀`, and the rule above decides
 convergence, whatever GeometricSolvers' return code. Every method but a fixed-boundary network
 solves at GeometricIntegratorsBase's `default_options`, `min_iterations = 1`,
 `f_abstol = 8 eps(T)` and `f_reltol = 0` (the method defines no `solversize`), and at the other
