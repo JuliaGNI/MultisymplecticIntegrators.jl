@@ -32,7 +32,7 @@ default_extrapolation(::SpaceTimeMethod) = NoExtrapolation()
 
 The solver options of a space-time method: GeometricIntegratorsBase's `default_options`,
 `min_iterations = 1`, `f_abstol = 8 eps(T)` and `f_reltol = 0`, with `T` the element type of the
-problem, and the absolute tolerance of the method's family in place of its `f_abstol`.
+problem, and the tolerances below in place of its own.
 
 A step of a slab or of the box scheme ends at the round-off of its residual, which lies above
 `8 eps(T)`, so at those options the convergence rule of [`integrate`](@ref) would reject every
