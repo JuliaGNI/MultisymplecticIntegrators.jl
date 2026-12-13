@@ -1159,6 +1159,13 @@ keeping.
 
 ### Changed
 
+- **The network ansatz runs on AbstractNeuralNetworks 0.11 and SymbolicNeuralNetworks 0.11.** The
+  bounds rise from `AbstractNeuralNetworks = "0.10"` and `SymbolicNeuralNetworks = "0.10"` to
+  `"0.11"` each. The two move together, because SymbolicNeuralNetworks 0.10 requires
+  AbstractNeuralNetworks 0.10 and 0.11.0 requires 0.11. `NeuralNetworkParameters = "0.5"` stays,
+  and the resolve takes 0.5.4. The full suite passes on AbstractNeuralNetworks 0.11.0 and
+  SymbolicNeuralNetworks 0.11.0, `test/ansatz/network.jl` and `test/ansatz/network_cases.jl`
+  included, with no change to `src/`.
 - **The direct linear solve builds no nonlinear solver.** With `linear_solver = true` and a
   SimpleSolvers method (`Newton()`, the default at 6a1252f, or `LevenbergMarquardt()`),
   `initsolver` no longer constructs the method's nonlinear solver, whose buffers the direct step
