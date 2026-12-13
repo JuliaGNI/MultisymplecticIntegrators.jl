@@ -9,7 +9,7 @@ using LinearAlgebra: Diagonal, I, Symmetric, UpperTriangular, axpy!,
                      mul!, norm, qr, rdiv!, svd!, svdvals!
 using SimpleSplines
 import GeometricSolvers
-import ForwardDiff: Dual, Tag, gradient, jacobian, partials as dual_partials, value
+import ForwardDiff: Dual, Tag, gradient, jacobian, partials as dual_partials, value, ≺
 using SparseArrays
 using Random: AbstractRNG, Xoshiro
 using Symbolics
@@ -20,7 +20,8 @@ import SimpleSplines: SplineQuadrature, TensorProductBasis, TensorProductQuadrat
                       basis, bases, basis_index, basis_integrals, basis_values,
                       breakpoints, degree, mesh, nbasis, ncells, quadrature_nodes,
                       quadrature_weights, l2_projection!, nodes as spline_nodes
-import AbstractNeuralNetworks: Chain, Dense, NeuralNetwork, layers, params
+import AbstractNeuralNetworks: Chain, Dense, NeuralNetwork, input_dimension, layers,
+                               output_dimension, parameter_partition, params
 import NeuralNetworkParameters: flatten, mapparameters, unflatten
 import SymbolicNeuralNetworks: SymbolicNeuralNetwork, Jacobian, derivative,
                                build_flat_function, flat_parameter_gradient
@@ -162,6 +163,13 @@ export integrate, top_trace, solve_stats
 # the baselines, which the diagnostics report on like any other method
 include("baselines/box_scheme.jl")
 export BoxScheme, box_grid, box_quadrature_weights
+
+# the method of lines of a nested symbolic chain
+include("ansatz/nested_symbolic.jl")
+export NestedSymbolicAnsatz, fit_parameters
+
+include("core/method_of_lines.jl")
+export MethodOfLines
 
 # the diagnostics
 include("diagnostics.jl")
