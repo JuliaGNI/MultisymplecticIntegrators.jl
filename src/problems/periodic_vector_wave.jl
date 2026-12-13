@@ -54,11 +54,12 @@ end
     frequency(params)
 
 The frequency `ω = √(c²k² + m² + βa²)` of the rotating wave. Throws `ArgumentError` where
-`c²k² + m² + βa² ≤ 0`, because the rotating wave then has no real frequency.
+`c²k² + m² + βa² ≤ 0`, because the rotating wave then has no real frequency. A non-finite
+parameter is not guarded: it gives a non-finite frequency.
 """
 function frequency(params)
     ω² = params.c^2 * params.k^2 + params.m^2 + params.β * params.a^2
-    ω² > 0 ||
+    ω² <= 0 &&
         throw(ArgumentError("PeriodicVectorWave needs c²k² + m² + βa² > 0, got $ω²"))
     return sqrt(ω²)
 end
@@ -99,6 +100,26 @@ function check_wave_number(params)
     return nothing
 end
 
+# The problem of two components on `xspan = (0, 2π)` with every parameter converted to `T`.
+# `case(T, tspan, xspan)` returns the case's initial data, side data and solutions.
+function periodic_problem(case, T, params, timespan, timestep, xstep)
+    check_wave_number(params)
+    params = map(T, params)
+    tspan = (T(timespan[1]), T(timespan[2]))
+    xsp = (zero(T), 2 * T(π))
+    (; ics, bcs, solutions) = case(T, tspan, xsp)
+    return LagrangianPDEProblem(density(; params = params);
+        D = 2,
+        ics_function = ics,
+        bcs_function = bcs,
+        solutions = solutions,
+        timespan = tspan,
+        timestep = T(timestep),
+        xspan = xsp,
+        xstep = T(xstep),
+        params = params)
+end
+
 """
     problem(; T = Float64, params = default_parameters(), timespan = (0.0, 2.0),
             timestep = 0.05, xstep = 2π/64)
@@ -112,23 +133,12 @@ is converted to `T`, so that the density and the energy of a `Float32` problem a
 """
 function problem(; T::Type = Float64, params = default_parameters(),
         timespan = (zero(T), T(2)), timestep = T(0.05), xstep = 2 * T(π) / 64)
-    check_wave_number(params)
-    params = map(T, params)
-    tspan = (T(timespan[1]), T(timespan[2]))
-    xsp = (zero(T), 2 * T(π))
-    s = solutions()
-    ics = (x, p) -> field_initial_data(s, x, p, 2, tspan[1])
-    bcs = (t, p) -> field_side_data(s, t, p, 2, xsp)
-    return LagrangianPDEProblem(density(; params = params);
-        D = 2,
-        ics_function = ics,
-        bcs_function = bcs,
-        solutions = s,
-        timespan = tspan,
-        timestep = T(timestep),
-        xspan = xsp,
-        xstep = T(xstep),
-        params = params)
+    rotating_wave = function (T, tspan, xsp)
+        s = solutions()
+        return (ics = (x, p) -> field_initial_data(s, x, p, 2, tspan[1]),
+            bcs = (t, p) -> field_side_data(s, t, p, 2, xsp), solutions = s)
+    end
+    return periodic_problem(rotating_wave, T, params, timespan, timestep, xstep)
 end
 
 """
@@ -143,26 +153,16 @@ throws `ArgumentError`, so that a coupling that reads side data fails at once. T
 """
 function prototype_problem(; T::Type = Float64, params = default_parameters(),
         timespan = (zero(T), T(2)), timestep = T(0.05), xstep = 2 * T(π) / 64)
-    check_wave_number(params)
-    params = map(T, params)
-    tspan = (T(timespan[1]), T(timespan[2]))
-    xsp = (zero(T), 2 * T(π))
-    ics = (x, p) -> (u = hcat(T(0.6) .* cos.(x), T(0.5) .* sin.(x)),
-        v = hcat(T(0.4) .* sin.(x), T(0.5) .* cos.(x)),
-        w = hcat(-T(0.6) .* sin.(x), T(0.5) .* cos.(x)))
-    bcs = (t, p) -> throw(ArgumentError(
-        "PeriodicVectorWave.prototype_problem has periodic data and no side data; " *
-        "couple it periodically"))
-    return LagrangianPDEProblem(density(; params = params);
-        D = 2,
-        ics_function = ics,
-        bcs_function = bcs,
-        solutions = nothing,
-        timespan = tspan,
-        timestep = T(timestep),
-        xspan = xsp,
-        xstep = T(xstep),
-        params = params)
+    prototype = function (T, tspan, xsp)
+        ics = (x, p) -> (u = hcat(T(0.6) .* cos.(x), T(0.5) .* sin.(x)),
+            v = hcat(T(0.4) .* sin.(x), T(0.5) .* cos.(x)),
+            w = hcat(-T(0.6) .* sin.(x), T(0.5) .* cos.(x)))
+        bcs = (t, p) -> throw(ArgumentError(
+            "PeriodicVectorWave.prototype_problem has periodic data and no side data; " *
+            "couple it periodically"))
+        return (ics = ics, bcs = bcs, solutions = nothing)
+    end
+    return periodic_problem(prototype, T, params, timespan, timestep, xstep)
 end
 
 end

@@ -63,17 +63,14 @@ end
               eltype(problem.ics.w) === T
         @test vec(problem.ics.u) == problem.solutions.u(zero(T), collect(xgrid(problem)), p)
 
-        # The side data at `0` and `2π` agree: the wave is `2π`-periodic for an integer `k`. The
-        # phase `k x − ω t` at `x = 2π` is rounded to `eps(T) |k x − ω t|`, so the bound is
-        # `8 eps(T)` relative to the amplitude of each field times the size of the phase.
-        phase = k * 2 * T(π) + ω * T(2)
+        # The side data at `0` and `2π` agree: the wave is `2π`-periodic for an integer `k`.
         for t in times
             data = problem.bcs_function(t, p)
-            for (name, amplitude) in ((:u, a), (:v, a * ω), (:w, a * k))
+            for name in (:u, :v, :w)
                 left = getfield(data.left, name)
                 right = getfield(data.right, name)
                 @test eltype(left) === T && eltype(right) === T
-                @test maximum(abs, left .- right) ≤ 8 * eps(T) * amplitude * max(1, phase)
+                @test maximum(abs, left .- right) ≤ 8 * eps(T)
             end
         end
 
@@ -89,7 +86,7 @@ end
         end
         @test eltype(charge) === T
         J = -2 * T(π) * a^2 * ω
-        @test maximum(abs, charge .- first(charge)) ≤ 16 * eps(T) * abs(J)
+        @test maximum(abs, charge .- first(charge)) ≤ 16 * eps(T)
         @test first(charge)≈J rtol=16 * eps(T)
 
         # The residual `u_tt − c² u_xx + m² u + β|u|² u` of the exact solution, with central
@@ -112,6 +109,23 @@ end
                       first_bound
                 @test maximum(abs, collect(PeriodicVectorWave.solution_w(t, x, p)) - w_fd) <
                       first_bound
+            end
+
+            # The Euler–Lagrange residual `∂L/∂u − ∂ₜ(∂L/∂v) − ∂ₓ(∂L/∂w)` of the problem's own
+            # density along the exact solution, with central first differences of `∂L/∂v` and
+            # `∂L/∂w`: the truncation is `δ²/6` times their third derivatives, `ω⁴ a` and
+            # `c² k⁴ a`, and the rounding `eps` times their sizes `ω a` and `c² k a` over `δ`.
+            ∂(t, x) = derivatives(problem.density,
+                collect(PeriodicVectorWave.solution_u(t, x, p)),
+                collect(PeriodicVectorWave.solution_v(t, x, p)),
+                collect(PeriodicVectorWave.solution_w(t, x, p)), p)
+            el_bound = 10 *
+                       (δ^2 * (ω^4 + p.c^2 * k^4) * a + eps(T) * (ω + p.c^2 * k) * a / δ)
+            for (t, x) in zip(times, reverse(points))
+                ∂L = ∂(t, x)
+                ∂ₜ∂L∂v = (collect(∂(t + δ, x).v) - collect(∂(t - δ, x).v)) / (2δ)
+                ∂ₓ∂L∂w = (collect(∂(t, x + δ).w) - collect(∂(t, x - δ).w)) / (2δ)
+                @test maximum(abs, collect(∂L.u) - ∂ₜ∂L∂v - ∂ₓ∂L∂w) < el_bound
             end
         end
     end
@@ -171,5 +185,14 @@ end
         @test all(iszero, still.ics.u)
         @test PeriodicVectorWave.frequency(still.params)≈sqrt(T(0.25) + T(0.25)) rtol=8 *
                                                                                       eps(T)
+
+        # A non-finite parameter is not guarded: it gives a NaN frequency and non-finite data.
+        for name in (:c, :m, :β, :a)
+            nan = merge(PeriodicVectorWave.default_parameters(), NamedTuple{(name,)}((NaN,)))
+            @test isnan(PeriodicVectorWave.frequency(map(T, nan)))
+            @test !all(isfinite, PeriodicVectorWave.problem(T = T, params = nan).ics.v)
+            @test PeriodicVectorWave.prototype_problem(T = T, params = nan) isa
+                  LagrangianPDEProblem{T}
+        end
     end
 end
