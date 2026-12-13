@@ -16,6 +16,16 @@ keeping.
 
 ### Breaking Changes
 
+- **`SineGordon.density` builds `L = ½(c v² − w²) − (1 − cos u)`, so the vacuum `u = v = w = 0`
+  has zero energy.** It built `½(c v² − w²) + 1 + cos u`, whose vacuum has the energy density
+  `−2`, so that a relative energy error divided the drift by an energy offset of `−2` per unit
+  length. The Euler–Lagrange equation, the exact kink, its defaults and every trajectory are
+  unchanged; the energy of a sine-Gordon run rises by `2` per unit length, and its relative energy
+  error changes by the ratio of the two first energies. The co-moving spline testset's bound on that
+  error becomes `1e-3 · |E₀_old / E₀_new|`, about `1.03e-2`, which keeps its absolute drift: its
+  error rises from `6.73e-4` to `6.92e-3` with the same run. The periodic testset of
+  `test/problems/space_dependent_and_periodic.jl` keeps its bound `2e-3`.
+
 - **The package runs on GeometricIntegratorsBase 0.8, and SimpleSolvers is no longer a
   dependency.** The bounds are `GeometricIntegratorsBase = "0.8"`, `GeometricSolutions = "0.7.4"`,
   `GeometricEquations = "0.21.9"` and `GeometricSolvers = "0.1.7"`, because `init` of
@@ -313,6 +323,18 @@ keeping.
     the unused imports of `jacobian!` and `jacobianmatrix` go, which removes K103.
 
 ### New Features
+
+- **Two problems, `PeriodicVectorWave` and `LinearLayer`.** `PeriodicVectorWave` is the
+  nonlinear wave of two components, `u_tt − c² u_xx + m² u + β|u|² u = 0`, on the periodic interval
+  `[0, 2π]`, on the density of `VectorWave.vector_density`. Its `problem` is the rotating wave
+  `a (cos φ, sin φ)`, `φ = k x − ω t`, `ω = frequency(params) = √(c²k² + m² + βa²)`, with its exact
+  solution and the constant angular momentum `−2π a² ω`; its `prototype_problem` holds periodic
+  initial data with no exact solution, and its side data throws an `ArgumentError`. `frequency`
+  throws where `c²k² + m² + βa² ≤ 0`, and both constructors throw where `k` is not an integer.
+  `LinearLayer` is the Klein–Gordon layer `u_tt − u_xx + (ω² + a²(z₂ + a x)) u = 0` on `[0, 1]`
+  with the exact wave `Ai(z₂ + a x) cos(ω t)`, which vanishes at both ends; it was the test helper
+  `linear_layer_problem` of `test/problems/space_dependent_and_periodic.jl`, with its Airy series
+  `airy_ai_and_prime`, and that file now calls `LinearLayer.problem`.
 
 - **Structural diagnostic audits (`symplecticity_defect`, `legendre_nondegeneracy`,
   `saddle_inf_sup`, `normal_manifold_residual`, `caustic_margin`, `gauge_nullity_audit`,
