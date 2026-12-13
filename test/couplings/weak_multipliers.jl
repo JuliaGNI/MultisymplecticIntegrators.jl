@@ -61,10 +61,9 @@ function wave_run(::Type{T}; coupling = WeakInitialCondition(), x_boundary = Dir
         problem = wave_problem(T)) where {T}
     ansatz = wave_ansatz(T; ncells = ncells, degree = degree, x_boundary = x_boundary)
     method = SpaceTimeGalerkin(ansatz, coupling; initial_guess = guess)
-    int = GeometricIntegrator(problem, method; converging(T)...)
+    int = GeometricIntegrator(problem, method)
     result = integrate(int)
-    # the spline family must converge at every step, under its integrator's own tolerances, at
-    # `converging(T)`, `f_reltol = √eps(T)`
+    # the spline family must converge at every step, under its integrator's own tolerances
     @test all(result.stats.converged)
     return problem, method, int, result
 end
@@ -283,13 +282,12 @@ end
         @test cb.coupling.initial_multiplier == first_top
         # through integrate: a run of five slabs driven four steps has solved the top multiplier a
         # whole four-slab run hands out, and its fifth slab enters with that multiplier
-        # both at `converging(T)`, `f_reltol = √eps(T)`
         four_int = GeometricIntegrator(
-            wave_problem(T; timespan = (zero(T), T(0.2))), method; converging(T)...)
+            wave_problem(T; timespan = (zero(T), T(0.2))), method)
         four = integrate(four_int)
         @test all(four.stats.converged)
         @test any(x -> !iszero(x), cache(four_int).coupling.top_multiplier)
-        five_int = GeometricIntegrator(problem, method; converging(T)...)
+        five_int = GeometricIntegrator(problem, method)
         five_step = solutionstep(five_int, solution[0])
         for n in 1:4
             reset!(five_step, timesteps(solution)[n])
@@ -312,8 +310,7 @@ end
         problem = wave_problem(T; timespan = (zero(T), T(0.05)))
         method = SpaceTimeGalerkin(wave_ansatz(T),
             WeakInitialCondition(multiplier_basis = :bspline))
-        # both runs at `converging(T)`, `f_reltol = √eps(T)`
-        int = GeometricIntegrator(problem, method; converging(T)...)
+        int = GeometricIntegrator(problem, method)
         @test all(integrate(int).stats.converged)
         unknown = length(cache(int).x)
         jacobian = slab_jacobian(int)
@@ -324,7 +321,7 @@ end
         # has lost the two corner functions, which is the repair of §Audit 2.8's rank deficiency
         full = SpaceTimeGalerkin(wave_ansatz(T; x_boundary = Free()),
             WeakInitialAndBoundaryConditions())
-        full_int = GeometricIntegrator(problem, full; converging(T)...)
+        full_int = GeometricIntegrator(problem, full)
         @test all(integrate(full_int).stats.converged)
         full_unknown = length(cache(full_int).x)
         full_jacobian = slab_jacobian(full_int)
@@ -344,9 +341,8 @@ end
             params = parameters(template))
         @test bare.solutions === nothing
         method = SpaceTimeGalerkin(wave_ansatz(T), WeakInitialCondition())
-        # both runs at `converging(T)`, `f_reltol = √eps(T)`
-        with_solution = integrate(template, method; converging(T)...)
-        without = integrate(bare, method; converging(T)...)
+        with_solution = integrate(template, method)
+        without = integrate(bare, method)
         @test all(with_solution.stats.converged)
         @test all(without.stats.converged)
         @test without.solution.u == with_solution.solution.u
@@ -361,8 +357,7 @@ end
             ansatz = wave_ansatz(T; ncells = (2, cells), x_boundary = Free())
             method = SpaceTimeGalerkin(ansatz,
                 WeakInitialAndBoundaryConditions(multiplier_basis = :bspline))
-            # at `converging(T)`, `f_reltol = √eps(T)`
-            int = GeometricIntegrator(problem, method; converging(T)...)
+            int = GeometricIntegrator(problem, method)
             result = integrate(int)
             c = cache(int)
             @test length(result.traces) == 3
@@ -384,8 +379,7 @@ end
         problem = plane_wave(T)
         method = SpaceTimeGalerkin(wave_ansatz(T; x_boundary = Free()),
             WeakInitialAndBoundaryConditions())
-        # at `converging(T)`, `f_reltol = √eps(T)`
-        int = GeometricIntegrator(problem, method; converging(T)...)
+        int = GeometricIntegrator(problem, method)
         result = integrate(int)
         p = parameters(problem)
         @test length(result.traces) == 5
@@ -451,7 +445,7 @@ end
                 int = GeometricIntegrator(problem,
                     SpaceTimeGalerkin(
                         wave_ansatz(T; ncells = (2, cells), x_boundary = Free()),
-                        coupling); min_iterations = 2, converging(T)...)
+                        coupling); min_iterations = 2)
                 result = integrate(int)
                 @test all(result.stats.converged)
                 exact = problem.solutions.u(problem.timespan[2], collect(xgrid(problem)),
@@ -504,10 +498,9 @@ end
         for cells in (5, 10, 20)
             problem = travelling_wave(T; timestep = T(0.25 / (2 * cells / 5)),
                 xstep = one(T) / cells)
-            # at `converging(T)`, `f_reltol = √eps(T)`
             result = integrate(problem,
                 SpaceTimeGalerkin(wave_ansatz(T; ncells = (2, cells), x_boundary = Free()),
-                    WeakInitialAndBoundaryConditions()); converging(T)...)
+                    WeakInitialAndBoundaryConditions()))
             @test all(result.stats.converged)
             exact = problem.solutions.u(problem.timespan[2], collect(xgrid(problem)),
                 parameters(problem))
@@ -529,10 +522,9 @@ end
         momenta = multiplier_momentum(problem, method; oracle_tolerances(T)...)
         @test length(momenta) == 50
         @test maximum(abs.(momenta .- momenta[1])) ≤ reference_tolerance(T)
-        int = GeometricIntegrator(problem, method; converging(T)...)
+        int = GeometricIntegrator(problem, method)
         result = integrate(int)
-        # the spline family must converge at every step, under its integrator's own tolerances, at
-        # `converging(T)`, `f_reltol = √eps(T)`
+        # the spline family must converge at every step, under its integrator's own tolerances
         @test all(result.stats.converged)
         assert_no_upcast(result.solution.u, T)
         c = cache(int)
@@ -563,10 +555,9 @@ end
     @testset "the coupling's buffers hold each rule's own length" for T in (Float64, Float32)
         problem = wave_problem(T; timespan = (zero(T), T(0.1)))
         for ncells in ((2, 1), (1, 2))
-            # at `converging(T)`, `f_reltol = √eps(T)`
             int = GeometricIntegrator(problem,
                 SpaceTimeGalerkin(wave_ansatz(T; ncells = ncells, x_boundary = Free()),
-                    WeakInitialAndBoundaryConditions()); converging(T)...)
+                    WeakInitialAndBoundaryConditions()))
             c = cache(int)
             qt = length(c.ansatz.tabulation.time.node)
             qx = length(c.ansatz.tabulation.space.node)

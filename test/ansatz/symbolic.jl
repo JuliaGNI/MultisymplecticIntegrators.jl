@@ -673,8 +673,7 @@ end
                 ansatz = SymbolicAnsatz(q * x, t, x, [q];
                     xspan = (-one(T), one(T)), start = [T(0.7)])
                 method = SpaceTimeGalerkin(ansatz, WeakInitialAndBoundaryConditions())
-                # at `converging(T)`, `f_reltol = √eps(T)`
-                int = GeometricIntegrator(problem, method; converging(T)...)
+                int = GeometricIntegrator(problem, method)
                 result = integrate(int)
                 @test all(result.stats.converged)
                 @test abs(cache(int).ansatz.params[1] - expected) ≤ 1e3 * eps(T)
@@ -686,7 +685,7 @@ end
                 problem = vector_steady_problem(T, slopes)
                 ansatz = vector_steady_ansatz(T; start = T[T(0.7), T(0.3)])
                 method = SpaceTimeGalerkin(ansatz, WeakInitialAndBoundaryConditions())
-                int = GeometricIntegrator(problem, method; converging(T)...)
+                int = GeometricIntegrator(problem, method)
                 result = integrate(int)
                 @test all(result.stats.converged)
                 @test maximum(abs.(cache(int).ansatz.params .- collect(slopes))) ≤
