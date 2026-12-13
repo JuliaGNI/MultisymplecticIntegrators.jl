@@ -47,6 +47,13 @@ the family, in `Float64` and in `Float32`:
 | the [`BoxScheme`](@ref) | `3000` | `5.7e-14` / `2.4e-5` |
 | the direct linear solve of a [`TensorBSplineAnsatz`](@ref) slab | `300` | `3.6e-15` / `2.5e-6` |
 
+The floors of a [`TensorBSplineAnsatz`](@ref) slab and of its direct solve are measured under
+[`CoefficientRestriction`](@ref). Their `c` applies to every coupling of the slab, but the margin
+is smaller under [`WeakInitialAndBoundaryConditions`](@ref): on the sine-Gordon slab with a free
+`x` boundary and `multiplier_basis = :bspline`, the floor of a [`TensorBSplineAnsatz`](@ref) slab
+reaches `5.1e-14` / `2.5e-5`, so `1000 eps(T)` lies about 4.4 / 4.8 times above it (K124 in
+`KNOWN_ISSUES.md`).
+
 Every other space-time method, which has no measured floor, keeps `f_abstol = 8 eps(T)` and
 solves at `f_reltol = √eps(T)`: a step stops at `√eps(T)` of its initial residual. A family that
 needs other options, such as the fixed-boundary network, overrides this method.

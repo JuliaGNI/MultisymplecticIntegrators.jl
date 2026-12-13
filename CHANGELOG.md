@@ -64,9 +64,12 @@ keeping.
     of a tensor B-spline ansatz at `c = 1000`, its direct linear solve at `c = 300`, the slab of a
     symbolic ansatz at `c = 600` and the box scheme at `c = 3000`, each at least ten times the
     largest residual floor measured for the family in `Float64` and `Float32`
-    (`scripts/tolerance_floors.jl`). Every other `SpaceTimeMethod`, with no measured floor, solves
-    at `f_abstol = 8 eps(T)` and `f_reltol = √eps(T)`. The fixed-boundary network keeps the options
-    of its family, with 300 iterations: at `Float64` `f_abstol = 0` and its measured
+    (`scripts/tolerance_floors.jl`), the tensor B-spline slab and its direct solve under
+    `CoefficientRestriction`. Under `WeakInitialAndBoundaryConditions` the floor of the tensor
+    B-spline slab is higher, and `1000 eps(T)` lies only about 4.4 times above it in `Float64`
+    and 4.8 times in `Float32` (K124). Every other `SpaceTimeMethod`, with no measured floor,
+    solves at `f_abstol = 8 eps(T)` and `f_reltol = √eps(T)`. The fixed-boundary network keeps the
+    options of its family, with 300 iterations: at `Float64` `f_abstol = 0` and its measured
     `f_reltol = 1e-8`, and at `Float32` `f_abstol = 8e-5` and `f_reltol = 0`, ten times or more
     above the floor of its steps on `Wave`, in place of the measured `f_reltol = 3e-2`, which
     stopped each step after one iteration far above that floor; `fixed_boundary_f_reltol(Float32)`

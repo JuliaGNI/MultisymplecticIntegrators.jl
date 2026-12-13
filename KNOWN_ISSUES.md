@@ -1047,3 +1047,30 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   asserts the row, the exception and the step.
 - kind: defect
 - found: 2026-12-12
+
+### K124 · The default `f_abstol` of the tensor B-spline slab lies less than ten times above its floor under `WeakInitialAndBoundaryConditions`.
+
+- location: `src/methods.jl` `function roundoff_factor(`
+- evidence: the family's default `f_abstol = 1000 eps(T)` applies to every coupling, and
+  `scripts/tolerance_floors.jl` measures the family under `CoefficientRestriction` only, where
+  `1000 eps(T)` lies ten times or more above the floor. The slab of A1f in
+  `test/couplings/weak_multipliers.jl`: sine-Gordon at `timestep = xstep = 0.05`, three steps,
+  `TensorBSplineAnsatz(degree = 2, ncells = (2, cells), n = 3, x_boundary = Free())`,
+  `WeakInitialAndBoundaryConditions(multiplier_basis = :bspline)`. The floor, at
+  `f_abstol = f_reltol = 0` and `max_iterations = 50`, and the residuals at the default options,
+  per step (Julia 1.13.5, GeometricIntegratorsBase 0.8.1, GeometricSolvers 0.1.9):
+
+  ```
+  Float64 cells=2  floor 5.08e-14 5.06e-14 3.57e-14  default 5.08e-14 5.78e-14 3.98e-14  f_abstol 2.22e-13
+  Float64 cells=8  floor 4.16e-14 3.96e-14 2.96e-14  default 4.77e-14 3.50e-14 3.39e-14  f_abstol 2.22e-13
+  Float32 cells=2  floor 2.14e-05 2.51e-05 2.15e-05  default 2.39e-05 2.96e-05 2.69e-05  f_abstol 1.19e-04
+  Float32 cells=8  floor 1.26e-05 1.88e-05 1.46e-05  default 3.06e-05 4.01e-05 1.98e-05  f_abstol 1.19e-04
+  ```
+
+  Every step converges at the default, but `1000 eps(T)` lies only 4.4 times (`Float64`) and 4.8
+  times (`Float32`) above the largest floor, and 3.8 and 3.0 times above the largest default
+  residual. A step whose floor rises by that factor on another machine or mesh would be recorded
+  as not converged. A factor `c` of its own for the weak couplings is the fix, and needs their
+  floors measured over more meshes.
+- kind: defect
+- found: 2026-12-13
