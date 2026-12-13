@@ -58,6 +58,12 @@ export Wave, VectorWave
 include("problems/sine_gordon.jl")
 export SineGordon
 
+include("problems/periodic_vector_wave.jl")
+export PeriodicVectorWave
+
+include("problems/linear_layer.jl")
+export LinearLayer
+
 include("problems/linear_transport.jl")
 export LinearTransport
 

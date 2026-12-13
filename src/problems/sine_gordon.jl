@@ -4,7 +4,8 @@
 The nonlinear sine-Gordon equation `c ∂ₜ²u − ∂ₓ²u = −sin(u)` on `x ∈ [0, l]`, with the exact
 solution of the travelling kink.
 
-The Lagrangian density is `L = ½(c v² − w²) + 1 + cos(u)`, and the exact solution is
+The Lagrangian density is `L = ½(c v² − w²) − (1 − cos(u))`, whose vacuum `u = v = w = 0` has
+zero energy, and the exact solution is
 
 ```math
 u(t, x) = 4\\arctan(\\exp(γ (x - v t))), \\qquad γ = 1 / \\sqrt{1 - c v²},
@@ -44,14 +45,16 @@ end
 """
     density(; params = default_parameters())
 
-The Lagrangian density `L = ½(c v² − w²) + 1 + cos(u)`, whose parameter is `c`.
+The Lagrangian density `L = ½(c v² − w²) − (1 − cos(u))`, whose parameter is `c`. Its energy
+density `½(c v² + w²) + 1 − cos(u)` is zero at the vacua `u = 2πn`, `v = w = 0`, and positive
+elsewhere.
 """
 function density(; params = default_parameters())
     u = Symbolics.variable(:u)
     v = Symbolics.variable(:v)
     w = Symbolics.variable(:w)
     c = Symbolics.variable(:c)
-    L = (c * v^2 - w^2) / 2 + 1 + cos(u)
+    L = (c * v^2 - w^2) / 2 - (1 - cos(u))
     return LagrangianDensity(L, u, v, w; params = (c = params.c,))
 end
 
