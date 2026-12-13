@@ -42,7 +42,8 @@ of `test/problems/sine_gordon.jl` checks that the sine-Gordon energy density is 
 and `½(c v² + w²) + 2` at `u = π`. The transport energy is checked only for its element type, by
 "a Float32 problem evaluates its energy in Float32" of `test/problems/linear_transport.jl`, and the
 sine-Gordon energy for its element type too, by "a Float32 SineGordon problem evaluates its energy
-in Float32" of `test/problems/lagrangian_problem.jl`. Row 3's `multiplier_stride` is gone: every trace function
+in Float32" of `test/problems/lagrangian_problem.jl`.
+Row 3's `multiplier_stride` is gone: every trace function
 carries a multiplier, the corners excepted. Row 7 needs no start-up, because the step is a one-step
 form, and its velocity is the ansatz's `∂u/∂t̂ / h`. Row 19's carry is each coupling's; the lifting
 of the TrialNN family carries none, and the other couplings' carries are tested in
