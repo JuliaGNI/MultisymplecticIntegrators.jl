@@ -83,22 +83,29 @@ function density(; params = default_parameters())
     return LagrangianDensity(L, u, v, w; params = params)
 end
 
+# `(Ai, Ai′)` at `z₂ + a x`, in the precision of `x`, so that a ForwardDiff `Dual` time reaches
+# only the time factor of the exact functions.
+function layer_airy(x, params)
+    p = convert_parameters(float(typeof(x)), params)
+    return airy_ai_and_prime(p.z2 + p.a * x)
+end
+
 function solution_u(t, x, params = default_parameters())
     T = float(promote_type(typeof(t), typeof(x)))
     p = convert_parameters(T, params)
-    return airy_ai_and_prime(p.z2 + p.a * x)[1] * cos(p.ω * t)
+    return layer_airy(x, params)[1] * cos(p.ω * t)
 end
 
 function solution_v(t, x, params = default_parameters())
     T = float(promote_type(typeof(t), typeof(x)))
     p = convert_parameters(T, params)
-    return -p.ω * airy_ai_and_prime(p.z2 + p.a * x)[1] * sin(p.ω * t)
+    return -p.ω * layer_airy(x, params)[1] * sin(p.ω * t)
 end
 
 function solution_w(t, x, params = default_parameters())
     T = float(promote_type(typeof(t), typeof(x)))
     p = convert_parameters(T, params)
-    return p.a * airy_ai_and_prime(p.z2 + p.a * x)[2] * cos(p.ω * t)
+    return p.a * layer_airy(x, params)[2] * cos(p.ω * t)
 end
 
 """The exact standing wave of the layer, as [`field_exact`](@ref) lifts it."""

@@ -1,4 +1,5 @@
 using MultisymplecticIntegrators
+using ForwardDiff
 using Test
 
 include("../helpers/testsetup.jl")
@@ -53,7 +54,18 @@ include("../helpers/testsetup.jl")
             w = LinearLayer.solution_w(t, x, params)
             @test u isa T && v isa T && w isa T
             @test only(problem.solutions.u(t, x, params)) == u
+            @test only(problem.solutions.v(t, x, params)) == v
             @test only(problem.solutions.w(t, x, params)) == w
+
+            # `FixedBoundary` differentiates the side data in time with a ForwardDiff `Dual`: the
+            # time derivative of `u` is `v`, to `8 eps(T)` times the amplitude `ω`.
+            u_t = ForwardDiff.derivative(s -> LinearLayer.solution_u(s, x, params), t)
+            @test u_t isa T
+            @test abs(u_t - v) ≤ 8 * eps(T) * params.ω
+            side_t = ForwardDiff.derivative(s -> problem.bcs_function(s, params).left.u, t)
+            @test eltype(side_t) === T
+            @test maximum(abs, side_t .- problem.bcs_function(t, params).left.v) ≤
+                  8 * eps(T) * params.ω
         end
         ics = problem.ics
         @test eltype(ics.u) === T && eltype(ics.v) === T && eltype(ics.w) === T

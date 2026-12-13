@@ -35,9 +35,11 @@ end
                                                                                              eps(T)
     end
 
+    # Distinct `c`, `m` and `a` tell `c²k² + m²` from `m²k² + c²` at `k = 2`.
     @testset "the rotating wave solves the field equation" for T in (Float64, Float32),
-        k in (1, 2), β in (1.0, 0.3)
-        params = merge(PeriodicVectorWave.default_parameters(), (k = k, β = β))
+        k in (1, 2), β in (1.0, 0.3), (c, m, a) in ((0.5, 0.5, 0.5), (0.7, 0.3, 0.4))
+        params = merge(PeriodicVectorWave.default_parameters(),
+            (c = c, m = m, a = a, k = k, β = β))
         problem = PeriodicVectorWave.problem(T = T, params = params)
         p = problem.params
         ω = PeriodicVectorWave.frequency(p)
