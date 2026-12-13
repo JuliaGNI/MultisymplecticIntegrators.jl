@@ -3,6 +3,7 @@ using GeometricIntegratorsBase
 using GeometricSolutions
 using GeometricSolvers: GeometricSolvers
 using MultisymplecticIntegrators
+using Symbolics
 using Test
 
 import GeometricIntegratorsBase: cache, solutionstep, solver
@@ -32,9 +33,10 @@ end
 @testset "A step returns its status to the run, $T" for T in (Float64, Float32)
     problem, method = sine_gordon_slab(T)
 
-    # At the default options of a `SpaceTimeMethod`, `f_reltol = √eps(T)`, each step ends at
-    # `SUCCESS` well above the round-off of the slab, and the package's rule accepts it, in either
-    # element type: the run ends at `Success` and warns of nothing under `:error`.
+    # At the slab's default options, `f_abstol = 1000 eps(T)` and `f_reltol = 0`, each step ends at
+    # `SUCCESS` near the round-off of the slab, and the package's rule accepts it, in either element
+    # type: the run ends at `Success` and warns of nothing under `:error`. The box scheme's run
+    # below does the same at its default `f_abstol = 3000 eps(T)`.
     @testset "a converging slab run" begin
         result = @test_logs integrate(problem, method; on_failure = :error)
         @test result.solution.retcode == ReturnCode.Success
@@ -94,6 +96,43 @@ end
     end
 end
 
+# Each round-off family solves at `f_abstol = c eps(T)` and `f_reltol = 0` by default, ten times or
+# more above the residual floor of its steps that `scripts/tolerance_floors.jl` measures; every
+# other space-time method keeps `f_abstol = 8 eps(T)` beside `f_reltol = √eps(T)`.
+@testset "each family's default options, $T" for T in (Float64, Float32)
+    @variables t x p[1:3]
+    problem, slab = sine_gordon_slab(T)
+    tbs = ansatz(slab)
+    symbolic = SymbolicAnsatz(p[1] * sin(p[2] * x - p[3] * t), t, x, p;
+        xspan = (zero(T), one(T)), start = T[1, 1, 2π])
+    network = NetworkAnsatz(
+        S = 10, D = 1, mode = :all, xspan = (zero(T), one(T)), degree = 3,
+        ncells = (2, 5))
+    # the direct solve takes a linear density
+    wave = Wave.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+        xstep = T(0.05))
+    options(method, on = problem) = solver(GeometricIntegrator(on, method)).options
+    @testset "$name" for (name, method, on, c) in (
+        ("tensor B-spline slab", slab, problem, 1000),
+        ("symbolic slab", SpaceTimeGalerkin(symbolic, WeakInitialAndBoundaryConditions()),
+        problem, 600),
+        ("box scheme", BoxScheme(), problem, 3000),
+        ("direct solve", SpaceTimeGalerkin(tbs; linear_solver = true), wave, 300))
+        o = options(method, on)
+        @test o isa GeometricSolvers.Options{T}
+        @test o.f_abstol == c * eps(T)
+        @test o.f_reltol == 0
+        @test o.min_iterations == 1
+    end
+    @testset "a method outside the families" begin
+        o = options(SpaceTimeGalerkin(network, WeakInitialAndBoundaryConditions()))
+        @test o isa GeometricSolvers.Options{T}
+        @test o.f_abstol == 8 * eps(T)
+        @test o.f_reltol == sqrt(eps(T))
+        @test o.min_iterations == 1
+    end
+end
+
 # A step ends the run before its record on the two codes on which GeometricIntegratorsBase stops
 # under either value of `on_failure`, and on no other code.
 @testset "the codes that end a run" begin
@@ -139,8 +178,8 @@ end
         @test o.max_stalls == 1
         @test o.rate_test == false
         @test o.max_iterations == M.LM_MAX_ITERATIONS == 300
-        @test o.f_abstol == 0
-        @test o.f_reltol == fixed_boundary_f_reltol(T)
+        @test o.f_abstol === (T === Float32 ? 8.0f-5 : zero(T))
+        @test o.f_reltol === (T === Float32 ? 0.0f0 : fixed_boundary_f_reltol(T))
         # the problem: the joint system, or the system with the bubble's output weights eliminated
         if projection
             @test s.prob isa GeometricSolvers.BlockEliminated

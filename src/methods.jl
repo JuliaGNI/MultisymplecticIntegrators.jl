@@ -30,18 +30,45 @@ default_extrapolation(::SpaceTimeMethod) = NoExtrapolation()
 """
     default_options(method::SpaceTimeMethod, problem)
 
-The solver options of a space-time method: GeometricIntegratorsBase's `default_options`, with
-`f_reltol = √eps(T)` in the element type `T` of the problem in place of its `f_reltol = 0`.
+The solver options of a space-time method: GeometricIntegratorsBase's `default_options`,
+`min_iterations = 1`, `f_abstol = 8 eps(T)` and `f_reltol = 0`, with `T` the element type of the
+problem, and the absolute tolerance of the method's family in place of its `f_abstol`.
 
 A step of a slab or of the box scheme ends at the round-off of its residual, which lies above
-GeometricIntegratorsBase's `f_abstol = 8 eps(T)`: about `1.5e-14` for the sine-Gordon slab in
-`Float64`. At `f_reltol = 0` the convergence rule of [`integrate`](@ref) rejects every such step.
-A family that needs other options, such as the fixed-boundary network, overrides this method.
+`8 eps(T)`, so at those options the convergence rule of [`integrate`](@ref) would reject every
+such step. Four families solve at `f_abstol = c eps(T)` and `f_reltol = 0`, where `c eps(T)` lies
+ten times or more above the largest residual floor that `scripts/tolerance_floors.jl` measures for
+the family, in `Float64` and in `Float32`:
+
+| family | `c` | largest floor, `Float64` / `Float32` |
+|:--|--:|:--|
+| a slab of a [`TensorBSplineAnsatz`](@ref) | `1000` | `1.4e-14` / `9.2e-6` |
+| a slab of a [`SymbolicAnsatz`](@ref) | `600` | `5.7e-15` / `6.6e-6` |
+| the [`BoxScheme`](@ref) | `3000` | `5.7e-14` / `2.4e-5` |
+| the direct linear solve of a [`TensorBSplineAnsatz`](@ref) slab | `300` | `3.6e-15` / `2.5e-6` |
+
+Every other space-time method, which has no measured floor, keeps `f_abstol = 8 eps(T)` and
+solves at `f_reltol = √eps(T)`: a step stops at `√eps(T)` of its initial residual. A family that
+needs other options, such as the fixed-boundary network, overrides this method.
 """
 function default_options(method::SpaceTimeMethod, problem::GeometricProblem)
+    T = datatype(problem)
     defaults = invoke(
         default_options, Tuple{GeometricMethod, GeometricProblem}, method, problem)
-    return merge(defaults, (f_reltol = sqrt(eps(datatype(problem))),))
+    c = roundoff_factor(method)
+    c === nothing && return merge(defaults, (f_reltol = sqrt(eps(T)),))
+    return merge(defaults, (f_abstol = T(c) * eps(T), f_reltol = zero(T)))
+end
+
+# The factor `c` of a family's default `f_abstol = c eps(T)`, or `nothing` for a method with no
+# measured round-off floor. The types are defined after this file, and are resolved at the call.
+# A symbolic slab has no direct solve: `linear_solver = true` is refused for its ansatz.
+function roundoff_factor(method::SpaceTimeMethod)
+    method isa BoxScheme && return 3000
+    method isa SpaceTimeGalerkin{<:TensorBSplineAnsatz} &&
+        return method.linear_solver ? 300 : 1000
+    method isa SpaceTimeGalerkin{<:SymbolicAnsatz} && return 600
+    return nothing
 end
 
 """
