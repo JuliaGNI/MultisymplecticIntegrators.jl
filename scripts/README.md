@@ -212,7 +212,9 @@ symbolic rows: every family's rows of `Wave`, `SineGordon` and `VectorWave` end 
 the symbolic rows run over two periods of the standing wave, to `t = 8`. Those records are data and
 not an oracle: the matrix reproduces none of them. A record's energy error is the old stack's
 relative error of its slabs' quadrature energy, so it stands in the energy-drift column where a live
-row's drift stands, and its error cell is a dash.
+row's drift stands, and its error cell is a dash; a `SineGordon` record's energy is that of the old
+density, whose vacuum has the energy density `−2`, so the same absolute deviation reads about twice
+as large there as in a live row.
 
 Every file the scripts write under `--runs-dir` and `--results-dir` is written through
 `atomic_write`: a sibling temporary carrying the destination's extension, renamed over it. Its name
