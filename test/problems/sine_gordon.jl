@@ -22,7 +22,7 @@ include("../helpers/testsetup.jl")
         @test energy isa T
         @test energy≈(c * T(0.09) + T(0.04)) / 2 + 2 rtol=8 * eps(T)
 
-        # The potential `−(1 − cos u)` leaves the Euler–Lagrange equation unchanged.
+        # The potential `−(1 − cos u)` gives `∂L/∂u = −sin u`, the sine-Gordon equation's term.
         for u in (T(0.5), T(-1.25), T(2))
             ∂u = derivative_u(density, u, T(0.3), T(-0.2), params)
             @test ∂u isa T
