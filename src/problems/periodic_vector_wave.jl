@@ -54,8 +54,9 @@ end
     frequency(params)
 
 The frequency `ω = √(c²k² + m² + βa²)` of the rotating wave. Throws `ArgumentError` where
-`c²k² + m² + βa² ≤ 0`, because the rotating wave then has no real frequency. A non-finite
-parameter is not guarded: it gives a non-finite frequency.
+`c²k² + m² + βa² ≤ 0`, because the rotating wave then has no real frequency. The guard does not
+test finiteness: a `NaN` or infinite parameter gives a non-finite frequency, or the `ArgumentError`
+where it makes `c²k² + m² + βa²` equal `-Inf`.
 """
 function frequency(params)
     ω² = params.c^2 * params.k^2 + params.m^2 + params.β * params.a^2

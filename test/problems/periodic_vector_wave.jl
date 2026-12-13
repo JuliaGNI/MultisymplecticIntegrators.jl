@@ -186,7 +186,7 @@ end
         @test PeriodicVectorWave.frequency(still.params)≈sqrt(T(0.25) + T(0.25)) rtol=8 *
                                                                                       eps(T)
 
-        # A non-finite parameter is not guarded: it gives a NaN frequency and non-finite data.
+        # A `NaN` parameter is not guarded: it gives a NaN frequency and non-finite data.
         for name in (:c, :m, :β, :a)
             nan = merge(PeriodicVectorWave.default_parameters(), NamedTuple{(name,)}((NaN,)))
             @test isnan(PeriodicVectorWave.frequency(map(T, nan)))

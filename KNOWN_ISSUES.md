@@ -1055,9 +1055,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `airy_ai_and_prime(1e-300)` returns `(0.3550280538878172, -0.2588194037928068)`. The series of
   `Ai′` divides each term of the series of `Ai` by `z`, which is `0/0` at `z = 0`. The layer's
   arguments `z₂ + a x` lie in `[z₂, z₁] ⊂ [−4.1, −2.3]`, so no problem of the package reaches
-  `z = 0`. The series moved unchanged from the test helper of
-  `test/problems/space_dependent_and_periodic.jl`, where it had the same defect. The fix sums the
-  series of `Ai′` from its own terms, `z^(3k−1)` times the coefficient, with a test at `z = 0`
-  against `−3^(−1/3)/Γ(1/3)`.
+  `z = 0`. The fix sums the series of `Ai′` from its own terms, `z^(3k−1)` times the coefficient,
+  with a test at `z = 0` against `−3^(−1/3)/Γ(1/3)`.
 - kind: defect
-- found: 2026-12-13
+- found: 2026-12-13; the test helper `airy_ai_and_prime` of
+  `test/problems/space_dependent_and_periodic.jl` at `753b3e5` is the same series, with the same
+  defect

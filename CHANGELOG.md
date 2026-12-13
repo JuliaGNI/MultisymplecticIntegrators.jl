@@ -1042,7 +1042,7 @@ keeping.
   and it satisfies the discrete multisymplectic conservation law `δₜω + δₓκ = 0` per box. A density
   outside its class raises an `ArgumentError`, and the class is decided on the partial derivatives
   the density supplies rather than on the problem's type or its component count, so `SineGordon`'s
-  `½(c v² − w²) + 1 + cos u` is in it and `LinearTransport`'s doubled field is not. The package's
+  `½(c v² − w²) − (1 − cos u)` is in it and `LinearTransport`'s doubled field is not. The package's
   diagnostics gain `solution_error(problem, result)`, the error of every stored step against the
   problem's exact solution and `nothing` where the problem has none, `noether_charge`, the rotation
   charge of a density with that symmetry and `nothing` for one without it,
