@@ -53,17 +53,26 @@ keeping.
     `ErrorException`, "Nonlinear solver failed at timestep n=…", before the package's rule. The
     warnings are GeometricIntegratorsBase's, "GeometricSolvers returned <code> at timestep n=…
     (failure k of this run)", and a step that the rule rejects still warns a second time (K97).
-  - The solver options of a `SpaceTimeMethod` are the package's own `default_options`:
-    `min_iterations = 1`, `f_abstol = 8 eps(T)` and `f_reltol = √eps(T)`, with `T` the element type
-    of the problem. They are GeometricIntegratorsBase's `default_options` with its `f_reltol = 0`
-    replaced by the relative tolerance that GeometricSolvers applied before, so that a step that
-    ends at round-off above `f_abstol` converges under the package's rule
-    `residual ≤ f_abstol + f_reltol · r₀`; at `f_reltol = 0` every step of the sine-Gordon slab
+  - The solver options of a `SpaceTimeMethod` are the package's own `default_options`, with `T`
+    the element type of the problem: GeometricIntegratorsBase's `min_iterations = 1`,
+    `f_abstol = 8 eps(T)` and `f_reltol = 0`, with the tolerances of the method's family in place
+    of its own. At GeometricIntegratorsBase's tolerances every step of the sine-Gordon slab
     (residual about `1.5e-14` in `Float64`) and of the box scheme would be recorded as not
-    converged. The options cover the slab of every ansatz, its direct linear solve included, and
-    the box scheme. The fixed-boundary network keeps the options of its family: `f_abstol = 0`, its
-    measured `f_reltol` and 300 iterations. A caller's `f_abstol` or `f_reltol` keyword replaces
-    the default.
+    converged under the package's rule `residual ≤ f_abstol + f_reltol · r₀`, because a step ends
+    at the round-off of its residual, above `8 eps(T)`. Four round-off families solve at
+    `f_abstol = c eps(T)` and `f_reltol = 0`, so that a step stops near that round-off: the slab
+    of a tensor B-spline ansatz at `c = 1000`, its direct linear solve at `c = 300`, the slab of a
+    symbolic ansatz at `c = 600` and the box scheme at `c = 3000`, each at least ten times the
+    largest residual floor measured for the family in `Float64` and `Float32`
+    (`scripts/tolerance_floors.jl`). Every other `SpaceTimeMethod`, with no measured floor, solves
+    at `f_abstol = 8 eps(T)` and `f_reltol = √eps(T)`. The fixed-boundary network keeps the options
+    of its family, with 300 iterations: at `Float64` `f_abstol = 0` and its measured
+    `f_reltol = 1e-8`, and at `Float32` `f_abstol = 8e-5` and `f_reltol = 0`, ten times or more
+    above the floor of its steps on `Wave`, in place of the measured `f_reltol = 3e-2`, which
+    stopped each step after one iteration far above that floor; `fixed_boundary_f_reltol(Float32)`
+    stays `3.0f-2`. A caller's `f_abstol` or `f_reltol` keyword replaces the default of that key
+    alone, so a caller who names `f_reltol` on a round-off family solves at the family's
+    `f_abstol` beside it.
   - `integrate_steps!`, `DirectLinearSolve` and the package's `initsolver` of a SimpleSolvers
     method are gone; `solver(integrator).options` replaces `config(solver(integrator))`. K63, K92
     and K93, which only a caller's SimpleSolvers `Newton` reached, are removed from
@@ -72,9 +81,10 @@ keeping.
     GeometricIntegratorsBase 0.7 gave the abstract `SolverStatus`.
   - The tests that ran a SimpleSolvers method are removed with it. The test helpers `converging(T)`
     and `converging_reltol(T)` are removed too: the call sites that passed them no longer name
-    `f_reltol = sqrt(eps(T))` and run at the default `f_reltol` of a `SpaceTimeMethod`, and test R3
-    of `test/ansatz/tensor_bspline.jl` pins that default, `options.f_reltol == sqrt(eps(T))`.
-    A test that passes its own options keeps them.
+    `f_reltol = sqrt(eps(T))` and run at the default options of their method. Test R3 of
+    `test/ansatz/tensor_bspline.jl` pins the defaults of the direct linear solve and of the
+    nonlinear slab, and a testset of `test/integration/step_outcome.jl` pins the default of each
+    family in `Float64` and `Float32`. A test that passes its own options keeps them.
   - `scripts/Project.toml` loses SimpleSolvers too, and bounds GeometricIntegratorsBase by `"0.8"`
     and GeometricSolutions by `"0.7.4"`. Its `ForwardDiff` bound is the package's, `"1.4"`, not
     `"0.10, 1"`. Its `SimpleSplines` bound is the package's, `"0.4, 0.5"`,
@@ -284,8 +294,9 @@ keeping.
     entry ends just above its `f_reltol = 1e-12`, where SimpleSolvers' `Newton()` converged it
     (K109).
   - At `f_reltol = √eps(T)`, GeometricSolvers' own default, in `Float32` a step can end after one
-    iteration where SimpleSolvers took two (K108); `f_reltol = √eps(T)` is the default of a
-    `SpaceTimeMethod` (the entry *The package runs on GeometricIntegratorsBase 0.8*).
+    iteration where SimpleSolvers took two (K108); the default of a tensor B-spline slab,
+    `f_abstol = 1000 eps(T)` at `min_iterations = 1`, accepts that first iterate too (the entry
+    *The package runs on GeometricIntegratorsBase 0.8*).
   - `regularization_factor` and `verbosity` raise GeometricIntegratorsBase's `ArgumentError` when
     the integrator is built; a network's regularisation is the field `regularization` of a
     `GeometricSolvers.Newton`.
@@ -411,7 +422,7 @@ keeping.
   that eliminates a block reports the norm of its outer equations as `fnorm`, so its residual is the
   whole system's norm, evaluated once at the iterate it returns. The step's
   verdict is `step_converged` on these norms, not GeometricSolvers' return code. A fixed-boundary
-  network solves at its family's `f_reltol`, `f_abstol = 0` and cap of 300 iterations. The options
+  network solves at its family's options and cap of 300 iterations. The options
   `regularization_factor` and `verbosity` are refused with GeometricIntegratorsBase's
   `ArgumentError` when the integrator is built, as is `linear_solver_method` with a
   GeometricSolvers method other than `Newton`; a
@@ -892,7 +903,8 @@ keeping.
   `1e-12` at `Float64` and `10 * eps(T)` at another element type, and `LevenbergMarquardt` — damped
   by a shift on the singular values, with the bubble's output weights eliminable by an inner Newton
   solve — is a solver a caller names. A step converges when `residual ≤ f_abstol + f_reltol · r₀`,
-  at `f_abstol = 0` and the element type's own `f_reltol`: the dead branch's twenty steps on `Wave`
+  by default at `f_abstol = 0` and the element type's own `f_reltol` at `Float64`, and at
+  `f_abstol = 8e-5` and `f_reltol = 0` at `Float32`: the dead branch's twenty steps on `Wave`
   all reach it at `Float64`, and a live-branch row records its convergence flags and asserts none
   of them. `fixed_boundary_f_reltol(T)` is the one place that constant lives, at the two element
   types the family measured it for: a third type is refused, and a caller at such a type names its

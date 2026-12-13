@@ -631,8 +631,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 - location: `src/couplings/fixed_boundary.jl` `function fixed_boundary_f_reltol(`,
   `function default_options(`
-- evidence: a step converges at `r ≤ f_abstol + f_reltol · r₀`, and the family's defaults are
-  `f_reltol = 1e-8` and `f_abstol = 0`. The case is a problem with a position-dependent density
+- evidence: a step converges at `r ≤ f_abstol + f_reltol · r₀`, and the family's `Float64`
+  defaults are `f_reltol = 1e-8` and `f_abstol = 0`. The case is a problem with a position-dependent density
   parameter, which the package does not hold, on 71 cells at `h = 0.1499` over 119 steps, `:tsr`,
   with `FixedBoundaryNetwork(Sx = 8, St = 10, ncells = 20, nq = (6, 4))`, `Continuation()` and
   SimpleSolvers' `Newton()`, in `Float64` (Julia 1.13, SimpleSolvers 0.14). Step 80 stops after 37
