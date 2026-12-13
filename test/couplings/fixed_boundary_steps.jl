@@ -586,25 +586,35 @@ end
 @testset "N14 the family's tolerance reaches a GeometricSolvers method" begin
     # N14: `default_options` hands the tolerance on unresolved, and the family's `initsolver` fills
     # it in, because `GeometricIntegrator` merges `default_options` before the caller's keywords.
-    # Any GeometricSolvers method is solved at the family's options: `f_abstol = 0`, the element
-    # type's measured `f_reltol` and the cap of 300 where the caller names none, the caller's own
-    # where it names them, and GeometricSolvers' `min_iterations = 0`, since the family names none.
-    reltol = Dict(Float64 => 1e-8, Float32 => 3.0f-2)
+    # Any GeometricSolvers method is solved at the family's options where the caller names none:
+    # at `Float64`, `f_abstol = 0` with the measured `f_reltol = 1e-8`; at `Float32`,
+    # `f_abstol = 8e-5` with `f_reltol = 0`; the cap of 300 at both. The caller's own options
+    # replace each default on its own, and GeometricSolvers' `min_iterations = 0` holds, since the
+    # family names none.
+    abstol = Dict(Float64 => 0.0, Float32 => 8.0f-5)
+    reltol = Dict(Float64 => 1e-8, Float32 => 0.0f0)
     for T in (Float64, Float32),
-        s in (GeometricSolvers.Newton(), GeometricSolvers.Picard(), LevenbergMarquardt())
+        s in (nothing, GeometricSolvers.Newton(), GeometricSolvers.Picard(),
+            LevenbergMarquardt())
 
         problem = clause_problem(:wave; T = T)
         method = SpaceTimeGalerkin(fixed_ansatz(problem), FixedBoundary())
-        options = solver(GeometricIntegrator(problem, method; solver = s)).options
+        build(; kwargs...) = s === nothing ?
+                             GeometricIntegrator(problem, method; kwargs...) :
+                             GeometricIntegrator(problem, method; solver = s, kwargs...)
+        options = solver(build()).options
         @test options isa GeometricSolvers.Options{T}
-        @test options.f_abstol == 0
+        @test options.f_abstol === abstol[T]
         @test options.f_reltol === reltol[T]
         @test options.max_iterations == 300
         @test options.min_iterations == 0
-        named = solver(GeometricIntegrator(problem, method; solver = s,
-            f_reltol = 1e-6, max_iterations = 40)).options
+        named = solver(build(; f_reltol = 1e-6, max_iterations = 40)).options
         @test named.f_reltol == T(1e-6)
+        @test named.f_abstol === abstol[T]
         @test named.max_iterations == 40
+        named = solver(build(; f_abstol = 1e-4)).options
+        @test named.f_abstol == T(1e-4)
+        @test named.f_reltol === reltol[T]
     end
     # at an element type the family has not measured, a caller that names the tolerance keeps it ...
     big = WF.problem(T = BigFloat, timespan = (big"0.0", big"0.1"), timestep = big"0.05",
@@ -621,6 +631,21 @@ end
     # solver resolves the tolerance as every other one does
     @test_throws r"^ArgumentError: the fixed-boundary network has no measured f_reltol at BigFloat; name the tolerance as an option of its own$" GeometricIntegrator(
         big, big_method)
+end
+
+@testset "the family's Float32 default run" begin
+    # At `f_abstol = 8e-5` and `f_reltol = 0` each step of `Wave` iterates past its first Newton
+    # iterate down to the tolerance: the floor of these two steps is `7.3e-6` and `2.2e-6`, a
+    # factor 10 or more below it (`scripts/tolerance_floors.jl`).
+    problem = clause_problem(:wave; steps = 2, T = Float32)
+    method = SpaceTimeGalerkin(clause_ansatz(problem), FixedBoundary())
+    result = integrate(problem, method)
+    @test result.solution.retcode == GeometricSolutions.ReturnCode.Success
+    @test eltype(result.solution.u[2]) === Float32
+    @test length(result.stats.residuals) == 2
+    @test all(result.stats.converged)
+    @test all(≥(2), result.stats.iterations)
+    @test all(≤(8.0f-5), result.stats.residuals)
 end
 
 @testset "N14 one converged slab under GeometricSolvers.Newton" begin

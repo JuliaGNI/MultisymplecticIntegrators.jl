@@ -212,10 +212,12 @@ if !@isdefined(FixedBoundaryData)
     `2.96e-10` under this rule, with the rank cut of the pivoted QR at `1e-12`; the tolerance is not
     what limits that run, since the factorization's own cut leaves one step at `3.0e-8`.
     `Float32` is `3.0f-2`, the value measured on the family's affine control at that element type,
-    whose worst ratio is `1.365e-2`; it is never the `Float64` value converted. Any other element
-    type is refused rather than given the floor of its own round-off: the rule is a measurement on
-    the family's control and not a formula, so a run at another type names the tolerance it is
-    solved at as an option of its own, and a run that names none is told the type it asked for.
+    whose worst ratio is `1.365e-2`; it is never the `Float64` value converted. The family's
+    default options at `Float32` do not take it: they solve at `f_abstol = 8e-5` and
+    `f_reltol = 0` (see `default_options`). Any other element type is refused rather than given
+    the floor of its own round-off: the rule is a measurement on the family's control and not a
+    formula, so a run at another type names the tolerance it is solved at as an option of its own,
+    and a run that names none is told the type it asked for.
     """
     fixed_boundary_f_reltol(::Type{Float64}) = 1e-8
 
@@ -230,12 +232,13 @@ if !@isdefined(FixedBoundaryData)
         resolved_f_reltol(options, ::Type{T})
 
     The solver options with their `f_reltol` filled in: the caller's own where it names one, and
-    [`fixed_boundary_f_reltol`](@ref) at the element type where it does not. [`default_options`](@ref)
-    hands the tolerance on as `nothing` rather than resolving it there, because
-    `GeometricIntegrator` merges the default bundle into the caller's keywords before any solver is
-    built: only here is a caller's own `f_reltol` known, and only a caller that names none reaches
-    the element type's measured value. Options with no `f_reltol` key at all belong to a method of
-    another family and come back as they are.
+    [`fixed_boundary_f_reltol`](@ref) at the element type where it does not. Outside `Float32`,
+    [`default_options`](@ref) hands the tolerance on as `nothing` rather than resolving it there,
+    because `GeometricIntegrator` merges the default bundle into the caller's keywords before any
+    solver is built: only here is a caller's own `f_reltol` known, and only a caller that names none
+    reaches the element type's measured value. Options with no `f_reltol` key at all belong to a
+    method of another family and come back as they are, and so do the `Float32` defaults, whose
+    `f_reltol` is `0`.
     """
     function resolved_f_reltol(options::NamedTuple, ::Type{T}) where {T}
         haskey(options, :f_reltol) || return options
@@ -405,21 +408,30 @@ else
     @doc """
         default_options(method, problem)
 
-    The family's solver options: a step converges on the rule of `step_converged` at
-    `f_abstol = 0` and the element type's own relative tolerance, and a solve is capped at 300
-    iterations. They are the defaults of the family's GeometricSolvers `Newton`, and of the
-    [`LevenbergMarquardt`](@ref) a caller may name instead, so that an affine control and a dead
-    branch are measured under one rule.
+    The family's solver options: a step converges on the rule of `step_converged`, and a solve is
+    capped at 300 iterations. At `Float32` a step converges at `f_abstol = 8e-5` and
+    `f_reltol = 0`: on `Wave` at `h = 0.05` the floor of its residual is `7.3e-6` and `2.2e-6` on
+    the first two steps (`scripts/tolerance_floors.jl`), and the relative tolerance
+    `fixed_boundary_f_reltol(Float32) = 3e-2` would stop each step after one iteration, far above
+    it. At every other element type a step converges at `f_abstol = 0` and the element type's
+    own relative tolerance. The options are the defaults of the family's GeometricSolvers
+    `Newton`, and of the [`LevenbergMarquardt`](@ref) a caller may name instead, so that an affine
+    control and a dead branch are measured under one rule.
 
-    The tolerance is handed on as `nothing`, because `GeometricIntegrator` merges these defaults
-    into the caller's keywords before any solver is built: the family's `initsolver` resolves it from
-    [`fixed_boundary_f_reltol`](@ref) once the caller's own keywords are known, so that a caller who
-    names an `f_reltol` at an element type the family has not measured is not refused for it.
+    Outside `Float32` the relative tolerance is handed on as `nothing`, because
+    `GeometricIntegrator` merges these defaults into the caller's keywords before any solver is
+    built: the family's `initsolver` resolves it from [`fixed_boundary_f_reltol`](@ref) once the
+    caller's own keywords are known, so that a caller who names an `f_reltol` at an element type
+    the family has not measured is not refused for it.
     """
     function default_options(
             method::SpaceTimeGalerkin{<:FixedBoundaryNetwork},
             problem::LagrangianPDEProblem)
         T = datatype(problem)
+        if T === Float32
+            return (f_abstol = 8.0f-5, f_reltol = 0.0f0,
+                max_iterations = LM_MAX_ITERATIONS)
+        end
         return (f_abstol = zero(T), f_reltol = nothing,
             max_iterations = LM_MAX_ITERATIONS)
     end
@@ -430,12 +442,13 @@ else
     A fixed-boundary integrator's solver for a GeometricSolvers method, built from the options the
     integrator was handed, with the family's tolerance resolved here.
 
-    [`default_options`](@ref) hands `f_reltol` on as `nothing`, because `GeometricIntegrator` merges
-    those defaults into the caller's keywords before any solver is built. Here the caller's own
-    keywords are known: a caller who names an `f_reltol` keeps it, and one who names none is solved
-    at [`fixed_boundary_f_reltol`](@ref) of the problem's element type, or refused at an element
-    type the family has not measured. The family's other options, `f_abstol = 0` and the cap of 300
-    iterations, reach the solver as the caller's own options do.
+    Outside `Float32`, [`default_options`](@ref) hands `f_reltol` on as `nothing`, because
+    `GeometricIntegrator` merges those defaults into the caller's keywords before any solver is
+    built. Here the caller's own keywords are known: a caller who names an `f_reltol` keeps it, and
+    one who names none is solved at [`fixed_boundary_f_reltol`](@ref) of the problem's element
+    type, or refused at an element type the family has not measured. The family's other options,
+    its `f_abstol` (`8e-5` at `Float32`, `0` at every other element type), the `Float32`
+    `f_reltol = 0` and the cap of 300 iterations, reach the solver as the caller's own options do.
 
     A `GeometricSolvers.Newton` reaches this method with its linear solve settled: an
     `SVDFactorization` with no cut of its own is cut at [`fixed_boundary_qr_cut`](@ref) first. Any
