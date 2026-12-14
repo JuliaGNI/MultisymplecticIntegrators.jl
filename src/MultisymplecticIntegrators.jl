@@ -155,6 +155,13 @@ export LowVariationalCoupling
 include("couplings/low_variational_2d.jl")
 include("couplings/low_variational_3d.jl")
 
+# the 1D1V Fourier-field particle ansatz, its samplers and its generating-function couplings
+include("ansatz/vlasov_genfun.jl")
+export GeneratingFunctionVlasovAnsatz, HaltonSampler, QuietStartSampler, sample_particles
+
+include("couplings/vlasov_genfun.jl")
+export ComposedFlowMapVlasov, PoincareGeneratingVlasov, Type2GeneratingVlasov
+
 export Continuation, FitTo, Projection, InitialCondition, PreviousSlab
 export ExactSolution, TargetFunction
 export default_fit

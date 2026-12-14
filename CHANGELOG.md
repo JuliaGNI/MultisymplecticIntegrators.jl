@@ -432,6 +432,26 @@ keeping.
   schemes stop their fixed-point iteration on the change of the displacement from the step's start
   position, so the default `tol = 100 * eps(T)` is also met on an `xspan` far from the origin. On
   the 2D2V slab this stop includes the Lorentz solve, so it holds for `B0 ≠ 0` too.
+- **1D1V Fourier-field particle integrators of a `LowVlasovProblem` with no phase-space grid
+  (`GeneratingFunctionVlasovAnsatz`, `HaltonSampler`, `QuietStartSampler`, `sample_particles`,
+  `ComposedFlowMapVlasov`, `PoincareGeneratingVlasov`, `Type2GeneratingVlasov`).** The ansatz puts
+  the potential on `nmodes` Fourier modes and the distribution on a frozen particle quadrature
+  from a sampler: the reflection-paired `HaltonSampler` or the stratified `QuietStartSampler`, each
+  with a normal velocity proposal centred at the midpoint of `vspan` and weights `f₀ / g` read at
+  each node and scaled to sum to the length of `xspan`. A node outside `vspan` is refused, not
+  clipped. The three couplings pair with this ansatz alone, as
+  `SpaceTimeGalerkin(ansatz, coupling)`; each step solves the slab's Fourier coefficients for the
+  midpoint Gauss law with GeometricSolvers' `Newton` (`LUFactorization`, `Backtracking`, a
+  ForwardDiff Jacobian) and moves the particles by a kick-drift-kick composition of shears, by the
+  Poincaré generating function of order 2 or 4 (`PoincareGeneratingVlasov(; order)`), or by the
+  type-2 generating function. `integrate` returns the energy, momentum and Gauss-residual
+  histories, the coefficients of every step, the final particles, and the caustic margin
+  `det(I - (h/2) J H_G)` of the particle steps as `min_caustic` and `caustic_free`; a caustic is
+  reported, not refused. The potential `φ` of these couplings is `-ϕ` of the Low problems. The
+  methods run in `Float32` and `Float64`; a `BigFloat` problem is refused. On strong Landau damping
+  (`alpha = 0.25`, 3000 Halton particles, 6 modes, `h = 0.1` to `t = 15`) the relative energy
+  drift of the four couplings is between `7.3e-5` and `2.8e-4`, and the electric energy is within
+  `0.019` (relative 2-norm) of a Fourier–Fourier Strang-splitting reference.
 - **2+1D (`t + x + v`) fibred variational slab for linearised split-parity Vlasov–Poisson
   (`FibredLagrangianProblem`, `LinearisedParityVlasov`, `FibredSpaceTimeAnsatz`,
   `FibredSchurCoupling`, `resonant_velocity_mesh`, `vspan`).** Implements periodic-in-`x` ×

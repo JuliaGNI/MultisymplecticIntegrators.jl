@@ -1,0 +1,636 @@
+using ForwardDiff: ForwardDiff
+using JET
+using LinearAlgebra: det, norm
+using MultisymplecticIntegrators
+using Random: Xoshiro, randn
+using SpecialFunctions: erfinv
+using Test
+
+const M = MultisymplecticIntegrators
+
+include("../helpers/testsetup.jl")
+include("../helpers/nonlinear_vp_reference.jl")
+
+# The four couplings of the generating-function ansatz, by name.
+const GENFUN_COUPLINGS = (
+    "composed" => ComposedFlowMapVlasov(),
+    "poincare2" => PoincareGeneratingVlasov(order = 2),
+    "poincare4" => PoincareGeneratingVlasov(order = 4),
+    "type2" => Type2GeneratingVlasov())
+
+const PROBES = ((0.7, 0.4), (2.3, -1.2), (5.1, 2.1), (9.4, -0.3))
+
+landau_f0(alpha; k = 0.5) = (x, v) -> (1 + alpha * cos(k * x)) * exp(-v^2 / 2) / sqrt(2π)
+function two_stream_f0(alpha; k = 0.5)
+    (x, v) -> (1 + alpha * cos(k * x)) * v^2 * exp(-v^2 / 2) /
+              sqrt(2π)
+end
+
+# Whether `f()` throws an `ArgumentError` whose message matches `pattern`; the type and the message
+# come from one call, and another exception or none gives `false`.
+function throws_argument(pattern::Regex, f)
+    try
+        f()
+    catch e
+        return e isa ArgumentError && occursin(pattern, e.msg)
+    end
+    return false
+end
+
+function relative_drift(r)
+    maximum(abs.(r.total_energy .- r.total_energy[1])) / abs(r.total_energy[1])
+end
+relative_error(a, b) = norm(a .- b) / norm(b)
+
+# The field of a problem and an ansatz of `nmodes` modes.
+function field_of(problem::LowVlasovProblem{T}, nmodes) where {T}
+    x_a, x_b = xspan(problem)
+    return M._FourierField1D{T}(x_a, x_b - x_a, nmodes)
+end
+
+# The step map `(x, v) ↦ (x_{n+1}, v_{n+1})` of a coupling on the fixed field of `θ`.
+step_map(c, f, θ, h) = z -> begin
+    x1, v1, _, _, _ = M._particle_step(c, f, θ, z[1], z[2], h)
+    [x1, v1]
+end
+
+# The largest `|det DΨ - 1|` of the ForwardDiff Jacobian of the step map at the probe points.
+function det_defect(c, f, θ, h, probes = PROBES)
+    T = eltype(θ)
+    return maximum(probes) do (x, v)
+        abs(det(ForwardDiff.jacobian(step_map(c, f, θ, h), [T(x), T(v)])) - 1)
+    end
+end
+
+# The largest `|det DΨ - 1|` over every stored `θ_n` of a run.
+function run_det_defect(c, f, r, h)
+    return maximum(det_defect(c, f, θ, h) for θ in eachcol(r.coefficients))
+end
+
+@testset "Generating-function Vlasov 1D1V (Fourier field, particles)" begin
+    L = 4π
+    landau = NonlinearVlasovPoisson.landau_damping(;
+        k = 0.5, alpha = 0.25, vmax = 6, timespan = (0, 15), timestep = 0.1)
+    landau_ansatz = GeneratingFunctionVlasovAnsatz(;
+        sampler = HaltonSampler(npairs = 1500, sigma = 1.6), nmodes = 6)
+    landau_field = field_of(landau, 6)
+    landau_runs = Dict(name => integrate(landau, SpaceTimeGalerkin(landau_ansatz, c))
+    for (name, c) in GENFUN_COUPLINGS)
+    landau_ref = reference_nonlinear_vp(landau_f0(0.25), L, 6.0, 15.0, 0.05;
+        Nx = 64, Nv = 128).E_pot[1:2:end]
+    landau_errors = Dict(name => relative_error(r.electric_energy, landau_ref)
+    for (name, r) in landau_runs)
+    landau_defects = Dict(name => run_det_defect(c, landau_field, landau_runs[name], 0.1)
+    for (name, c) in GENFUN_COUPLINGS)
+
+    two_stream = NonlinearVlasovPoisson.two_stream(;
+        k = 0.5, alpha = 0.05, vmax = 7, timespan = (0, 20), timestep = 0.1)
+    two_stream_ansatz = GeneratingFunctionVlasovAnsatz(;
+        sampler = HaltonSampler(npairs = 2000, sigma = 1.6), nmodes = 6)
+    two_stream_field = field_of(two_stream, 6)
+    two_stream_ref = reference_nonlinear_vp(two_stream_f0(0.05), L, 7.0, 20.0, 0.05;
+        Nx = 64, Nv = 128).E_pot[1:2:end]
+
+    @testset "Composed flow map: Landau damping against the Strang reference" begin
+        c = ComposedFlowMapVlasov()
+        r = landau_runs["composed"]
+        @test r.converged
+        @test r.min_caustic == 1
+        @test landau_defects["composed"] < 1e-14
+        # The end-to-end inverse: each step undone with -h and its stored θ_n, in reverse order.
+        x0 = sample_particles(landau_ansatz.sampler, landau)
+        inverse_error = maximum(1:20) do p
+            x, v = r.positions[p], r.velocities[p]
+            for n in size(r.coefficients, 2):-1:1
+                x, v, _, _, _ = M._particle_step(
+                    c, landau_field, r.coefficients[:, n], x, v,
+                    -0.1)
+            end
+            dx = mod(x - x0.positions[p] + L / 2, L) - L / 2
+            hypot(dx, v - x0.velocities[p])
+        end
+        @test inverse_error < 1e-11
+        @test maximum(r.gauss_residual) < 1e-12
+        @test relative_drift(r) < 5e-3
+        @test landau_errors["composed"] < 0.08
+        @test r.times ≈ collect(0:0.1:15)
+        @test size(r.coefficients) == (12, 150)
+    end
+
+    # The filamentation and trapping of the two-stream instability, with the composed flow map; the
+    # order-2 run is among the self-consistent runs.
+    @testset "Torture tests" begin
+        c = ComposedFlowMapVlasov()
+        r = integrate(two_stream, SpaceTimeGalerkin(two_stream_ansatz, c))
+        @test r.converged
+        @test run_det_defect(c, two_stream_field, r, 0.1) < 1e-14
+        x0 = sample_particles(two_stream_ansatz.sampler, two_stream)
+        inverse_error = maximum(1:20) do p
+            x, v = r.positions[p], r.velocities[p]
+            for n in size(r.coefficients, 2):-1:1
+                x, v, _, _, _ = M._particle_step(c, two_stream_field, r.coefficients[:, n],
+                    x, v, -0.1)
+            end
+            dx = mod(x - x0.positions[p] + L / 2, L) - L / 2
+            hypot(dx, v - x0.velocities[p])
+        end
+        @test inverse_error < 1e-10
+        @test maximum(r.gauss_residual) < 1e-12
+        @test relative_drift(r) < 1e-2
+        @test maximum(r.electric_energy) / r.electric_energy[1] > 15
+        @test abs(maximum(r.electric_energy) - maximum(two_stream_ref)) /
+              maximum(two_stream_ref) < 0.05
+    end
+
+    # The fixed potential of the order and derivative testsets.
+    fixed_θ(T) = T[0.25, 0.08, 0.05, -0.04]
+    fixed_field(T) = M._FourierField1D{T}(zero(T), T(4π), 2)
+
+    @testset "Order on a fixed potential" begin
+        f = fixed_field(Float64)
+        θ = fixed_θ(Float64)
+        function endpoint(c, h, nsteps)
+            x, v = 0.7, 0.9
+            for _ in 1:nsteps
+                x, v, _, _, _ = M._particle_step(c, f, θ, x, v, h)
+            end
+            return x, v
+        end
+        xr, vr = endpoint(PoincareGeneratingVlasov(order = 4), 0.0025, 640)
+        errors(c) = map((0.4, 0.2, 0.1)) do h
+            x, v = endpoint(c, h, round(Int, 1.6 / h))
+            hypot(x - xr, v - vr)
+        end
+        e2 = errors(PoincareGeneratingVlasov(order = 2))
+        e4 = errors(PoincareGeneratingVlasov(order = 4))
+        et = errors(Type2GeneratingVlasov())
+        @test 1.85 < log2(e2[2] / e2[3]) < 2.15
+        @test 3.80 < log2(e4[2] / e4[3]) < 4.20
+        @test 1.75 < log2(et[2] / et[3]) < 2.25
+        @test e4[3] < 1e-3 * e2[3]
+        @test det_defect(PoincareGeneratingVlasov(order = 4), f, θ, 0.3) < 1e-13
+        @test det_defect(Type2GeneratingVlasov(), f, θ, 0.3) < 1e-14
+    end
+
+    @testset "Hand-coded derivatives against ForwardDiff, $T" for T in (Float64, Float32)
+        f = fixed_field(T)
+        θ = fixed_θ(T)
+        h = T(0.4)
+        bound = T(1e-13) * (T === Float32 ? 2^29 : 1)
+        agrees(a, b) = abs(a - b) ≤ bound * max(1, abs(b))
+        φ(x) = M._phi(f, θ, x)
+        D(g) = x -> ForwardDiff.derivative(g, x)
+        for (x, v) in PROBES
+            x, v = T(x), T(v)
+            d1, d2, d3, _ = M._phi_derivatives(f, θ, x)
+            @test agrees(d1, D(φ)(x))
+            @test agrees(d2, D(D(φ))(x))
+            @test agrees(d3, D(D(D(φ)))(x))
+            @test typeof(d1) === T
+
+            g = ForwardDiff.gradient(z -> M._g4(f, θ, z[1], z[2], h), [x, v])
+            Gx, Gv = M._g4_gradient(f, θ, x, v, h)
+            @test agrees(Gx, g[1])
+            @test agrees(Gv, g[2])
+
+            # The Newton matrices against the Jacobian of their residuals in the displacement.
+            δ = T[0.13, -0.07]
+            J2 = ForwardDiff.jacobian(
+                z -> collect(M._order2_residual(f, θ, x, v, z[1], z[2], h)), δ)
+            m2 = M._order2_matrix(f, θ, x, δ[1], h)
+            J4 = ForwardDiff.jacobian(
+                z -> collect(M._order4_residual(f, θ, x, v, z[1], z[2], h)), δ)
+            m4 = M._order4_matrix(f, θ, x, δ[1] / 2, v + δ[2] / 2, h)
+            Jt = ForwardDiff.jacobian(
+                z -> collect(M._type2_residual(f, θ, x, v, z[1], z[2], h)), δ)
+            mt = M._type2_matrix(f, θ, x, h)
+            for (J, m) in ((J2, m2), (J4, m4), (Jt, mt))
+                @test all(agrees.(collect(m), vec(permutedims(J))))
+            end
+        end
+    end
+
+    @testset "The caustic margin and its threshold" begin
+        f = M._FourierField1D{Float64}(0.0, 2π, 1)
+        θ = [2.0, 0.0]
+        c2 = PoincareGeneratingVlasov(order = 2)
+        margin(c, h) = M._particle_step(c, f, θ, 0.0, 0.0, h)[4]
+        @test margin(c2, 1.2) ≈ 1 - 1.2^2 / 2
+        @test margin(c2, 1.2) > 0
+        @test margin(c2, 1.6) ≈ 1 - 1.6^2 / 2
+        @test margin(c2, 1.6) < 0
+        @test margin(Type2GeneratingVlasov(), 0.3) > 0
+        @test abs(margin(Type2GeneratingVlasov(), 2.0) + 3) ≤ 8 * eps()
+        _, d2, _, _ = M._phi_derivatives(f, θ, 0.0)
+        @test abs(margin(c2, 1.2) - caustic_margin([d2 0; 0 1], 1.2).det_margin) ≤ 8 * eps()
+    end
+
+    @testset "Self-consistent runs: $name" for name in ("poincare2", "poincare4", "type2")
+        r = landau_runs[name]
+        @test r.converged
+        @test landau_defects[name] < 1e-13
+        @test 0.9 < r.min_caustic < 1
+        @test r.caustic_free
+        @test relative_drift(r) < 5e-3
+        name == "type2" || @test landau_errors[name] < 0.08
+    end
+
+    @testset "Self-consistent runs: two-stream, order 2" begin
+        c = PoincareGeneratingVlasov(order = 2)
+        r = integrate(two_stream, SpaceTimeGalerkin(two_stream_ansatz, c))
+        @test r.converged
+        @test run_det_defect(c, two_stream_field, r, 0.1) < 1e-13
+        @test relative_drift(r) < 1e-2
+    end
+
+    @testset "Quiet start against Halton and the δf control" begin
+        c = PoincareGeneratingVlasov(order = 2)
+        weak = NonlinearVlasovPoisson.landau_damping(;
+            k = 0.5, alpha = 0.05, vmax = 6, timespan = (0, 12), timestep = 0.1)
+        halton = HaltonSampler(npairs = 1500)
+        quiet = QuietStartSampler(nx = 15, nv = 200)
+        run_with(problem, sampler) = integrate(problem,
+            SpaceTimeGalerkin(GeneratingFunctionVlasovAnsatz(; sampler, nmodes = 6), c))
+        r_h = run_with(weak, halton)
+        r_q = run_with(weak, quiet)
+        ref = reference_nonlinear_vp(landau_f0(0.05), L, 6.0, 12.0, 0.1; Nx = 64, Nv = 128).E_pot
+        late = 81:121
+        floor_of(E) = maximum(abs.(E[late] .- ref[late]))
+
+        # The δf control: the Halton run with the Poisson weights w_p (1 - f_eq(v̄_p) / f0_p).
+        f = field_of(weak, 6)
+        p0 = sample_particles(halton, weak)
+        f0_nodes = [landau_f0(0.05)(x, v) for (x, v) in zip(p0.positions, p0.velocities)]
+        f_eq(v) = exp(-v^2 / 2) / sqrt(2π)
+        δf_weights(V) = [p0.weights[p] * (1 - f_eq(V[p]) / f0_nodes[p])
+                         for p in eachindex(V)]
+        function δf_run(nsteps, h)
+            X = copy(p0.positions)
+            V = copy(p0.velocities)
+            w = p0.weights
+            θ = zeros(12)
+            Ep = [M._poisson!(θ, f, X, δf_weights(V))]
+            Ek = [sum(w .* V .^ 2) / 2]
+            function residual(t)
+                y = zeros(eltype(t), 12)
+                vm = similar(t, length(X))
+                xm = similar(t, length(X))
+                for p in eachindex(X)
+                    _, v1, dm, _, _ = M._particle_step(c, f, t, X[p], V[p], h)
+                    xm[p] = X[p] + dm
+                    vm[p] = (V[p] + v1) / 2
+                end
+                M._poisson!(y, f, xm, δf_weights(vm))
+                return t .- y
+            end
+            for _ in 1:nsteps
+                for _ in 1:40
+                    r = residual(θ)
+                    maximum(abs, r) ≤ 100 * eps() * max(1, maximum(abs, θ)) && break
+                    θ = θ .- ForwardDiff.jacobian(residual, θ) \ r
+                end
+                for p in eachindex(X)
+                    X[p], V[p], _, _, _ = M._particle_step(c, f, θ, X[p], V[p], h)
+                    X[p] = mod(X[p], L)
+                end
+                push!(Ep, M._poisson!(θ, f, X, δf_weights(V)))
+                push!(Ek, sum(w .* V .^ 2) / 2)
+            end
+            Et = Ep .+ Ek
+            return Ep, maximum(abs.(Et .- Et[1])) / abs(Et[1])
+        end
+        Ep_δf, drift_δf = δf_run(120, 0.1)
+
+        floor_h = floor_of(r_h.electric_energy)
+        floor_q = floor_of(r_q.electric_energy)
+        @test r_h.converged && r_q.converged
+        @test floor_q < 0.1 * floor_h
+        @test floor_q < 5e-4
+        @test relative_drift(r_q) < 1e-5
+        @test maximum(r_q.gauss_residual) < 1e-13
+        @test run_det_defect(c, f, r_q, 0.1) < 1e-14
+        @test floor_of(Ep_δf) < 0.05 * floor_h
+        @test drift_δf > 100 * relative_drift(r_q)
+
+        strong = NonlinearVlasovPoisson.landau_damping(;
+            k = 0.5, alpha = 0.25, vmax = 6, timespan = (0, 15), timestep = 0.1)
+        ref_strong = reference_nonlinear_vp(landau_f0(0.25), L, 6.0, 15.0, 0.1;
+            Nx = 64, Nv = 128).E_pot
+        err_h = relative_error(run_with(strong, halton).electric_energy, ref_strong)
+        err_q = relative_error(run_with(strong, quiet).electric_energy, ref_strong)
+        @test err_q < 0.55 * err_h
+        @test err_q < 0.01
+    end
+
+    @testset "The weights read their own node, $T" for T in (Float64, Float32)
+        drifting(x, v, p) = exp(-(v - T(0.3))^2 / 2) / sqrt(T(2) * T(π))
+        function problem_of(f0)
+            LowVlasovProblem(; initial_distribution = f0, timespan = (zero(T), T(1)),
+                timestep = T(0.1), xspan = (zero(T), T(4π)), vspan = (-T(6), T(6)))
+        end
+        preset = NonlinearVlasovPoisson.landau_damping(; T, k = T(0.5), alpha = T(0.25),
+            vmax = T(6))
+        landau_scaled(s) = problem_of((x, v, p) -> s *
+                                                   NonlinearVlasovPoisson._landau_f0(x, v,
+            (k = T(0.5), alpha = T(0.25))))
+        for sampler in (HaltonSampler(npairs = 1500), QuietStartSampler(nx = 15, nv = 200))
+            d = sample_particles(sampler, problem_of(drifting))
+            @test abs(sum(d.weights .* d.velocities) / sum(d.weights) - T(0.3)) < 1e-2
+
+            pr = sample_particles(sampler, preset)
+            assert_no_upcast(pr, T)
+            @test abs(sum(pr.weights .* pr.velocities)) ≤
+                  16 * eps(T) * sum(pr.weights .* abs.(pr.velocities))
+            @test abs(sum(pr.weights) - T(4π)) ≤ 8 * eps(T) * T(4π)
+            @test all(≥(0), pr.weights)
+            @test all(x -> zero(T) ≤ x < T(4π), pr.positions)
+
+            unscaled = sample_particles(sampler, landau_scaled(one(T))).weights
+            for s in (T(3.7e8), T(2.9e-8))
+                scaled = sample_particles(sampler, landau_scaled(s)).weights
+                @test maximum(abs.(scaled .- unscaled) ./ unscaled) ≤ 8 * eps(T)
+            end
+        end
+    end
+
+    @testset "The inverse normal CDF is Acklam's approximation" begin
+        # Acklam's approximation has a relative error below 1.15e-9 on (0, 1).
+        for p in (1e-4, 0.01, 0.02, 0.03, 0.3, 0.5, 0.7, 0.97, 0.98, 0.99, 1 - 1e-4)
+            exact = sqrt(2) * erfinv(2p - 1)
+            @test abs(M._norminv(p) - exact) ≤ 1.2e-9 * abs(exact)
+        end
+    end
+
+    @testset "The status, the caustic and the Gauss residual of a step" begin
+        one_step = NonlinearVlasovPoisson.landau_damping(;
+            alpha = 0.25, timespan = (0, 0.1), timestep = 0.1)
+        ansatz = GeneratingFunctionVlasovAnsatz(;
+            sampler = HaltonSampler(npairs = 200, sigma = 1.6))
+        # A field solve capped at one Newton step stops above its tolerance at the first step.
+        capped = integrate(one_step,
+            SpaceTimeGalerkin(ansatz, PoincareGeneratingVlasov(max_iterations = 1)))
+        @test !capped.converged
+        @test capped.max_iterations == 1
+        # A particle solve capped at one Newton step misses its stop; the seam is the kernel's
+        # cap on the particle iterations, which is 30 in every run.
+        for order in (2, 4)
+            c = PoincareGeneratingVlasov(; order)
+            @test !M._integrate_genfun(one_step, ansatz, c, 1).converged
+            @test M._integrate_genfun(one_step, ansatz, c).converged
+        end
+
+        # The Gauss residual of the step, from the stored θ_1 and the sampled particles.
+        for (name, c) in GENFUN_COUPLINGS
+            r = integrate(one_step, SpaceTimeGalerkin(ansatz, c))
+            @test r.gauss_residual[1] == 0
+            f = field_of(one_step, 6)
+            θ = r.coefficients[:, 1]
+            p0 = sample_particles(ansatz.sampler, one_step)
+            y = zeros(12)
+            for p in eachindex(p0.positions)
+                _, _, dm, _, _ = M._particle_step(c, f, θ, p0.positions[p],
+                    p0.velocities[p], 0.1)
+                M._accumulate_modes!(y, f, p0.positions[p], p0.weights[p], dm)
+            end
+            M._modes_to_coefficients!(y, f)
+            @test r.gauss_residual[2] ≈ maximum(abs.(θ .- y)) rtol=8 * eps()
+            @test all(x -> 0 ≤ x ≤ 4π, r.positions)
+        end
+
+        # A step of h = 3 crosses a caustic; it is reported, not refused. The run's field solve
+        # fails there, so only the identity between the two stored fields is asserted.
+        caustic = integrate(
+            NonlinearVlasovPoisson.landau_damping(; alpha = 0.25, timespan = (0, 3), timestep = 3),
+            SpaceTimeGalerkin(ansatz, Type2GeneratingVlasov()))
+        @test caustic.caustic_free == (caustic.min_caustic > 0)
+    end
+
+    @testset "The ansatz is not a method" begin
+        ansatz = GeneratingFunctionVlasovAnsatz(; sampler = HaltonSampler(npairs = 10))
+        problem = NonlinearVlasovPoisson.landau_damping(; alpha = 0.25)
+        @test throws_argument(
+            r"^GeneratingFunctionVlasovAnsatz is an ansatz, not a method",
+            () -> integrate(problem, ansatz))
+        for method in (SpaceTimeGalerkin(ansatz),
+            SpaceTimeGalerkin(ansatz, LowVariationalCoupling()))
+            @test throws_argument(r"cannot pair with a GeneratingFunctionVlasovAnsatz",
+                () -> integrate(problem, method))
+        end
+        low_ansatz = LowFlowMapAnsatz(; degree = 3, ncells = 16, xspan = xspan(problem),
+            vspan = vspan(problem), nparticles = (24, 32))
+        low_method = SpaceTimeGalerkin(low_ansatz, PoincareGeneratingVlasov())
+        @test throws_argument(
+            r"^PoincareGeneratingVlasov cannot pair with a LowFlowMapAnsatz",
+            () -> integrate(problem, low_method))
+    end
+
+    @testset "The guards" begin
+        # Constructors: counts, order and sigma.
+        for (make, name) in ((n -> HaltonSampler(npairs = n), "npairs"),
+            (n -> QuietStartSampler(nx = n, nv = 2), "nx"),
+            (n -> QuietStartSampler(nx = 1, nv = n), "nv"),
+            (
+            n -> GeneratingFunctionVlasovAnsatz(; sampler = nothing, nmodes = n), "nmodes"),
+            (n -> ComposedFlowMapVlasov(max_iterations = n), "max_iterations"),
+            (n -> PoincareGeneratingVlasov(max_iterations = n), "max_iterations"),
+            (n -> Type2GeneratingVlasov(max_iterations = n), "max_iterations"))
+            @test throws_argument(Regex("^$name must be an integer, not a Bool"),
+                () -> make(true))
+            for n in (0, -1)
+                @test throws_argument(Regex("^$name must be ≥ 1"), () -> make(n))
+            end
+            # A non-integer count fails the `::Integer` keyword annotation; no guard writes it.
+            # ast-grep-ignore: test-throws-bare-type
+            @test_throws TypeError make(1.5)
+        end
+        @test throws_argument(r"^nv must be even", () -> QuietStartSampler(nx = 1, nv = 3))
+        for order in (1, 3, true, 4.0)
+            @test throws_argument(r"^order must be 2 or 4",
+                () -> PoincareGeneratingVlasov(; order))
+        end
+        for make in (s -> HaltonSampler(npairs = 1, sigma = s),
+            s -> QuietStartSampler(nx = 1, nv = 2, sigma = s))
+            @test throws_argument(r"^sigma must be a real number, not a Bool", () -> make(true))
+            for s in (0, Inf)
+                @test throws_argument(r"^sigma must be finite and positive in Float64",
+                    () -> make(s))
+            end
+        end
+        # The missing `sampler` and the keywords a coupling does not take are errors of the
+        # language, which no guard writes.
+        # ast-grep-ignore: test-throws-bare-type
+        @test_throws UndefKeywordError GeneratingFunctionVlasovAnsatz(nmodes = 2)
+        for (_, c) in GENFUN_COUPLINGS
+            make = typeof(c).name.wrapper
+            # ast-grep-ignore: test-throws-bare-type
+            @test_throws MethodError make(sampler = HaltonSampler(npairs = 1))
+            # ast-grep-ignore: test-throws-bare-type
+            @test_throws MethodError make(nmodes = 2)
+        end
+
+        # Int32 counts convert.
+        short = NonlinearVlasovPoisson.landau_damping(;
+            alpha = 0.25, timespan = (0, 0.5), timestep = 0.1)
+        run_of(sampler; c = PoincareGeneratingVlasov()) = integrate(short,
+            SpaceTimeGalerkin(GeneratingFunctionVlasovAnsatz(; sampler), c))
+        @test run_of(HaltonSampler(npairs = Int32(1500))) ==
+              run_of(HaltonSampler(npairs = 1500))
+
+        # tol is converted to T before its range is checked.
+        tiny_tol = PoincareGeneratingVlasov(tol = 1e-46)
+        @test run_of(HaltonSampler(npairs = 50); c = tiny_tol).times ≈ 0:0.1:0.5
+        short32 = NonlinearVlasovPoisson.landau_damping(;
+            T = Float32, alpha = 0.25f0, timespan = (0.0f0, 0.5f0), timestep = 0.1f0)
+        method32 = SpaceTimeGalerkin(
+            GeneratingFunctionVlasovAnsatz(; sampler = HaltonSampler(npairs = 50)), tiny_tol)
+        @test throws_argument(r"^tol must be finite and positive in Float32",
+            () -> integrate(short32, method32))
+        @test throws_argument(r"^tol must be nothing or a real number",
+            () -> Type2GeneratingVlasov(tol = true))
+
+        # The element type of the problem.
+        big = NonlinearVlasovPoisson.landau_damping(;
+            T = BigFloat, alpha = big"0.25", timespan = (big"0", big"0.2"))
+        method = SpaceTimeGalerkin(
+            GeneratingFunctionVlasovAnsatz(; sampler = HaltonSampler(npairs = 10)),
+            ComposedFlowMapVlasov())
+        @test throws_argument(r"^the element type T = BigFloat", () -> integrate(big, method))
+
+        # The values of initial_distribution, the nodes and the span, in both precisions.
+        for T in (Float64, Float32)
+            problem_of(f0; timespan = (zero(T), T(0.2)), timestep = T(0.1), vmax = T(6)) = LowVlasovProblem(;
+                initial_distribution = f0, timespan, timestep,
+                xspan = (zero(T), T(4π)), vspan = (-vmax, vmax))
+            for (value, pattern) in ((T(NaN), r"^initial_distribution must be finite"),
+                (T(Inf), r"^initial_distribution must be finite"),
+                (-1, r"^initial_distribution must be finite"),
+                (true, r"^initial_distribution must return a real number"),
+                (1 + 0im, r"^initial_distribution must return a real number"),
+                ("1", r"^initial_distribution must return a real number"),
+                (0, r"^initial_distribution integrates to zero"),
+                (floatmax(T) / 2, r"^the unnormalised particle weights sum to"))
+                problem = problem_of((x, v, p) -> value)
+                @test throws_argument(pattern, () -> integrate(problem, method))
+            end
+            ones_int = sample_particles(HaltonSampler(npairs = 10), problem_of((
+                x, v, p) -> 1))
+            ones_float = sample_particles(HaltonSampler(npairs = 10),
+                problem_of((x, v, p) -> one(T)))
+            @test ones_int == ones_float
+
+            narrow = NonlinearVlasovPoisson.landau_damping(; T, alpha = T(0.25), vmax = T(2))
+            quiet = SpaceTimeGalerkin(
+                GeneratingFunctionVlasovAnsatz(;
+                    sampler = QuietStartSampler(nx = 15, nv = 200)),
+                ComposedFlowMapVlasov())
+            @test throws_argument(
+                r"^QuietStartSampler places a node at v = .* outside vspan",
+                () -> integrate(narrow, quiet))
+
+            short_span = problem_of(NonlinearVlasovPoisson._landau_f0;
+                timespan = (zero(T), T(0.05)))
+            @test throws_argument(r"^timespan .* yield fewer than 1 step",
+                () -> integrate(short_span, method))
+
+            one_step = problem_of(
+                (x, v, p) -> NonlinearVlasovPoisson._landau_f0(x, v,
+                    (k = T(0.5), alpha = T(0.25)));
+                timespan = (zero(T), T(0.1)))
+            @test length(integrate(one_step, method).electric_energy) == 2
+
+            huge = problem_of(
+                (x, v, p) -> NonlinearVlasovPoisson._landau_f0(x, v,
+                    (k = T(0.5), alpha = T(0.25)));
+                timespan = (zero(T), floatmax(T) / 3), timestep = floatmax(T) / 3)
+            for (_, c) in GENFUN_COUPLINGS
+                m = SpaceTimeGalerkin(
+                    GeneratingFunctionVlasovAnsatz(; sampler = HaltonSampler(npairs = 10)), c)
+                @test throws_argument(r"^step 1 of timestep .* leaves a non-finite state",
+                    () -> integrate(huge, m))
+            end
+        end
+    end
+
+    @testset "Float32, inference and JET: $name" for (name, c) in GENFUN_COUPLINGS
+        ansatz = GeneratingFunctionVlasovAnsatz(;
+            sampler = HaltonSampler(npairs = 300, sigma = 1.6))
+        for T in (Float32, Float64)
+            problem = NonlinearVlasovPoisson.landau_damping(;
+                T, k = T(0.5), alpha = T(0.25),
+                vmax = T(6), timespan = (zero(T), T(4)), timestep = T(0.1))
+            method = SpaceTimeGalerkin(ansatz, c)
+            r = @inferred integrate(problem, method)
+            @test r.converged
+            for key in (:times, :electric_energy, :kinetic_energy, :total_energy, :momentum,
+                :gauss_residual, :coefficients, :positions, :velocities, :weights,
+                :min_caustic)
+                assert_no_upcast(r[key], T)
+            end
+            scale = T === Float32 ? 2^29 : 1
+            f = field_of(problem, 6)
+            @test run_det_defect(c, f, r, T(0.1)) < 1e-14 * scale
+            @test maximum(r.gauss_residual) < 1e-12 * scale
+            @test relative_drift(r) < 5e-3
+            if isdefined(JET, :JET_AVAILABLE) && JET.JET_AVAILABLE
+                rep = JET.report_opt(M._integrate_genfun,
+                    (typeof(problem), typeof(ansatz), typeof(c)); target_modules = (M,))
+                @test isempty(JET.get_reports(rep))
+            end
+        end
+    end
+
+    @testset "The same run far from the origin: $name" for (name, c) in GENFUN_COUPLINGS
+        f0_s(x, v, p) = (1 + p.α * cos(p.k * (x - p.s))) * exp(-v^2 / 2) /
+                        sqrt(2 * oftype(x, π))
+        function shifted_run(s::T) where {T}
+            L = T(4) * T(π)
+            prob = LowVlasovProblem(; initial_distribution = f0_s,
+                params = (s = s, k = T(0.5), α = T(0.5)), timespan = (zero(T), T(2)),
+                timestep = T(0.1), xspan = (s, s + L), vspan = (-T(6), T(6)))
+            ansatz = GeneratingFunctionVlasovAnsatz(; sampler = HaltonSampler(npairs = 300))
+            return integrate(prob, SpaceTimeGalerkin(ansatz, c))
+        end
+        @testset "$(typeof(s))" for (s, rtol) in ((1000.0, 1e-10), (200.0f0, 1.0f-4))
+            res_0 = shifted_run(zero(s))
+            res_s = shifted_run(s)
+            @test res_0.converged
+            @test res_s.converged
+            @test isapprox(res_s.electric_energy, res_0.electric_energy; rtol)
+        end
+    end
+
+    @testset "Negative controls" begin
+        # A non-symplectic map breaks the Jacobian and the Casimir that the methods keep.
+        rng = Xoshiro(77)
+        W1 = 0.25 * randn(rng, 6, 2)
+        b1 = 0.1 * randn(rng, 6)
+        W2 = 0.15 * randn(rng, 2, 6)
+        nonsymplectic(z) = begin
+            dz = W2 * tanh.(W1 * [sin(0.5 * z[1]), z[2]] .+ b1)
+            [z[1] + z[2] / 2 + dz[1], z[2] + dz[2]]
+        end
+        nodes = sample_particles(landau_ansatz.sampler, landau)
+        f0 = landau_f0(0.25)
+        dets = [det(ForwardDiff.jacobian(nonsymplectic, [
+                    nodes.positions[p], nodes.velocities[p]]))
+                for p in 1:100]
+        w = nodes.weights[1:100]
+        fw = [f0(nodes.positions[p], nodes.velocities[p]) for p in 1:100]
+        @test maximum(abs.(dets .- 1)) > 0.05
+        @test abs(sum(w .* fw ./ abs.(dets)) - sum(w .* fw)) / sum(w .* fw) > 1e-3
+    end
+
+    @testset "Pareto record" begin
+        # The 3-axis record of the four Landau runs: the degrees of freedom, the accuracy and the
+        # drift, and the symplecticity defect.
+        records = [(; label = name, dof = 12, error = landau_errors[name],
+                       rel_dE = relative_drift(landau_runs[name]),
+                       symp_defect = landau_defects[name])
+                   for (name, c) in GENFUN_COUPLINGS]
+        rows = pareto_frontier_summary(records).rows
+        @test length(rows) == 4
+        @test all(row -> row.dof == 12, rows)
+        @test all(row -> row.symp_defect < 1e-13, rows)
+        @test sort([row.label for row in rows]) == sort(first.(collect(GENFUN_COUPLINGS)))
+    end
+end
