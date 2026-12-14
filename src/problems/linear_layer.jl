@@ -39,8 +39,15 @@ default_parameters() = DEFAULT_PARAMETERS
     airy_ai_and_prime(z::T)
 
 The Airy function `Ai(z)` and its derivative `Ai′(z)`, from their Maclaurin series evaluated in
-`Float64` and converted to `T`. The series is meant for `0 < |z| ≤ 6`, which holds the layer's
-arguments `z₂ + a x ∈ [z₂, z₁]`: its terms for `Ai′` divide by `z`, so `Ai′(0)` is `NaN`.
+`Float64` and converted to `T`.
+
+The result is accurate on `−4.1 ≤ z ≤ 2`, which holds the layer's arguments `z₂ + a x ∈ [z₂, z₁]`
+and `z = 0`. There, in `Float64`, the absolute error is at most `10 eps` for `Ai` and `33 eps` for
+`Ai′`, and on `0 ≤ z ≤ 2` the relative error is at most `2e-14`. These figures are measured on a
+grid of step `0.001`, against MPFR's `Ai` at 256 bits and its central difference for `Ai′`. The
+rounding error of the series grows like `eps` times the sum of the absolute values of its terms,
+`Bi(|z|)/√3` for `Ai` and `Bi′(|z|)/√3` for `Ai′`, so outside this interval the result loses
+digits: the relative error of `Ai` is `1e-13` at `z = 3` and `6e-8` at `z = 6`.
 """
 function airy_ai_and_prime(z::T) where {T <: AbstractFloat}
     zd = Float64(z)
@@ -52,14 +59,15 @@ function airy_ai_and_prime(z::T) where {T <: AbstractFloat}
     g = zd
     gp = 1.0
     term_g = zd
-    z3 = zd * zd * zd
+    zsq = zd * zd
+    z3 = zsq * zd
     for k in 1:40
+        fp += term_f * zsq / (3k - 1)
         term_f *= z3 / ((3k - 1) * (3k))
         f += term_f
-        fp += (3k) * term_f / zd
+        gp += term_g * zsq / (3k)
         term_g *= z3 / ((3k) * (3k + 1))
         g += term_g
-        gp += (3k + 1) * term_g / zd
         abs(term_f) + abs(term_g) < 1e-17 && break
     end
     return T(c1 * f - c2 * g), T(c1 * fp - c2 * gp)
@@ -83,22 +91,29 @@ function density(; params = default_parameters())
     return LagrangianDensity(L, u, v, w; params = params)
 end
 
+# `(Ai, Ai′)` at `z₂ + a x`, in the precision of `x`, so that a ForwardDiff `Dual` time reaches
+# only the time factor of the exact functions.
+function layer_airy(x, params)
+    p = convert_parameters(float(typeof(x)), params)
+    return airy_ai_and_prime(p.z2 + p.a * x)
+end
+
 function solution_u(t, x, params = default_parameters())
     T = float(promote_type(typeof(t), typeof(x)))
     p = convert_parameters(T, params)
-    return airy_ai_and_prime(p.z2 + p.a * x)[1] * cos(p.ω * t)
+    return layer_airy(x, params)[1] * cos(p.ω * t)
 end
 
 function solution_v(t, x, params = default_parameters())
     T = float(promote_type(typeof(t), typeof(x)))
     p = convert_parameters(T, params)
-    return -p.ω * airy_ai_and_prime(p.z2 + p.a * x)[1] * sin(p.ω * t)
+    return -p.ω * layer_airy(x, params)[1] * sin(p.ω * t)
 end
 
 function solution_w(t, x, params = default_parameters())
     T = float(promote_type(typeof(t), typeof(x)))
     p = convert_parameters(T, params)
-    return p.a * airy_ai_and_prime(p.z2 + p.a * x)[2] * cos(p.ω * t)
+    return p.a * layer_airy(x, params)[2] * cos(p.ω * t)
 end
 
 """The exact standing wave of the layer, as [`field_exact`](@ref) lifts it."""

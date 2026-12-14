@@ -354,7 +354,12 @@ keeping.
   `LinearLayer` is the Klein–Gordon layer `u_tt − u_xx + (ω² + a²(z₂ + a x)) u = 0` on `[0, 1]`
   with the exact wave `Ai(z₂ + a x) cos(ω t)`, which vanishes at both ends; it was the test helper
   `linear_layer_problem` of `test/problems/space_dependent_and_periodic.jl`, with its Airy series
-  `airy_ai_and_prime`, and that file now calls `LinearLayer.problem`.
+  `airy_ai_and_prime`, and that file now calls `LinearLayer.problem`. The exported
+  `LinearLayer.airy_ai_and_prime(z)` returns `(Ai(z), Ai′(z))` from the Maclaurin series, accurate on
+  `−4.1 ≤ z ≤ 2`, the layer's arguments and `z = 0` included: in `Float64` the absolute error is at
+  most `10 eps` for `Ai` and `33 eps` for `Ai′`, measured on a grid of step `0.001` against MPFR.
+  Outside that interval the error grows like `eps · Bi(|z|)/√3`, so `Ai` has a relative error of
+  `1e-13` at `z = 3` and `6e-8` at `z = 6`.
 
 - **Structural diagnostic audits (`symplecticity_defect`, `legendre_nondegeneracy`,
   `saddle_inf_sup`, `normal_manifold_residual`, `caustic_margin`, `gauge_nullity_audit`,

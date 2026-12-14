@@ -1,4 +1,6 @@
 using MultisymplecticIntegrators
+using ForwardDiff
+using SpecialFunctions: airyai, airybi, airybiprime, gamma
 using Test
 
 include("../helpers/testsetup.jl")
@@ -19,6 +21,41 @@ include("../helpers/testsetup.jl")
             ai, ai′ = LinearLayer.airy_ai_and_prime(T(z))
             @test ai isa T && ai′ isa T
             @test abs(ai) < 8 * eps(T)
+        end
+    end
+
+    @testset "the Airy series at zero and on its domain" begin
+        # `Ai(0) = 1/(3^(2/3) Γ(2/3))` and `Ai′(0) = −1/(3^(1/3) Γ(1/3))`. At `z = 0` the series
+        # returns its two constants, each rounded once to Float64 and once to `T`.
+        ai_0, ai′_0 = setprecision(BigFloat, 256) do
+            return 1 / (cbrt(big(3))^2 * gamma(big(2) / 3)),
+            -1 / (cbrt(big(3)) * gamma(big(1) / 3))
+        end
+        for T in (Float64, Float32)
+            ai, ai′ = LinearLayer.airy_ai_and_prime(zero(T))
+            @test ai isa T && ai′ isa T
+            @test ai≈ai_0 rtol=eps(T)
+            @test ai′≈ai′_0 rtol=eps(T)
+        end
+
+        # Against MPFR's `Ai` at 256 bits, and its central difference of step `1e-25` for `Ai′`,
+        # whose error is near `1e-50`. Each term and partial sum of the series carries a few
+        # roundings, so its error is a few `eps(Float64)` times the sum of the absolute values of
+        # its terms, `Bi(|z|)/√3` for `Ai` and `Bi′(|z|)/√3` for `Ai′`; the conversion to `T`
+        # adds at most `eps(T)` times the value.
+        for T in (Float64, Float32), z in range(-4.1, 2.0; step = 0.01)
+
+            zT = T(z)
+            ai_ref, ai′_ref = setprecision(BigFloat, 256) do
+                b = BigFloat(zT)
+                h = BigFloat(10)^-25
+                return Float64(airyai(b)), Float64((airyai(b + h) - airyai(b - h)) / (2h))
+            end
+            ai, ai′ = LinearLayer.airy_ai_and_prime(zT)
+            @test abs(ai - ai_ref) ≤
+                  8 * eps(Float64) * airybi(abs(zT)) / sqrt(3) + eps(T) * abs(ai_ref)
+            @test abs(ai′ - ai′_ref) ≤
+                  8 * eps(Float64) * airybiprime(abs(zT)) / sqrt(3) + eps(T) * abs(ai′_ref)
         end
     end
 
@@ -53,7 +90,18 @@ include("../helpers/testsetup.jl")
             w = LinearLayer.solution_w(t, x, params)
             @test u isa T && v isa T && w isa T
             @test only(problem.solutions.u(t, x, params)) == u
+            @test only(problem.solutions.v(t, x, params)) == v
             @test only(problem.solutions.w(t, x, params)) == w
+
+            # `FixedBoundary` differentiates the side data in time with a ForwardDiff `Dual`: the
+            # time derivative of `u` is `v`, to `8 eps(T)` times the amplitude `ω`.
+            u_t = ForwardDiff.derivative(s -> LinearLayer.solution_u(s, x, params), t)
+            @test u_t isa T
+            @test abs(u_t - v) ≤ 8 * eps(T) * params.ω
+            side_t = ForwardDiff.derivative(s -> problem.bcs_function(s, params).left.u, t)
+            @test eltype(side_t) === T
+            @test maximum(abs, side_t .- problem.bcs_function(t, params).left.v) ≤
+                  8 * eps(T) * params.ω
         end
         ics = problem.ics
         @test eltype(ics.u) === T && eltype(ics.v) === T && eltype(ics.w) === T
