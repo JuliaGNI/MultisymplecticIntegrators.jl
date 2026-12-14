@@ -2,7 +2,8 @@
 # sine-Gordon kink, which the ansatz contains exactly; the rotating wave of two components on a
 # periodic interval, with its order and its angular momentum, and the prototype's vector wave data;
 # and the Airy layer, fitted and anchored. Beside them the discrete action against its definition,
-# the guards, and the embeddings.
+# the guards, the fit of a chain without a linear block, the convergence rule of a step's record,
+# the quality entry on the forced problem, and the embeddings.
 
 using AbstractNeuralNetworks: Affine, DictionaryLayer, Linear, NestedSymbolicChain,
                               NeuralNetwork,
@@ -222,7 +223,7 @@ end
     @test maximum(energy_error(problem, method, result.traces)) < 2e-2
     @test all(u -> abs(first(u)) < 8eps() && abs(last(u)) < 8eps(), result.solution.u)
     flow, q0, p0 = step_map(problem, method)
-    # the prototype's finite-difference step for this case, whose mass matrix is ill-conditioned
+    # the prototype's finite-difference step for this case; the default step gives about 1.2e-5
     @test MSI.symplecticity_defect(flow, q0, p0; eps_fd = 1e-5).defect < 1e-8
     # the anchor's energy of each trace, ½ μ Σ θ̇ⱼ² over the nonlinear block 1:2 of the chain
     θs = first.(momentum_history(problem, method))

@@ -324,6 +324,26 @@ keeping.
 
 ### New Features
 
+- **`MethodOfLines`, the method of lines of a nested symbolic chain, with `NestedSymbolicAnsatz`
+  and `fit_parameters`.** The field is `u(t, x) = chain(embed(x); θ(t))` for an
+  AbstractNeuralNetworks chain, with the embedding of `Free()`, of `Dirichlet()` (a bubble that
+  vanishes at both ends, so `Dirichlet()` refuses non-zero side data) or of `Periodic()` (the
+  features `cos kφ, sin kφ` of the keyword `modes`), and a composite Gauss rule of `ncells` cells
+  and `nq` nodes over `quadrature_span`. `MethodOfLines(ansatz, θ⁰; anchor = :kinetic, μ = 0,
+  gauge_check = true)` steps `θ` by the midpoint discrete action of the averaged Lagrangian, with
+  the forcing and a kinetic or positional anchor of weight `μ` on the chain's nonlinear parameters,
+  from the momentum of the least-squares initial velocity. Its default solver is GeometricSolvers'
+  `Newton` with an LU solve and backtracking, at `f_abstol = 64 eps(T)`, `f_reltol = 0` and
+  `x_reltol = 4 eps(T)`; a step whose solve stalls at the round-off of `θ`, its last step within
+  the step test and its residual above `f_abstol`, returns `STALLED`, which `solve_stats` records
+  as converged and GeometricIntegratorsBase's run warns about. With `gauge_check`, the cache throws an `ArgumentError` for a chain whose tangent
+  map `∂u/∂θ` at `θ⁰` has a nullity above zero. `fit_parameters(ansatz, problem, start)` fits
+  `θ⁰` to the initial data by GeometricSolvers' Gauss–Newton with Levenberg–Marquardt, on the
+  variable projection of the chain's linear block where it has one. `energy_error` takes the method
+  and its traces, with the anchor's energy. The method reproduces the sine-Gordon kink to a
+  relative error of `2.3e-12` and the rotating wave of `PeriodicVectorWave` at second order, and
+  it joins `QUALITY_METHODS` of the inference and JET checks.
+
 - **Two problems, `PeriodicVectorWave` and `LinearLayer`.** `PeriodicVectorWave` is the
   nonlinear wave of two components, `u_tt − c² u_xx + m² u + β|u|² u = 0`, on the periodic interval
   `[0, 2π]`, on the density of `VectorWave.vector_density`. Its `problem` is the rotating wave

@@ -175,9 +175,9 @@ ansatz's quadrature in the least-squares sense, weighted by the rule's weights, 
 The fit is GeometricSolvers' `GaussNewton` with a truncated SVD and the `LevenbergMarquardt`
 globalisation: on the reduced problem of a `VariableProjection` over the chain's linear block, the
 parameters of a last `Linear`, `Affine` or `MaskedAffine` layer, where that block is not empty, and
-on all parameters otherwise. It throws a
-`DimensionMismatch` for a chain that does not fit the problem, as [`MethodOfLines`](@ref) does, and
-for a `start` whose length is not the chain's number of parameters.
+on all parameters otherwise. It throws a `DimensionMismatch` for a chain that does not fit the
+problem, as [`MethodOfLines`](@ref) does, and for a `start` whose length is not the chain's number
+of parameters.
 """
 function fit_parameters(ansatz::NestedSymbolicAnsatz, problem::LagrangianPDEProblem{T},
         start::AbstractVector) where {T}
