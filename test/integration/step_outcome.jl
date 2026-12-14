@@ -180,6 +180,7 @@ end
         @test o.max_iterations == M.LM_MAX_ITERATIONS == 300
         @test o.f_abstol === (T === Float32 ? 8.0f-5 : zero(T))
         @test o.f_reltol === (T === Float32 ? 0.0f0 : fixed_boundary_f_reltol(T))
+        @test o.min_iterations == (T === Float32 ? 1 : 0)
         # the problem: the joint system, or the system with the bubble's output weights eliminated
         if projection
             @test s.prob isa GeometricSolvers.BlockEliminated

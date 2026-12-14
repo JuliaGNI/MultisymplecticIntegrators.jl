@@ -589,11 +589,12 @@ end
     # caller's keywords.
     # Any GeometricSolvers method is solved at the family's options where the caller names none:
     # at `Float64`, `f_abstol = 0` with the measured `f_reltol = 1e-8`; at `Float32`,
-    # `f_abstol = 8e-5` with `f_reltol = 0`; the cap of 300 at both. The caller's own options
-    # replace each default on its own, and GeometricSolvers' `min_iterations = 0` holds, since the
-    # family names none.
+    # `f_abstol = 8e-5` with `f_reltol = 0` and `min_iterations = 1`; the cap of 300 at both. The
+    # caller's own options replace each default on its own, and at `Float64` GeometricSolvers'
+    # `min_iterations = 0` holds, since the family names none there.
     abstol = Dict(Float64 => 0.0, Float32 => 8.0f-5)
     reltol = Dict(Float64 => 1e-8, Float32 => 0.0f0)
+    miniter = Dict(Float64 => 0, Float32 => 1)
     for T in (Float64, Float32),
         s in (nothing, GeometricSolvers.Newton(), GeometricSolvers.Picard(),
             LevenbergMarquardt())
@@ -608,7 +609,7 @@ end
         @test options.f_abstol === abstol[T]
         @test options.f_reltol === reltol[T]
         @test options.max_iterations == 300
-        @test options.min_iterations == 0
+        @test options.min_iterations == miniter[T]
         named = solver(build(; f_reltol = 1e-6, max_iterations = 40)).options
         @test named.f_reltol == T(1e-6)
         @test named.f_abstol === abstol[T]
@@ -647,6 +648,18 @@ end
     @test all(result.stats.converged)
     @test all(≥(2), result.stats.iterations)
     @test all(≤(8.0f-5), result.stats.residuals)
+    # On data of amplitude `0.8e-4` the first residual already lies below `8e-5`: the family's
+    # `min_iterations = 1` still takes one iteration per step, where none would end the step at
+    # its guess and record it converged.
+    p = WF.default_parameters()
+    small = WF.problem(T = Float32,
+        params = merge(p, (A1 = p.A1 * 1e-4, B1 = p.B1 * 1e-4)),
+        timespan = (0.0f0, 0.1f0), timestep = 0.05f0, xstep = 0.05f0,
+        xspan = (0.0f0, 1.0f0))
+    result = integrate(small, SpaceTimeGalerkin(clause_ansatz(small), FixedBoundary()))
+    @test length(result.stats.residuals) == 2
+    @test all(≤(8.0f-5), result.stats.initial_residuals)
+    @test all(≥(1), result.stats.iterations)
 end
 
 @testset "N14 one converged slab under GeometricSolvers.Newton" begin

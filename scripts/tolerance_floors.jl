@@ -13,13 +13,14 @@
 # ratio, the iterations and the convergence of each step; the floor run prints the median and the
 # largest floor. The cases are the keys of `CASES` below.
 #
-# Measured with Julia 1.13.5, GeometricIntegratorsBase 0.8.0, GeometricSolvers 0.1.8 and
-# MultisymplecticIntegrators at `d8ad71a`, every case in both element types, then confirmed at each
-# family's value. The values, `Float64` / `Float32`, each with `f_reltol = 0`:
+# Measured with Julia 1.13.5, GeometricIntegratorsBase 0.8.1, GeometricSolvers 0.1.9, two BLAS
+# threads and MultisymplecticIntegrators at `4c6b558`, every case in both element types. The
+# proposed values, `Float64` / `Float32`, each with `f_reltol = 0`, and each family's default, which
+# lies ten times or more above the largest floor but can lie below the rounded-up proposal:
 #
-# - a slab of a tensor B-spline ansatz (`tbs-*`): `f_abstol = 2e-13 / 1e-4`, the default
+# - a slab of a tensor B-spline ansatz (`tbs-*`): `f_abstol = 2e-13 / 2e-4`, the default
 #   `1000 eps(T)`;
-# - a slab of a symbolic ansatz (`sym-*`): `6e-14 / 7e-5`, the default `600 eps(T)`;
+# - a slab of a symbolic ansatz (`sym-*`): `2e-13 / 6e-5`, the default `600 eps(T)`;
 # - the box scheme (`box-*`): `6e-13 / 3e-4`, the default `3000 eps(T)`;
 # - the direct linear solve of a tensor B-spline slab (`direct-*`): `4e-14 / 3e-5`, the default
 #   `300 eps(T)`;

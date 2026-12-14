@@ -42,21 +42,39 @@ the family, in `Float64` and in `Float32`:
 
 | family | `c` | largest floor, `Float64` / `Float32` |
 |:--|--:|:--|
-| a slab of a [`TensorBSplineAnsatz`](@ref) | `1000` | `1.4e-14` / `9.2e-6` |
-| a slab of a [`SymbolicAnsatz`](@ref) | `600` | `5.7e-15` / `6.6e-6` |
+| a slab of a [`TensorBSplineAnsatz`](@ref) | `1000` | `1.6e-14` / `1.1e-5` |
+| a slab of a [`SymbolicAnsatz`](@ref) | `600` | `1.3e-14` / `5.9e-6` |
 | the [`BoxScheme`](@ref) | `3000` | `5.7e-14` / `2.4e-5` |
 | the direct linear solve of a [`TensorBSplineAnsatz`](@ref) slab | `300` | `3.6e-15` / `2.5e-6` |
 
-The floors of a [`TensorBSplineAnsatz`](@ref) slab and of its direct solve are measured under
-[`CoefficientRestriction`](@ref). Their `c` applies to every coupling of the slab, but the margin
-is smaller under [`WeakInitialAndBoundaryConditions`](@ref): on the sine-Gordon slab with a free
-`x` boundary and `multiplier_basis = :bspline`, the floor of a [`TensorBSplineAnsatz`](@ref) slab
-reaches `5.1e-14` / `2.5e-5`, so `1000 eps(T)` lies about 4.4 / 4.8 times above it (K124 in
+The floors are measured on these cases of the script, each problem at its default parameters,
+whose data are of order one (Julia 1.13.5, GeometricIntegratorsBase 0.8.1, GeometricSolvers
+0.1.9):
+
+  - a [`TensorBSplineAnsatz`](@ref) slab: `Wave`, `VectorWave` and sine-Gordon at
+    `timestep = xstep = 0.05`, three to five steps, `degree = 2`, `ncells = (2, 20)` and `n = 3`,
+    under [`CoefficientRestriction`](@ref);
+  - a [`SymbolicAnsatz`](@ref) slab: a scalar and a two-component travelling wave on `[0, 2π]` at
+    `xstep = π/10`, five steps of `4π`, under [`WeakInitialAndBoundaryConditions`](@ref);
+  - the [`BoxScheme`](@ref): `Wave`, `VectorWave` and sine-Gordon on `[0, 1]` at
+    `timestep = xstep = 0.05`, four steps;
+  - the direct linear solve: `Wave` and `VectorWave` at `timestep = 0.05` and `xstep = 0.25`,
+    five steps, `ncells = (2, 4)`, under [`CoefficientRestriction`](@ref).
+
+The `c` of a [`TensorBSplineAnsatz`](@ref) slab applies to every coupling of the slab, but the
+margin is smaller under [`WeakInitialAndBoundaryConditions`](@ref): on the sine-Gordon slab with a
+free `x` boundary, `ncells = (2, 2)`, `(2, 4)` and `(2, 8)`, and `multiplier_basis = :bspline`, the
+floor reaches `4.8e-14` / `1.8e-5`, so `1000 eps(T)` lies 4.65 / 6.48 times above it (K124 in
 `KNOWN_ISSUES.md`).
 
-These tolerances are absolute: they assume residuals of order one, as in the measured problems,
-and do not scale with the state. A problem whose data lie far from order one names its own
-`f_abstol` or `f_reltol` (K127 in `KNOWN_ISSUES.md`).
+These tolerances are absolute: they scale neither with the state nor with the mesh, and the
+margin of ten holds only for the measured cases. On `Wave` with its initial and boundary data
+multiplied by `s`, at `xstep = 0.25` and `ncells = (2, 4)`, steps of a
+[`TensorBSplineAnsatz`](@ref) slab fail from `s = 26` (direct solve, `Float32`), `s = 52` (direct
+solve, `Float64`) and `s = 130` (nonlinear solve), and steps of the box scheme fail at `s = 100`
+(K127 in `KNOWN_ISSUES.md`). The floor of the box scheme grows as its mesh is refined: on `Wave`
+at `timestep = 0.05` and `xstep = 0.0025` it lies above `3000 eps(T)`, and every step fails (K128
+in `KNOWN_ISSUES.md`). Such a problem names its own `f_abstol` or `f_reltol`.
 
 Every other space-time method, which has no measured floor, keeps `f_abstol = 8 eps(T)` and
 solves at `f_reltol = √eps(T)`: a step stops at `√eps(T)` of its initial residual. A family that

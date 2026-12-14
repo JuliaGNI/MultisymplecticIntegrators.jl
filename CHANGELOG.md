@@ -66,18 +66,26 @@ keeping.
     largest residual floor measured for the family in `Float64` and `Float32`
     (`scripts/tolerance_floors.jl`), the tensor B-spline slab and its direct solve under
     `CoefficientRestriction`. Under `WeakInitialAndBoundaryConditions` the floor of the tensor
-    B-spline slab is higher, and `1000 eps(T)` lies only about 4.4 times above it in `Float64`
-    and 4.8 times in `Float32` (K124). Every other `SpaceTimeMethod`, with no measured floor,
+    B-spline slab is higher, and `1000 eps(T)` lies only 4.65 times above it in `Float64` and
+    6.48 times in `Float32` (K124). Every other `SpaceTimeMethod`, with no measured floor,
     solves at `f_abstol = 8 eps(T)` and `f_reltol = √eps(T)`. The fixed-boundary network keeps the
     options of its family, with 300 iterations: at `Float64` `f_abstol = 0` and its measured
     `f_reltol = 1e-8`, and at `Float32` `f_abstol = 8e-5` and `f_reltol = 0`, ten times or more
     above the floor of its steps on `Wave`, in place of the measured `f_reltol = 3e-2`, which
     stopped each step after one iteration far above that floor; `fixed_boundary_f_reltol(Float32)`
-    stays `3.0f-2`. A caller's `f_abstol` or `f_reltol` keyword replaces the default of that key
-    alone, so a caller who names `f_reltol` on a round-off family solves at the family's
-    `f_abstol` beside it. These defaults are absolute: they assume residuals of order one, as in
-    the measured problems, and do not scale with the state, so a problem whose data lie far from
-    order one names its own `f_abstol` or `f_reltol` (K127).
+    stays `3.0f-2`. The `Float32` default sets `min_iterations = 1` too, so that a step whose
+    first residual already lies below `8e-5`, as with data of small amplitude, takes one iteration
+    and does not end at its guess recorded as converged; at `Float64` the family keeps
+    GeometricSolvers' `min_iterations = 0`. A caller's `f_abstol` or `f_reltol` keyword replaces
+    the default of that key alone, so a caller who names `f_reltol` on a round-off family solves
+    at the family's `f_abstol` beside it.
+    These defaults are absolute: they assume residuals of order one, as in
+    the measured problems, and scale with neither the state nor the mesh. On `Wave` with its data
+    multiplied by `s`, steps of a tensor B-spline slab fail from `s = 26` (direct solve,
+    `Float32`), `s = 52` (direct solve, `Float64`) and `s = 130` (nonlinear solve), and steps of
+    the box scheme at `s = 100` (K127); the floor of the box scheme grows as its mesh is
+    refined, so at `timestep = 0.05` and `xstep = 0.0025` every step fails at `3000 eps(T)`
+    (K128). Such a problem names its own `f_abstol` or `f_reltol`.
   - `integrate_steps!`, `DirectLinearSolve` and the package's `initsolver` of a SimpleSolvers
     method are gone; `solver(integrator).options` replaces `config(solver(integrator))`. K63, K92
     and K93, which only a caller's SimpleSolvers `Newton` reached, are removed from
@@ -909,11 +917,12 @@ keeping.
   by a shift on the singular values, with the bubble's output weights eliminable by an inner Newton
   solve — is a solver a caller names. A step converges when `residual ≤ f_abstol + f_reltol · r₀`,
   by default at `f_abstol = 0` and the element type's own `f_reltol` at `Float64`, and at
-  `f_abstol = 8e-5` and `f_reltol = 0` at `Float32`: the dead branch's twenty steps on `Wave`
-  all reach it at `Float64`, and a live-branch row records its convergence flags and asserts none
-  of them. `fixed_boundary_f_reltol(T)` is the one place that constant lives, at the two element
-  types the family measured it for: a third type is refused, and a caller at such a type names its
-  own `f_reltol`. A failed step is carried, with its statistics recorded, as every family's is.
+  `f_abstol = 8e-5`, `f_reltol = 0` and `min_iterations = 1` at `Float32`: the dead branch's twenty
+  steps on `Wave` all reach it at `Float64`, and a live-branch row records its convergence flags
+  and asserts none of them. `fixed_boundary_f_reltol(T)` is the one place that constant lives, at
+  the two element types the family measured it for: a third type is refused, and a caller at such
+  a type names its own `f_reltol`. A failed step is carried, with its statistics recorded, as
+  every family's is.
   `ForwardDiff` (compat `0.10.36, 1`) joins `[deps]`, because the family differentiates the side
   data in `t`, the initial data's momentum on the level's parameters and the Jacobian of the
   Levenberg–Marquardt routines with it directly rather than through `SimpleSolvers`' re-export; the

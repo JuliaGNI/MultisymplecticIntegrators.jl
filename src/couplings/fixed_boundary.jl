@@ -410,14 +410,18 @@ else
 
     The family's solver options: a step converges on the rule of `step_converged`, and a solve is
     capped at 300 iterations. At `Float32` a step converges at `f_abstol = 8e-5` and
-    `f_reltol = 0`: on `Wave` at `h = 0.05` the floor of its residual is `7.3e-6` and `2.2e-6` on
-    the first two steps (`scripts/tolerance_floors.jl`), and the relative tolerance
+    `f_reltol = 0`, after one iteration at least (`min_iterations = 1`): on `Wave` at its default
+    parameters, `h = xstep = 0.05` and `xspan = (0, 1)`, with
+    `FixedBoundaryNetwork(Sx = 8, St = 10, bubble_form = :abg, ncells = 20, nq = (6, 4))`, the
+    floor of the residual is `7.3e-6` and `2.2e-6` on the first two steps, the only ones measured
+    (`scripts/tolerance_floors.jl`, case `fb-wave`), and the relative tolerance
     `fixed_boundary_f_reltol(Float32) = 3e-2` would stop each step after one iteration, far above
-    it. The `Float32` `f_abstol` is absolute: it assumes residuals of order one, as on `Wave`, and
-    does not scale with the state (K127). At every other element type a step converges at
-    `f_abstol = 0` and the element type's own relative tolerance. The options are the defaults of
-    the family's GeometricSolvers `Newton`, and of the [`LevenbergMarquardt`](@ref) a caller may
-    name instead, so that an affine control and a dead branch are measured under one rule.
+    it. The `Float32` `f_abstol` is absolute and does not scale with the state: on that `Wave`
+    problem with its initial and boundary data multiplied by `100`, the run fails (K127). At every
+    other element type a step converges at `f_abstol = 0` and the element type's own relative
+    tolerance. The options are the defaults of the family's GeometricSolvers `Newton`, and of the
+    [`LevenbergMarquardt`](@ref) a caller may name instead, so that an affine control and a dead
+    branch are measured under one rule.
 
     Outside `Float32` the relative tolerance is handed on as `nothing`, because
     `GeometricIntegrator` merges these defaults into the caller's keywords before any solver is
@@ -430,7 +434,7 @@ else
             problem::LagrangianPDEProblem)
         T = datatype(problem)
         if T === Float32
-            return (f_abstol = 8.0f-5, f_reltol = 0.0f0,
+            return (f_abstol = 8.0f-5, f_reltol = 0.0f0, min_iterations = 1,
                 max_iterations = LM_MAX_ITERATIONS)
         end
         return (f_abstol = zero(T), f_reltol = nothing,
@@ -449,7 +453,8 @@ else
     one who names none is solved at [`fixed_boundary_f_reltol`](@ref) of the problem's element
     type, or refused at an element type the family has not measured. The family's other options,
     its `f_abstol` (`8e-5` at `Float32`, `0` at every other element type), the `Float32`
-    `f_reltol = 0` and the cap of 300 iterations, reach the solver as the caller's own options do.
+    `f_reltol = 0` and `min_iterations = 1`, and the cap of 300 iterations, reach the solver as the
+    caller's own options do.
 
     A `GeometricSolvers.Newton` reaches this method with its linear solve settled: an
     `SVDFactorization` with no cut of its own is cut at [`fixed_boundary_qr_cut`](@ref) first. Any
