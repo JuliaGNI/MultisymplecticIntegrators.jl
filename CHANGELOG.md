@@ -314,6 +314,24 @@ keeping.
 
 ### New Features
 
+- **The classical Koopman–van Hove wavefunction of a 1D1V Vlasov–Poisson problem
+  (`RationalChebyshevKvHAnsatz`).** `integrate(problem::LowVlasovProblem,
+  RationalChebyshevKvHAnsatz(; Nx, Nv, Lv, Vc = Inf, vanhove = true))` steps the wavefunction
+  `ψ = e^{i v² t/2} √(1 - y²) χ(t, x - vt, y)` on a Fourier × rational-Chebyshev basis in the
+  sheared, phase-detrended frame by the implicit midpoint rule, each step a GeometricSolvers
+  `Newton` with a `GMRES` on the ForwardDiff directional derivative of the residual. The
+  Hamiltonian is the electrostatic energy of the density that keeps the van Hove cancellation
+  identity, with no `1/v²` tail; the midpoint step is canonical, and it conserves the norm
+  because that energy is invariant under a phase of `χ`. Its gradient is written by hand and is generic in
+  the element type. The start is
+  `|ψ₀|² = v⁻² ∫₀^v s f₀(x, s) ds` by an adaptive quadrature, and `vanhove = false` gives the
+  Koopman–von Neumann density `|ψ|²` as a negative control. The run returns the electric, the
+  windowed kinetic and the total energy, the norm, the residual of each step, the final state and
+  `converged`, and `energy_error` has a method for it. The tests check the free streaming of the
+  Landau start against its closed form, the gradient and its Jacobian against ForwardDiff, the
+  canonical step and its norm, weak Landau damping against the Strang-splitting reference of the
+  tests to `T = 6` in `Float32` and `Float64`, and the negative control. The ansatz is no
+  `SpaceTimeAnsatz`, and `integrate` takes it directly.
 - **Structural diagnostic audits (`symplecticity_defect`, `legendre_nondegeneracy`,
   `saddle_inf_sup`, `normal_manifold_residual`, `caustic_margin`, `gauge_nullity_audit`,
   `pareto_frontier_summary`) and `Diagnostics` Makie plotting recipes (`plot_pareto_frontier`,
