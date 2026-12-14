@@ -78,7 +78,8 @@ keeping.
     `CoefficientRestriction`. Under `WeakInitialAndBoundaryConditions` the floor of the tensor
     B-spline slab is higher, and `1000 eps(T)` lies only 4.65 times above it in `Float64` and
     6.48 times in `Float32` (K124). Every other `SpaceTimeMethod`, with no measured floor,
-    solves at `f_abstol = 8 eps(T)` and `f_reltol = √eps(T)`. The fixed-boundary network keeps the
+    solves at `f_abstol = 8 eps(T)` and `f_reltol = √eps(T)`, unless its family has options of its
+    own, as `MethodOfLines` has. The fixed-boundary network keeps the
     options of its family, with 300 iterations: at `Float64` `f_abstol = 0` and its measured
     `f_reltol = 1e-8`, and at `Float32` `f_abstol = 8e-5` and `f_reltol = 0`, ten times or more
     above the floor of its steps on `Wave`, in place of the measured `f_reltol = 3e-2`, which
