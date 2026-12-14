@@ -266,25 +266,12 @@ function kvh_step(basis::KvHBasis{T}, zn::AbstractVector{T}, tn::Real) where {T}
     return z1, maximum(abs, r), status.code === GeometricSolvers.SUCCESS
 end
 
-# The nodes and weights of the `n`-point Gauss–Legendre rule on `[-1, 1]` (Golub–Welsch).
-function _gauss_legendre(::Type{T}, n::Int) where {T}
-    R = promote_type(T, Float64)
-    β = [k / sqrt(R(4k^2 - 1)) for k in 1:(n - 1)]
-    J = zeros(R, n, n)
-    for k in 1:(n - 1)
-        J[k, k + 1] = J[k + 1, k] = β[k]
-    end
-    λ, V = eigen(Symmetric(J))
-    return T.(λ), T.(2 .* V[1, :] .^ 2)
-end
-
 # `∫₀¹ integrand(u) du` by globally adaptive bisection: the panel of the largest error estimate,
-# the difference of its Gauss–Legendre value and the sum over its halves, is split until the
-# estimates sum to `64 eps(T)` of the value, or 500 panels.
+# the difference of its value by the Gauss–Legendre rule `nodes`, `weights` on `[0, 1]` and the
+# sum over its halves, is split until the estimates sum to `64 eps(T)` of the value, or 500 panels.
 function _kvh_adaptive_integral(integrand::I, nodes::Vector{T}, weights::Vector{T}) where {
         I, T}
-    rule(a, b) = (b - a) / 2 *
-                 sum(weights[k] * integrand((a + b) / 2 + (b - a) / 2 * nodes[k])
+    rule(a, b) = (b - a) * sum(weights[k] * integrand(a + (b - a) * nodes[k])
     for k in eachindex(nodes))
     lo, hi = T[zero(T)], T[one(T)]
     coarse = T[rule(zero(T), one(T))]
@@ -324,7 +311,7 @@ and for a start of zero norm.
 function kvh_initial_state(basis::KvHBasis{T}, problem::LowVlasovProblem{T}) where {T}
     f0 = problem.initial_distribution
     params = parameters(problem)
-    nodes, weights = _gauss_legendre(T, 8)
+    nodes, weights = gauss_legendre(8, T)
     Nx, Nv = basis.Nx, basis.Nv
     z = zeros(T, 2 * Nx * Nv)
     for j in 1:Nv, i in 1:Nx
