@@ -71,13 +71,10 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
                            exact
         end
         @test maximum(errs) < tol
-        if T === Float64
-            # The adaptive integral of this smooth `f0` stops at an error estimate of 64 eps(T) of
-            # its value. The weight `s² = sin² θ` has none of the cancellation of `1 - y²` near
-            # `y = ±1`. The Float32 start, on nodes rounded to Float32, is off by about
-            # 300 eps(Float32).
-            @test maximum(errs_s) < 64 * eps(T)
-        end
+        # The adaptive integral of this smooth `f0` stops at an error estimate of 64 eps(T) of
+        # its value. The weight `s² = sin² θ` has none of the cancellation of `1 - y²` near
+        # `y = ±1`, which costs the Float32 start about 300 eps(Float32) in `errs`.
+        @test maximum(errs_s) < 64 * eps(T)
         @test abs(basis.vs[21]) < 1.0e-4
         @test errs[1, 21] < tol
     end

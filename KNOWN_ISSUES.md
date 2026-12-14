@@ -1228,3 +1228,18 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   it; the uniform breaks are the form that the ansatz's spec prescribes.
 - kind: found late
 - found: 2026-12-14, the start-amplitude requirement of the ansatz's spec (uniform breaks)
+
+### K141 · `kvh_step` stops at the absolute `f_abstol = 8 eps(T)`, so on a state above order one a step reports `converged` with a residual above that stop.
+
+- location: `src/ansatz/rational_chebyshev_kvh.jl` `options = GeometricSolvers.Options(T; f_abstol = 8 * eps(T), f_reltol = zero(T),`
+- evidence: the residual floor of the midpoint step grows with `max|z|`, and the step test
+  `x_reltol = 2 eps(T)` then returns `SUCCESS` before the residual reaches the stop. The Landau
+  preset with `f₀` scaled by `s` and the timestep `0.05/√s`, `Nx = 6`, `Nv = 8`, `Lv = 2`,
+  `Vc = 7`, in `Float64`: the largest residual of 10 steps is `0.73 eps` at `s = 1`
+  (`max|z| = 0.46`) and `8.5 eps` at `s = 100`, and one step at `s = 1000` (`max|z| = 14.5`) ends
+  at `1.15e-14` (`52 eps`), all with status `SUCCESS`. This is the pattern of K127 for the
+  space-time families. A round-off bound that replaces the absolute stop through
+  `default_options` does not reach `kvh_step`, which sets its own options. A relative stop, or
+  such a bound in `kvh_step`, is the fix, and the choice is the user's.
+- kind: defect
+- found: #122

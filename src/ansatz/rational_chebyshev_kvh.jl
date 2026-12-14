@@ -408,7 +408,7 @@ Integrate a 1D1V [`LowVlasovProblem`](@ref) with the Koopman–van Hove wavefunc
 - `kinetic_energy`: the windowed `∫∫ W(v) (v²/2) f dx dv` at each step.
 - `total_energy`: `kinetic_energy .+ electric_energy`.
 - `norm`: `w_x w_χ ∑ z²` at each step, which the step conserves.
-- `residual`: the max norm of the midpoint residual of each accepted step.
+- `residual`: the max norm of the midpoint residual of each step.
 - `state`: the final state `z = (vec Re χ, vec Im χ)`.
 - `converged`: `true` if every Newton solve returned `SUCCESS`; a failed step keeps its iterate,
   and the run goes on.
