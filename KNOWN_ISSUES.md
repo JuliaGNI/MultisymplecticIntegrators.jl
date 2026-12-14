@@ -1216,3 +1216,15 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   of the plan.
 - kind: found late
 - found: 2026-12-14, the decided edge "`Lv` finite and `> 0`" of the ansatz's spec
+
+### K140 · The start of a `RationalChebyshevKvHAnsatz` costs about `Nv² log Nv` per x node, so a fine velocity grid takes tens of seconds before the first step.
+
+- location: `src/ansatz/rational_chebyshev_kvh.jl` `uniform = [m / nu for m in 1:(`
+- evidence: `kvh_initial_state` puts first panels `w_χ = Lv π/Nv` apart in `s = uv` up to
+  `s = |vⱼ|`, so node `j` starts with about `Nv |yⱼ|/(π sⱼ)` panels, and the sum over the nodes
+  grows about as `Nv² log Nv`. A critic's warm-session timings of `kvh_initial_state` on the Landau
+  preset with `Nx = 8`: `Nv = 64` 0.35 s, `Nv = 256` 0.51 s, `Nv = 1000` 6.2 s, `Nv = 2000` about
+  25 s. No clause bounds the cost. Breaks only where the integrand is not negligible would lower
+  it; the uniform breaks are the form that the ansatz's spec prescribes.
+- kind: found late
+- found: 2026-12-14, the start-amplitude requirement of the ansatz's spec (uniform breaks)
