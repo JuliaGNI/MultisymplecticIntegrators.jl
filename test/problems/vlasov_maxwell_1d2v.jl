@@ -1,0 +1,502 @@
+using GeometricBase: timespan, timestep
+using JET
+using MultisymplecticIntegrators
+using Random: Xoshiro
+using SpecialFunctions: erfcinv
+using Test
+
+const M = MultisymplecticIntegrators
+
+include("../helpers/testsetup.jl")
+
+# A state of `N = 8` particles and three modes whose every entry has a value of its own: seeded
+# positions on the whole box, velocities, weights and field coefficients.
+function generic_state()
+    problem = VlasovMaxwell1D2VProblem(; timespan = (0.0, 1.0), timestep = 0.1, k = 0.7)
+    s = M._vm_setup(problem, VlasovMaxwellSplitting(; nmodes = 3, nx = 2, nv = 2))
+    rng = Xoshiro(17)
+    N = length(s.x)
+    s.x .= s.L .* rand(rng, N)
+    s.vx .= randn(rng, N)
+    s.vy .= randn(rng, N)
+    s.w .= s.L / N .* (0.5 .+ rand(rng, N))
+    for c in (s.Ac, s.As, s.Eyc, s.Eys, s.Exc, s.Exs)
+        c .= 0.1 .* randn(rng, 3)
+    end
+    s.A0 = 0.07
+    s.Ey0 = -0.05
+    return s
+end
+
+# The fields of the state, written from their Fourier series.
+modes(s) = eachindex(s.Ac)
+function ref_Ay(s, x)
+    s.A0 + sum(s.Ac[m] * cos(m * s.k * x) + s.As[m] * sin(m * s.k * x) for m in modes(s))
+end
+function ref_Ey(s, x)
+    s.Ey0 +
+    sum(s.Eyc[m] * cos(m * s.k * x) + s.Eys[m] * sin(m * s.k * x) for m in modes(s))
+end
+function ref_Ex(s, x)
+    sum(s.Exc[m] * cos(m * s.k * x) + s.Exs[m] * sin(m * s.k * x) for m in modes(s))
+end
+
+# Composite Simpson rule of `f` on `[0, τ]` with `n` (even) intervals.
+function simpson(f, τ, n = 4000)
+    t = range(0, τ; length = n + 1)
+    return τ / (3n) *
+           (f(t[1]) + f(t[end]) + 4 * sum(f, t[2:2:n]) + 2 * sum(f, t[3:2:(n - 1)]))
+end
+
+# The sub-flow of the kinetic energy in `x` with the current deposited at the midpoint of each
+# straight characteristic, `τ w v_x (cos, sin)(k_m x̄)` with `x̄ = (x + x')/2`, in place of its exact
+# line integral. It keeps every other update of the package's sub-flow: the shift of `v_y` that
+# keeps `p_y` and the wrap into `[0, L)`.
+function midpoint_flow_px!(s, τ)
+    T = eltype(s.x)
+    K = length(s.Exc)
+    dc = zeros(T, K)
+    ds = zeros(T, K)
+    for p in eachindex(s.x)
+        xo = s.x[p]
+        xn = xo + τ * s.vx[p]
+        s.vy[p] += first(M._vm_potential(s, xo)) - first(M._vm_potential(s, xn))
+        xm = (xo + xn) / 2
+        for m in 1:K
+            km = m * s.k
+            dc[m] += τ * s.w[p] * s.vx[p] * cos(km * xm)
+            ds[m] += τ * s.w[p] * s.vx[p] * sin(km * xm)
+        end
+        s.x[p] = mod(xn, s.L)
+    end
+    s.Exc .-= (2 / s.L) .* dc
+    s.Exs .-= (2 / s.L) .* ds
+    return true
+end
+
+# The maximal Gauss residual of `nsteps` symmetric steps whose middle sub-flow is `flow_px!`.
+function max_gauss_residual(problem, method, flow_px!, nsteps)
+    s = M._vm_setup(problem, method)
+    h = timestep(problem)
+    half = h / 2
+    g = M._vm_gauss_residual(s)
+    for _ in 1:nsteps
+        M._vm_flow_E!(s, half)
+        M._vm_flow_B!(s, half)
+        M._vm_flow_py!(s, half)
+        flow_px!(s, h)
+        M._vm_flow_py!(s, half)
+        M._vm_flow_B!(s, half)
+        M._vm_flow_E!(s, half)
+        g = max(g, M._vm_gauss_residual(s))
+    end
+    return g
+end
+
+relative_drift(E) = maximum(abs.(E .- E[1])) / E[1]
+
+@testset "Vlasov–Maxwell 1D2V (Weibel, exact Hamiltonian splitting)" begin
+    @testset "Problem and method: values and accessors" begin
+        problem = VlasovMaxwell1D2VProblem(; timespan = (0, 35), timestep = 0.1)
+        @test problem isa VlasovMaxwell1D2VProblem{Float64}
+        @test timespan(problem) === (0.0, 35.0)
+        @test timestep(problem) === 0.1
+        @test xspan(problem) === (0.0, 2π / 1.25)
+        @test xspan(VlasovMaxwell1D2VProblem(; timespan = (0.0, 1.0), timestep = 0.1,
+            k = 0.5)) === (0.0, 4π)
+        p32 = VlasovMaxwell1D2VProblem(; timespan = (0.0f0, 1.0f0), timestep = 0.1)
+        @test p32 isa VlasovMaxwell1D2VProblem{Float32}
+        @test timestep(p32) === 0.1f0
+        @test xspan(p32) === (0.0f0, 2 * Float32(π) / 1.25f0)
+
+        method = VlasovMaxwellSplitting()
+        @test (method.nmodes, method.nx, method.nv) === (4, 32, 64)
+        m32 = VlasovMaxwellSplitting(; nmodes = Int32(3), nx = Int32(5), nv = Int32(6))
+        @test (m32.nmodes, m32.nx, m32.nv) === (3, 5, 6)
+    end
+
+    @testset "Loading: nodes, weights, initial fields" begin
+        T = Float64
+        problem = VlasovMaxwell1D2VProblem(; timespan = (0.0, 1.0), timestep = 0.1,
+            k = 0.7, v_beam = 0.4, sigma = (0.03, 0.05), beta0 = 2.0e-3)
+        method = VlasovMaxwellSplitting(; nmodes = 3, nx = 2, nv = 4)
+        s = M._vm_setup(problem, method)
+        L = 2π / 0.7
+        N = 4 * 2 * 2
+        @test length(s.x) == N
+        @test all(==(L / N), s.w)
+        # the four nodes of (ix, j) = (1, 1): x = L/4, r₂(1) = 1/2 and r₃(1) = 1/3, with the
+        # quantiles Φ⁻¹(3/4) and Φ⁻¹(1/3); Acklam's approximation is accurate to 1.15e-9 relative
+        z34 = 0.6744897501960817
+        z13 = -0.4307272992954576
+        dvx = 0.03 * z34
+        dvy = 0.4 + 0.05 * z13
+        @test all(==(L / 4), s.x[1:4])
+        @test isapprox(s.vx[1:4], [-dvx, -dvx, dvx, dvx]; rtol = 1.0e-8)
+        @test isapprox(s.vy[1:4], [-dvy, dvy, -dvy, dvy]; rtol = 1.0e-8)
+        # (ix, j) = (1, 2): r₂(2) = 1/4 and r₃(2) = 2/3, so |v_x| = σ_x Φ⁻¹(5/8)
+        @test isapprox(abs(s.vx[5]), 0.03 * 0.31863936396437515; rtol = 1.0e-8)
+        @test isapprox(abs(s.vy[5]), 0.4 + 0.05 * 0.4307272992954576; rtol = 1.0e-8)
+        # (ix = 2): x = 3L/4
+        @test all(==(3L / 4), s.x[9:16])
+        # the fields: A^s_1 = beta0 / k, every other A and E_y coefficient zero
+        @test s.As == [2.0e-3 / 0.7, 0.0, 0.0]
+        @test s.Ac == zeros(T, 3)
+        @test s.A0 === 0.0 && s.Ey0 === 0.0
+        @test s.Eyc == zeros(T, 3) && s.Eys == zeros(T, 3)
+        # E_x solves the Gauss law of the loaded particles
+        @test M._vm_gauss_residual(s) <= 8 * eps(T)
+        # p_y(t₀) = v_y + A_y(x)
+        @test s.py0 == [s.vy[p] + first(M._vm_potential(s, s.x[p])) for p in 1:N]
+    end
+
+    @testset "Gauss law from a loading of non-uniform density" begin
+        # a loading whose density is not one: the solved E_x is far from zero and still meets
+        # the residual's definition at round-off
+        problem = VlasovMaxwell1D2VProblem(; timespan = (0.0, 1.0), timestep = 0.1)
+        s = M._vm_setup(problem, VlasovMaxwellSplitting(; nmodes = 3, nx = 2, nv = 2))
+        s.x .= [0.3, 0.3, 0.3, 0.3, 4.1, 4.1, 4.1, 4.1]
+        M._vm_solve_gauss!(s)
+        @test maximum(abs, s.Exc) + maximum(abs, s.Exs) > 0.1
+        @test M._vm_gauss_residual(s) <= 8 * eps(Float64)
+        # and the residual reads a wrong E_x
+        s.Exs[2] += 1.0e-6
+        @test M._vm_gauss_residual(s) > 1.0e-7
+    end
+
+    @testset "Normal quantile" begin
+        # erfcinv keeps its accuracy in both tails, where 2p - 1 cancels
+        Φinv(p) = p < 0.5 ? -sqrt(2) * erfcinv(2p) : sqrt(2) * erfcinv(2 * (1 - p))
+        # Acklam's relative error is below 1.15e-9 on [1e-12, 1 - 1e-12]
+        @testset "p = $p" for p in (1.0e-10, 1.0e-3, 0.02, 0.03, 0.2, 0.4, 0.6, 0.75, 0.97,
+            0.98, 0.999, 1 - 1.0e-10)
+            @test isapprox(M._acklam_norminv(p), Φinv(p); rtol = 1.15e-9)
+        end
+        # the clamp to [1e-12, 1 - 1e-12]
+        @test M._acklam_norminv(0.0) == M._acklam_norminv(1.0e-12)
+        @test M._acklam_norminv(1.0) == M._acklam_norminv(1 - 1.0e-12)
+        @test isfinite(M._acklam_norminv(0.0))
+    end
+
+    @testset "Sub-flows and diagnostics against their formulas" begin
+        τ = 0.3
+        rtol = 64 * eps(Float64)
+        @testset "Fields at a point" begin
+            s = generic_state()
+            for x in (0.0, 1.3, 7.9)
+                Ay, Bz = M._vm_potential(s, x)
+                @test isapprox(Ay, ref_Ay(s, x); rtol)
+                δ = 1.0e-5
+                @test isapprox(Bz, (ref_Ay(s, x + δ) - ref_Ay(s, x - δ)) / 2δ; rtol = 1.0e-8)
+                Ex, Ey = M._vm_electric(s, x)
+                @test isapprox(Ex, ref_Ex(s, x); rtol)
+                @test isapprox(Ey, ref_Ey(s, x); rtol)
+            end
+        end
+
+        @testset "H_E" begin
+            s = generic_state()
+            r = deepcopy(s)
+            M._vm_flow_E!(s, τ)
+            @test s.x == r.x
+            @test isapprox(s.vx, r.vx .+ τ .* ref_Ex.(Ref(r), r.x); rtol)
+            @test isapprox(s.vy, r.vy .+ τ .* ref_Ey.(Ref(r), r.x); rtol)
+            @test isapprox(s.A0, r.A0 - τ * r.Ey0; rtol)
+            @test isapprox(s.Ac, r.Ac .- τ .* r.Eyc; rtol)
+            @test isapprox(s.As, r.As .- τ .* r.Eys; rtol)
+            @test (s.Ey0, s.Eyc, s.Eys, s.Exc, s.Exs) == (r.Ey0, r.Eyc, r.Eys, r.Exc, r.Exs)
+        end
+
+        @testset "H_B" begin
+            s = generic_state()
+            r = deepcopy(s)
+            M._vm_flow_B!(s, τ)
+            k2 = [(m * r.k)^2 for m in modes(r)]
+            @test isapprox(s.Eyc, r.Eyc .+ τ .* k2 .* r.Ac; rtol)
+            @test isapprox(s.Eys, r.Eys .+ τ .* k2 .* r.As; rtol)
+            @test (s.x, s.vx, s.vy, s.A0, s.Ac, s.As, s.Ey0, s.Exc, s.Exs) ==
+                  (r.x, r.vx, r.vy, r.A0, r.Ac, r.As, r.Ey0, r.Exc, r.Exs)
+        end
+
+        @testset "H_py" begin
+            s = generic_state()
+            r = deepcopy(s)
+            M._vm_flow_py!(s, τ)
+            Bz(x) = last(M._vm_potential(r, x))
+            @test isapprox(s.vx, r.vx .+ τ .* r.vy .* Bz.(r.x); rtol)
+            @test isapprox(s.Ey0, r.Ey0 - τ * sum(r.w .* r.vy) / r.L; rtol)
+            for m in modes(r)
+                km = m * r.k
+                @test isapprox(s.Eyc[m],
+                    r.Eyc[m] - τ * 2 / r.L * sum(r.w .* r.vy .* cos.(km .* r.x)); rtol)
+                @test isapprox(s.Eys[m],
+                    r.Eys[m] - τ * 2 / r.L * sum(r.w .* r.vy .* sin.(km .* r.x)); rtol)
+            end
+            @test (s.x, s.vy, s.A0, s.Ac, s.As, s.Exc, s.Exs) ==
+                  (r.x, r.vy, r.A0, r.Ac, r.As, r.Exc, r.Exs)
+        end
+
+        @testset "H_px" begin
+            s = generic_state()
+            r = deepcopy(s)
+            # a time long enough that paths leave the box on both sides
+            τ = 4.0
+            @test M._vm_flow_px!(s, τ) === true
+            xn = r.x .+ τ .* r.vx
+            @test any(<(0), xn) && any(>=(r.L), xn)
+            @test isapprox(s.x, mod.(xn, r.L); rtol)
+            @test isapprox(s.vy, r.vy .+ ref_Ay.(Ref(r), r.x) .- ref_Ay.(Ref(r), xn); rtol)
+            for m in modes(r)
+                km = m * r.k
+                # the current integrated along each path by quadrature
+                jc = sum(r.w[p] *
+                         simpson(t -> r.vx[p] * cos(km * (r.x[p] + t * r.vx[p])), τ)
+                for p in eachindex(r.x))
+                js = sum(r.w[p] *
+                         simpson(t -> r.vx[p] * sin(km * (r.x[p] + t * r.vx[p])), τ)
+                for p in eachindex(r.x))
+                # Simpson's error bound τ h⁴ max|f⁗| / 180, h = τ/n, f⁗ = v_x (k_m v_x)⁴ (cos, sin)
+                bound = 2 / r.L * sum(r.w[p] * τ * (τ / 4000)^4 * abs(r.vx[p]) *
+                            (km * abs(r.vx[p]))^4 / 180 for p in eachindex(r.x))
+                atol = bound + 64 * eps(Float64)
+                @test isapprox(s.Exc[m], r.Exc[m] - 2 / r.L * jc; atol)
+                @test isapprox(s.Exs[m], r.Exs[m] - 2 / r.L * js; atol)
+            end
+            @test (s.vx, s.A0, s.Ac, s.As, s.Ey0, s.Eyc, s.Eys) ==
+                  (r.vx, r.A0, r.Ac, r.As, r.Ey0, r.Eyc, r.Eys)
+
+            # a non-finite path stops the flow before it moves that particle
+            s = generic_state()
+            s.vx[3] = Inf
+            x3 = s.x[3]
+            @test M._vm_flow_px!(s, τ) === false
+            @test s.x[3] == x3
+        end
+
+        @testset "Gauss law and diagnostics" begin
+            s = generic_state()
+            M._vm_solve_gauss!(s)
+            for m in modes(s)
+                km = m * s.k
+                @test isapprox(s.Exs[m], 2 / s.L * sum(s.w .* cos.(km .* s.x)) / km; rtol)
+                @test isapprox(s.Exc[m], -2 / s.L * sum(s.w .* sin.(km .* s.x)) / km; rtol)
+            end
+            s = generic_state()
+            s.py0 .= s.vy .+ ref_Ay.(Ref(s), s.x)
+            s.py0[5] += 3.0e-3
+            Ekin, EEx, EEy, EBz, g, py = M._vm_diagnostics(s)
+            L = s.L
+            k2 = [(m * s.k)^2 for m in modes(s)]
+            @test isapprox(Ekin, sum(s.w .* (s.vx .^ 2 .+ s.vy .^ 2)) / 2; rtol)
+            @test isapprox(EEx, L / 4 * sum(s.Exc .^ 2 .+ s.Exs .^ 2); rtol)
+            @test isapprox(EEy, L / 2 * s.Ey0^2 + L / 4 * sum(s.Eyc .^ 2 .+ s.Eys .^ 2); rtol)
+            @test isapprox(EBz, L / 4 * sum(k2 .* (s.Ac .^ 2 .+ s.As .^ 2)); rtol)
+            gref = maximum(
+                max(abs(m * s.k * s.Exs[m] - 2 / L * sum(s.w .* cos.(m * s.k .* s.x))),
+                    abs(-m * s.k * s.Exc[m] - 2 / L * sum(s.w .* sin.(m * s.k .* s.x))))
+            for m in modes(s))
+            @test isapprox(g, gref; rtol)
+            @test isapprox(py, 3.0e-3; rtol = 1.0e-12)
+        end
+
+        @testset "One step and its non-finite states" begin
+            s = generic_state()
+            r = deepcopy(s)
+            @test M._vm_step!(s, τ) === true
+            for (f, t) in ((M._vm_flow_E!, τ / 2), (M._vm_flow_B!, τ / 2),
+                (M._vm_flow_py!, τ / 2), (M._vm_flow_px!, τ), (M._vm_flow_py!, τ / 2),
+                (M._vm_flow_B!, τ / 2), (M._vm_flow_E!, τ / 2))
+                f(r, t)
+            end
+            @test (s.x, s.vx, s.vy, s.A0, s.Ac, s.As, s.Ey0, s.Eyc, s.Eys, s.Exc, s.Exs) ==
+                  (r.x, r.vx, r.vy, r.A0, r.Ac, r.As, r.Ey0, r.Eyc, r.Eys, r.Exc, r.Exs)
+            @test M._vm_isfinite(generic_state())
+            @testset "$name" for name in (:x, :vx, :vy, :Ac, :As, :Eyc, :Eys, :Exc, :Exs)
+                s = generic_state()
+                getfield(s, name)[2] = NaN
+                @test !M._vm_isfinite(s)
+            end
+            @testset "$name" for name in (:A0, :Ey0)
+                s = generic_state()
+                setfield!(s, name, Inf)
+                @test !M._vm_isfinite(s)
+            end
+            # a field that leaves the finite numbers during the step, with every path finite
+            s = generic_state()
+            s.Eyc[1] = floatmax(Float64)
+            @test M._vm_step!(s, τ) === false
+        end
+
+        @testset "The result of integrate is the stepped state" begin
+            problem = VlasovMaxwell1D2VProblem(; timespan = (0.5, 0.8), timestep = 0.1,
+                k = 0.7, beta0 = 0.05)
+            method = VlasovMaxwellSplitting(; nmodes = 2, nx = 3, nv = 4)
+            res = integrate(problem, method)
+            s = M._vm_setup(problem, method)
+            hist = [M._vm_diagnostics(s)]
+            for _ in 1:3
+                M._vm_step!(s, 0.1)
+                push!(hist, M._vm_diagnostics(s))
+            end
+            @test res.times ≈ [0.5, 0.6, 0.7, 0.8]
+            @test res.positions == s.x
+            @test res.velocities == [s.vx'; s.vy']
+            @test res.weights == s.w
+            @test res.kinetic_energy == getindex.(hist, 1)
+            @test res.Ex_energy == getindex.(hist, 2)
+            @test res.Ey_energy == getindex.(hist, 3)
+            @test res.Bz_energy == getindex.(hist, 4)
+            @test res.gauss_residual == getindex.(hist, 5)
+            @test res.py_residual == getindex.(hist, 6)
+        end
+    end
+
+    @testset "The Weibel run" begin
+        problem = VlasovMaxwell1D2VProblem(; timespan = (0, 35), timestep = 0.1)
+        method = VlasovMaxwellSplitting()
+        r = integrate(problem, method)
+        L = xspan(problem)[2]
+        N = 4096
+        @test length(r.times) == 351
+        @test r.times[1] === 0.0
+        @test isapprox(r.times[end], 35.0; rtol = 8 * eps(Float64))
+        @test size(r.velocities) == (2, N)
+        @test length(r.positions) == N
+        @test r.weights == fill(L / N, N)
+        @test r.total_energy ==
+              r.kinetic_energy .+ r.Ex_energy .+ r.Ey_energy .+ r.Bz_energy
+        @test maximum(r.Bz_energy) / r.Bz_energy[1] > 50
+        @test relative_drift(r.total_energy) < 1.0e-3
+        @test maximum(r.gauss_residual) < 1.0e-13
+        @test maximum(r.py_residual) < 1.0e-14
+        @test r.py_residual[1] == 0
+        @test isapprox(r.Bz_energy[1], L * 1.0e-3^2 / 4; rtol = 8 * eps(Float64))
+        @test all(x -> 0 <= x <= L, r.positions)
+        # the particles moved
+        @test any(x -> !(x in r.positions), M._vm_setup(problem, method).x)
+
+        @testset "The non-telescoping control breaks the Gauss law" begin
+            g = maximum(r.gauss_residual)
+            g_mid = max_gauss_residual(problem, method, midpoint_flow_px!, 350)
+            @test g_mid > 1.0e-5
+            @test g_mid > 1.0e8 * max(g, 1.0e-16)
+            # the control's harness reproduces the package's run with the package's sub-flow
+            @test max_gauss_residual(problem, method, M._vm_flow_px!, 350) < 1.0e-13
+        end
+    end
+
+    @testset "Guards" begin
+        span = (0.0, 1.0)
+        h = 0.1
+        @testset "k = $k" for k in (0, -1, Inf)
+            @test_throws r"^ArgumentError: k must be finite and positive, got" VlasovMaxwell1D2VProblem(;
+                timespan = span, timestep = h, k)
+        end
+        @test_throws r"^ArgumentError: k must not be a Bool, got true$" VlasovMaxwell1D2VProblem(;
+            timespan = span, timestep = h, k = true)
+        @test_throws r"^ArgumentError: k must be finite and positive, got Inf$" VlasovMaxwell1D2VProblem(;
+            timespan = (0.0f0, 1.0f0), timestep = h, k = 1.0e300)
+        @testset "k = $k, $T" for T in (Float32, Float64),
+            k in (floatmin(T), nextfloat(zero(T)))
+
+            @test_throws r"^ArgumentError: the period 2π/k must be finite, got k = " VlasovMaxwell1D2VProblem(;
+                timespan = (T(0), T(1)), timestep = h, k)
+        end
+        @testset "nmodes * k = $T(Inf)" for T in (Float32, Float64)
+            problem = VlasovMaxwell1D2VProblem(; timespan = (T(0), T(1)), timestep = h,
+                k = floatmax(T) / 2)
+            @test_throws r"^ArgumentError: the highest wave number nmodes \* k must be finite, got 4 \* " integrate(
+                problem, VlasovMaxwellSplitting(; nx = 1, nv = 2))
+            # the wave number of one mode is finite: the guard admits it, and the run of a box
+            # of length 7e-308 or 4e-38 stops at its first step
+            @test_throws r"^ArgumentError: the state is not finite after step 1$" integrate(
+                problem, VlasovMaxwellSplitting(; nmodes = 1, nx = 1, nv = 2))
+        end
+        @testset "sigma = $sigma" for sigma in ((0.0, 0.02), (0.02, -0.01), (Inf, 0.02),
+            (0.02, NaN))
+            @test_throws r"^ArgumentError: sigma must be finite and positive, got" VlasovMaxwell1D2VProblem(;
+                timespan = span, timestep = h, sigma)
+        end
+        @test_throws r"^ArgumentError: sigma must be a pair of reals, got 0.02$" VlasovMaxwell1D2VProblem(;
+            timespan = span, timestep = h, sigma = 0.02)
+        @test_throws r"^ArgumentError: sigma must be a pair of reals, got" VlasovMaxwell1D2VProblem(;
+            timespan = span, timestep = h, sigma = (0.02, 0.02, 0.02))
+        @test_throws r"^ArgumentError: v_beam must be finite, got NaN$" VlasovMaxwell1D2VProblem(;
+            timespan = span, timestep = h, v_beam = NaN)
+        @test_throws r"^ArgumentError: beta0 must be finite, got NaN$" VlasovMaxwell1D2VProblem(;
+            timespan = span, timestep = h, beta0 = NaN)
+        @test_throws r"^ArgumentError: beta0 must be finite, got Inf$" VlasovMaxwell1D2VProblem(;
+            timespan = span, timestep = h, beta0 = Inf)
+        @test_throws r"^ArgumentError: the element type must be Float32 or Float64, got BigFloat$" VlasovMaxwell1D2VProblem(;
+            timespan = (big(0.0), big(1.0)), timestep = h)
+        @test_throws r"^ArgumentError: the element type must be Float32 or Float64, got Float16$" VlasovMaxwell1D2VProblem(;
+            timespan = (Float16(0), Float16(1)), timestep = h)
+        @test_throws r"^ArgumentError: timespan \(0.0, 0.05\) holds no step of 0.1$" VlasovMaxwell1D2VProblem(;
+            timespan = (0.0, 0.05), timestep = h)
+        @test_throws r"^ArgumentError: timestep must be finite and positive, got" VlasovMaxwell1D2VProblem(;
+            timespan = span, timestep = 0.0)
+        @testset "timestep = $dt" for dt in (-0.1, Inf, NaN)
+            @test_throws r"^ArgumentError: timestep must be finite and positive, got" VlasovMaxwell1D2VProblem(;
+                timespan = span, timestep = dt)
+        end
+        @test_throws r"^ArgumentError: timespan must increase" VlasovMaxwell1D2VProblem(;
+            timespan = (1.0, 0.0), timestep = h)
+        # one step exactly is enough
+        @test VlasovMaxwell1D2VProblem(; timespan = (0.0, 0.1), timestep = h) isa
+              VlasovMaxwell1D2VProblem{Float64}
+
+        @testset "$name = $n" for name in (:nmodes, :nx, :nv), n in (0, -2, true)
+
+            pattern = Regex("^ArgumentError: $name must be an integer of at least 1, " *
+                            "not a Bool, got $n\$")
+            @test_throws pattern VlasovMaxwellSplitting(; (name => n,)...)
+        end
+        @test_throws r"^ArgumentError: nv must be even, got 63$" VlasovMaxwellSplitting(;
+            nv = 63)
+        @test VlasovMaxwellSplitting(; nmodes = 1, nx = 1, nv = 2) isa
+              VlasovMaxwellSplitting
+
+        @testset "A non-finite state names its step" begin
+            problem = VlasovMaxwell1D2VProblem(; timespan = (0.0, 2.0), timestep = 0.1,
+                beta0 = 1.0e300)
+            @test_throws r"^ArgumentError: the state is not finite after step [1-9][0-9]*$" integrate(
+                problem, VlasovMaxwellSplitting(; nx = 4, nv = 4))
+        end
+    end
+
+    @testset "Zero seed field and zero beam velocity" begin
+        r = integrate(
+            VlasovMaxwell1D2VProblem(; timespan = (0.0, 1.0), timestep = 0.1,
+                beta0 = 0.0),
+            VlasovMaxwellSplitting())
+        @test length(r.times) == 11
+        @test maximum(r.Bz_energy) < 1.0e-28
+        @test maximum(r.gauss_residual) < 1.0e-13
+        r0 = integrate(
+            VlasovMaxwell1D2VProblem(; timespan = (0.0, 1.0), timestep = 0.1,
+                v_beam = 0.0),
+            VlasovMaxwellSplitting(; nx = 8, nv = 16))
+        @test all(isfinite, r0.total_energy)
+        @test relative_drift(r0.total_energy) < 1.0e-3
+        @test maximum(r0.py_residual) < 1.0e-14
+    end
+
+    @testset "Float32, inference and JET: $T" for T in (Float32, Float64)
+        problem = VlasovMaxwell1D2VProblem(; timespan = (T(0), T(4)), timestep = T(0.1))
+        method = VlasovMaxwellSplitting(; nx = 8, nv = 16)
+        r = @inferred integrate(problem, method)
+        assert_no_upcast(r, T)
+        @test length(r.times) == 41
+        scale = eps(T) / eps(Float64)
+        @test maximum(r.gauss_residual) < 1.0e-13 * scale
+        @test maximum(r.py_residual) < 1.0e-14 * scale
+        @test relative_drift(r.total_energy) < 1.0e-3
+        @test isapprox(r.Bz_energy[1], xspan(problem)[2] * T(1.0e-3)^2 / 4;
+            rtol = 8 * eps(T))
+        if JET.JET_AVAILABLE
+            rep = JET.report_opt(integrate, (typeof(problem), typeof(method));
+                target_modules = (M,))
+            @test isempty(JET.get_reports(rep))
+        end
+    end
+end
