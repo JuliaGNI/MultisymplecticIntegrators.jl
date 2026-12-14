@@ -19,16 +19,21 @@ operation, and the modulus of its own rounded result:
 
 The derivatives of the elementary functions of `Base`, and the partials of `atan`, `hypot`, `log`
 and `\\` of two arguments, are the rules of DiffRules, by which ForwardDiff differentiates a
-residual. Each counts as one rounding of its result, `abs(z)`: a function that `Base` evaluates in
-several roundings, such as `sec`, `asec`, `sinc` or `log` of two arguments, errs by more, and its
-own term of the bound is low by that count. The piecewise `mod`, `rem`, `mod2pi`, `rem2pi` and
+residual. Each, and an integer power `x^n`, counts as one rounding of its result, `abs(z)`. `Base`
+rounds these functions faithfully, not correctly, so their error, and that of a power, can reach
+about twice that term; a function that `Base` evaluates in several roundings, such as `sec`,
+`asec`, `sinc` or `log` of two arguments, about three times. A term that is too low can only
+reject a step. The partial of `x^y` in `y`, `z log(x)`, counts at a positive base alone: a real
+power of a negative base has an integer exponent, which is exact, and the partial at a zero base
+vanishes for a positive exponent. The piecewise `mod`, `rem`, `mod2pi`, `rem2pi` and
 `ldexp`, the rounding functions `round`, `floor`, `ceil` and `trunc`, and the functions of other
 modules have none.
 
 A sum of `n` terms thus carries the moduli of its `n` partial sums, the `γₙ` of a normwise
 analysis, and a difference that cancels keeps the bounds of its operands. A number converted from
 another real type is a datum that was rounded once, and carries `abs(value)`; `zero` and `one` are
-exact. A comparison reads the value alone.
+exact. An exact operand adds no term, also where its partial is not finite, as for `sqrt` at zero.
+A comparison reads the value alone.
 """
 struct RunningError{T <: AbstractFloat} <: Real
     value::T
@@ -67,6 +72,9 @@ Base.float(x::RunningError) = x
 
 # the result `z` of one rounded operation whose operands carry the propagated bound `m`
 @inline rounded(z::T, m::T) where {T} = RunningError{T}(z, m + abs(z))
+# the term of an operand of bound `b` whose partial is `d`; an exact operand adds none, also where
+# `d` is not finite
+@inline propagated(d, b::T) where {T} = iszero(b) ? zero(T) : T(abs(d)) * b
 
 function Base.:+(x::RunningError{T}, y::RunningError{T}) where {T}
     rounded(x.value + y.value, x.bound + y.bound)
@@ -88,12 +96,15 @@ Base.abs2(x::RunningError) = x * x
 
 function Base.:^(x::RunningError{T}, n::Integer) where {T}
     n == 0 && return one(x)
-    return rounded(x.value^n, abs(n * x.value^(n - 1)) * x.bound)
+    return rounded(x.value^n, propagated(n * x.value^(n - 1), x.bound))
 end
 function Base.:^(x::RunningError{T}, y::RunningError{T}) where {T}
     z = x.value^y.value
-    return rounded(z,
-        abs(y.value * x.value^(y.value - 1)) * x.bound + abs(log(x.value) * z) * y.bound)
+    m = propagated(y.value * x.value^(y.value - 1), x.bound)
+    if x.value > 0
+        m += propagated(log(x.value) * z, y.bound)
+    end
+    return rounded(z, m)
 end
 
 # One rounded evaluation of an elementary function of `Base`, with the moduli of its partial
@@ -111,13 +122,13 @@ for (M, f, arity) in diffrules(; filter_modules = (:Base,))
         @eval function Base.$f(x::RunningError{T}) where {T}
             v = x.value
             logtwo, logten = log(T(2)), log(T(10))
-            return rounded($f(v), T(abs($df)) * x.bound)
+            return rounded($f(v), propagated($df, x.bound))
         end
     elseif arity == 2
         da, db = diffrule(M, f, :a, :b)
         @eval function Base.$f(x::RunningError{T}, y::RunningError{T}) where {T}
             a, b = x.value, y.value
-            return rounded($f(a, b), T(abs($da)) * x.bound + T(abs($db)) * y.bound)
+            return rounded($f(a, b), propagated($da, x.bound) + propagated($db, y.bound))
         end
     end
 end

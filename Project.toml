@@ -27,7 +27,7 @@ MultisymplecticIntegratorsPlots = "Makie"
 
 [compat]
 AbstractNeuralNetworks = "0.11"
-DiffRules = "1.18.1"
+DiffRules = "1.17"
 ForwardDiff = "1.4"
 GeometricBase = "0.15.5"
 GeometricEquations = "0.21.9"

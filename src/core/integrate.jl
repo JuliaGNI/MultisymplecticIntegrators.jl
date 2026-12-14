@@ -101,8 +101,9 @@ with `f_reltol = 0`, so that their steps converge at the round-off bound `β`, a
 method with `f_reltol = √eps(T)`. A fixed-boundary network solves at its family's options, with a
 cap of 300 iterations and its round-off bound: `f_abstol = 0` and `f_reltol = 0` at `Float32`, and
 `f_abstol = 0` and [`fixed_boundary_f_reltol`](@ref) at `Float64`. The bound belongs to these
-defaults: tolerances that the caller names are solved and judged alone, with `β = 0`
-(see [`roundoff_bounded`](@ref)). At `BigFloat` a step of the
+defaults: a caller who names an `f_abstol` or an `f_reltol` of another value than its default is
+solved and judged by the tolerances alone, with `β = 0`, and a tolerance that the caller does not
+name keeps its default value (see [`roundoff_bounded`](@ref)). At `BigFloat` a step of the
 truncated SVD throws a `MethodError` (K104 in `KNOWN_ISSUES.md`).
 
 The keyword `solver` takes another GeometricSolvers method, or the [`LevenbergMarquardt`](@ref)

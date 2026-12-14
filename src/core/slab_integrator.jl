@@ -797,9 +797,9 @@ end
 Whether the steps of `int` converge at their round-off bound: its method
 [`has_roundoff_bound`](@ref), and its solver holds the method's [`default_tolerances`](@ref).
 A caller who names an `f_abstol` or an `f_reltol` other than the defaults is solved and judged by
-those tolerances alone, as the caller's tolerances bind the solve. The options keep the values and
-not the keywords, so a caller who names the default values is solved at the defaults, the bound
-included.
+those tolerances alone, as the caller's tolerances bind the solve; a tolerance that the caller does
+not name keeps its default value, without the bound. The options keep the values and not the
+keywords, so a caller who names the default values is solved at the defaults, the bound included.
 """
 function roundoff_bounded(int::GeometricIntegrator)
     m = method(int)

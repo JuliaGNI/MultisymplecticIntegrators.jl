@@ -106,11 +106,13 @@ keeping.
     still builds a solve that takes no step, as at `Float64`, and does not fail at construction with
     "max_iterations = 0 is below min_iterations = 1"; a `min_iterations` that the caller names is
     kept as given. At `Float64` the family keeps GeometricSolvers' `min_iterations = 0`. The bound
-    belongs to the default tolerances: a caller who names an `f_abstol` or an `f_reltol` other
-    than the defaults is solved and judged by those tolerances alone, as before, so that a run at
-    zero tolerances still ends in `MAXITERS`, and tighter tolerances still take the iterations they
-    ask for (`roundoff_bounded`; a caller who names the default values gets the defaults, bound
-    included).
+    belongs to the default tolerances: a caller who names an `f_abstol` or an `f_reltol` of another
+    value than its default is solved and judged by the tolerances alone, without the bound. A
+    tolerance that the caller does not name keeps its new default, so a caller who names only
+    `f_reltol` solves beside `f_abstol = 8 eps(T)` where the family solved beside its `c eps(T)`
+    before (the fixed-boundary network's default is `f_abstol = 0`). Zero tolerances end in
+    `MAXITERS`, except on the `Float32` fixed-boundary network, whose defaults they are. A caller
+    who names the default values gets the defaults, bound included (`roundoff_bounded`).
   - `integrate_steps!`, `DirectLinearSolve` and the package's `initsolver` of a SimpleSolvers
     method are gone; `solver(integrator).options` replaces `config(solver(integrator))`. K63, K92
     and K93, which only a caller's SimpleSolvers `Newton` reached, are removed from

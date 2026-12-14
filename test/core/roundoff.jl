@@ -84,6 +84,36 @@ end
     end
 end
 
+# The written rules, three partials of DiffRules and the edges of the domains, against closed forms
+# that take nothing from DiffRules: a power with a running-error exponent, `abs2`, `inv`, and exact
+# operands, which add no term where their partial is not finite.
+@testset "the written rules and the edges of RunningError, $T" for T in (Float64, Float32)
+    # z = 4^(1/2) = 2: |y x^(y - 1)| bound(x) + |z log(x)| bound(y) + |z|
+    p = RE{T}(T(4), T(1))^RE{T}(T(1) / 2, T(1) / 4)
+    @test p.value == 2
+    @test p.bound ≈ T(1) / 4 + log(T(2)) + 2 rtol = 8 * eps(T)
+    # a negative base with an integral exponent, whose own term is zero, as in `x^2`
+    x = RE{T}(-T(1) / 2, T(1))
+    @test (x^T(2)).value == T(1) / 4
+    @test (x^T(2)).bound == (x^2).bound == 1 + T(1) / 4
+    # a zero base, where the partial in the exponent vanishes
+    @test (RE{T}(zero(T), T(1))^T(2)).bound == 0
+    @test abs2(RE{T}(T(3), T(1))).bound == 3 + 3 + 9
+    # z = 1/2: (0 + |z| 1) / 2 + |z|
+    @test inv(RE{T}(T(2), T(1))).bound == T(1) / 4 + T(1) / 2
+    v, β = T(0.37), T(0.25)
+    @test log10(RE{T}(v, β)).bound ≈ β / (v * log(T(10))) + abs(log10(v)) rtol = 16 * eps(T)
+    @test sqrt(RE{T}(v, β)).bound ≈ β / (2 * sqrt(v)) + sqrt(v) rtol = 16 * eps(T)
+    a, b, βa, βb = T(1.3), T(0.6), T(0.5), T(0.75)
+    @test atan(RE{T}(a, βa), RE{T}(b, βb)).bound ≈
+          (b * βa + a * βb) / (a^2 + b^2) + atan(a, b) rtol = 16 * eps(T)
+    # an exact zero adds no term where its partial is not finite; a zero with a bound has an
+    # infinite one
+    @test sqrt(zero(RE{T})).bound == 0
+    @test hypot(zero(RE{T}), zero(RE{T})).bound == 0
+    @test isinf(sqrt(RE{T}(zero(T), T(1))).bound)
+end
+
 # The bound of one residual evaluation in `Float32` bounds its error, componentwise, against the
 # same evaluation in `Float64` at the same iterate and the same data: the running error analysis
 # is a first-order bound on every rounding, and the `Float64` evaluation's own error lies eight
