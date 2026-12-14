@@ -548,15 +548,14 @@ end
         @test solver(int_lin) isa GeometricSolvers.NonlinearSolver
         @test solver(int_nl) isa GeometricSolvers.NonlinearSolver
 
-        # the default tolerances are each mode's own, near the round-off floor of its step: the
-        # direct solve stops at `f_abstol = 300 eps(T)` and the nonlinear mode at `1000 eps(T)`,
-        # both at `f_reltol = 0`
+        # both modes solve at `f_abstol = 8 eps(T)` and `f_reltol = 0`, and each step converges
+        # at its round-off bound
         options = solver(int_lin).options
         @test options isa GeometricSolvers.Options{T}
-        @test options.f_abstol == 300 * eps(T)
+        @test options.f_abstol == 8 * eps(T)
         @test options.f_reltol == 0
         @test options.min_iterations == 1
-        @test solver(int_nl).options.f_abstol == 1000 * eps(T)
+        @test solver(int_nl).options.f_abstol == 8 * eps(T)
         @test solver(int_nl).options.f_reltol == 0
 
         # the caller's tolerances reach the step, beside a Newton keyword

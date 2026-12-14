@@ -458,9 +458,10 @@ coupling's own unknowns, in the layout of the coupling's block.
 
 `u`, `v` and `w` hold the field and its derivatives at the points of the slab's quadrature, and
 `du`, `dv` and `dw` the density's derivatives there; `trace_u`, `trace_v` and `trace_w` hold the
-trace at the top of the last slab. `iterations`, `residuals`, `initial_residuals` and `converged`
-record the nonlinear solve of every step: its iterate count, its final residual `‖F(x)‖₂`, its
-initial residual `r₀ = ‖F(x₀)‖₂` and whether the step converged. The direct linear solve records its
+trace at the top of the last slab. `iterations`, `residuals`, `initial_residuals`, `bounds` and
+`converged` record the nonlinear solve of every step: its iterate count, its final residual
+`‖F(x)‖₂`, its initial residual `r₀ = ‖F(x₀)‖₂`, the [`roundoff_bound`](@ref) of its residual (zero
+for a method with none) and whether the step converged. The direct linear solve records its
 two solves, the first and the refinement step, as two iterates. `steps` counts the steps taken,
 which is what tells the coupling and the guess whether the slab is the run's first.
 
@@ -486,6 +487,7 @@ mutable struct SpaceTimeGalerkinCache{ST, AD, CD <: CouplingData} <: IntegratorC
     iterations::Vector{Int}
     residuals::Vector{ST}
     initial_residuals::Vector{ST}
+    bounds::Vector{ST}
     converged::Vector{Bool}
     steps::Int
     factorisations::Int
@@ -522,6 +524,7 @@ function Cache{ST}(problem::LagrangianPDEProblem,
         zeros(ST, qx, D),
         zeros(ST, qx, D),
         Int[],
+        ST[],
         ST[],
         ST[],
         Bool[],
@@ -588,6 +591,7 @@ function reset!(c::SpaceTimeGalerkinCache)
     empty!(c.iterations)
     empty!(c.residuals)
     empty!(c.initial_residuals)
+    empty!(c.bounds)
     empty!(c.converged)
     return nothing
 end
@@ -610,11 +614,11 @@ end
     solve_stats(cache::SpaceTimeGalerkinCache)
 
 The records of the nonlinear solves of the steps taken, as the named tuple
-`(; iterations, residuals, initial_residuals, converged)`, one entry per step.
+`(; iterations, residuals, initial_residuals, bounds, converged)`, one entry per step.
 """
 function solve_stats(c::SpaceTimeGalerkinCache)
     return (; iterations = c.iterations, residuals = c.residuals,
-        initial_residuals = c.initial_residuals, converged = c.converged)
+        initial_residuals = c.initial_residuals, bounds = c.bounds, converged = c.converged)
 end
 
 """The solver index of the free coefficient of free row `a`, space function `j`, component `d`."""
@@ -760,16 +764,53 @@ function top_trace(c::SpaceTimeGalerkinCache{ST}) where {ST}
 end
 
 """
-    step_converged(residual, initial_residual, options)
+    step_converged(residual, initial_residual, bound, options)
 
-Whether a step's nonlinear solve converged: `residual ≤ f_abstol + f_reltol · initial_residual`,
-with the tolerances of the solver's `options`. The relative term counts only for a finite
-`initial_residual`, so the bound is finite and a residual of `Inf` or `NaN` never converges.
+Whether a step's nonlinear solve converged:
+`residual ≤ f_abstol + f_reltol · initial_residual + bound`, with the tolerances of the solver's
+`options` and the step's [`roundoff_bound`](@ref), zero for a method with none. The relative term
+counts only for a finite `initial_residual`, and the round-off term only for a finite `bound`, so
+the right side is finite and a residual of `Inf` or `NaN` never converges.
 """
-function step_converged(residual, initial_residual, options)
+function step_converged(residual, initial_residual, bound, options)
     relative = isfinite(initial_residual) ? options.f_reltol * initial_residual :
                zero(residual)
-    return residual ≤ options.f_abstol + relative
+    roundoff = isfinite(bound) ? bound : zero(residual)
+    return residual ≤ options.f_abstol + relative + roundoff
+end
+
+"""
+    step_bound(x, sol, params, int)
+
+The round-off bound of the step's residual at its guess `x`: the [`roundoff_bound`](@ref) for a
+method of [`has_roundoff_bound`](@ref), and zero for any other.
+"""
+function step_bound(x::AbstractVector{T}, sol, params, int) where {T}
+    has_roundoff_bound(method(int)) || return zero(T)
+    return roundoff_bound(x, sol, params, int)
+end
+
+"""
+    solve_bounded!(int, sol, params, bound)
+
+The step's solve by the integrator's solver, as `solve_step!` takes it, with the solver's
+`f_abstol` raised by the step's round-off `bound` for this solve alone, through the `options` of
+`GeometricSolvers.solve!`. Its residual test is then
+`fnorm ≤ max(f_abstol + bound, f_reltol · r₀)`, and a step whose solve ends on it is accepted by
+the rule of [`step_converged`](@ref), whose right side is the sum of the three terms. A `bound` of
+zero, and a bound that is not finite, which the rule does not count, solve at the solver's own
+options.
+"""
+function solve_bounded!(int::GeometricIntegrator, sol, params, bound)
+    (iszero(bound) || !isfinite(bound)) && return solve_step!(int, sol, params)
+    s = solver(int)
+    o = s.options
+    O = typeof(o)
+    options = O(ntuple(
+        i -> fieldname(O, i) === :f_abstol ? o.f_abstol + bound : getfield(o, i),
+        fieldcount(O))...)
+    return last(GeometricSolvers.solve!(
+        s, nlsolution(int), (sol, params, withoutsolver(int)); options))
 end
 
 """
@@ -805,22 +846,25 @@ function step_residual(::GeometricSolvers.BlockEliminated, ::GeometricSolvers.So
 end
 
 """
-    record_step!(cache, status, r, r₀, options)
+    record_step!(cache, status, r, r₀, β, options)
 
 Push the record of one solved step into the cache: the iterations, the residual, the initial
-residual, and the verdict of [`step_converged`](@ref) under the solver's `options`.
+residual, the round-off bound `β`, and the verdict of [`step_converged`](@ref) under the solver's
+`options`.
 
 The iterations are the status's, the residual `r` is the whole system's norm at the returned
-iterate, as [`step_residual`](@ref) gives it, and the initial residual `r₀` the norm at the guess.
-The verdict is the package's rule on the two norms, whatever GeometricSolvers' return code: its
-`SUCCESS` also ends a solve on a step or a rate test; its residual test is
-`fnorm ≤ max(f_abstol, f_reltol · r₀)`.
+iterate, as [`step_residual`](@ref) gives it, the initial residual `r₀` the norm at the guess, and
+`β` the [`step_bound`](@ref) at the guess. The verdict is the package's rule on these, whatever
+GeometricSolvers' return code: its `SUCCESS` also ends a solve on a step or a rate test; its
+residual test is `fnorm ≤ max(f_abstol + β, f_reltol · r₀)`.
 """
-function record_step!(c, status::GeometricSolvers.SolverStatus, r, r₀, options)
+function record_step!(c, status::GeometricSolvers.SolverStatus, r, r₀, β, options)
     push!(c.iterations, status.iterations)
     push!(c.residuals, convert(eltype(c.residuals), r))
     push!(c.initial_residuals, convert(eltype(c.initial_residuals), r₀))
-    push!(c.converged, step_converged(last(c.residuals), last(c.initial_residuals), options))
+    push!(c.bounds, convert(eltype(c.bounds), β))
+    push!(c.converged,
+        step_converged(last(c.residuals), last(c.initial_residuals), last(c.bounds), options))
     return nothing
 end
 
@@ -892,9 +936,11 @@ that [`direct_method`](@ref) gives the ansatz: the solve from zero, `x = -J⁻¹
 iterative refinement, `x ← x - J⁻¹ F(x)`) solves the slab, the cache records the solve, and the
 update writes the solution, the trace and the data the next slab starts from.
 
-The step returns the `GeometricSolvers.SolverStatus` of its solve, which GeometricIntegratorsBase's
-run acts on: that of `solve_step!`, or that of [`direct_status`](@ref) for the direct linear
-solve. A step whose status is `NONFINITE` or `SINGULAR` records nothing and updates nothing.
+The [`step_bound`](@ref) at the guess is the step's round-off bound: the solve stops at it, and
+the record judges the step under it. The step returns the `GeometricSolvers.SolverStatus` of its
+solve, which GeometricIntegratorsBase's run acts on: that of [`solve_bounded!`](@ref), or that of
+[`direct_status`](@ref) for the direct linear solve. A step whose status is `NONFINITE` or
+`SINGULAR` records nothing and updates nothing.
 """
 function integrate_step!(sol, history, params,
         int::GeometricIntegrator{<:SpaceTimeGalerkin, <:LagrangianPDEProblem})
@@ -902,6 +948,7 @@ function integrate_step!(sol, history, params,
     m = method(int)
     slab_bottom!(c, c.coupling, problem(int), ansatz(m), sol)
     initial_guess!(sol, history, params, int)
+    β = step_bound(nlsolution(int), sol, params, int)
     if m.linear_solver
         x = nlsolution(int)
         options = solver(int).options
@@ -926,17 +973,19 @@ function integrate_step!(sol, history, params,
         push!(c.iterations, 2)
         push!(c.residuals, convert(eltype(c.residuals), rfₐ))
         push!(c.initial_residuals, convert(eltype(c.initial_residuals), r₀))
+        push!(c.bounds, convert(eltype(c.bounds), β))
         push!(c.converged,
-            step_converged(last(c.residuals), last(c.initial_residuals), options))
+            step_converged(
+                last(c.residuals), last(c.initial_residuals), last(c.bounds), options))
         update!(sol, params, x, int)
         return direct_status(last(c.converged), rfₐ, eltype(c.residuals))
     end
     x = nlsolution(int)
     r₀ = guess_residual(x, sol, params, int)
-    status = solve_step!(int, sol, params)
+    status = solve_bounded!(int, sol, params, β)
     ends_run(status) && return status
     rf = step_residual(solver(int).prob, status, x, sol, params, int)
-    record_step!(c, status, rf, r₀, solver(int).options)
+    record_step!(c, status, rf, r₀, β, solver(int).options)
     update!(sol, params, x, int)
     return status
 end

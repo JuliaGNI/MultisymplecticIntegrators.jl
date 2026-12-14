@@ -33,10 +33,10 @@ end
 @testset "A step returns its status to the run, $T" for T in (Float64, Float32)
     problem, method = sine_gordon_slab(T)
 
-    # At the slab's default options, `f_abstol = 1000 eps(T)` and `f_reltol = 0`, each step ends at
-    # `SUCCESS` near the round-off of the slab, and the package's rule accepts it, in either element
-    # type: the run ends at `Success` and warns of nothing under `:error`. The box scheme's run
-    # below does the same at its default `f_abstol = 3000 eps(T)`.
+    # At the slab's default options, `f_reltol = 0` and the round-off bound of each step, each step
+    # ends at `SUCCESS` near the round-off of the slab, and the package's rule accepts it, in either
+    # element type: the run ends at `Success` and warns of nothing under `:error`. The box scheme's
+    # run below does the same.
     @testset "a converging slab run" begin
         result = @test_logs integrate(problem, method; on_failure = :error)
         @test result.solution.retcode == ReturnCode.Success
@@ -82,7 +82,10 @@ end
     end
 
     @testset "a capped run" begin
-        options = (max_iterations = 1, f_reltol = 100 * eps(T))
+        # a cap of zero iterations leaves each step at its guess, whose residual lies far above
+        # the round-off bound in either element type; one iteration would reach the bound in
+        # `Float32`
+        options = (min_iterations = 0, max_iterations = 0)
         warned = @test_logs (:warn,) (:warn,) (:warn,) (:warn,) (:warn,) match_mode=:any integrate(
             problem, method; on_failure = :warn, options...)
         @test warned.solution.retcode ∉ (ReturnCode.Success, ReturnCode.Default)
@@ -96,9 +99,9 @@ end
     end
 end
 
-# Each round-off family solves at `f_abstol = c eps(T)` and `f_reltol = 0` by default, ten times or
-# more above the residual floor of its steps that `scripts/tolerance_floors.jl` measures; every
-# other space-time method keeps `f_abstol = 8 eps(T)` beside `f_reltol = √eps(T)`.
+# Each round-off family solves at GeometricIntegratorsBase's `f_abstol = 8 eps(T)` and
+# `f_reltol = 0` by default, and its steps converge at their round-off bound; every other
+# space-time method keeps `f_abstol = 8 eps(T)` beside `f_reltol = √eps(T)`, with no bound.
 @testset "each family's default options, $T" for T in (Float64, Float32)
     @variables t x p[1:3]
     problem, slab = sine_gordon_slab(T)
@@ -112,24 +115,81 @@ end
     wave = Wave.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
         xstep = T(0.05))
     options(method, on = problem) = solver(GeometricIntegrator(on, method)).options
-    @testset "$name" for (name, method, on, c) in (
-        ("tensor B-spline slab", slab, problem, 1000),
+    @testset "$name" for (name, method, on) in (
+        ("tensor B-spline slab", slab, problem),
         ("symbolic slab", SpaceTimeGalerkin(symbolic, WeakInitialAndBoundaryConditions()),
-        problem, 600),
-        ("box scheme", BoxScheme(), problem, 3000),
-        ("direct solve", SpaceTimeGalerkin(tbs; linear_solver = true), wave, 300))
+        problem),
+        ("box scheme", BoxScheme(), problem),
+        ("direct solve", SpaceTimeGalerkin(tbs; linear_solver = true), wave))
+        @test M.has_roundoff_bound(method)
         o = options(method, on)
         @test o isa GeometricSolvers.Options{T}
-        @test o.f_abstol == c * eps(T)
+        @test o.f_abstol == 8 * eps(T)
         @test o.f_reltol == 0
         @test o.min_iterations == 1
     end
+    @testset "the fixed-boundary network" begin
+        @test M.has_roundoff_bound(last(fixed_boundary_slab(T)))
+    end
     @testset "a method outside the families" begin
-        o = options(SpaceTimeGalerkin(network, WeakInitialAndBoundaryConditions()))
+        method = SpaceTimeGalerkin(network, WeakInitialAndBoundaryConditions())
+        @test !M.has_roundoff_bound(method)
+        o = options(method)
         @test o isa GeometricSolvers.Options{T}
         @test o.f_abstol == 8 * eps(T)
         @test o.f_reltol == sqrt(eps(T))
         @test o.min_iterations == 1
+    end
+end
+
+# The round-off bound scales with the residual's terms, so a default run converges where the data
+# are scaled and where the box scheme's mesh is refined, where a tolerance that is a fixed multiple
+# of `eps(T)` fails at `s = 130` and at `xstep = 0.0025`. A step of a family without a bound records
+# zero.
+@testset "the round-off bound follows the scale and the mesh, $T" for T in (Float64, Float32)
+    function wave(s; span, xstep)
+        params = merge(Wave.default_parameters(), (A1 = 0.8 * s, B1 = 0.8 * s))
+        return Wave.problem(T = T, params = params, timespan = (zero(T), T(span)),
+            timestep = T(0.05), xspan = (zero(T), one(T)), xstep = T(xstep))
+    end
+    tbs = TensorBSplineAnsatz(degree = 2, ncells = (2, 4), xspan = (zero(T), one(T)), n = 3)
+    runs = Any[]
+    for s in (1, 130), direct in (false, true)
+
+        push!(runs,
+            ("slab, direct = $direct, s = $s", wave(s; span = 0.15, xstep = 0.25),
+                SpaceTimeGalerkin(tbs, CoefficientRestriction(); linear_solver = direct), s))
+    end
+    for s in (1, 130)
+        push!(runs, (
+            "box scheme, s = $s", wave(s; span = 0.2, xstep = 0.05), BoxScheme(), s))
+    end
+    push!(runs, ("box scheme, xstep = 0.0025", wave(1; span = 0.2, xstep = 0.0025),
+        BoxScheme(), 1))
+    bounds = Dict{Tuple{String, Int}, Vector{T}}()
+    @testset "$name" for (name, problem, method, s) in runs
+        result = @test_logs integrate(problem, method; on_failure = :error)
+        @test result.solution.retcode == ReturnCode.Success
+        @test all(result.stats.converged)
+        @test all(>(0), result.stats.bounds)
+        @test all(result.stats.residuals .≤ result.stats.bounds)
+        startswith(name, "box scheme, s") && (bounds[("box", s)] = result.stats.bounds)
+        startswith(name, "slab, direct = true") &&
+            (bounds[("direct", s)] = result.stats.bounds)
+    end
+    # the bound of the linear Wave problem scales with its data: 130 times, to within the
+    # round-off of the bound itself
+    @testset "$family" for family in ("box", "direct")
+        @test isapprox(bounds[(family, 130)], 130 .* bounds[(family, 1)]; rtol = 1e-2)
+    end
+    @testset "a family without a bound" begin
+        network = NetworkAnsatz(S = 10, D = 1, mode = :all, xspan = (zero(T), one(T)),
+            degree = 3, ncells = (2, 5))
+        problem = wave(1; span = 0.05, xstep = 0.05)
+        int = GeometricIntegrator(problem,
+            SpaceTimeGalerkin(network, WeakInitialAndBoundaryConditions()))
+        x = copy(M.nlsolution(int))
+        @test M.step_bound(x, nothing, nothing, int) === zero(T)
     end
 end
 
@@ -178,7 +238,7 @@ end
         @test o.max_stalls == 1
         @test o.rate_test == false
         @test o.max_iterations == M.LM_MAX_ITERATIONS == 300
-        @test o.f_abstol === (T === Float32 ? 8.0f-5 : zero(T))
+        @test o.f_abstol === zero(T)
         @test o.f_reltol === (T === Float32 ? 0.0f0 : fixed_boundary_f_reltol(T))
         @test o.min_iterations == (T === Float32 ? 1 : 0)
         # the problem: the joint system, or the system with the bubble's output weights eliminated

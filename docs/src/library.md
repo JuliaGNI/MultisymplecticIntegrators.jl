@@ -19,8 +19,9 @@ out of the manual, which the build reports.
 
 ```@autodocs
 Modules = [MultisymplecticIntegrators]
-Pages = ["src/methods.jl", "src/core/integrate.jl", "src/core/slab_integrator.jl",
-    "src/core/weak_form.jl", "src/core/levenberg_marquardt.jl", "src/diagnostics.jl"]
+Pages = ["src/methods.jl", "src/core/integrate.jl", "src/core/roundoff.jl",
+    "src/core/slab_integrator.jl", "src/core/weak_form.jl", "src/core/levenberg_marquardt.jl",
+    "src/diagnostics.jl"]
 ```
 
 The baseline every other method is compared against is a `SpaceTimeMethod` of its own: the

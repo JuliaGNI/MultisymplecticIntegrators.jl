@@ -1,0 +1,83 @@
+using GeometricIntegratorsBase
+using LinearAlgebra: norm
+using MultisymplecticIntegrators
+using Test
+
+const M = MultisymplecticIntegrators
+const RE = M.RunningError
+
+# Each rule of the running error analysis, against its closed form on operands whose values and
+# bounds are exact in both element types.
+@testset "the rules of RunningError, $T" for T in (Float64, Float32)
+    x = RE{T}(T(3), T(1))
+    y = RE{T}(T(-2), T(1) / 2)
+    @test (x + y).value == 1 && (x + y).bound == 1 + 1 / 2 + 1
+    @test (x - y).value == 5 && (x - y).bound == 1 + 1 / 2 + 5
+    @test (-y).value == 2 && (-y).bound == 1 / 2
+    # |x| bound(y) + |y| bound(x) + |xy|
+    @test (x * y).value == -6 && (x * y).bound == 3 / 2 + 2 + 6
+    # (bound(x) + |z| bound(y)) / |y| + |z|, z = x / y = -3/2
+    @test (x / y).value == -3 / 2 && (x / y).bound == (1 + 3 / 4) / 2 + 3 / 2
+    # |3 x²| bound(x) + |x³|
+    @test (x^3).value == 27 && (x^3).bound == 27 + 27
+    @test (x^0).value == 1 && (x^0).bound == 0
+    @test abs(y).value == 2 && abs(y).bound == 1 / 2
+    # one rounding of `sin`, and the derivative's modulus on the operand's bound
+    s = sin(RE{T}(T(1) / 2, T(1)))
+    @test s.value == sin(T(1) / 2)
+    @test s.bound ≈ cos(T(1) / 2) + sin(T(1) / 2) rtol = 8 * eps(T)
+    e = exp(RE{T}(T(1), T(2)))
+    @test e.bound ≈ 3 * exp(T(1)) rtol = 8 * eps(T)
+    # a sum of three exact terms carries its two partial sums
+    a, b, c = RE{T}(T(1), zero(T)), RE{T}(T(2), zero(T)), RE{T}(T(-4), zero(T))
+    @test ((a + b) + c).bound == 3 + 1
+    # a difference that cancels keeps the bounds of its operands
+    d = RE{T}(one(T)) - RE{T}(prevfloat(one(T)))
+    @test d.value == eps(T) / 2
+    @test d.bound ≈ 2 rtol = 8 * eps(T)
+    # a converted datum carries one rounding; zero and one are exact
+    @test RE{T}(-5 // 2).value == -5 / 2 && RE{T}(-5 // 2).bound == 5 / 2
+    @test zero(RE{T}).bound == 0 && one(RE{T}).bound == 0 && one(RE{T}).value == 1
+    @test x + 2 isa RE{T}
+    @test x + 2.0f0 isa RE{T}
+    # a comparison reads the value alone
+    @test RE{T}(T(1), T(5)) == RE{T}(T(1), T(0))
+    @test y < x && !(x < y) && x <= x
+    @test isfinite(x) && !isnan(x) && iszero(zero(RE{T}))
+end
+
+# The bound of one residual evaluation in `Float32` bounds its error, componentwise, against the
+# same evaluation in `Float64` at the same iterate and the same data: the running error analysis
+# is a first-order bound on every rounding, and the `Float64` evaluation's own error lies eight
+# orders below it. On a linear density no elementary function rounds, so the bound holds.
+@testset "the bound of a Float32 residual, $name" for (name, problem, method) in (
+    ("tensor B-spline slab",
+    Wave.problem(T = Float32, timespan = (0.0f0, 0.1f0), timestep = 0.05f0,
+        xstep = 0.05f0),
+    SpaceTimeGalerkin(TensorBSplineAnsatz(degree = 2, ncells = (2, 20),
+        xspan = (0.0f0, 1.0f0), n = 3))),
+    ("box scheme",
+    Wave.problem(T = Float32, timespan = (0.0f0, 0.1f0), timestep = 0.05f0,
+        xstep = 0.05f0, xspan = (0.0f0, 1.0f0)),
+    BoxScheme()))
+    int = GeometricIntegrator(problem, method)
+    result = integrate(int)
+    @test all(result.stats.converged)
+    # the iterate and the data of the last step, perturbed off the solution so that the residual
+    # has terms of order one
+    x₀ = M.nlsolution(int)
+    x = x₀ .* (1 .+ 0.01f0 .* sin.(Float32.(eachindex(x₀))))
+    @test eltype(x) === Float32
+    r32 = similar(x)
+    M.residual!(r32, x, nothing, nothing, int)
+    r64 = zeros(Float64, length(x))
+    M.residual!(r64, Float64.(x), nothing, nothing, int)
+    z = RE{Float32}.(x)
+    b = similar(z)
+    M.residual!(b, z, nothing, nothing, int)
+    m = [e.bound for e in b]
+    @test all(abs.(Float64.(r32) .- r64) .≤ eps(Float32) / 2 .* m)
+    @test [e.value for e in b] ≈ r32 rtol = 8 * eps(Float32)
+    @test M.roundoff_bound(x, nothing, nothing, int) ≈ eps(Float32) * norm(m) rtol = 8 *
+                                                                                     eps(Float32)
+end

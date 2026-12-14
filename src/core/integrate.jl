@@ -12,7 +12,7 @@ top_trace(::Any) = nothing
     solve_stats(cache)
 
 The records of the nonlinear solves of the steps taken since the last `reset!` of the cache, as the
-named tuple `(; iterations, residuals, initial_residuals, converged)`, one entry per step.
+named tuple `(; iterations, residuals, initial_residuals, bounds, converged)`, one entry per step.
 
 [`integrate`](@ref) reads it after every step. A method whose cache keeps no record returns
 `nothing`, which is the default. A method that keeps one extends this function for its cache.
@@ -38,12 +38,14 @@ step: the top trace `(u, v, w)` of that step at the nodes of the space quadratur
 quadrature nodes rather than the interior ones because the energy diagnostics integrate it there, at
 the accuracy of the Gauss rule.
 
-`stats` is the named tuple `(; iterations, residuals, initial_residuals, converged)` of the
-nonlinear solves, with one entry per stored trace, as the method's [`solve_stats`](@ref) records
-them, or `nothing` where the method keeps no record; `on_failure` then has nothing to act on. A
-step has converged when its residual is at most `f_abstol + f_reltol · r₀`, with `r₀` its
-initial residual and the tolerances of the integrator's own solver options; the term in `r₀`
-counts only for a finite `r₀`, so a residual that is not finite never converges. A step that has
+`stats` is the named tuple `(; iterations, residuals, initial_residuals, bounds, converged)` of
+the nonlinear solves, with one entry per stored trace, as the method's [`solve_stats`](@ref)
+records them, or `nothing` where the method keeps no record; `on_failure` then has nothing to act
+on. A step has converged when its residual is at most `f_abstol + f_reltol · r₀ + β`, with `r₀` its
+initial residual, the tolerances of the integrator's own solver options, and `β` the
+[`roundoff_bound`](@ref) of the step's residual at its guess for a method that
+[`has_roundoff_bound`](@ref), and zero for any other; the term in `r₀` counts only for a finite
+`r₀`, so a residual that is not finite never converges. A step that has
 not converged warns with `on_failure = :warn`, the default, and throws an `ErrorException` with
 `on_failure = :error`; both name the step. Any other value of `on_failure` throws an
 `ArgumentError` before the first step.
@@ -90,16 +92,16 @@ and a fixed-boundary network ansatz, cut at `√eps(T)` for the first two and at
 region of `GeometricSolvers.DogLeg`. A step records the solve's `iterations`, its `fnorm` as the
 residual (the whole system's norm at the returned iterate for a block-eliminating solve, which
 [`step_residual`](@ref) computes), and the norm of the residual at the step's guess as `r₀`, and the rule above decides
-convergence, whatever GeometricSolvers' return code. Every method but a fixed-boundary network
-solves at the [`default_options`](@ref) of a `SpaceTimeMethod`, `min_iterations = 1` and the
-tolerances of its family, and at the other defaults of `GeometricSolvers.Options`: a slab of a
-tensor B-spline ansatz at `f_abstol = 1000 eps(T)`, its direct linear solve at `300 eps(T)`, a
-slab of a symbolic ansatz at `600 eps(T)` and the box scheme at `3000 eps(T)`, each with
-`f_reltol = 0`; every other method at `f_abstol = 8 eps(T)` (the method defines no `solversize`)
-and `f_reltol = √eps(T)`. A fixed-boundary network solves at its family's options, with a cap of
-300 iterations: `f_abstol = 8e-5` and `f_reltol = 0` at `Float32`, and `f_abstol = 0` and
-[`fixed_boundary_f_reltol`](@ref) at `Float64`. At `BigFloat` a step of the truncated SVD throws a
-`MethodError` (K104 in `KNOWN_ISSUES.md`).
+convergence, whatever GeometricSolvers' return code; the solve of a step stops at `f_abstol + β`
+(see [`solve_bounded!`](@ref)). Every method but a fixed-boundary network solves at the
+[`default_options`](@ref) of a `SpaceTimeMethod`, `min_iterations = 1` and
+`f_abstol = 8 eps(T)` (the method defines no `solversize`), and at the other defaults of
+`GeometricSolvers.Options`: a slab of a tensor B-spline or a symbolic ansatz and the box scheme
+with `f_reltol = 0`, so that their steps converge at the round-off bound `β`, and every other
+method with `f_reltol = √eps(T)`. A fixed-boundary network solves at its family's options, with a
+cap of 300 iterations and its round-off bound: `f_abstol = 0` and `f_reltol = 0` at `Float32`, and
+`f_abstol = 0` and [`fixed_boundary_f_reltol`](@ref) at `Float64`. At `BigFloat` a step of the
+truncated SVD throws a `MethodError` (K104 in `KNOWN_ISSUES.md`).
 
 The keyword `solver` takes another GeometricSolvers method, or the [`LevenbergMarquardt`](@ref)
 method of a fixed-boundary network. A `GeometricSolvers.Newton` that a caller names gets the same

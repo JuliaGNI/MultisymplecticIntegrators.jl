@@ -65,40 +65,45 @@ keeping.
     (failure k of this run)", and a step that the rule rejects still warns a second time (K97).
   - The solver options of a `SpaceTimeMethod` are the package's own `default_options`, with `T`
     the element type of the problem: GeometricIntegratorsBase's `min_iterations = 1`,
-    `f_abstol = 8 eps(T)` and `f_reltol = 0`, with the tolerances of the method's family in place
-    of its own. At GeometricIntegratorsBase's tolerances every step of the sine-Gordon slab
-    (residual about `1.5e-14` in `Float64`) and of the box scheme would be recorded as not
-    converged under the package's rule `residual ≤ f_abstol + f_reltol · r₀`, because a step ends
-    at the round-off of its residual, above `8 eps(T)`. Four round-off families solve at
-    `f_abstol = c eps(T)` and `f_reltol = 0`, so that a step stops near that round-off: the slab
-    of a tensor B-spline ansatz at `c = 1000`, its direct linear solve at `c = 300`, the slab of a
-    symbolic ansatz at `c = 600` and the box scheme at `c = 3000`, each at least ten times the
-    largest residual floor measured for the family in `Float64` and `Float32`
-    (`scripts/tolerance_floors.jl`), the tensor B-spline slab and its direct solve under
-    `CoefficientRestriction`. Under `WeakInitialAndBoundaryConditions` the floor of the tensor
-    B-spline slab is higher, and `1000 eps(T)` lies only 4.65 times above it in `Float64` and
-    6.48 times in `Float32` (K124). Every other `SpaceTimeMethod`, with no measured floor,
-    solves at `f_abstol = 8 eps(T)` and `f_reltol = √eps(T)`. The fixed-boundary network keeps the
+    `f_abstol = 8 eps(T)` and `f_reltol = 0`, and `f_reltol = √eps(T)` for a method without a
+    round-off bound. At these tolerances alone every step of the sine-Gordon slab (residual about
+    `1.5e-14` in `Float64`) and of the box scheme would be recorded as not converged under the
+    package's rule, because a step ends at the round-off of its residual, above `8 eps(T)`, and
+    that round-off scales with the state and with the mesh. So the slab of a tensor B-spline
+    ansatz, its direct linear solve, the slab of a symbolic ansatz and of a fixed-boundary network,
+    and the box scheme converge at the round-off bound of their residual: the rule is
+    `residual ≤ f_abstol + f_reltol · r₀ + β`, and the solve of the step stops at `f_abstol + β`.
+    `β = eps(T) ‖m‖₂` is computed at each step from one evaluation of the residual at its guess in
+    `RunningError` arithmetic, a running error analysis whose entry `m_i` sums the moduli of the
+    intermediate results that form the residual's component `i`; it is derived from the rounding
+    of each operation and fitted to no measurement. On the cases of `scripts/tolerance_floors.jl`,
+    on the tensor B-spline slab under `WeakInitialAndBoundaryConditions`, on `Wave` with its data
+    multiplied by `s` from `1` to `1e4` and on the box scheme from `xstep = 0.05` to `0.0025`,
+    every step converges in `Float64` and `Float32`, with the same error of the field at the last
+    step as the rule `f_abstol = 8 eps(T)`, `f_reltol = √eps(T)` (the `Float32` fixed-boundary
+    steps reach a smaller error). The largest floor lies at `0.12` / `0.11` of its bound (box
+    scheme, `Float64` / `Float32`; `scripts/roundoff_bound.jl`), and at `0.17` on the `Float32`
+    fixed-boundary network. The extra residual evaluation
+    costs 7 % of a warm `Wave` run of a tensor B-spline slab at `ncells = (2, 20)`, 2 % at
+    `(2, 80)` and 0.03 % of a box-scheme run at `xstep = 0.0025`, in `Float64`. A tolerance
+    that is a fixed multiple of `eps(T)` failed on scaled data from `s = 26` and on the box scheme
+    at `xstep = 0.0025`, and lay less than ten times above the floor of the weak couplings; K124,
+    K127 and K128 are removed from `KNOWN_ISSUES.md`. `solve_stats` and the `stats` of
+    `integrate` carry the bound of each step as `bounds`. The fixed-boundary network keeps the
     options of its family, with 300 iterations: at `Float64` `f_abstol = 0` and its measured
-    `f_reltol = 1e-8`, and at `Float32` `f_abstol = 8e-5` and `f_reltol = 0`, ten times or more
-    above the floor of its steps on `Wave`, in place of the measured `f_reltol = 3e-2`, which
-    stopped each step after one iteration far above that floor; `fixed_boundary_f_reltol(Float32)`
-    stays `3.0f-2`. The `Float32` default sets `min_iterations = 1` too, so that a step whose
-    first residual already lies below `8e-5`, as with data of small amplitude, takes one iteration
-    and does not end at its guess recorded as converged; the minimum holds under a positive
+    `f_reltol = 1e-8`, where its floor, which the cut of its truncated SVD sets, lies far above
+    the bound; and at `Float32` `f_abstol = 0` and `f_reltol = 0`, so that a step converges at its
+    bound, in place of the measured `f_reltol = 3e-2`, which stopped each step after one iteration
+    far above its floor; `fixed_boundary_f_reltol(Float32)` stays `3.0f-2`. The `Float32` default
+    sets `min_iterations = 1` too, so that a step whose first residual already lies below a
+    caller's `f_abstol`, as with data of small amplitude, takes one iteration and does not end at
+    its guess recorded as converged; the minimum holds under a positive
     `max_iterations` only, so that a cap of zero (and a negative cap with `LevenbergMarquardt`)
     still builds a solve that takes no step, as at `Float64`, and does not fail at construction with
     "max_iterations = 0 is below min_iterations = 1"; a `min_iterations` that the caller names is
     kept as given. At `Float64` the family keeps GeometricSolvers' `min_iterations = 0`. A caller's
-    `f_abstol` or `f_reltol` keyword replaces the default of that key alone, so a caller who names
-    `f_reltol` on a round-off family solves at the family's `f_abstol` beside it.
-    These defaults are absolute: they assume residuals of order one, as in
-    the measured problems, and scale with neither the state nor the mesh. On `Wave` with its data
-    multiplied by `s`, steps of a tensor B-spline slab fail from `s = 26` (direct solve,
-    `Float32`), `s = 52` (direct solve, `Float64`) and `s = 130` (nonlinear solve), and steps of
-    the box scheme at `s = 100` (K127); the floor of the box scheme grows as its mesh is
-    refined, so at `timestep = 0.05` and `xstep = 0.0025` every step fails at `3000 eps(T)`
-    (K128). Such a problem names its own `f_abstol` or `f_reltol`.
+    `f_abstol` or `f_reltol` keyword replaces the default of that key alone and adds to the bound,
+    which a caller cannot turn off.
   - `integrate_steps!`, `DirectLinearSolve` and the package's `initsolver` of a SimpleSolvers
     method are gone; `solver(integrator).options` replaces `config(solver(integrator))`. K63, K92
     and K93, which only a caller's SimpleSolvers `Newton` reached, are removed from

@@ -265,6 +265,7 @@ mutable struct BoxSchemeCache{ST} <: IntegratorCache{ST}
     iterations::Vector{Int}
     residuals::Vector{ST}
     initial_residuals::Vector{ST}
+    bounds::Vector{ST}
     converged::Vector{Bool}
     steps::Int
     λ::ST
@@ -281,7 +282,7 @@ function Cache{ST}(problem::LagrangianPDEProblem, method::BoxScheme; kwargs...) 
         zeros(ST, cells), zeros(ST, cells), zeros(ST, cells),
         zeros(ST, D), zeros(ST, D), zeros(ST, D),
         zeros(ST, 3 * D * (nx - 1)),
-        Int[], ST[], ST[], Bool[], 0, ST(λ), ST(c²))
+        Int[], ST[], ST[], ST[], Bool[], 0, ST(λ), ST(c²))
 end
 
 CacheType(ST, problem::LagrangianPDEProblem, ::BoxScheme) = BoxSchemeCache{ST}
@@ -305,6 +306,7 @@ function reset!(c::BoxSchemeCache)
     empty!(c.iterations)
     empty!(c.residuals)
     empty!(c.initial_residuals)
+    empty!(c.bounds)
     empty!(c.converged)
     return nothing
 end
@@ -313,12 +315,12 @@ end
     solve_stats(cache::BoxSchemeCache)
 
 The records of the steps' nonlinear solves, as the named tuple
-`(; iterations, residuals, initial_residuals, converged)`, one entry per step taken since the last
-[`reset!`](@ref).
+`(; iterations, residuals, initial_residuals, bounds, converged)`, one entry per step taken since
+the last [`reset!`](@ref).
 """
 function solve_stats(c::BoxSchemeCache)
     return (; iterations = c.iterations, residuals = c.residuals,
-        initial_residuals = c.initial_residuals, converged = c.converged)
+        initial_residuals = c.initial_residuals, bounds = c.bounds, converged = c.converged)
 end
 
 """
@@ -517,10 +519,12 @@ One box step: the boundary data of the new level is read from the problem, the i
 nonlinear solver determines the step's unknowns, the cache records the solve, and [`update!`](@ref)
 writes the solved level into the solution and the cache.
 
-The convergence of the step is recorded under `residual ≤ f_abstol + f_reltol · r₀`, with the
-tolerances of the method's own solver options, exactly as the slab integrator records it. The step
-returns the `GeometricSolvers.SolverStatus` of `solve_step!`, which GeometricIntegratorsBase's run
-acts on; a step whose status is `NONFINITE` or `SINGULAR` records nothing and updates nothing.
+The convergence of the step is recorded under `residual ≤ f_abstol + f_reltol · r₀ + β`, with the
+tolerances of the method's own solver options and the [`roundoff_bound`](@ref) `β` of the step's
+residual at its guess, exactly as the slab integrator records it; the solve stops at that bound
+through [`solve_bounded!`](@ref). The step returns the `GeometricSolvers.SolverStatus` of the
+solve, which GeometricIntegratorsBase's run acts on; a step whose status is `NONFINITE` or
+`SINGULAR` records nothing and updates nothing.
 """
 function integrate_step!(sol, history, params,
         int::GeometricIntegrator{<:BoxScheme, <:LagrangianPDEProblem})
@@ -530,10 +534,11 @@ function integrate_step!(sol, history, params,
     boundary_data!(c, sol, p)
     x = nlsolution(int)
     r₀ = guess_residual(x, sol, params, int)
-    status = solve_step!(int, sol, params)
+    β = step_bound(x, sol, params, int)
+    status = solve_bounded!(int, sol, params, β)
     ends_run(status) && return status
     rf = step_residual(solver(int).prob, status, x, sol, params, int)
-    record_step!(c, status, rf, r₀, solver(int).options)
+    record_step!(c, status, rf, r₀, β, solver(int).options)
     update!(sol, params, x, int)
     return status
 end

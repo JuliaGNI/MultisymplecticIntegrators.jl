@@ -33,7 +33,7 @@ import GeometricIntegratorsBase: GeometricIntegrator, reset!, cache, default_ext
 import GeometricIntegratorsBase: Cache, CacheType, IntegratorCache,
                                  nlsolution, default_solver, default_options,
                                  initial_guess!, method, init, solve!, solve_step!,
-                                 solver_options,
+                                 solver_options, withoutsolver,
                                  integrate_step!, residual!, solver, initsolver,
                                  copy_internal_variables!, internal
 import GeometricSolutions: ntimesteps
@@ -81,6 +81,9 @@ include("ansatz/tensor_bspline.jl")
 export TensorBSplineAnsatz, degree, ncells, quadrature,
        is_linear_in_coefficients,
        space_quadrature_nodes
+
+# the round-off bound of a step's residual
+include("core/roundoff.jl")
 
 # the slab core
 include("core/slab_integrator.jl")
