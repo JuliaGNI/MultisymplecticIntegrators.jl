@@ -12,7 +12,8 @@ top_trace(::Any) = nothing
     solve_stats(cache)
 
 The records of the nonlinear solves of the steps taken since the last `reset!` of the cache, as the
-named tuple `(; iterations, residuals, initial_residuals, bounds, converged)`, one entry per step.
+named tuple `(; iterations, residuals, initial_residuals, bounds, converged)`, one entry per step;
+the record of a [`MethodOfLines`](@ref) has no `bounds`.
 
 [`integrate`](@ref) reads it after every step. A method whose cache keeps no record returns
 `nothing`, which is the default. A method that keeps one extends this function for its cache.
