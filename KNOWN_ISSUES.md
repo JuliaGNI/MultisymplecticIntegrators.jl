@@ -1201,16 +1201,18 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: #120
 
-### K130 · `SeparableLagrangianPDEProblem` takes a `Bool` time step or side as `1.0`, and refuses a non-real time step with a `MethodError`.
+### K130 · `_interval` takes a `Bool` bound of a span as `1.0`, and the problem constructors other than `SeparableLagrangianPDEProblem` take a `Bool` time step as `1.0` and refuse a non-real one with a `MethodError`.
 
-- location: `src/problems/separable_problem.jl` `h = convert(T, timestep)`
-- evidence: `SeparableLagrangianPDEProblem(; xspan = ((0.0, 1.0),), timespan = (0.0, 2.0),
-  timestep = true)` holds the time step `1.0`, `xspan = ((true, 2),)` holds the side `(1.0, 2.0)`,
-  and `timestep = "0.1"` throws a `MethodError` from `convert`, while the parameters `c`, `m` and
-  `β` refuse a `Bool` and a non-real value with an `ArgumentError`. The time step and the sides
-  take the form of `LagrangianPDEProblem`, whose constructor converts its time step the same way
-  and whose `_interval` gives `(1.0, 2.0)` for `(true, 2)`. The fix refuses a `Bool` and a
-  non-real time step and side in `_interval` and in both constructors, with a test for each.
+- location: `src/problems/lagrangian_problem.jl` `function _interval(`
+- evidence: `_interval(Float64, (true, 2), :xspan)` gives `(1.0, 2.0)`, so
+  `SeparableLagrangianPDEProblem(; xspan = ((true, 2),), timespan = (0.0, 2.0), timestep = 0.1)`
+  holds the side `(1.0, 2.0)`. Every constructor that calls `_interval` takes a `Bool` bound the
+  same way. `LagrangianPDEProblem`, `FibredLagrangianProblem` and the problems of
+  `src/problems/low_vlasov_problem.jl` convert their time step with `convert(T, timestep)`, which
+  gives `1.0` for `true` and throws a `MethodError` for `"0.1"`. `SeparableLagrangianPDEProblem`
+  refuses a `Bool` and a non-real time step with an `ArgumentError`. The fix refuses a `Bool` and
+  a non-real bound in `_interval` and a `Bool` and a non-real time step in each constructor, with a
+  test for each.
 - kind: found late
 - found: 2026-12-14
 

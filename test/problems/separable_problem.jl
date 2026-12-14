@@ -77,6 +77,8 @@ include("../helpers/testsetup.jl")
         refused(r"^ArgumentError: timestep must be finite and positive, got -0\.1"; timestep = -0.1)
         refused(r"^ArgumentError: timestep must be finite and positive, got Inf"; timestep = Inf)
         refused(r"^ArgumentError: timestep must be finite and positive, got NaN"; timestep = NaN)
+        refused(r"^ArgumentError: timestep must be a real number, not a Bool"; timestep = true)
+        refused(r"^ArgumentError: timestep must be a real number, got String"; timestep = "0.1")
         refused(r"^ArgumentError: the time span \(0\.0, 1\.0\) holds no step of 2\.0"; timestep = 2.0)
         # A step count that an `Int` cannot hold.
         refused(

@@ -289,9 +289,7 @@ end
 # `StationarityProblem` of the action in its first `n` equations and its last `n` unknowns, solved
 # with the datum `p_n`. Every solve takes at least two Newton steps: in `Float32` the residual of
 # the extrapolated guess, and the remainder of one Newton step, can already lie below `f_abstol`,
-# and a solve that stops there leaves the energy off the `Float64` trace. `Float64` takes two or
-# more steps on every case of the tests without this minimum, so there the minimum binds only in
-# `Float32`.
+# and a solve that stops there leaves the energy off the `Float64` trace.
 function vftt_stepper(model::VFTTModel{d, T}, h::T, n::Int) where {d, T}
     S = VFTTAction(model, h, n)
     problem = GeometricSolvers.StationarityProblem(S; E = 1:n, U = (n + 1):(2n))
@@ -332,6 +330,7 @@ the problem's element type, `Float32` or `Float64`: the solve of `∂S/∂q_n(q_
 for `q_{n+1}` and the momentum `p_{n+1} = ∂S/∂q_{n+1}`. The solve starts at `guess`, and at
 `q_n + h M(q_n)⁻¹ p_n` where `guess` is `nothing`. GeometricSolvers' `StationarityProblem` refuses
 a `ForwardDiff.Dual` iterate, so forward-mode differentiation does not pass through the step.
+Throws an `ErrorException` where the solve does not succeed.
 """
 function vftt_step(problem::SeparableLagrangianPDEProblem{d, T},
         ansatz::VariationalFTTAnsatz, q_n::AbstractVector, p_n::AbstractVector;
@@ -342,7 +341,9 @@ function vftt_step(problem::SeparableLagrangianPDEProblem{d, T},
     p = Vector{T}(p_n)
     start = guess === nothing ? q .+ h .* (_vftt_mass_matrix(model, q) \ p) :
             Vector{T}(guess)
-    q_next, p_next, _, _ = vftt_step!(vftt_stepper(model, h, length(q)), q, p, start)
+    q_next, p_next, residual, success = vftt_step!(vftt_stepper(model, h, length(q)), q, p,
+        start)
+    success || error("vftt_step: the solve did not succeed, residual $residual")
     return q_next, p_next
 end
 

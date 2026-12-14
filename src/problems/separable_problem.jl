@@ -19,8 +19,8 @@ is the ansatz's, as [`VariationalFTTAnsatz`](@ref) holds it.
 Throws an `ArgumentError` for a `T` that is not a concrete float or is `Float16`, for an empty
 `xspan` or one that is not a tuple, for a side or a time span that is not finite or not increasing,
 for a `timestep` that is not finite and positive, for a time span that holds no whole step or more
-steps than an `Int` counts, for a `Bool` or non-real parameter, for `c < 0` or `m < 0`, and for a
-parameter that is not finite in `T`.
+steps than an `Int` counts, for a `Bool` or non-real `timestep` or parameter, for `c < 0` or
+`m < 0`, and for a parameter that is not finite in `T`.
 
 ```julia
 problem = SeparableLagrangianPDEProblem(; xspan = ((0, 1), (0, 1)), timespan = (0.0, 0.9),
@@ -48,7 +48,11 @@ function SeparableLagrangianPDEProblem(; xspan, timespan, timestep, c = 1, m = 0
     isempty(xspan) && throw(ArgumentError("xspan must hold at least one interval"))
     sides = map(side -> _interval(T, side, :xspan), xspan)
     tspan = _interval(T, timespan, :timespan)
-    h = convert(T, timestep)
+    to_T(x) = convert(T, x)
+    timestep isa Bool && throw(ArgumentError("timestep must be a real number, not a Bool"))
+    timestep isa Real ||
+        throw(ArgumentError("timestep must be a real number, got $(typeof(timestep))"))
+    h = to_T(timestep)
     (isfinite(h) && h > zero(T)) ||
         throw(ArgumentError("timestep must be finite and positive, got $h"))
     # The bound is strict, so that the N + 1 time points of a result fit in an Int.
@@ -56,7 +60,6 @@ function SeparableLagrangianPDEProblem(; xspan, timespan, timestep, c = 1, m = 0
         throw(ArgumentError("the time span $tspan holds more steps of $h than an Int counts"))
     ntimesteps(tspan..., h) ≥ 1 ||
         throw(ArgumentError("the time span $tspan holds no step of $h"))
-    to_T(x) = convert(T, x)
     c_T = _real_scalar(to_T, c, "c", true)
     m_T = _real_scalar(to_T, m, "m", true)
     β_T = _real_scalar(to_T, β, "β", false)
