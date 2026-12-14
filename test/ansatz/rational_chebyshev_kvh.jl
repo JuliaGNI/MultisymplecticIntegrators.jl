@@ -33,6 +33,9 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
         problem = landau(T)
         ansatz = RationalChebyshevKvHAnsatz(; Nx = 8, Nv = 40, Lv = T(2.5), Vc = Inf)
         basis = M.kvh_basis(problem, ansatz)
+        # The derivatives are the skew parts of their spectral matrices.
+        @test basis.Dx == -transpose(basis.Dx)
+        @test basis.Dv == -transpose(basis.Dv)
         z0 = M.kvh_initial_state(basis, problem)
         tol = T === Float64 ? 1.0e-7 : 1.0e-5
         for t in (0, 1, 2, 4, 6)
@@ -78,9 +81,56 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
         @test errs[1, 21] < tol
     end
 
-    @testset "The analytic gradient and its Jacobian, T = $T" for T in (Float64, Float32)
+    @testset "The 17-point Clenshaw–Curtis rule of the start, T = $T" for T in (
+        Float64, Float32)
+        nodes, weights = M._clenshaw_curtis(16, T)
+        assert_no_upcast(nodes, T)
+        assert_no_upcast(weights, T)
+        @test nodes[1] == 0
+        @test nodes[end] == 1
+        # exact for the polynomials of degree 17 and below
+        @test maximum(abs(sum(weights .* nodes .^ k) - one(T) / (k + 1)) for k in 0:17) <
+              8 * eps(T)
+    end
+
+    # The largest relative error of `s²χ²` against `exact(x, v) = v⁻² ∫₀^v s f0(x, s) ds` over the
+    # nodes of `Nx = 8`, `Lv = 3.6`, and the number of nodes where `χ = 0`.
+    function start_error(f0, exact; Nv)
+        problem = with_f0(landau(Float64), f0)
+        basis = M.kvh_basis(problem, RationalChebyshevKvHAnsatz(; Nx = 8, Nv, Lv = 3.6))
+        z0 = M.kvh_initial_state(basis, problem)
+        errs = [abs(basis.s[j]^2 * z0[i + 8 * (j - 1)]^2 -
+                    exact(basis.xs[i], basis.vs[j])) /
+                exact(basis.xs[i], basis.vs[j]) for i in 1:8, j in 1:Nv]
+        return maximum(errs), count(iszero, view(z0, 1:(8 * Nv)))
+    end
+    # A Maxwellian of width 0.02, narrower than every node of a fixed rule on `[0, 1]` at the
+    # largest node `v ≈ 94` of `Nv = 41`.
+    cold(x, v, p) = exp(-v^2 / (2 * 0.02^2)) / (sqrt(2π) * 0.02)
+    cold_exact(x, v) = 0.02 * -expm1(-v^2 / (2 * 0.02^2)) / (sqrt(2π) * v^2)
+    # The Landau Maxwellian, here at the largest node `v ≈ 4583` of `Nv = 2000`.
+    maxwell(x, v, p) = (1 + 0.05cos(0.5x)) * exp(-v^2 / 2) / sqrt(2π)
+    maxwell_exact(x, v) = (1 + 0.05cos(0.5x)) * -expm1(-v^2 / 2) / (sqrt(2π) * v^2)
+    # The waterbag `f0 = 1` for `|v| < 1`: at `v ≈ ±2.016` of `Nv = 40`, its jump at `u = 1/|v|`
+    # lies between the last node of a Gauss rule on `[0, 1]` and the end of the panel.
+    waterbag(x, v, p) = abs(v) < 1 ? 1.0 : 0.0
+    waterbag_exact(x, v) = abs(v) < 1 ? 0.5 : 1 / (2v^2)
+    @testset "The start for any non-negative f0: $label, Nv = $Nv" for (label, f0, exact, Nv) in (
+        ("cold Maxwellian", cold, cold_exact, 41),
+        ("Landau", maxwell, maxwell_exact, 2000),
+        ("waterbag", waterbag, waterbag_exact, 40),
+        ("waterbag", waterbag, waterbag_exact, 400))
+        err, nzero = start_error(f0, exact; Nv)
+        @test nzero == 0
+        @test err < 1.0e-12
+    end
+
+    @testset "The analytic gradient and its Jacobian, T = $T, vanhove = $vanhove" for T in (
+            Float64, Float32),
+        vanhove in (true, false)
+
         problem = landau(T)
-        ansatz = RationalChebyshevKvHAnsatz(; Nx = 6, Nv = 8, Lv = T(2), Vc = T(7))
+        ansatz = RationalChebyshevKvHAnsatz(; Nx = 6, Nv = 8, Lv = T(2), Vc = T(7), vanhove)
         basis = M.kvh_basis(problem, ansatz)
         z0 = M.kvh_initial_state(basis, problem)
         t = T(1.5)
@@ -225,8 +275,15 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
             with_f0(short, (x, v, p) -> NaN), a)
         @test_throws r"^ArgumentError: initial_distribution must be finite and non-negative, got Inf at \(" integrate(
             with_f0(short, (x, v, p) -> Inf), a)
+        # A comb of period 2e-6 in `v`, which no 1000 panels resolve.
+        comb(x, v, p) = isodd(floor(Int, 1.0e6 * v)) ? 1.0 : 0.0
+        @test_throws r"^ArgumentError: the start integral at \(.+\) does not reach its tolerance in 1000 panels$" integrate(
+            with_f0(short, comb), a)
         @test_throws r"^ArgumentError: the start has zero norm" integrate(
             with_f0(short, (x, v, p) -> 0.0), a)
+        # At a subnormal `Lv` the weight `w_χ` and some nodes `vⱼ` underflow to 0.
+        @test_throws r"^ArgumentError: the start has zero norm" integrate(
+            short, RationalChebyshevKvHAnsatz(; Nx = 4, Nv = 8, Lv = nextfloat(0.0)))
         @test_throws r"^ArgumentError: timespan \(0.0, 0.01\) and timestep 0.05 yield fewer than 1 step" integrate(
             with_f0(short, short.initial_distribution; timespan = (0.0, 0.01)), a)
 
@@ -242,6 +299,31 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
         @test later.times ≈ [1.0, 1.05, 1.1]
         @test later.electric_energy ≈ result.electric_energy
         @test later.state ≈ result.state
+
+        # A state of another length than `2 Nx Nv`.
+        basis = M.kvh_basis(short, a)
+        z0 = M.kvh_initial_state(basis, short)
+        for z in (z0[1:(end - 1)], vcat(z0, 1.0))
+            @test_throws r"^DimensionMismatch: the state has length \d+, not 2 Nx Nv = 48$" M.kvh_hamiltonian(
+                basis, z, 0.0)
+            @test_throws r"^DimensionMismatch: the state has length \d+, not 2 Nx Nv = 48$" M.kvh_gradient!(
+                similar(z0), basis, z, 0.0)
+        end
+    end
+
+    @testset "A failed step clears converged, and the run goes on" begin
+        # Two steps of `h = 50` on a strong perturbation: no Newton solve converges.
+        problem = NonlinearVlasovPoisson.landau_damping(;
+            T = Float64, alpha = 0.9, k = 0.5, timespan = (0.0, 100.0), timestep = 50.0)
+        ansatz = RationalChebyshevKvHAnsatz(; Nx = 6, Nv = 8, Lv = 2.0, Vc = 7.0)
+        result = integrate(problem, ansatz)
+        @test !result.converged
+        @test length(result.times) == length(result.electric_energy) ==
+              length(result.kinetic_energy) == length(result.total_energy) ==
+              length(result.norm) == 3
+        @test length(result.residual) == 2
+        @test maximum(result.residual) > 8 * eps(Float64)
+        @test result.times[end] == 100
     end
 
     @testset "Inference and JET, T = $T" for T in (Float64, Float32)

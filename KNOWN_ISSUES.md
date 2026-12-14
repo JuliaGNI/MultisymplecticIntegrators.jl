@@ -1047,3 +1047,15 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   asserts the row, the exception and the step.
 - kind: defect
 - found: 2026-12-12
+
+### K129 · A positive `Lv` far below the velocity scale of `f₀` gives a `RationalChebyshevKvHAnsatz` run of no meaning, or a misleading error.
+
+- location: `src/ansatz/rational_chebyshev_kvh.jl` `function RationalChebyshevKvHAnsatz(;`
+- evidence: the guard `isfinite(LvT) && LvT > zero(T)` admits `Lv = nextfloat(0.0)`, and the weight
+  `w_χ = Lv π/Nv` and some nodes `vⱼ = Lv yⱼ/sⱼ` underflow. With `Nx = 8`, `Nv = 8` on the Landau
+  preset, `integrate` throws `ArgumentError: the start has zero norm: initial_distribution
+  vanishes at every quadrature point`, which blames `f₀`. A critic's run with another grid
+  returned `NaN` energies, a norm of `1.9e-322` and `converged = false`. A lower bound on `Lv`,
+  or on `w_χ`, is the fix, and its value is a decision of the plan.
+- kind: found late
+- found: 2026-12-14, the decided edge "`Lv` finite and `> 0`" of the ansatz's spec

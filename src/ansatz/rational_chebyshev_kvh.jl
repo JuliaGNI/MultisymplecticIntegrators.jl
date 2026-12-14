@@ -123,6 +123,8 @@ end
 # The complex matrix `χ = Q + iP` of a state `z = (vec Q, vec P)`.
 function _kvh_chi(basis::KvHBasis, z::AbstractVector)
     n = basis.Nx * basis.Nv
+    length(z) == 2n || throw(DimensionMismatch(
+        "the state has length $(length(z)), not 2 Nx Nv = $(2n)"))
     Q = reshape(view(z, 1:n), basis.Nx, basis.Nv)
     P = reshape(view(z, (n + 1):(2n)), basis.Nx, basis.Nv)
     return complex.(Q, P)
@@ -250,10 +252,11 @@ end
     kvh_step(basis, zn, tn) -> (z₁, residual, converged)
 
 One implicit midpoint step of the length `basis.h` from the state `zn` at the time `tn` since the
-start, solved by a GeometricSolvers `Newton` with a `GMRES` to `f_abstol = 8 eps(T)` in the max
-norm. `residual` is the max norm of the midpoint residual `r` at `z₁`, and `converged` whether the
-solve returned `SUCCESS`. The Hamiltonian is invariant under a phase of `χ`, so the step changes
-the norm `w_tot ∑ z²` by exactly `2 w_tot z_m ⋅ r`, `z_m = (zₙ + z₁)/2`.
+start, solved by a GeometricSolvers `Newton` with a `GMRES`, with the stop `f_abstol = 8 eps(T)`
+on the max norm of the residual; the solver's step and rate tests can also stop it. `residual` is
+the max norm of the midpoint residual `r` at `z₁`, the measure of the solve, and `converged`
+whether the solver returned `SUCCESS`. The Hamiltonian is invariant under a phase of `χ`, so the
+step changes the norm `w_tot ∑ z²` by exactly `2 w_tot z_m ⋅ r`, `z_m = (zₙ + z₁)/2`.
 """
 function kvh_step(basis::KvHBasis{T}, zn::AbstractVector{T}, tn::Real) where {T}
     p = (; basis, zn, tm = convert(T, tn) + basis.h / 2)
@@ -266,25 +269,42 @@ function kvh_step(basis::KvHBasis{T}, zn::AbstractVector{T}, tn::Real) where {T}
     return z1, maximum(abs, r), status.code === GeometricSolvers.SUCCESS
 end
 
-# `∫₀¹ integrand(u) du` by globally adaptive bisection: the panel of the largest error estimate,
-# the difference of its value by the Gauss–Legendre rule `nodes`, `weights` on `[0, 1]` and the
-# sum over its halves, is split until the estimates sum to `64 eps(T)` of the value, or 500 panels.
-function _kvh_adaptive_integral(integrand::I, nodes::Vector{T}, weights::Vector{T}) where {
-        I, T}
+# The `n + 1`-point Clenshaw–Curtis rule on `[0, 1]`, `n` even: the nodes `(1 - cos(kπ/n))/2`,
+# both ends included, and their weights, built in at least `Float64` and rounded to `T`.
+function _clenshaw_curtis(n::Int, ::Type{T}) where {T}
+    R = promote_type(T, Float64)
+    nodes = [(1 - cospi(R(k) / n)) / 2 for k in 0:n]
+    weights = map(0:n) do k
+        c = k == 0 || k == n ? one(R) : R(2)
+        sk = sum((j == n ÷ 2 ? one(R) : R(2)) / (4j^2 - 1) * cospi(R(2j * k) / n)
+        for j in 1:(n ÷ 2))
+        c / n * (1 - sk) / 2
+    end
+    return T.(nodes), T.(weights)
+end
+
+# `∫₀¹ integrand(u) du` by globally adaptive bisection, from the panels between the sorted
+# `breaks` of `[0, 1]`. The error estimate of a panel is the difference between its value by the
+# rule `nodes`, `weights` on `[0, 1]` and the sum over its halves; with a rule that samples both
+# ends of a panel, a jump inside it changes the estimate. The panel of the largest estimate is
+# split until the estimates sum to `64 eps(T)` of the value. Returns the value and whether that
+# happened within `maxpanels` panels.
+function _kvh_adaptive_integral(integrand::I, breaks::Vector{T}, nodes::Vector{T},
+        weights::Vector{T}; maxpanels::Int = 1000) where {I, T}
     rule(a, b) = (b - a) * sum(weights[k] * integrand(a + (b - a) * nodes[k])
     for k in eachindex(nodes))
-    lo, hi = T[zero(T)], T[one(T)]
-    coarse = T[rule(zero(T), one(T))]
-    fine, err = T[], T[]
+    lo, hi = breaks[1:(end - 1)], breaks[2:end]
+    coarse = [rule(lo[k], hi[k]) for k in eachindex(lo)]
+    fine, err = similar(coarse), similar(coarse)
     function refine!(k)
         m = (lo[k] + hi[k]) / 2
-        value = rule(lo[k], m) + rule(m, hi[k])
-        k > length(fine) ? (push!(fine, value); push!(err, abs(value - coarse[k]))) :
-        (fine[k] = value; err[k] = abs(value - coarse[k]))
+        fine[k] = rule(lo[k], m) + rule(m, hi[k])
+        err[k] = abs(fine[k] - coarse[k])
         return nothing
     end
-    refine!(1)
-    while sum(err) > 64 * eps(T) * abs(sum(fine)) && length(lo) < 500
+    foreach(refine!, eachindex(lo))
+    while sum(err) > 64 * eps(T) * abs(sum(fine))
+        length(lo) < maxpanels || return sum(fine), false
         k = argmax(err)
         a, b = lo[k], hi[k]
         m = (a + b) / 2
@@ -293,10 +313,12 @@ function _kvh_adaptive_integral(integrand::I, nodes::Vector{T}, weights::Vector{
         push!(lo, m)
         push!(hi, b)
         push!(coarse, rule(m, b))
+        push!(fine, zero(T))
+        push!(err, zero(T))
         refine!(k)
         refine!(length(lo))
     end
-    return sum(fine)
+    return sum(fine), true
 end
 
 """
@@ -304,14 +326,17 @@ end
 
 The start `χᵢⱼ = √(|ψ₀|²(ξᵢ, vⱼ) / (1 - yⱼ²))`, real, with
 `|ψ₀|²(x, v) = v⁻² ∫₀^v s f₀(x, s) ds = ∫₀¹ u f₀(x, uv) du`, which is `f₀(x, 0)/2` at `v = 0`. The
-integral is adaptive in `u`, so it resolves the peak of width `1/|v|` at `u = 0` of the largest
-nodes. Throws `ArgumentError` for a value of `f₀` that is negative or not finite, naming the point,
-and for a start of zero norm.
+integral is adaptive in `u`, from panels whose ends `u = 2⁻ᵏ` grade `s = uv` geometrically from
+`|v|` down to `eps(T)`, so it samples a peak of `f₀` at `s = 0` of any width above `eps(T)`. Its
+rule samples both ends of each panel, so it resolves a jump of `f₀`. A feature of `f₀` away from
+`s = 0` that is narrower than about a tenth of its panel can fall between the nodes. Throws
+`ArgumentError` for a value of `f₀` that is negative or not finite, naming the point, for an
+integral that does not reach its tolerance in 1000 panels, and for a start of zero norm.
 """
 function kvh_initial_state(basis::KvHBasis{T}, problem::LowVlasovProblem{T}) where {T}
     f0 = problem.initial_distribution
     params = parameters(problem)
-    nodes, weights = gauss_legendre(8, T)
+    nodes, weights = _clenshaw_curtis(16, T)
     Nx, Nv = basis.Nx, basis.Nv
     z = zeros(T, 2 * Nx * Nv)
     for j in 1:Nv, i in 1:Nx
@@ -323,8 +348,12 @@ function kvh_initial_state(basis::KvHBasis{T}, problem::LowVlasovProblem{T}) whe
                 "initial_distribution must be finite and non-negative, got $fval at ($x, $(u * v))"))
             return u * fval
         end
-        z[i + Nx * (j - 1)] = sqrt(_kvh_adaptive_integral(integrand, nodes, weights)) /
-                              basis.s[j]
+        K = max(1, exponent(max(abs(v), floatmin(T))) - exponent(eps(T)) + 1)
+        breaks = [zero(T); [ldexp(one(T), -k) for k in K:-1:0]]
+        value, ok = _kvh_adaptive_integral(integrand, breaks, nodes, weights)
+        ok || throw(ArgumentError(
+            "the start integral at ($x, $v) does not reach its tolerance in 1000 panels"))
+        z[i + Nx * (j - 1)] = sqrt(value) / basis.s[j]
     end
     basis.wx * basis.wchi * sum(abs2, z) > zero(T) || throw(ArgumentError(
         "the start has zero norm: initial_distribution vanishes at every quadrature point"))
@@ -363,7 +392,7 @@ Integrate a 1D1V [`LowVlasovProblem`](@ref) with the Koopman–van Hove wavefunc
 
 Throws `ArgumentError` if the element types of the problem and the ansatz differ, if the timespan
 holds fewer than 1 step, and for a value of the initial distribution that is negative or not
-finite, or a start of zero norm.
+finite, a start integral that does not reach its tolerance, or a start of zero norm.
 """
 function integrate(problem::LowVlasovProblem{TP},
         ansatz::RationalChebyshevKvHAnsatz{TA}) where {TP, TA}
