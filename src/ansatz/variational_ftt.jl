@@ -297,7 +297,8 @@ end
 # with the datum `p_n`. Every solve takes at least two Newton steps: in `Float32` the residual of the
 # extrapolated guess, and the remainder of one Newton step, can already lie below `f_abstol`, and a
 # solve that stops there leaves the energy off the `Float64` trace. `Float64` takes two or more
-# steps on every case, so its values do not change.
+# steps on every case of the tests without this minimum, so there the minimum binds only in
+# `Float32`.
 function vftt_stepper(model::VFTTModel{d, T}, h::T, n::Int) where {d, T}
     S = VFTTAction(model, h, n)
     problem = GeometricSolvers.StationarityProblem(S; E = 1:n, U = (n + 1):(2n))
