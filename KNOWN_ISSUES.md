@@ -1210,7 +1210,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   vanishes at every quadrature point`, which blames `f₀`. A critic's run with another grid
   returned `NaN` energies, a norm of `1.9e-322` and `converged = false`. At the other end,
   `Lv = floatmax(T)/2` passes the guard in `Float64` and `Float32`, the outer nodes `vⱼ`
-  overflow to `±Inf`, and `kvh_initial_state` on the Landau preset with `Nx = 2`, `Nv = 8`
+  overflow to `±Inf`, and `kvh_initial_state` on the Landau preset with `Nx = 3`, `Nv = 8`
   throws `DomainError with Inf: Cannot be NaN or Inf.` from `exponent`, not an `ArgumentError`.
   A lower and an upper bound on `Lv`, or on `w_χ`, are the fix, and their values are a decision
   of the plan.
@@ -1239,7 +1239,37 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   (`max|z| = 0.46`) and `8.5 eps` at `s = 100`, and one step at `s = 1000` (`max|z| = 14.5`) ends
   at `1.15e-14` (`52 eps`), all with status `SUCCESS`. This is the pattern of K127 for the
   space-time families. A round-off bound that replaces the absolute stop through
-  `default_options` does not reach `kvh_step`, which sets its own options. A relative stop, or
-  such a bound in `kvh_step`, is the fix, and the choice is the user's.
+  `default_options` does not reach `kvh_step`, which sets its own options. The fix is to adopt
+  the round-off bound of #121 in `kvh_step` once #121 merges.
+- kind: defect
+- found: #122
+
+### K142 · The total energy of a `RationalChebyshevKvHAnsatz` run deviates by an amount that is not monotone in `Nv` or `Nx`, from `3.4e-5` to `0.55` on the Landau preset.
+
+- location: `src/ansatz/rational_chebyshev_kvh.jl` `function _kvh_record(`
+- evidence: `maximum(energy_error(problem, ansatz, integrate(problem, ansatz)))` on
+  `NonlinearVlasovPoisson.landau_damping(; alpha = 0.05, k = 0.5, timespan = (0.0, 6.0),
+  timestep = 0.05)` with `RationalChebyshevKvHAnsatz(; Nx, Nv, Lv = 3.6, Vc = 7.0)`, `Float64`,
+  Julia 1.13.5, every run converged:
+
+  | `Nv` \ `Nx` | 6 | 7 | 8 | 9 | 10 | 12 |
+  |--:|--:|--:|--:|--:|--:|--:|
+  | 32 | 2.92e-3 | 4.10e-3 | 9.68e-3 | 2.48e-2 | 2.70e-2 | 2.75e-2 |
+  | 48 | 6.33e-3 | 6.99e-2 | 1.74e-2 | 9.57e-3 | 6.48e-3 | 1.19e-2 |
+  | 64 | 7.80e-2 | 5.12e-3 | 9.03e-4 | 6.26e-2 | 3.76e-3 | 2.54e-3 |
+  | 96 | 4.63e-1 | 2.46e-2 | 1.02e-1 | 7.28e-5 | 8.94e-5 | 8.83e-5 |
+  | 128 | 5.13e-1 | 7.29e-3 | 5.51e-1 | 2.96e-3 | 3.41e-5 | 4.24e-5 |
+
+  The midpoint step conserves the norm and no energy: its Hamiltonian, the electric energy in
+  the sheared frame, depends on time, and it is quartic in the state. The deviation is the
+  energy-balance defect of the flow that is semi-discrete in `x` and `v`:
+  `D = ∇KE ⋅ ż + ∂ₜH̃`, integrated along the run by the trapezoid rule over the steps, predicts
+  `8.68e-4` of the measured `9.03e-4` at `Nx = 8`, `Nv = 64`, and `9.57e-3` of `9.68e-3` at
+  `Nv = 32`. At the timestep `0.025` the deviation at `Nx = 8`, `Nv = 64` is `8.57e-4`. At the
+  start state at `t = 2`, `|D|` is `0.13 %` of `|∂ₜH̃|` at `Nv = 64` and `1.8 %` at `Nv = 32`
+  with `Vc = 7`, and `41` times `|∂ₜH̃|` with `Vc = Inf`. The leading hypothesis, not shown, is
+  that the product rule and the integration by parts that the energy balance needs hold on the
+  grid only up to the aliasing of the quadratic density in `x` and the truncation of the
+  velocity derivative, and that the two trade differently at each `Nx` and `Nv`.
 - kind: defect
 - found: #122

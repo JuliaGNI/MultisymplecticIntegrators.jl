@@ -23,10 +23,12 @@ The density of the van Hove momentum map, `vanhove = true`, keeps the pointwise 
 density `|ψ|²` of `vanhove = false`, the Koopman–von Neumann density, is the negative control: it
 lacks those terms, and its electric energy does not follow the Vlasov–Poisson solution.
 
-The field mode `k = 0` is excluded, a neutralising background. `Vc` sets the window
+The field mode `k = 0` is excluded, a neutralising background. At an even `Nx`, the Nyquist mode
+`k = π Nx / L` is excluded as well, as the differentiation `Dx` excludes it: the grid holds no
+partner of it at `-k`. `Nx ≥ 3` keeps the field mode `k = 2π / L`. `Vc` sets the window
 `W(v) = exp(-(v / Vc)⁶)` on the velocity quadrature of the field and of the kinetic energy;
 `Vc = Inf` is `W ≡ 1`. The element type is `T = float(typeof(Lv))`, and `Vc` is converted to `T`.
-Throws `ArgumentError` for `Nx < 2`, `Nv < 2`, a `Bool`, non-finite or non-positive `Lv`, and a
+Throws `ArgumentError` for `Nx < 3`, `Nv < 2`, a `Bool`, non-finite or non-positive `Lv`, and a
 `Bool`, `NaN` or non-positive `Vc`.
 
 `integrate` takes this ansatz directly, `integrate(problem, RationalChebyshevKvHAnsatz(; Nx, Nv,
@@ -44,7 +46,7 @@ end
 
 function RationalChebyshevKvHAnsatz(; Nx::Integer, Nv::Integer, Lv::Real, Vc::Real = Inf,
         vanhove::Bool = true)
-    Nx ≥ 2 || throw(ArgumentError("Nx must be at least 2, got $Nx"))
+    Nx ≥ 3 || throw(ArgumentError("Nx must be at least 3, got $Nx"))
     Nv ≥ 2 || throw(ArgumentError("Nv must be at least 2, got $Nv"))
     Lv isa Bool && throw(ArgumentError("Lv must be a real number, not a Bool"))
     Vc isa Bool && throw(ArgumentError("Vc must be a real number, not a Bool"))
@@ -148,11 +150,13 @@ function _kvh_density(basis::KvHBasis, χ::AbstractMatrix)
     return f, χξ, χv
 end
 
-# The density modes `ρ̂ₘ = w_χ ∑ⱼ W(vⱼ) e^{-i kₘ vⱼ t} f̂ₘⱼ` for `m ≥ 2`, and `ρ̂₁ = 0`.
+# The density modes `ρ̂ₘ = w_χ ∑ⱼ W(vⱼ) e^{-i kₘ vⱼ t} f̂ₘⱼ` for `m ≥ 2`, and `ρ̂₁ = 0`; at an even
+# `Nx`, also `ρ̂ₘ = 0` at the Nyquist mode `m = Nx ÷ 2 + 1`, which `Dx` drops too.
 function _kvh_modes(basis::KvHBasis, f::AbstractMatrix{S}, t) where {S}
     fhat = (basis.F * f) ./ basis.Nx
     ρ = zeros(Complex{S}, basis.Nx)
     for m in 2:(basis.Nx)
+        iseven(basis.Nx) && m == basis.Nx ÷ 2 + 1 && continue
         acc = zero(Complex{S})
         for j in 1:(basis.Nv)
             acc += basis.window[j] * cis(-basis.kx[m] * basis.vs[j] * t) * fhat[m, j]
@@ -175,7 +179,7 @@ end
     kvh_density_modes(basis, z, t) -> ρ̂
 
 The Fourier modes `ρ̂ₘ` of the density of the state `z` at the time `t` since the start, with
-`ρ̂₁ = 0`.
+`ρ̂₁ = 0`, and `ρ̂ₘ = 0` at the Nyquist mode `m = Nx ÷ 2 + 1` of an even `Nx`.
 """
 function kvh_density_modes(basis::KvHBasis{T}, z::AbstractVector, t::Real) where {T}
     f, _, _ = _kvh_density(basis, _kvh_chi(basis, z))

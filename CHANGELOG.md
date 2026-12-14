@@ -365,9 +365,28 @@ keeping.
   control. The run returns the electric, the windowed kinetic and the total energy, the norm, the
   residual of each step, the final state and `converged`, and `energy_error` has a method for it.
   The tests check the free streaming of the Landau start against its closed form, the gradient and
-  its Jacobian against ForwardDiff, the canonical step and its norm, weak Landau damping against the
-  Strang-splitting reference of the tests to `T = 6` in `Float32` and `Float64`, and the negative
-  control. The ansatz is no `SpaceTimeAnsatz`, and `integrate` takes it directly.
+  its Jacobian against ForwardDiff, the canonical step and its norm, that a density term on the
+  Nyquist mode leaves the energy unchanged, weak Landau damping against the Strang-splitting
+  reference of the tests to `T = 6` in `Float32` and `Float64`, and the negative control. The
+  midpoint step conserves the norm and no energy, so the Landau test records the maximum relative
+  deviation of the total energy, not bounds it: it is `9.03e-4` in `Float64` and `8.97e-4` in
+  `Float32` at `Nx = 8`, `Nv = 64`, `Lv = 3.6`, `Vc = 7`, `h = 0.05` and `t ≤ 6`, and the test
+  asserts it finite, because the deviation is not monotone in `Nv` or `Nx` (K142). Each step stops
+  at the absolute `f_abstol = 8 eps(T)`. On a state above order one the solver's step test
+  `x_reltol = 2 eps(T)` returns success before the residual reaches that stop, so a step reports
+  `converged` with a residual above `8 eps(T)` (K141); the tests that assert the stop run on
+  `max|z| < 1`. The rounding and truncation tolerances are derived from their error sources. The
+  comparisons with the Strang reference and between runs (relative error below 0.01 to `t = 4.5`
+  and below 0.05 to `t = 6`, the ratio 0.35 against `Nv = 14`, the factor 6 against the KvN
+  control) keep their bounds and record their measured values, because the run does not converge
+  monotonically in `Nv` or `Nx` (K142). The ansatz is no `SpaceTimeAnsatz`, and `integrate` takes
+  it directly.
+
+  The field holds the modes `m ≥ 2`. At an even `Nx` the Nyquist mode `m = Nx ÷ 2 + 1` is excluded
+  too, as the differentiation in `x` excludes it, because the grid holds no partner of it at `-k`:
+  the electric energy, the Hamiltonian and its gradient leave it out. The constructor requires
+  `Nx ≥ 3`, because `Nx = 2` holds the Nyquist mode alone and so no field; a smaller `Nx` throws
+  `ArgumentError("Nx must be at least 3, got $Nx")`.
 
 - **Two problems, `PeriodicVectorWave` and `LinearLayer`.** `PeriodicVectorWave` is the
   nonlinear wave of two components, `u_tt − c² u_xx + m² u + β|u|² u = 0`, on the periodic interval
