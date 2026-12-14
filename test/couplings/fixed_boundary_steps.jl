@@ -584,27 +584,39 @@ end
 # ---- N14 -----------------------------------------------------------------------------
 
 @testset "N14 the family's tolerance reaches a GeometricSolvers method" begin
-    # N14: `default_options` hands the tolerance on unresolved, and the family's `initsolver` fills
-    # it in, because `GeometricIntegrator` merges `default_options` before the caller's keywords.
-    # Any GeometricSolvers method is solved at the family's options: `f_abstol = 0`, the element
-    # type's measured `f_reltol` and the cap of 300 where the caller names none, the caller's own
-    # where it names them, and GeometricSolvers' `min_iterations = 0`, since the family names none.
-    reltol = Dict(Float64 => 1e-8, Float32 => 3.0f-2)
+    # N14: outside `Float32`, `default_options` hands the tolerance on unresolved, and the family's
+    # `initsolver` fills it in, because `GeometricIntegrator` merges `default_options` before the
+    # caller's keywords.
+    # Any GeometricSolvers method is solved at the family's options where the caller names none:
+    # at `Float64`, `f_abstol = 0` with the measured `f_reltol = 1e-8`; at `Float32`,
+    # `f_abstol = 8e-5` with `f_reltol = 0` and `min_iterations = 1`; the cap of 300 at both. The
+    # caller's own options replace each default on its own, and at `Float64` GeometricSolvers'
+    # `min_iterations = 0` holds, since the family names none there.
+    abstol = Dict(Float64 => 0.0, Float32 => 8.0f-5)
+    reltol = Dict(Float64 => 1e-8, Float32 => 0.0f0)
+    miniter = Dict(Float64 => 0, Float32 => 1)
     for T in (Float64, Float32),
-        s in (GeometricSolvers.Newton(), GeometricSolvers.Picard(), LevenbergMarquardt())
+        s in (nothing, GeometricSolvers.Newton(), GeometricSolvers.Picard(),
+            LevenbergMarquardt())
 
         problem = clause_problem(:wave; T = T)
         method = SpaceTimeGalerkin(fixed_ansatz(problem), FixedBoundary())
-        options = solver(GeometricIntegrator(problem, method; solver = s)).options
+        build(; kwargs...) = s === nothing ?
+                             GeometricIntegrator(problem, method; kwargs...) :
+                             GeometricIntegrator(problem, method; solver = s, kwargs...)
+        options = solver(build()).options
         @test options isa GeometricSolvers.Options{T}
-        @test options.f_abstol == 0
+        @test options.f_abstol === abstol[T]
         @test options.f_reltol === reltol[T]
         @test options.max_iterations == 300
-        @test options.min_iterations == 0
-        named = solver(GeometricIntegrator(problem, method; solver = s,
-            f_reltol = 1e-6, max_iterations = 40)).options
+        @test options.min_iterations == miniter[T]
+        named = solver(build(; f_reltol = 1e-6, max_iterations = 40)).options
         @test named.f_reltol == T(1e-6)
+        @test named.f_abstol === abstol[T]
         @test named.max_iterations == 40
+        named = solver(build(; f_abstol = 1e-4)).options
+        @test named.f_abstol == T(1e-4)
+        @test named.f_reltol === reltol[T]
     end
     # at an element type the family has not measured, a caller that names the tolerance keeps it ...
     big = WF.problem(T = BigFloat, timespan = (big"0.0", big"0.1"), timestep = big"0.05",
@@ -621,6 +633,59 @@ end
     # solver resolves the tolerance as every other one does
     @test_throws r"^ArgumentError: the fixed-boundary network has no measured f_reltol at BigFloat; name the tolerance as an option of its own$" GeometricIntegrator(
         big, big_method)
+end
+
+@testset "the family's Float32 default run" begin
+    # At `f_abstol = 8e-5` and `f_reltol = 0` each step of `Wave` iterates past its first Newton
+    # iterate down to the tolerance: the floor of these two steps is `7.3e-6` and `2.2e-6`, a
+    # factor 10 or more below it (`scripts/tolerance_floors.jl`).
+    problem = clause_problem(:wave; steps = 2, T = Float32)
+    method = SpaceTimeGalerkin(clause_ansatz(problem), FixedBoundary())
+    result = integrate(problem, method)
+    @test result.solution.retcode == GeometricSolutions.ReturnCode.Success
+    @test eltype(result.solution.u[2]) === Float32
+    @test length(result.stats.residuals) == 2
+    @test all(result.stats.converged)
+    @test all(≥(2), result.stats.iterations)
+    @test all(≤(8.0f-5), result.stats.residuals)
+    # On data of amplitude `0.8e-4` the first residual already lies below `8e-5`: the family's
+    # `min_iterations = 1` still takes one iteration per step, where none would end the step at
+    # its guess and record it converged.
+    p = WF.default_parameters()
+    small = WF.problem(T = Float32,
+        params = merge(p, (A1 = p.A1 * 1e-4, B1 = p.B1 * 1e-4)),
+        timespan = (0.0f0, 0.1f0), timestep = 0.05f0, xstep = 0.05f0,
+        xspan = (0.0f0, 1.0f0))
+    result = integrate(small, SpaceTimeGalerkin(clause_ansatz(small), FixedBoundary()))
+    @test length(result.stats.residuals) == 2
+    @test all(≤(8.0f-5), result.stats.initial_residuals)
+    @test all(≥(1), result.stats.iterations)
+end
+
+@testset "a Float32 step capped at zero iterations" begin
+    # The family's `Float32` minimum of one iteration holds under a positive cap only: a cap of zero
+    # takes no step under either solver, as at `Float64`, and so does Levenberg–Marquardt's cap
+    # below zero. A caller who names the minimum keeps it, and is refused under a cap of zero.
+    problem = clause_problem(:wave; T = Float32)
+    method = SpaceTimeGalerkin(clause_ansatz(problem), FixedBoundary())
+    build(s; kwargs...) = GeometricIntegrator(problem, method; solver = s, kwargs...)
+    for s in (FAMILY_NEWTON, LevenbergMarquardt())
+        o = solver(build(s; max_iterations = 0)).options
+        @test (o.min_iterations, o.max_iterations) == (0, 0)
+        o = solver(build(s; max_iterations = 5)).options
+        @test (o.min_iterations, o.max_iterations) == (1, 5)
+        @test_throws r"^ArgumentError: max_iterations = 0 is below min_iterations = 1$" build(
+            s; max_iterations = 0, min_iterations = 1)
+        run = @test_logs (:warn, r"^GeometricSolvers returned MAXITERS at timestep n=1 ") (
+            :warn, r"^The nonlinear solve did not converge at timestep n=1: ") integrate(build(
+            s; max_iterations = 0))
+        @test run.stats.iterations == [0]
+        @test run.stats.converged == [false]
+        @test isapprox(only(run.stats.residuals), only(run.stats.initial_residuals);
+            rtol = 8 * eps(Float32))
+    end
+    o = solver(build(LevenbergMarquardt(); max_iterations = -1)).options
+    @test (o.min_iterations, o.max_iterations) == (0, 0)
 end
 
 @testset "N14 one converged slab under GeometricSolvers.Newton" begin

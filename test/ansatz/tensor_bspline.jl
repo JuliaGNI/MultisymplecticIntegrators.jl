@@ -548,16 +548,16 @@ end
         @test solver(int_lin) isa GeometricSolvers.NonlinearSolver
         @test solver(int_nl) isa GeometricSolvers.NonlinearSolver
 
-        # the default tolerances are those of a `SpaceTimeMethod`: GeometricIntegratorsBase's
-        # `f_abstol = 8 eps(T)`, the floor of its scaling, which the method's `solversize` of zero
-        # leaves, and `f_reltol = √eps(T)`
+        # the default tolerances are each mode's own, near the round-off floor of its step: the
+        # direct solve stops at `f_abstol = 300 eps(T)` and the nonlinear mode at `1000 eps(T)`,
+        # both at `f_reltol = 0`
         options = solver(int_lin).options
         @test options isa GeometricSolvers.Options{T}
-        @test options.f_abstol == 8 * eps(T)
-        @test options.f_reltol == sqrt(eps(T))
+        @test options.f_abstol == 300 * eps(T)
+        @test options.f_reltol == 0
         @test options.min_iterations == 1
-        @test options.f_abstol == solver(int_nl).options.f_abstol
-        @test options.f_reltol == solver(int_nl).options.f_reltol
+        @test solver(int_nl).options.f_abstol == 1000 * eps(T)
+        @test solver(int_nl).options.f_reltol == 0
 
         # the caller's tolerances reach the step, beside a Newton keyword
         loose = GeometricIntegrator(prob, m_lin; solver = newton, f_abstol = T(3e-3),
