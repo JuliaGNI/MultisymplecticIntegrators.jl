@@ -287,10 +287,14 @@ end
 # `breaks` of `[0, 1]`. The error estimate of a panel is the difference between its value by the
 # rule `nodes`, `weights` on `[0, 1]` and the sum over its halves; with a rule that samples both
 # ends of a panel, a jump inside it changes the estimate. The panel of the largest estimate is
-# split until the estimates sum to `64 eps(T)` of the value. Returns the value and whether that
-# happened within `maxpanels` panels.
+# split until the estimates sum to `64 eps(T)` of the value. Where the evaluation noise of the
+# integrand lies above that stop, the estimates stop falling: when the panels double in number
+# without the sum of the estimates halving, the loop stops at that plateau, and the value counts
+# as resolved if the estimates sum to at most `1024 eps(T)` of it (or `floatmin(T)`). Returns the
+# value and whether it is resolved, `false` also at `maxpanels` panels, by default `4n + 1000`
+# for `n` first panels.
 function _kvh_adaptive_integral(integrand::I, breaks::Vector{T}, nodes::Vector{T},
-        weights::Vector{T}; maxpanels::Int = 1000) where {I, T}
+        weights::Vector{T}; maxpanels::Int = 4 * (length(breaks) - 1) + 1000) where {I, T}
     rule(a, b) = (b - a) * sum(weights[k] * integrand(a + (b - a) * nodes[k])
     for k in eachindex(nodes))
     lo, hi = breaks[1:(end - 1)], breaks[2:end]
@@ -303,7 +307,13 @@ function _kvh_adaptive_integral(integrand::I, breaks::Vector{T}, nodes::Vector{T
         return nothing
     end
     foreach(refine!, eachindex(lo))
+    best, nbest = sum(err), length(lo)
     while sum(err) > 64 * eps(T) * abs(sum(fine))
+        if sum(err) ≤ best / 2
+            best, nbest = sum(err), length(lo)
+        elseif length(lo) ≥ 2 * nbest
+            return sum(fine), sum(err) ≤ 1024 * eps(T) * abs(sum(fine)) + floatmin(T)
+        end
         length(lo) < maxpanels || return sum(fine), false
         k = argmax(err)
         a, b = lo[k], hi[k]
@@ -325,13 +335,21 @@ end
     kvh_initial_state(basis, problem) -> z₀
 
 The start `χᵢⱼ = √(|ψ₀|²(ξᵢ, vⱼ) / (1 - yⱼ²))`, real, with
-`|ψ₀|²(x, v) = v⁻² ∫₀^v s f₀(x, s) ds = ∫₀¹ u f₀(x, uv) du`, which is `f₀(x, 0)/2` at `v = 0`. The
-integral is adaptive in `u`, from panels whose ends `u = 2⁻ᵏ` grade `s = uv` geometrically from
-`|v|` down to `eps(T)`, so it samples a peak of `f₀` at `s = 0` of any width above `eps(T)`. Its
-rule samples both ends of each panel, so it resolves a jump of `f₀`. A feature of `f₀` away from
-`s = 0` that is narrower than about a tenth of its panel can fall between the nodes. Throws
-`ArgumentError` for a value of `f₀` that is negative or not finite, naming the point, for an
-integral that does not reach its tolerance in 1000 panels, and for a start of zero norm.
+`|ψ₀|²(x, v) = v⁻² ∫₀^v s f₀(x, s) ds = ∫₀¹ u f₀(x, uv) du`, which is `f₀(x, 0)/2` at `v = 0`.
+
+The start holds, to the round-off of the evaluation of `f₀`, for a non-negative `f₀` whose
+features in `v` are no narrower than the finest node spacing `w_χ = Lv π/Nv`; a narrower feature
+can fall between the nodes of the integral, with no error, and the basis cannot represent it
+anyway. The integral is adaptive in `u`. Its first panels are no wider than `w_χ` in `s = uv`, and
+their ends `u = 2⁻ᵏ` also grade `s` geometrically from `|v|` down to `eps(T)`, so it samples a peak
+of `f₀` at `s = 0` of any width above `eps(T)`. Its 17-point Clenshaw–Curtis rule samples both
+ends of each panel, so it resolves a jump of `f₀`. It splits the panel of the largest error
+estimate until the estimates sum to `64 eps(T)` of the value. Where the evaluation noise of `f₀`
+lies above that, it stops once the panels double in number without the estimates halving, and
+accepts the value if they sum to at most `1024 eps(T)` of it, or to `floatmin(T)`.
+
+Throws `ArgumentError` for a value of `f₀` that is negative or not finite, naming the point, for
+an integral that the rule does not resolve within its panel budget, and for a start of zero norm.
 """
 function kvh_initial_state(basis::KvHBasis{T}, problem::LowVlasovProblem{T}) where {T}
     f0 = problem.initial_distribution
@@ -349,10 +367,15 @@ function kvh_initial_state(basis::KvHBasis{T}, problem::LowVlasovProblem{T}) whe
             return u * fval
         end
         K = max(1, exponent(max(abs(v), floatmin(T))) - exponent(eps(T)) + 1)
-        breaks = [zero(T); [ldexp(one(T), -k) for k in K:-1:0]]
+        graded = [ldexp(one(T), -k) for k in K:-1:0]
+        # Breaks `w_χ = Lv π/Nv` apart in `s = uv` below `s = |v|`; a `w_χ` that underflows to 0
+        # gives a start of zero norm, refused below.
+        nu = abs(v) / basis.wchi
+        uniform = [m / nu for m in 1:(isfinite(nu) ? ceil(Int, nu) - 1 : 0)]
+        breaks = sort!(unique!([zero(T); graded; uniform]))
         value, ok = _kvh_adaptive_integral(integrand, breaks, nodes, weights)
         ok || throw(ArgumentError(
-            "the start integral at ($x, $v) does not reach its tolerance in 1000 panels"))
+            "the start integral at ($x, $v) does not reach its tolerance within its panel budget"))
         z[i + Nx * (j - 1)] = sqrt(value) / basis.s[j]
     end
     basis.wx * basis.wchi * sum(abs2, z) > zero(T) || throw(ArgumentError(
@@ -392,7 +415,8 @@ Integrate a 1D1V [`LowVlasovProblem`](@ref) with the Koopman–van Hove wavefunc
 
 Throws `ArgumentError` if the element types of the problem and the ansatz differ, if the timespan
 holds fewer than 1 step, and for a value of the initial distribution that is negative or not
-finite, a start integral that does not reach its tolerance, or a start of zero norm.
+finite, a start integral that `kvh_initial_state` does not resolve within its panel budget, or a
+start of zero norm.
 """
 function integrate(problem::LowVlasovProblem{TP},
         ansatz::RationalChebyshevKvHAnsatz{TA}) where {TP, TA}
@@ -401,8 +425,10 @@ function integrate(problem::LowVlasovProblem{TP},
     return _integrate_kvh(problem, ansatz)
 end
 
+# `step(basis, zₙ, tₙ) -> (zₙ₊₁, residual, converged)` is `kvh_step`; the tests pass another
+# step to set the status of a step.
 function _integrate_kvh(problem::LowVlasovProblem{T},
-        ansatz::RationalChebyshevKvHAnsatz{T}) where {T}
+        ansatz::RationalChebyshevKvHAnsatz{T}; step::S = kvh_step) where {T, S}
     t0, t1 = timespan(problem)
     h = timestep(problem)
     nsteps = ntimesteps(t0, t1, h)
@@ -420,7 +446,7 @@ function _integrate_kvh(problem::LowVlasovProblem{T},
     times[1] = t0
     electric_energy[1], kinetic_energy[1], norm[1] = _kvh_record(basis, z, zero(T))
     for n in 1:nsteps
-        z, residual[n], ok = kvh_step(basis, z, convert(T, n - 1) * h)
+        z, residual[n], ok = step(basis, z, convert(T, n - 1) * h)
         converged &= ok
         τ = convert(T, n) * h
         times[n + 1] = t0 + τ

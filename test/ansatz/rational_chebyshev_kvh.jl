@@ -72,9 +72,10 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
         end
         @test maximum(errs) < tol
         if T === Float64
-            # The adaptive integral stops at an error estimate of 64 eps(T) of its value. The
-            # weight `s² = sin² θ` has none of the cancellation of `1 - y²` near `y = ±1`. The Float32
-            # start, on nodes rounded to Float32, is off by about 300 eps(Float32).
+            # The adaptive integral of this smooth `f0` stops at an error estimate of 64 eps(T) of
+            # its value. The weight `s² = sin² θ` has none of the cancellation of `1 - y²` near
+            # `y = ±1`. The Float32 start, on nodes rounded to Float32, is off by about
+            # 300 eps(Float32).
             @test maximum(errs_s) < 64 * eps(T)
         end
         @test abs(basis.vs[21]) < 1.0e-4
@@ -94,15 +95,19 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
     end
 
     # The largest relative error of `s²χ²` against `exact(x, v) = v⁻² ∫₀^v s f0(x, s) ds` over the
-    # nodes of `Nx = 8`, `Lv = 3.6`, and the number of nodes where `χ = 0`.
-    function start_error(f0, exact; Nv)
-        problem = with_f0(landau(Float64), f0)
-        basis = M.kvh_basis(problem, RationalChebyshevKvHAnsatz(; Nx = 8, Nv, Lv = 3.6))
+    # nodes of `Nx`, `Nv` and `Lv`, and the number of nodes where `χ = 0`. A reference value below
+    # `floatmin(T)/eps(T)`, where the start has no relative accuracy, is not compared.
+    function start_error(f0, exact; Nv, Nx = 8, Lv = 3.6, T = Float64)
+        problem = with_f0(landau(T), f0)
+        basis = M.kvh_basis(problem, RationalChebyshevKvHAnsatz(; Nx, Nv, Lv = T(Lv)))
         z0 = M.kvh_initial_state(basis, problem)
-        errs = [abs(basis.s[j]^2 * z0[i + 8 * (j - 1)]^2 -
-                    exact(basis.xs[i], basis.vs[j])) /
-                exact(basis.xs[i], basis.vs[j]) for i in 1:8, j in 1:Nv]
-        return maximum(errs), count(iszero, view(z0, 1:(8 * Nv)))
+        assert_no_upcast(z0, T)
+        errs = map(Iterators.product(1:Nx, 1:Nv)) do (i, j)
+            e = exact(Float64(basis.xs[i]), Float64(basis.vs[j]))
+            e < floatmin(T) / eps(T) && return 0.0
+            return abs(Float64(basis.s[j])^2 * Float64(z0[i + Nx * (j - 1)])^2 - e) / e
+        end
+        return maximum(errs), count(iszero, view(z0, 1:(Nx * Nv)))
     end
     # A Maxwellian of width 0.02, narrower than every node of a fixed rule on `[0, 1]` at the
     # largest node `v ≈ 94` of `Nv = 41`.
@@ -115,14 +120,103 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
     # lies between the last node of a Gauss rule on `[0, 1]` and the end of the panel.
     waterbag(x, v, p) = abs(v) < 1 ? 1.0 : 0.0
     waterbag_exact(x, v) = abs(v) < 1 ? 0.5 : 1 / (2v^2)
-    @testset "The start for any non-negative f0: $label, Nv = $Nv" for (label, f0, exact, Nv) in (
-        ("cold Maxwellian", cold, cold_exact, 41),
-        ("Landau", maxwell, maxwell_exact, 2000),
-        ("waterbag", waterbag, waterbag_exact, 40),
-        ("waterbag", waterbag, waterbag_exact, 400))
-        err, nzero = start_error(f0, exact; Nv)
+    @testset "The start for a non-negative f0: $label, Nx = $Nx, Nv = $Nv" for (
+        label, f0, exact, Nx, Nv) in (
+        ("cold Maxwellian", cold, cold_exact, 8, 41),
+        ("Landau", maxwell, maxwell_exact, 2, 2000),
+        ("waterbag", waterbag, waterbag_exact, 8, 40),
+        ("waterbag", waterbag, waterbag_exact, 8, 400))
+        err, nzero = start_error(f0, exact; Nx, Nv)
         @test nzero == 0
         @test err < 1.0e-12
+    end
+
+    # A beam pair `(g(v - v0) + g(v + v0))/2`, `g` the normal density of width `σ`, and the
+    # reference `v⁻² ∫₀^v s f0(s) ds` by an 8-point Gauss–Legendre rule on panels over which the
+    # logarithm of the integrand changes by at most about 1/4, in Float64: width `σ/4` at the beam,
+    # and `σ²/(4(v0 - |v|))` below it, where the integral is the steep tail of the beam.
+    gauss(s, v0, σ) = exp(-(s - v0)^2 / (2σ^2)) / (σ * sqrt(2 * oftype(s, π)))
+    function beams(v0, σ)
+        return function (x, v, p)
+            T = typeof(v)
+            return (gauss(v, T(v0), T(σ)) + gauss(v, -T(v0), T(σ))) / 2
+        end
+    end
+    function beams_exact(v0, σ)
+        nodes, weights = M.gauss_legendre(8, Float64)
+        return function (x, v)
+            a = abs(v)
+            a == 0 && return gauss(0.0, v0, σ) / 2
+            n = ceil(Int, 4a * max(σ, v0 - a) / σ^2)
+            h = a / n
+            total = sum(1:n) do p
+                sum(weights[k] * (h * (p - 1 + nodes[k])) *
+                    (gauss(h * (p - 1 + nodes[k]), v0, σ) +
+                     gauss(h * (p - 1 + nodes[k]), -v0, σ)) / 2 for k in 1:8)
+            end
+            return h * total / a^2
+        end
+    end
+    # The noise of `f0` near a beam, about its exponent times `eps(T)`, lies above the stop
+    # `64 eps(T)` of the adaptive integral, which then stops at its plateau. Two cases are beams of
+    # the finest node width `σ = Lv π/Nv`: at `v0 = 50`, inside the widest panel `u ∈ [1/2, 1]` of
+    # the graded breaks at the largest node `v ≈ 94` of `Nv = 41`; and at `v0 = 52.8`, about 4
+    # above the node `v ≈ 48.8` of `Nv = 64`, where the integral of 335 first panels plateaus at
+    # about 720 panels in Float64, below its cap of 2340.
+    @testset "The start of a cold beam pair: v0 = $v0, σ = $σ, Nv = $Nv, T = $T" for (
+            v0, σ, Nv) in (
+            (3.0, 0.02, 40), (5.0, 0.02, 40), (3.0, 0.03, 64), (3.0, 0.02, 64),
+            (50.0, 3.6π / 41, 41), (52.8, 3.6π / 64, 64)),
+        T in (Float64, Float32)
+
+        err, _ = start_error(beams(v0, σ), beams_exact(v0, σ); Nx = 2, Nv, T)
+        @test err < (T === Float64 ? 1.0e-12 : 5.0e-4)
+    end
+    # A Maxwellian with a beam pair of the finest node width `σ = Lv π/Nv` at `v0 = 133.6`, where
+    # at the largest node `v ≈ 146.6` of `Nv = 64` the beam falls between the nodes of the graded
+    # panel `u ∈ [1/2, 1]` and its halves: only the panels of width `σ` in `s` sample it.
+    @testset "The start of a beam pair on a Maxwellian, T = $T" for T in (Float64, Float32)
+        v0, σ = 133.6, 3.6π / 64
+        beam, beam_exact = beams(v0, σ), beams_exact(v0, σ)
+        f0(x, v, p) = exp(-v^2 / 2) / sqrt(2 * oftype(v, π)) + beam(x, v, p) / 10
+        exact(x, v) = -expm1(-v^2 / 2) / (sqrt(2π) * v^2) + beam_exact(x, v) / 10
+        err, _ = start_error(f0, exact; Nx = 2, Nv = 64, T)
+        @test err < (T === Float64 ? 1.0e-12 : 5.0e-4)
+    end
+
+    # The ends of the domain of the start: tiny and huge values of `f0`, a peak at `v = 0` far
+    # narrower than every node, a value of `f0` near `floatmin(T)`, and a node at `v = 0`.
+    @testset "The start at the ends of its domain, T = $T" for T in (Float64, Float32)
+        tol = T === Float64 ? 1.0e-12 : 5.0e-4
+        for c in (3.0e-8, 3.0e8)
+            scaled(x, v, p) = oftype(v, c) * exp(-v^2 / 2)
+            scaled_exact(x, v) = v == 0 ? c / 2 : c * -expm1(-v^2 / 2) / v^2
+            @test start_error(scaled, scaled_exact; Nx = 2, Nv = 41, T)[1] < tol
+        end
+        σ = 1.0e-6
+        narrow(x, v, p) = exp(-v^2 / (2 * oftype(v, σ)^2))
+        narrow_exact(x, v) = v == 0 ? 0.5 : σ^2 * -expm1(-v^2 / (2σ^2)) / v^2
+        @test start_error(narrow, narrow_exact; Nx = 2, Nv = 41, T)[1] < tol
+        tiny = 3 * floatmin(T)
+        tinybag(x, v, p) = abs(v) < 1 ? tiny : zero(tiny)
+        problem = with_f0(landau(T), tinybag)
+        basis = M.kvh_basis(problem, RationalChebyshevKvHAnsatz(; Nx = 2, Nv = 40, Lv = T(3.6)))
+        @test all(isfinite, M.kvh_initial_state(basis, problem))
+        landau_exact(x, v) = (1 + 0.05 * cos(0.5x)) / sqrt(2π) *
+                             (v == 0 ? 0.5 : -expm1(-v^2 / 2) / v^2)
+        for Nv in (2, 3)
+            @test start_error(
+                landau(T).initial_distribution, landau_exact; Nx = 2, Nv, T)[1] <
+                  tol
+        end
+        short = landau(T; tend = 0.1)
+        a = RationalChebyshevKvHAnsatz(; Nx = 4, Nv = 6, Lv = T(2))
+        @test_throws r"^ArgumentError: the start has zero norm" integrate(
+            with_f0(short, (x, v, p) -> zero(v)), a)
+        @test_throws r"^ArgumentError: initial_distribution must be finite and non-negative, got NaN at \(" integrate(
+            with_f0(short, (x, v, p) -> T(NaN)), a)
+        @test_throws r"^ArgumentError: initial_distribution must be finite and non-negative, got Inf at \(" integrate(
+            with_f0(short, (x, v, p) -> T(Inf)), a)
     end
 
     @testset "The analytic gradient and its Jacobian, T = $T, vanhove = $vanhove" for T in (
@@ -275,9 +369,10 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
             with_f0(short, (x, v, p) -> NaN), a)
         @test_throws r"^ArgumentError: initial_distribution must be finite and non-negative, got Inf at \(" integrate(
             with_f0(short, (x, v, p) -> Inf), a)
-        # A comb of period 2e-6 in `v`, which no 1000 panels resolve.
+        # A comb of period 2e-6 in `v`, far narrower than the nodes, whose error estimates stop
+        # falling far above the plateau bound `1024 eps(T)` of the value.
         comb(x, v, p) = isodd(floor(Int, 1.0e6 * v)) ? 1.0 : 0.0
-        @test_throws r"^ArgumentError: the start integral at \(.+\) does not reach its tolerance in 1000 panels$" integrate(
+        @test_throws r"^ArgumentError: the start integral at \(.+\) does not reach its tolerance within its panel budget$" integrate(
             with_f0(short, comb), a)
         @test_throws r"^ArgumentError: the start has zero norm" integrate(
             with_f0(short, (x, v, p) -> 0.0), a)
@@ -312,18 +407,40 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
     end
 
     @testset "A failed step clears converged, and the run goes on" begin
-        # Two steps of `h = 50` on a strong perturbation: no Newton solve converges.
-        problem = NonlinearVlasovPoisson.landau_damping(;
-            T = Float64, alpha = 0.9, k = 0.5, timespan = (0.0, 100.0), timestep = 50.0)
+        # The step reports the status `ok(n)` at step `n` of three, through the step seam of the
+        # integration loop.
+        problem = landau(Float64; tend = 0.15)
         ansatz = RationalChebyshevKvHAnsatz(; Nx = 6, Nv = 8, Lv = 2.0, Vc = 7.0)
-        result = integrate(problem, ansatz)
-        @test !result.converged
-        @test length(result.times) == length(result.electric_energy) ==
-              length(result.kinetic_energy) == length(result.total_energy) ==
-              length(result.norm) == 3
-        @test length(result.residual) == 2
-        @test maximum(result.residual) > 8 * eps(Float64)
-        @test result.times[end] == 100
+        function run(ok)
+            n = Ref(0)
+            step = function (basis, z, t)
+                z1, residual, _ = M.kvh_step(basis, z, t)
+                return z1, residual, ok(n[] += 1)
+            end
+            return M._integrate_kvh(problem, ansatz; step)
+        end
+        @test run(n -> true).converged
+        for failed in 1:3
+            result = run(n -> n != failed)
+            @test !result.converged
+            @test length(result.times) == length(result.electric_energy) ==
+                  length(result.kinetic_energy) == length(result.total_energy) ==
+                  length(result.norm) == 4
+            @test length(result.residual) == 3
+            @test result.times ≈ [0.0, 0.05, 0.1, 0.15]
+            @test result.total_energy == result.kinetic_energy .+ result.electric_energy
+        end
+    end
+
+    @testset "The panel cap of the adaptive integral, T = $T" for T in (Float64, Float32)
+        nodes, weights = M._clenshaw_curtis(16, T)
+        # `∫₀¹ e^{80u} du`, whose error estimates fall fast under splitting: it stops at
+        # 64 eps(T), or unresolved at a cap of 2 panels.
+        f(u) = exp(80u)
+        value, ok = M._kvh_adaptive_integral(f, T[0, 1], nodes, weights)
+        @test ok
+        @test abs(value - expm1(T(80)) / 80) / (expm1(T(80)) / 80) < 64 * eps(T)
+        @test !M._kvh_adaptive_integral(f, T[0, 1], nodes, weights; maxpanels = 2)[2]
     end
 
     @testset "Inference and JET, T = $T" for T in (Float64, Float32)
