@@ -17,9 +17,10 @@ follows `x_boundary`, one of SimpleSplines' boundary conditions:
   `φ = 2π(x − a)/L`, so that `u` is `L`-periodic.
 
 `modes` is read by `Periodic()` alone. The constructor throws an `ArgumentError` for another
-boundary condition, for a mode that is not a positive integer, for `ncells < 1` or `nq < 1`, and
-for a `quadrature_span` that is not two finite increasing numbers. The chain is checked against a
-problem where [`MethodOfLines`](@ref) builds its cache, and by [`fit_parameters`](@ref).
+boundary condition, for `modes` other than a non-empty tuple of positive integers, for
+`ncells < 1` or `nq < 1`, and for a `quadrature_span` that is not two finite increasing numbers.
+The chain is checked against a problem where [`MethodOfLines`](@ref) builds its cache, and by
+[`fit_parameters`](@ref).
 """
 struct NestedSymbolicAnsatz{C <: Chain, B, M <: Tuple, S}
     chain::C
@@ -176,8 +177,8 @@ The fit is GeometricSolvers' `GaussNewton` with a truncated SVD and the `Levenbe
 globalisation: on the reduced problem of a `VariableProjection` over the chain's linear block, the
 parameters of a last `Linear`, `Affine` or `MaskedAffine` layer, where that block is not empty, and
 on all parameters otherwise. It throws a `DimensionMismatch` for a chain that does not fit the
-problem, as [`MethodOfLines`](@ref) does, and for a `start` whose length is not the chain's number
-of parameters.
+problem, as the cache of a [`MethodOfLines`](@ref) does, and for a `start` whose length is not the
+chain's number of parameters.
 """
 function fit_parameters(ansatz::NestedSymbolicAnsatz, problem::LagrangianPDEProblem{T},
         start::AbstractVector) where {T}

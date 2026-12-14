@@ -337,8 +337,9 @@ keeping.
   `x_reltol = 4 eps(T)`. GeometricSolvers reports a solve that stalls at the round-off of `θ`,
   its last step within the step test or of norm zero and its residual above `f_abstol`, as
   `STALLED`; the step returns that status with the code `SUCCESS`, so that the run accepts it
-  under `on_failure = :error`, and every other status as the solver returned it. With `gauge_check`, the cache throws an `ArgumentError` for a chain whose tangent
-  map `∂u/∂θ` at `θ⁰` has a nullity above zero. `fit_parameters(ansatz, problem, start)` fits
+  under `on_failure = :error`, and every other status as the solver returned it. With
+  `gauge_check`, the cache throws an `ArgumentError` for a chain whose tangent map `∂u/∂θ` at `θ⁰`
+  has a nullity above zero. `fit_parameters(ansatz, problem, start)` fits
   `θ⁰` to the initial data by GeometricSolvers' Gauss–Newton with Levenberg–Marquardt, on the
   variable projection of the chain's linear block where it has one. `energy_error` takes the method
   and its traces, with the anchor's energy. The method reproduces the sine-Gordon kink to a

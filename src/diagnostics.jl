@@ -130,7 +130,7 @@ end
     energy_error(problem, method::MethodOfLines, traces)
 
 The relative deviation of a method of lines run's energy from its value at the first stored step,
-one value per stored step and the first of which is zero.
+one value per stored step, the first of which is zero.
 
 The energy of a step is `Σ_r w_r H(u_r, v_r, w_r) + E_A`, with `H = v ∂L/∂v − L` the density's
 [`energy_density`](@ref) at the parameters of each node, on the nodes and weights of the ansatz's
