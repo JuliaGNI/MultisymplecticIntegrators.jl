@@ -50,8 +50,8 @@ residual, the tolerances of the integrator's own solver options, and `β` the
 converged where the status it returns has the code `SUCCESS`, as [`step_status`](@ref) decides: a
 solve that passes its residual test, or that stalls with its last step within the step test and its
 residual at most the Frobenius norm of the step equation's Jacobian times the bound of that test.
-A step that has not converged warns with `on_failure = :warn`, the default, and throws an `ErrorException` with
-`on_failure = :error`; both name the step. Any other value of `on_failure` throws an
+A step that has not converged warns with `on_failure = :warn`, the default, and throws an
+`ErrorException` with `on_failure = :error`; both name the step. Any other value of `on_failure` throws an
 `ArgumentError` before the first step.
 
 The steps are GeometricIntegratorsBase's run: `integrate` builds it with
