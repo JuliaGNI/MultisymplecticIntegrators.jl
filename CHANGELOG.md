@@ -372,6 +372,21 @@ keeping.
 
 ### New Features
 
+- **1D2V Vlasov–Maxwell: `VlasovMaxwell1D2VProblem` and `VlasovMaxwellSplitting`.** The problem
+  is the Weibel instability of two counter-streaming bi-Maxwellian beams, periodic on
+  `(0, 2π/k)`, with the keywords `k`, `v_beam`, `sigma` and `beta0` and the magnetic seed
+  `B_z(x, 0) = beta0 cos(k x)`, in the units `q = +1`, `m = 1`, `c = 1`. The method holds `nmodes`
+  Fourier modes of `A_y`, `E_y` and `E_x` and no grid, and loads `2 nx nv` particles by a
+  four-fold symmetric quiet start. `integrate(problem, method)` steps the symmetric splitting into
+  the exact flows of `H_E`, `H_B`, `H_{p_y}` and `H_{p_x}`, whose current `J_x` is integrated
+  exactly along each straight path, and returns the energy histories, the Gauss and `p_y`
+  residuals, and the final particles. In `Float64`, the default problem over `(0, 35)` with
+  `timestep = 0.1` and the default method grow the magnetic energy `31 487`-fold, keep the
+  relative drift of the total energy at `1.29e-4`, the Gauss residual at `1.5e-15` and the `p_y`
+  residual at `2.3e-15`. The test composes the package's sub-flows with a midpoint-current
+  `H_{p_x}`, whose Gauss residual rises above `1e-5`. `Float32` runs stay `Float32`; `BigFloat`
+  and `Float16` throw an `ArgumentError`.
+
 - **Two problems, `PeriodicVectorWave` and `LinearLayer`.** `PeriodicVectorWave` is the
   nonlinear wave of two components, `u_tt − c² u_xx + m² u + β|u|² u = 0`, on the periodic interval
   `[0, 2π]`, on the density of `VectorWave.vector_density`. Its `problem` is the rotating wave

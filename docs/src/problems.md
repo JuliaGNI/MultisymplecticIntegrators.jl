@@ -14,7 +14,8 @@ Pages = [
     "src/problems/fibred_problem.jl",
     "src/problems/lagrangian_density.jl",
     "src/problems/lagrangian_problem.jl",
-    "src/problems/low_vlasov_problem.jl"
+    "src/problems/low_vlasov_problem.jl",
+    "src/problems/vlasov_maxwell_1d2v.jl"
 ]
 ```
 
