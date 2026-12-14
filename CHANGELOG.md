@@ -1253,7 +1253,15 @@ keeping.
   `CompactBasisFunctions.Basis` and `QuasiArrays.AbstractQuasiMatrix` from `AbstractBSplineBasis`.
   Nothing in `src/`, `ext/`, `test/`, `docs/` or `scripts/` dispatches on either, tests
   `isa Basis` or takes the adjoint `b'` of a basis, so no source changes, and the scripts
-  environment resolves with SimpleSplines 0.6.6. No API of this package changes.
+  environment resolves with SimpleSplines 0.6.6. From SimpleSplines 0.6.2 the `Float64` error of
+  the extrapolation of the previous slab is 100.4 `eps` of the sample's largest entry, where
+  0.5.0 and 0.6.1 give 64.6, and testset A4c of `test/initial_guess/guess.jl`, which bounded it
+  by a fixed `100 * eps(T) * maximum(abs, sample)`, failed. The bound is now `8 G eps(T)
+  maximum(abs, sample)`, with `G = max_δ Σ_a |b_a(1 + δ)|` the growth of the top time cell's
+  basis beyond its end (37.56 for the fixture), derived in the test's comment from the rounding
+  of the projection that sets the coefficients; the test also asserts its premise,
+  `2 maximum(abs, c) < maximum(abs, sample)`. The change is in the test alone: the
+  extrapolation is the same. No API of this package changes.
 - **The ladders, the runs and the long-time settings of the two verification files move into
   `test/helpers/manufactured.jl`**, with their values: `COUPLINGS`, `slab_run`, `box_run`,
   `self_differences`, `wave_run`, `quadrature_energy`, `energy_periods`, the ladder constants and
