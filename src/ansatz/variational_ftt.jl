@@ -287,10 +287,10 @@ end
 
 # The problem, the method and the options of a step, and the workspace of the momenta: a
 # `StationarityProblem` of the action in its first `n` equations and its last `n` unknowns, solved
-# with the datum `p_n`. Every solve takes at least two Newton steps: in `Float32` the residual of the
-# extrapolated guess, and the remainder of one Newton step, can already lie below `f_abstol`, and a
-# solve that stops there leaves the energy off the `Float64` trace. `Float64` takes two or more
-# steps on every case of the tests without this minimum, so there the minimum binds only in
+# with the datum `p_n`. Every solve takes at least two Newton steps: in `Float32` the residual of
+# the extrapolated guess, and the remainder of one Newton step, can already lie below `f_abstol`,
+# and a solve that stops there leaves the energy off the `Float64` trace. `Float64` takes two or
+# more steps on every case of the tests without this minimum, so there the minimum binds only in
 # `Float32`.
 function vftt_stepper(model::VFTTModel{d, T}, h::T, n::Int) where {d, T}
     S = VFTTAction(model, h, n)
@@ -377,18 +377,17 @@ integrator: for each step `[t_n, t_{n+1}]` of the problem's time step `h`, the d
 `S(q_n, q_{n+1}) = h L((q_n + q_{n+1}) / 2, (q_{n+1} - q_n) / h)`, the solve of
 `∂S/∂q_n + p_n = 0` for `q_{n+1}` by GeometricSolvers' `Newton` with `LUFactorization` and
 `Backtracking`, at `f_abstol = 512 eps(T)` and `f_reltol = 0` in the max norm and with at least
-two Newton steps, and the momentum
-`p_{n+1} = ∂S/∂q_{n+1}`. The start is `(q₀, M(q₀) q̇₀)` of the ansatz, converted to the problem's
-element type `T`; the solve of the first step starts at `q₀ + h q̇₀` and that of step `n + 1` at
-`2q_n - q_{n-1}`.
+two Newton steps, and the momentum `p_{n+1} = ∂S/∂q_{n+1}`. The start is `(q₀, M(q₀) q̇₀)` of the
+ansatz, converted to the problem's element type `T`; the solve of the first step starts at
+`q₀ + h q̇₀` and that of step `n + 1` at `2q_n - q_{n-1}`.
 
-Returns `times` (`N + 1` entries for the `N` whole steps of the time span), `q` and `p` (`n × (N +
-1)` matrices, column `k` the state at `times[k]`), `energy` (`E(q₀, q̇₀)`, then `E` at the midpoint
-state and the difference velocity of each step), `cond_M` (the condition number of the mass
-matrix at each state, as `legendre_nondegeneracy` reports it, or `NaN` at a state that is not
-finite), `residual` (the max norm of `∂S/∂q_n + p_n` at the accepted `q_{n+1}` of each step), all in
-`T`, and `converged`, `false` where the solve of any step did not succeed. A step that does not
-succeed does not end the run.
+Returns `times` (`N + 1` entries for the `N` whole steps of the time span), `q` and `p`
+(`n × (N + 1)` matrices, column `k` the state at `times[k]`), `energy` (`E(q₀, q̇₀)`, then `E` at
+the midpoint state and the difference velocity of each step), `cond_M` (the condition number of
+the mass matrix at each state, as `legendre_nondegeneracy` reports it, or `NaN` at a state that is
+not finite), `residual` (the max norm of `∂S/∂q_n + p_n` at the accepted `q_{n+1}` of each step),
+all in `T`, and `converged`, `false` where the solve of any step did not succeed. A step that does
+not succeed does not end the run.
 
 Throws a `DimensionMismatch` for a state whose length is not `R(1 + 2d)`, and an `ArgumentError`
 for a width that is not positive, for an entry or an inertia that is not finite in `T`, for an

@@ -19,8 +19,8 @@ is the ansatz's, as [`VariationalFTTAnsatz`](@ref) holds it.
 Throws an `ArgumentError` for a `T` that is not a concrete float or is `Float16`, for an empty
 `xspan` or one that is not a tuple, for a side or a time span that is not finite or not increasing,
 for a `timestep` that is not finite and positive, for a time span that holds no whole step or more
-steps than an `Int` counts, for a
-`Bool` or non-real parameter, for `c < 0` or `m < 0`, and for a parameter that is not finite in `T`.
+steps than an `Int` counts, for a `Bool` or non-real parameter, for `c < 0` or `m < 0`, and for a
+parameter that is not finite in `T`.
 
 ```julia
 problem = SeparableLagrangianPDEProblem(; xspan = ((0, 1), (0, 1)), timespan = (0.0, 0.9),
