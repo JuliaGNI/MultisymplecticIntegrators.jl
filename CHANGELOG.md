@@ -87,7 +87,7 @@ keeping.
     A test that passes its own options keeps them.
   - `scripts/Project.toml` loses SimpleSolvers too, and bounds GeometricIntegratorsBase by `"0.8"`
     and GeometricSolutions by `"0.7.4"`. Its `ForwardDiff` bound is the package's, `"1.4"`, not
-    `"0.10, 1"`. Its `SimpleSplines` bound is the package's, `"0.4, 0.5"`,
+    `"0.10, 1"`. Its `SimpleSplines` bound is the package's, `"0.4, 0.5, 0.6"`,
     not the `"0.3.5, 0.4, 0.5"` it repeated: 0.3.5 lacks `evaluate!`, which the package needs, and
     the scripts environment includes the package by path, so the package's bound already decided
     the resolution. It lists GeometricSolvers as a dependency, bounded by
@@ -1268,7 +1268,7 @@ keeping.
   `test/integration/geometric_solvers.jl` runs the direct mode on
   `GeometricSolvers.Newton()` and tests `factorise_held`.
 - **Compat only: the bounds admit the latest releases of the dependencies.** `Project.toml` and
-  `scripts/Project.toml` admit `SimpleSplines` 0.5 (`"0.4, 0.5"`), and
+  `scripts/Project.toml` admit `SimpleSplines` 0.5 and 0.6 (`"0.4, 0.5, 0.6"`), and
   `scripts/Project.toml`, which admitted only 0.3, now admits 0.4 too; 0.4 is the floor of both.
   SimpleSplines 0.5 throws an `ArgumentError` for a mesh that 0.4 built silently and wrong — an
   overflowing domain length, or breakpoints that are not finite and strictly increasing — and
@@ -1276,7 +1276,19 @@ keeping.
   on `[0, 1]` and on an increasing `xspan`, and of the meshes it built before only four kinds are
   now refused: a span with an infinite end, a span whose length overflows, a span whose length is
   finite but whose breakpoints overflow, and a span too narrow for its cells at the coordinate
-  precision, where breakpoints round onto each other. No API of this package changes.
+  precision, where breakpoints round onto each other. SimpleSplines 0.6 removes the supertypes
+  `CompactBasisFunctions.Basis` and `QuasiArrays.AbstractQuasiMatrix` from `AbstractBSplineBasis`.
+  Nothing in `src/`, `ext/`, `test/`, `docs/` or `scripts/` dispatches on either, tests
+  `isa Basis` or takes the adjoint `b'` of a basis, so no source changes, and the scripts
+  environment resolves with SimpleSplines 0.6.6. From SimpleSplines 0.6.2 the `Float64` error of
+  the extrapolation of the previous slab is 100.4 `eps` of the sample's largest entry, where
+  0.5.0 and 0.6.1 give 64.6, and testset A4c of `test/initial_guess/guess.jl`, which bounded it
+  by a fixed `100 * eps(T) * maximum(abs, sample)`, failed. The bound is now `8 G eps(T)
+  maximum(abs, sample)`, with `G = max_δ Σ_a |b_a(1 + δ)|` the growth of the top time cell's
+  basis beyond its end (37.56 for the fixture), derived in the test's comment from the rounding
+  of the projection that sets the coefficients; the test also asserts its premise,
+  `2 maximum(abs, c) < maximum(abs, sample)`. The change is in the test alone: the
+  extrapolation is the same. No API of this package changes.
 - **The ladders, the runs and the long-time settings of the two verification files move into
   `test/helpers/manufactured.jl`**, with their values: `COUPLINGS`, `slab_run`, `box_run`,
   `self_differences`, `wave_run`, `quadrature_energy`, `energy_periods`, the ladder constants and
@@ -1564,7 +1576,7 @@ keeping.
   spline_evaluate! not defined`, and the Downgrade job, which resolves each bound to the version it
   names, reported 14 such errors. Of the 29 SimpleSplines names that `src/`, `ext/` and `test/`
   use, 0.3.5 lacks only `evaluate!` and 0.4.0 lacks none; at 0.4.0 the three Low Vlasov problem
-  files pass 174, 231 and 237 tests. The bound of `Project.toml` is `SimpleSplines = "0.4, 0.5"`,
+  files pass 174, 231 and 237 tests. The bound of `Project.toml` is `SimpleSplines = "0.4, 0.5, 0.6"`,
   which supersedes the floor of the entry *`SimpleSplines` 0.3.5 is the floor*. K114 is removed
   from `KNOWN_ISSUES.md`.
 
