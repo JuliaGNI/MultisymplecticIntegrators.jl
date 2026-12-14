@@ -155,6 +155,12 @@ end
         assert_no_upcast(result.solution.w[end], T)
         assert_no_upcast(result.traces[end], T)
         assert_no_upcast(result.stats.residuals, T)
+        if T === Float64
+            # the kink's parameters move linearly in time, θ = [γ, −γ v t], so the first guess
+            # θ⁰ + h θ̇⁰ and the extrapolation 2θₙ − θₙ₋₁ are exact, and the residual at each
+            # guess is round-off; it measures at most 1.2e-11
+            @test maximum(result.stats.initial_residuals) < 1e-9
+        end
         assert_no_upcast(energy, T)
         if T === Float64
             flow, q0, p0 = step_map(problem, method)
@@ -324,6 +330,11 @@ end
           MSI.MethodOfLinesCache{Float64}
     @test refuses(build(layer, MethodOfLines(airy_ansatz(), [-1.2, 2.2, 0, 0, 0])),
         ArgumentError, r"^the tangent map ∂u/∂θ at the initial parameters has nullity 2 ")
+    # two scalar linear layers, u = W₂ W₁ x, have the one gauge (W₁, W₂) ↦ (s W₁, W₂ / s)
+    scaling = NestedSymbolicAnsatz(NestedSymbolicChain(Linear(1, 1), Linear(1, 1));
+        x_boundary = Free(), ncells = 4)
+    @test refuses(build(layer, MethodOfLines(scaling, [0.5, 2.0])), ArgumentError,
+        r"^the tangent map ∂u/∂θ at the initial parameters has nullity 1 ")
     @test refuses(() -> MethodOfLines(airy_ansatz(), [1.0, 2.0, 3.0]), ArgumentError,
         r"^the chain has 5 parameters, got 3$")
     @test refuses(() -> MethodOfLines(airy_ansatz(), [NaN, 2.2, 1, 1, 1]), ArgumentError,
@@ -479,5 +490,22 @@ end
         bubble = 4 * (x - 0.5) * (2.0 - x) / 1.5^2
         @test only(MSI.nested_field(kink, unflatten(klayout, [0.7, 0.2]), x, span)) ≈
               bubble * 4atan(exp(0.7ξ + 0.2)) atol = 16eps()
+    end
+end
+
+@testset "The composite rule" begin
+    # nq Gauss nodes per cell integrate a polynomial of degree 2nq − 1 exactly on every cell; the
+    # even degree 2nq − 2 has a nonzero integral on both spans, a sum of positive terms
+    layer = LinearLayer.problem(timespan = (0.0, 1.0), timestep = 0.05)
+    @testset "$(name)" for (name, ansatz, (a, b)) in (
+        ("Airy rule on xspan", airy_ansatz(), (0.0, 1.0)),
+        ("kink rule on (−16, 16)", kink_ansatz(), (-16.0, 16.0)))
+        nodes, weights = MSI.nested_quadrature(ansatz, layer)
+        @test length(nodes) == ansatz.ncells * ansatz.nq
+        @test all(x -> a < x < b, nodes)
+        degree = 2 * ansatz.nq - 2
+        exact = (b^(degree + 1) - a^(degree + 1)) / (degree + 1)
+        @test isapprox(sum(weights), b - a; rtol = 16eps())
+        @test isapprox(sum(weights .* nodes .^ degree), exact; rtol = 1e3eps())
     end
 end
