@@ -314,6 +314,17 @@ keeping.
 
 ### New Features
 
+- **The separable φ⁴ Klein–Gordon problem on a periodic box of any dimension
+  (`SeparableLagrangianPDEProblem`) and the variational functional tensor train ansatz
+  (`VariationalFTTAnsatz`).**
+  The ansatz is a canonical sum of rank-one products of periodic Gaussian factors with one
+  amplitude per rank. Its Lagrangian is contracted exactly, one axis at a time, so no grid of the
+  whole box is formed. `integrate(problem, VariationalFTTAnsatz(q₀, q̇₀))` steps the
+  midpoint discrete action with GeometricSolvers' `StationarityProblem` and `Newton`, and returns
+  the times, the states, the momenta, the energy, the condition number of the mass matrix and the
+  step residuals, in `Float32` and `Float64`. A start with a degenerate mass matrix is refused;
+  the keyword `inertia` regularises the widths and centres of a rank whose amplitude is zero.
+  `energy_error` has a method for the result.
 - **Structural diagnostic audits (`symplecticity_defect`, `legendre_nondegeneracy`,
   `saddle_inf_sup`, `normal_manifold_residual`, `caustic_margin`, `gauge_nullity_audit`,
   `pareto_frontier_summary`) and `Diagnostics` Makie plotting recipes (`plot_pareto_frontier`,

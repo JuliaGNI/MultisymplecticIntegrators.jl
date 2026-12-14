@@ -1,0 +1,461 @@
+"""
+    VariationalFTTAnsatz(q₀, q̇₀; nq = 32, inertia = 1e-4)
+
+The gauge-fixed variational functional tensor train of a [`SeparableLagrangianPDEProblem`](@ref): a
+field of canonical CP form with one amplitude per rank,
+
+```math
+u(t, x) = \\sum_{r=1}^R c_r \\prod_{μ=1}^d φ(x_μ; x_{r,μ}, w_{r,μ}), \\qquad
+φ(x; x_r, w) = \\exp\\!\\left(-\\frac{\\sin^2(π (x - x_r) / L_μ)}{w^2}\\right),
+```
+
+with `L_μ` the length of side `μ` of the box. The state `q` has `R(1 + 2d)` entries; rank `r` is the
+block `(c_r, x_{r,1}, …, x_{r,d}, w_{r,1}, …, w_{r,d})`. `q₀` and `q̇₀` are the state and the
+velocity at the start, and the number of ranks `R` follows from their length where `integrate`
+knows `d`.
+
+The Lagrangian of the state is the action of the problem's density on the tensor rule of `nq`
+uniform nodes per axis, `x_{μ,i} = a_μ + (i - 1) L_μ / nq`, each of weight `L_μ / nq`, plus the
+inertia `½ inertia Σ_r Σ_{j ≥ 2} q̇_{r,j}²` on the centres and the widths. The inertia keeps the mass
+matrix `∂²L/∂q̇²` nonsingular where an amplitude vanishes. The rule is evaluated exactly through
+one-dimensional contractions — per axis the `R × R` integrals of `φ_r φ_s`, `φ'_r φ'_s`,
+`φ̇_r φ_s` and `φ̇_r φ̇_s` and the `R⁴` integrals of `φ_{r1} φ_{r2} φ_{r3} φ_{r4}` — in
+`O(d R² nq + d³ R² + d R⁴ nq)` work, with no array of `nq^d` entries.
+
+The ansatz is no `SpaceTimeAnsatz`: it carries its own start and steps the state with the problem's
+time step. `integrate(problem, ansatz)` takes it directly; no slab method wraps it, because there
+is no coupling or slab scheme to choose.
+
+Throws a `DimensionMismatch` where `q̇₀` and `q₀` differ in length, and an `ArgumentError` for an
+empty state, for a `Bool`, non-real or non-finite entry, for `nq < 2`, and for an `inertia` that is
+a `Bool`, not real, negative or not finite. `integrate` checks the rest of the state, as its
+docstring says.
+"""
+struct VariationalFTTAnsatz{S <: AbstractFloat, I <: AbstractFloat}
+    q₀::Vector{S}
+    q̇₀::Vector{S}
+    nq::Int
+    inertia::I
+end
+
+function VariationalFTTAnsatz(q₀::AbstractVector, q̇₀::AbstractVector;
+        nq::Integer = 32, inertia = 1e-4)
+    fn = "VariationalFTTAnsatz"
+    isempty(q₀) && throw(ArgumentError("$fn: the state must be non-empty"))
+    length(q̇₀) == length(q₀) || throw(DimensionMismatch(
+        "$fn: q̇₀ has length $(length(q̇₀)) and q₀ has length $(length(q₀))"))
+    S = _audit_float_type(fn, q₀, q̇₀)
+    q = _to_finite_vector(S, fn, "q₀", q₀)
+    q̇ = _to_finite_vector(S, fn, "q̇₀", q̇₀)
+    nq ≥ 2 || throw(ArgumentError("$fn: nq must be at least 2, got $nq"))
+    inertia isa Bool &&
+        throw(ArgumentError("$fn: inertia must be a real number, not a Bool"))
+    inertia isa Real ||
+        throw(ArgumentError("$fn: inertia must be a real number, got $(typeof(inertia))"))
+    ε = float(inertia)
+    (isfinite(ε) && ε ≥ zero(ε)) ||
+        throw(ArgumentError("$fn: inertia must be finite and non-negative, got $ε"))
+    return VariationalFTTAnsatz{S, typeof(ε)}(q, q̇, Int(nq), ε)
+end
+
+# The data of the action in the problem's element type `T`: the lower corner and the side lengths of
+# the box, the nodes per axis, the parameters of the density and the inertia.
+struct VFTTModel{d, T}
+    lower::NTuple{d, T}
+    lengths::NTuple{d, T}
+    nq::Int
+    c::T
+    m::T
+    β::T
+    inertia::T
+end
+
+function vftt_model(problem::SeparableLagrangianPDEProblem{d, T},
+        ansatz::VariationalFTTAnsatz) where {d, T}
+    sides = xspan(problem)
+    return VFTTModel{d, T}(map(first, sides), map(s -> s[2] - s[1], sides), ansatz.nq,
+        problem.c, problem.m, problem.β, convert(T, ansatz.inertia))
+end
+
+# The value of the factor `φ` of rank `r` at node `i` of axis `μ`, and its partial derivatives in
+# `x` and in the width.
+@inline function _vftt_factor(model::VFTTModel, q, off::Int, μ::Int, i::Int)
+    d = length(model.lengths)
+    L = model.lengths[μ]
+    x = model.lower[μ] + (i - 1) * L / model.nq
+    w = q[off + 1 + d + μ]
+    θ = π * (x - q[off + 1 + μ]) / L
+    s, c = sincos(θ)
+    e = exp(-s * s / (w * w))
+    return e, -2 * e * s * c * (π / L) / (w * w), 2 * e * s * s / (w * w * w)
+end
+
+# The values `Φ[i, r, μ]` of the factors at the nodes, and either their derivatives in `x`
+# (`q̇ === nothing`) or their time derivatives along `q̇`.
+function _vftt_nodes(model::VFTTModel{d, T}, q, q̇) where {d, T}
+    R = length(q) ÷ (1 + 2d)
+    nq = model.nq
+    S = promote_type(T, eltype(q))
+    Φ = Array{S}(undef, nq, R, d)
+    D = Array{q̇ === nothing ? S : promote_type(S, eltype(q̇))}(undef, nq, R, d)
+    for μ in 1:d, r in 1:R
+
+        off = (r - 1) * (1 + 2d)
+        for i in 1:nq
+            e, e_x, e_w = _vftt_factor(model, q, off, μ, i)
+            Φ[i, r, μ] = e
+            D[i, r, μ] = q̇ === nothing ? e_x :
+                         -e_x * q̇[off + 1 + μ] + e_w * q̇[off + 1 + d + μ]
+        end
+    end
+    return Φ, D
+end
+
+# The 1D integrals `C[r, s, μ] = (L_μ / nq) Σ_i A[i, r, μ] B[i, s, μ]`.
+function _vftt_integrals(model::VFTTModel, A, B)
+    nq, R, d = size(A)
+    C = Array{promote_type(eltype(A), eltype(B))}(undef, R, R, d)
+    for μ in 1:d, s in 1:R, r in 1:R
+        acc = zero(eltype(C))
+        for i in 1:nq
+            acc += A[i, r, μ] * B[i, s, μ]
+        end
+        C[r, s, μ] = model.lengths[μ] / nq * acc
+    end
+    return C
+end
+
+# The product of `M[r, s, ν]` over the axes `ν` other than `skip1` and `skip2`.
+@inline function _axis_product(M, r::Int, s::Int, skip1::Int, skip2::Int)
+    val = one(eltype(M))
+    for ν in axes(M, 3)
+        (ν == skip1 || ν == skip2) && continue
+        val *= M[r, s, ν]
+    end
+    return val
+end
+
+# The kinetic energy `½ ∫ u_t²` of the tensor rule at `(q, q̇)`, plus the inertia.
+function _vftt_kinetic(model::VFTTModel{d, T}, q, q̇) where {d, T}
+    bs = 1 + 2d
+    R = length(q) ÷ bs
+    Φ, Φt = _vftt_nodes(model, q, q̇)
+    M = _vftt_integrals(model, Φ, Φ)
+    Mt = _vftt_integrals(model, Φt, Φ)
+    Mtt = _vftt_integrals(model, Φt, Φt)
+    kinetic = zero(promote_type(T, eltype(q), eltype(q̇)))
+    for s in 1:R, r in 1:R
+
+        c_r, c_s = q[(r - 1) * bs + 1], q[(s - 1) * bs + 1]
+        ċ_r, ċ_s = q̇[(r - 1) * bs + 1], q̇[(s - 1) * bs + 1]
+        kinetic += ċ_r * ċ_s * _axis_product(M, r, s, 0, 0)
+        for ν in 1:d
+            others = _axis_product(M, r, s, ν, 0)
+            kinetic += (ċ_r * c_s * Mt[s, r, ν] + c_r * ċ_s * Mt[r, s, ν]) * others
+            kinetic += c_r * c_s * Mtt[r, s, ν] * others
+            for λ in 1:d
+                λ == ν && continue
+                kinetic += c_r * c_s * Mt[r, s, ν] * Mt[s, r, λ] *
+                           _axis_product(M, r, s, ν, λ)
+            end
+        end
+    end
+    kinetic /= 2
+    for r in 1:R, j in 2:bs
+
+        kinetic += model.inertia * q̇[(r - 1) * bs + j]^2 / 2
+    end
+    return kinetic
+end
+
+# The potential energy `∫ ½c²|∇u|² + ½m²u² + ¼βu⁴` of the tensor rule at `q`.
+function _vftt_potential(model::VFTTModel{d, T}, q) where {d, T}
+    bs = 1 + 2d
+    R = length(q) ÷ bs
+    nq = model.nq
+    Φ, Φx = _vftt_nodes(model, q, nothing)
+    M = _vftt_integrals(model, Φ, Φ)
+    K = _vftt_integrals(model, Φx, Φx)
+    S = promote_type(T, eltype(q))
+    gradient_term = zero(S)
+    mass_term = zero(S)
+    quartic_term = zero(S)
+    for s in 1:R, r in 1:R
+
+        cc = q[(r - 1) * bs + 1] * q[(s - 1) * bs + 1]
+        mass_term += cc * _axis_product(M, r, s, 0, 0)
+        for ν in 1:d
+            gradient_term += cc * K[r, s, ν] * _axis_product(M, r, s, ν, 0)
+        end
+    end
+    for r4 in 1:R, r3 in 1:R, r2 in 1:R, r1 in 1:R
+        p4 = one(S)
+        for μ in 1:d
+            acc = zero(S)
+            for i in 1:nq
+                acc += Φ[i, r1, μ] * Φ[i, r2, μ] * Φ[i, r3, μ] * Φ[i, r4, μ]
+            end
+            p4 *= model.lengths[μ] / nq * acc
+        end
+        quartic_term += q[(r1 - 1) * bs + 1] * q[(r2 - 1) * bs + 1] * q[(r3 - 1) * bs + 1] *
+                        q[(r4 - 1) * bs + 1] * p4
+    end
+    return model.c^2 * gradient_term / 2 + model.m^2 * mass_term / 2 +
+           model.β * quartic_term / 4
+end
+
+# The Lagrangian and the energy of the tensor rule at `(q, q̇)`.
+function _vftt_lagrangian(model::VFTTModel, q, q̇)
+    kinetic = _vftt_kinetic(model, q, q̇)
+    potential = _vftt_potential(model, q)
+    return kinetic - potential, kinetic + potential
+end
+
+"""
+    vftt_lagrangian(problem, ansatz, q, q̇) -> (L, E)
+
+The Lagrangian `L = T_kin - V` and the energy `E = T_kin + V` of the state `(q, q̇)` of a
+[`VariationalFTTAnsatz`](@ref) on the tensor rule of `ansatz.nq` nodes per axis, the inertia of the
+ansatz included in `T_kin`, evaluated through one-dimensional contractions. Generic in the element
+types of `q` and `q̇`, which may be `ForwardDiff.Dual`s; both values have the element type that
+promotes those with the problem's.
+"""
+function vftt_lagrangian(problem::SeparableLagrangianPDEProblem,
+        ansatz::VariationalFTTAnsatz, q::AbstractVector, q̇::AbstractVector)
+    return _vftt_lagrangian(vftt_model(problem, ansatz), q, q̇)
+end
+
+"""
+    vftt_field(problem, ansatz, q, x) -> u
+
+The field `u(x)` of the state `q` of a [`VariationalFTTAnsatz`](@ref) at the point
+`x::NTuple{d}` of the box. Generic in the element types of `q` and `x`.
+"""
+function vftt_field(problem::SeparableLagrangianPDEProblem{d, T},
+        ::VariationalFTTAnsatz, q::AbstractVector, x::NTuple{d, Real}) where {d, T}
+    bs = 1 + 2d
+    lengths = map(s -> s[2] - s[1], xspan(problem))
+    u = zero(promote_type(T, eltype(q), eltype(x)))
+    for r in 1:(length(q) ÷ bs)
+        off = (r - 1) * bs
+        term = q[off + 1]
+        for μ in 1:d
+            s = sin(π * (x[μ] - q[off + 1 + μ]) / lengths[μ])
+            term *= exp(-s * s / q[off + 1 + d + μ]^2)
+        end
+        u += term
+    end
+    return u
+end
+
+# The kinetic energy at the fixed state `q` as a function of the velocity, for the mass matrix.
+struct VFTTKinetic{M <: VFTTModel, Q <: AbstractVector}
+    model::M
+    q::Q
+end
+(f::VFTTKinetic)(q̇) = _vftt_kinetic(f.model, f.q, q̇)
+
+function _vftt_mass_matrix(model::VFTTModel{d, T}, q::AbstractVector) where {d, T}
+    S = promote_type(T, eltype(q))
+    n = length(q)
+    f = VFTTKinetic(model, q)
+    q̇ = zeros(S, n)
+    config = HessianConfig(f, q̇, Chunk{1 + 2d}())
+    return hessian!(Matrix{S}(undef, n, n), f, q̇, config)
+end
+
+"""
+    vftt_mass_matrix(problem, ansatz, q) -> M
+
+The mass matrix `M = ∂²L/∂q̇²` of a [`VariationalFTTAnsatz`](@ref) at the state `q`, the inertia of
+the ansatz included, by forward-mode differentiation of the contracted kinetic energy. The kinetic
+energy is quadratic in `q̇`, so `M` does not depend on `q̇`. Generic in the element type of `q`.
+"""
+function vftt_mass_matrix(problem::SeparableLagrangianPDEProblem,
+        ansatz::VariationalFTTAnsatz, q::AbstractVector)
+    return _vftt_mass_matrix(vftt_model(problem, ansatz), q)
+end
+
+# The discrete action `S(q_n, q_{n+1}) = h L((q_n + q_{n+1}) / 2, (q_{n+1} - q_n) / h)` of one step,
+# as a function of `x = [q_n; q_{n+1}]`.
+struct VFTTAction{M <: VFTTModel, T}
+    model::M
+    h::T
+    n::Int
+end
+
+function (S::VFTTAction)(x::AbstractVector, _)
+    n = S.n
+    q_a = view(x, 1:n)
+    q_b = view(x, (n + 1):(2n))
+    L, _ = _vftt_lagrangian(S.model, (q_a .+ q_b) ./ 2, (q_b .- q_a) ./ S.h)
+    return S.h * L
+end
+
+# The problem, the method and the options of a step, and the workspace of the momenta: a
+# `StationarityProblem` of the action in its first `n` equations and its last `n` unknowns, solved
+# with the datum `p_n`. Every solve takes at least one Newton step: in `Float32` the residual of the
+# extrapolated guess can already lie below `f_abstol`, and a solve that accepts the guess makes the
+# step an extrapolation, whose energy drifts.
+function vftt_stepper(model::VFTTModel{d, T}, h::T, n::Int) where {d, T}
+    S = VFTTAction(model, h, n)
+    problem = GeometricSolvers.StationarityProblem(S; E = 1:n, U = (n + 1):(2n))
+    method = GeometricSolvers.Newton(; linsolve = GeometricSolvers.LUFactorization(),
+        globalization = GeometricSolvers.Backtracking())
+    options = GeometricSolvers.Options(T; f_abstol = 512 * eps(T), f_reltol = zero(T),
+        norm = GeometricSolvers.MaxNorm(), min_iterations = 1)
+    x = zeros(T, 2n)
+    action = Base.Fix2(S, nothing)
+    config = GradientConfig(action, x, Chunk{1 + 2d}())
+    return (; problem, method, options, action, config, x, gradient = similar(x), n)
+end
+
+# One step from `(q_n, p_n)`, starting the solve at `guess`: the state and the momentum at the top,
+# the max norm of `∂S/∂q_n + p_n` at the accepted state, and whether the solve succeeded. The
+# solver's state of GeometricSolvers does not infer, because its chunk follows the length of the
+# iterate at run time, so the step calls `solve` and asserts the type of its result.
+function vftt_step!(stepper, q_n::AbstractVector{T}, p_n::AbstractVector{T},
+        guess::AbstractVector{T}) where {T}
+    (; problem, method, options, action, config, x, gradient, n) = stepper
+    copyto!(view(x, 1:n), q_n)
+    copyto!(view(x, (n + 1):(2n)), guess)
+    x̂, status = GeometricSolvers.solve(problem, x, method, nothing; b = p_n,
+        options)::Tuple{Vector{T}, GeometricSolvers.SolverStatus{T}}
+    gradient!(gradient, action, x̂, config)
+    q_next = x̂[(n + 1):(2n)]
+    p_next = gradient[(n + 1):(2n)]
+    residual = zero(T)
+    for i in 1:n
+        residual = max(residual, abs(gradient[i] + p_n[i]))
+    end
+    return q_next, p_next, residual, status.code === GeometricSolvers.SUCCESS
+end
+
+"""
+    vftt_step(problem, ansatz, q_n, p_n; guess = nothing) -> (q_{n+1}, p_{n+1})
+
+One step of the variational integrator of a [`VariationalFTTAnsatz`](@ref) from `(q_n, p_n)`, in
+the problem's element type, `Float32` or `Float64`: the solve of `∂S/∂q_n(q_n, q_{n+1}) + p_n = 0`
+for `q_{n+1}` and the momentum `p_{n+1} = ∂S/∂q_{n+1}`. The solve starts at `guess`, and at
+`q_n + h M(q_n)⁻¹ p_n` where `guess` is `nothing`. GeometricSolvers' `StationarityProblem` refuses
+a `ForwardDiff.Dual` iterate, so forward-mode differentiation does not pass through the step.
+"""
+function vftt_step(problem::SeparableLagrangianPDEProblem{d, T},
+        ansatz::VariationalFTTAnsatz, q_n::AbstractVector, p_n::AbstractVector;
+        guess = nothing) where {d, T}
+    model = vftt_model(problem, ansatz)
+    h = timestep(problem)
+    q = Vector{T}(q_n)
+    p = Vector{T}(p_n)
+    start = guess === nothing ? q .+ h .* (_vftt_mass_matrix(model, q) \ p) :
+            Vector{T}(guess)
+    q_next, p_next, _, _ = vftt_step!(vftt_stepper(model, h, length(q)), q, p, start)
+    return q_next, p_next
+end
+
+# The start of a run in the problem's element type: the state, the velocity and the model, with the
+# checks that need `d` and `T`.
+function vftt_start(problem::SeparableLagrangianPDEProblem{d, T},
+        ansatz::VariationalFTTAnsatz) where {d, T}
+    bs = 1 + 2d
+    n = length(ansatz.q₀)
+    n % bs == 0 || throw(DimensionMismatch(
+        "integrate: a state on a $d-dimensional box has R(1 + 2d) = $(bs)R entries, got $n"))
+    q₀ = _to_finite_vector(T, "integrate", "q₀", ansatz.q₀)
+    q̇₀ = _to_finite_vector(T, "integrate", "q̇₀", ansatz.q̇₀)
+    for r in 1:(n ÷ bs), μ in 1:d
+
+        j = (r - 1) * bs + 1 + d + μ
+        q₀[j] > zero(T) ||
+            throw(ArgumentError("integrate: the widths must be positive, got $(q₀[j]) at index $j"))
+    end
+    inertia = convert(T, ansatz.inertia)
+    isfinite(inertia) ||
+        throw(ArgumentError("integrate: inertia must be finite in $T, got $inertia"))
+    return q₀, q̇₀, vftt_model(problem, ansatz)
+end
+
+"""
+    integrate(problem::SeparableLagrangianPDEProblem, ansatz::VariationalFTTAnsatz)
+        -> (; times, q, p, energy, cond_M, residual, converged)
+
+Integrate the φ⁴ field of `problem` in the state of `ansatz` by the midpoint variational
+integrator: for each step `[t_n, t_{n+1}]` of the problem's time step `h`, the discrete action
+`S(q_n, q_{n+1}) = h L((q_n + q_{n+1}) / 2, (q_{n+1} - q_n) / h)`, the solve of
+`∂S/∂q_n + p_n = 0` for `q_{n+1}` by GeometricSolvers' `Newton` with `LUFactorization` and
+`Backtracking`, at `f_abstol = 512 eps(T)` and `f_reltol = 0` in the max norm and with at least
+one Newton step, and the momentum
+`p_{n+1} = ∂S/∂q_{n+1}`. The start is `(q₀, M(q₀) q̇₀)` of the ansatz, converted to the problem's
+element type `T`; the solve of the first step starts at `q₀ + h q̇₀` and that of step `n + 1` at
+`2q_n - q_{n-1}`.
+
+Returns `times` (`N + 1` entries for the `N` whole steps of the time span), `q` and `p` (`n × (N +
+1)` matrices, column `k` the state at `times[k]`), `energy` (`E(q₀, q̇₀)`, then `E` at the midpoint
+state and the difference velocity of each step), `cond_M` (the condition number of the mass
+matrix at each state, as `legendre_nondegeneracy` reports it, or `NaN` at a state that is not
+finite), `residual` (the max norm of `∂S/∂q_n + p_n` at the accepted `q_{n+1}` of each step), all in
+`T`, and `converged`, `false` where the solve of any step did not succeed. A step that does not
+succeed does not end the run.
+
+Throws a `DimensionMismatch` for a state whose length is not `R(1 + 2d)`, and an `ArgumentError`
+for a width that is not positive, for an entry or an inertia that is not finite in `T`, for an
+action, an energy or a mass matrix that is not finite at the start, for a mass matrix at the start
+that `legendre_nondegeneracy` reports degenerate, and for an element type other than `Float32` and
+`Float64`, which `legendre_nondegeneracy` refuses.
+
+```julia
+problem = SeparableLagrangianPDEProblem(; xspan = ((0, 1), (0, 1)), timespan = (0.0, 0.9),
+    timestep = 0.015, c = 0.5, m = 0.5, β = 1)
+ansatz = VariationalFTTAnsatz([0.6, 0.25, 0.45, 0.16, 0.16, 0.5, 0.75, 0.55, 0.17, 0.15],
+    [0, 0.70, 0.15, 0, 0, 0, -0.70, -0.15, 0, 0]; nq = 48, inertia = 0)
+result = integrate(problem, ansatz)
+```
+"""
+function integrate(problem::SeparableLagrangianPDEProblem{d, T},
+        ansatz::VariationalFTTAnsatz) where {d, T}
+    q₀, q̇₀, model = vftt_start(problem, ansatz)
+    L₀, E₀ = _vftt_lagrangian(model, q₀, q̇₀)
+    M₀ = _vftt_mass_matrix(model, q₀)
+    (isfinite(L₀) && isfinite(E₀) && all(isfinite, M₀)) || throw(ArgumentError(
+        "integrate: the action, the energy or the mass matrix is not finite at the start"))
+    audit = legendre_nondegeneracy(M₀)
+    audit.nondegenerate || throw(ArgumentError(
+        "integrate: the mass matrix at the start is degenerate (smallest singular value " *
+        "$(audit.smin), largest $(audit.smax)); a positive inertia covers a vanishing amplitude"))
+    h = timestep(problem)
+    t₀, t₁ = timespan(problem)
+    N = ntimesteps(t₀, t₁, h)
+    n = length(q₀)
+    times = Vector{T}(undef, N + 1)
+    q = Matrix{T}(undef, n, N + 1)
+    p = Matrix{T}(undef, n, N + 1)
+    energy = Vector{T}(undef, N + 1)
+    cond_M = Vector{T}(undef, N + 1)
+    residual = Vector{T}(undef, N)
+    times[1] = t₀
+    q[:, 1] = q₀
+    p[:, 1] = M₀ * q̇₀
+    energy[1] = E₀
+    cond_M[1] = audit.cond
+    stepper = vftt_stepper(model, h, n)
+    converged = true
+    for k in 1:N
+        q_n = q[:, k]
+        guess = k == 1 ? q₀ .+ h .* q̇₀ : 2 .* q_n .- view(q, :, k - 1)
+        q_next, p_next, residual[k], success = vftt_step!(stepper, q_n, p[:, k], guess)
+        converged &= success
+        times[k + 1] = t₀ + k * h
+        q[:, k + 1] = q_next
+        p[:, k + 1] = p_next
+        _, energy[k + 1] = _vftt_lagrangian(model, (q_n .+ q_next) ./ 2, (q_next .- q_n) ./
+                                                                         h)
+        cond_M[k + 1] = vftt_cond(_vftt_mass_matrix(model, q_next))
+    end
+    return (; times, q, p, energy, cond_M, residual, converged)
+end
+
+# The condition number of a mass matrix as `legendre_nondegeneracy` reports it, and `NaN` for a
+# matrix that is not finite, which a step that does not succeed can leave and the audit refuses.
+function vftt_cond(M::AbstractMatrix{T}) where {T}
+    return all(isfinite, M) ? legendre_nondegeneracy(M).cond : T(NaN)
+end
