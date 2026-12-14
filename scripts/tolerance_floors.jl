@@ -24,8 +24,9 @@
 # - the direct linear solve of a tensor B-spline slab (`direct-*`): `4e-14 / 3e-5`, the default
 #   `300 eps(T)`;
 # - the fixed-boundary network (`fb-*`): `Float32` `f_abstol = 8e-5`, its default; its `Float64`
-#   default `f_abstol = 0`, `f_reltol = 1e-8` stays;
-# - the network ansatz (`net-*`): no round-off floor, so it keeps its own tolerances.
+#   default is `f_abstol = 0` and the measured `f_reltol = 1e-8`;
+# - the network ansatz (`net-*`): no round-off floor, so it solves at `f_abstol = 8 eps(T)` and
+#   `f_reltol = √eps(T)`, the default of every other space-time method.
 using MultisymplecticIntegrators, GeometricIntegratorsBase, Symbolics, SimpleSplines
 using Logging, Printf
 
