@@ -88,8 +88,15 @@ keeping.
     steps reach a smaller error). The largest floor lies at `0.12` / `0.11` of its bound (box
     scheme, `Float64` / `Float32`; `scripts/roundoff_bound.jl`), and at `0.17` on the `Float32`
     fixed-boundary network. The extra residual evaluation
-    costs 7 % of a warm `Wave` run of a tensor B-spline slab at `ncells = (2, 20)`, 2 % at
-    `(2, 80)` and 0.03 % of a box-scheme run at `xstep = 0.0025`, in `Float64`. A tolerance
+    costs 6.8–7.5 % of a warm `Wave` run of a tensor B-spline slab at `ncells = (2, 20)`,
+    2.1–2.6 % at `(2, 80)` and 0.021–0.022 % of a box-scheme run at `xstep = 0.0025`, in `Float64`
+    with BLAS on one thread, over two runs at a load average near 9; a third run at a load average
+    of 28 gives 2.2 %, 2.0 % and 0.021 %, so the ratio moves with the load. The evaluation runs in
+    two vectors of the integrator's cache, `roundoff_x` and `roundoff_b` of
+    `SpaceTimeGalerkinCache` (and of the box scheme's cache), which take their length at the first
+    evaluation, so the bound allocates nothing after it on a slab, and `has_roundoff_bound`
+    allocates nothing either; on the box scheme the residual evaluation allocates as K61 says. A
+    tolerance
     that is a fixed multiple of `eps(T)` failed on scaled data from `s = 26` and on the box scheme
     at `xstep = 0.0025`, and lay less than ten times above the floor of the weak couplings; K124,
     K127 and K128 are removed from `KNOWN_ISSUES.md`. `solve_stats` and the `stats` of

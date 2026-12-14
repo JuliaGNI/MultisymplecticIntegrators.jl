@@ -470,6 +470,10 @@ which is what tells the coupling and the guess whether the slab is the run's fir
 factorisation on; it is `nothing` before, and in every cache of another element type. Its type is
 known only at run time, so the step reads it through a function barrier.
 
+`roundoff_x` and `roundoff_b` hold the iterate and the residual of the evaluation of
+[`roundoff_bound`](@ref), in the cache of element type `RunningError{T}`; they are empty in every
+other cache, and take their length at the first evaluation.
+
 `ansatz` is the ansatz's block, of type `AD`, which holds what the ansatz keeps of a slab, and
 `coupling` the coupling's block, of type `CD`.
 """
@@ -494,6 +498,8 @@ mutable struct SpaceTimeGalerkinCache{ST, AD, CD <: CouplingData} <: IntegratorC
     linear_held::Vector{ST}
     linear_rhs::Vector{ST}
     linear_zero::Vector{ST}
+    roundoff_x::Vector{ST}
+    roundoff_b::Vector{ST}
     linear_solver::Union{Nothing, GeometricSolvers.LinearSolver}
     ansatz::AD
     coupling::CD
@@ -533,6 +539,8 @@ function Cache{ST}(problem::LagrangianPDEProblem,
         zeros(ST, nheld),
         zeros(ST, nlin),
         zeros(ST, nlin),
+        ST[],
+        ST[],
         nothing,
         slab,
         coupling_data(coupling(method), a, problem, ST))

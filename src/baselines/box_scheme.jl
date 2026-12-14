@@ -246,7 +246,10 @@ end
 
 The cache of the box scheme: the level the last step ended at, as `u`, `v` and `w` at the nodes of
 the output grid and component-major; the boundary data of the level being solved; the new level the
-step assembles; the solver's vector, and the record of the solve of every step.
+step assembles; the solver's vector, and the record of the solve of every step. `roundoff_x` and
+`roundoff_b` hold the iterate and the residual of the evaluation of [`roundoff_bound`](@ref), in
+the cache of element type `RunningError{T}`; they are empty in every other cache, and take their
+length at the first evaluation.
 
 `λ` and `c²` are the coefficients of the density's first-order form, read once when the cache is
 built by [`check_box_density`](@ref), which also refuses a density outside the class.
@@ -262,6 +265,8 @@ mutable struct BoxSchemeCache{ST} <: IntegratorCache{ST}
     right_u::Vector{ST}
     left_v::Vector{ST}
     x::Vector{ST}
+    roundoff_x::Vector{ST}
+    roundoff_b::Vector{ST}
     iterations::Vector{Int}
     residuals::Vector{ST}
     initial_residuals::Vector{ST}
@@ -281,7 +286,7 @@ function Cache{ST}(problem::LagrangianPDEProblem, method::BoxScheme; kwargs...) 
         zeros(ST, cells), zeros(ST, cells), zeros(ST, cells),
         zeros(ST, cells), zeros(ST, cells), zeros(ST, cells),
         zeros(ST, D), zeros(ST, D), zeros(ST, D),
-        zeros(ST, 3 * D * (nx - 1)),
+        zeros(ST, 3 * D * (nx - 1)), ST[], ST[],
         Int[], ST[], ST[], ST[], Bool[], 0, ST(λ), ST(c²))
 end
 

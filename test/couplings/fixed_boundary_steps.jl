@@ -21,6 +21,7 @@ include("../helpers/testsetup.jl")
 # The registry of the scripts and no part of the package: the family's rows are built here.
 include(joinpath(@__DIR__, "..", "..", "scripts", "experiments.jl"))
 include("../helpers/fixed_boundary_setup.jl")
+include("../helpers/step_allocations.jl")
 
 # The family's default solver, which the dead branch of the registry names too: GeometricSolvers'
 # `Newton` with the truncated SVD, which the family's `initsolver` cuts at `fixed_boundary_qr_cut`,
@@ -1244,5 +1245,30 @@ end
             lower, upper = bands[(nameof(P), h)]
             @test lower ≤ error ≤ upper
         end
+    end
+end
+
+# The round-off bound of a fixed-boundary step evaluates in buffers of the cache, so after its first
+# evaluation it allocates nothing, and a step after the first allocates no more than on `main`
+# before the bound: the smallest step of this run, measured at 72cef72 (Julia 1.13.5, macOS
+# aarch64, `--check-bounds=auto`), is 35296 / 29728 B in `Float64` / `Float32`.
+@testset "FB20 the round-off bound allocates nothing, $T" for T in (Float64, Float32)
+    main = T === Float64 ? 35296 : 29728
+    problem = Wave.problem(T = T, timespan = (zero(T), T(0.15)), timestep = T(0.05),
+        xstep = T(0.05), xspan = (zero(T), one(T)))
+    method = SpaceTimeGalerkin(
+        FixedBoundaryNetwork(
+            Sx = 8, St = 10, bubble_form = :abg, xspan = (zero(T), one(T)),
+            ncells = 20, nq = (6, 4)), FixedBoundary())
+    integrate(GeometricIntegrator(problem, method))
+    int = GeometricIntegrator(problem, method)
+    steps = later_step_allocations(int)
+    x = copy(MultisymplecticIntegrators.nlsolution(int))
+    # the clause's domain is `--check-bounds=auto`; skipped where a run forces `--check-bounds=yes`
+    if Base.JLOptions().check_bounds != 1
+        # the helper sees an allocation, so the zero below is the bound's
+        @test maximum(steps) > 0
+        @test bound_allocations(x, int) == 0
+        @test minimum(steps) ≤ main
     end
 end

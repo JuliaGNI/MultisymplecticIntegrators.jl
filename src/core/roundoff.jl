@@ -171,10 +171,16 @@ doi:10.1137/S0895479899359837): it ends where the residual is at most `u m` at t
 iterate, and `u m` again from the error of the last correction. So the bound is `2u ‖m‖₂`. It
 scales with the state and with the mesh as the residual's terms do, and needs no factor fitted to
 a measurement.
+
+The evaluation runs in the vectors `roundoff_x` and `roundoff_b` of the integrator's cache of
+element type `RunningError{T}`, which take their length at the first evaluation, so a later one
+allocates nothing.
 """
 function roundoff_bound(x::AbstractVector{T}, sol, params, int) where {T}
-    z = RunningError{T}.(x)
-    b = similar(z)
+    c = cache(int, RunningError{T})
+    z = resize!(c.roundoff_x, length(x))
+    b = resize!(c.roundoff_b, length(x))
+    z .= RunningError{T}.(x)
     residual!(b, z, sol, params, int)
     return eps(T) * norm(e.bound for e in b)
 end

@@ -4,8 +4,16 @@ using LinearAlgebra: norm
 using MultisymplecticIntegrators
 using Test
 
+include("../helpers/step_allocations.jl")
+
 const M = MultisymplecticIntegrators
 const RE = M.RunningError
+
+"""The allocations of one residual evaluation at `z`, after one warm-up call."""
+function residual_allocations(b, z, int)
+    M.residual!(b, z, nothing, nothing, int)
+    return @allocated M.residual!(b, z, nothing, nothing, int)
+end
 
 # Each rule of the running error analysis, against its closed form on operands whose values and
 # bounds are exact in both element types.
@@ -148,4 +156,49 @@ end
     @test [e.value for e in b] ≈ r32 rtol = 8 * eps(Float32)
     @test M.roundoff_bound(x, nothing, nothing, int) ≈ eps(Float32) * norm(m) rtol = 8 *
                                                                                      eps(Float32)
+end
+
+# The bound evaluates in the vectors `roundoff_x` and `roundoff_b` of the cache of element type
+# `RunningError{T}`, so after its first evaluation it allocates nothing on a slab; on the box scheme
+# it allocates what one evaluation of the box residual allocates at that type, the runtime dispatch
+# of K61. A step after the first then allocates no more than on `main` before the bound: the
+# smallest step of each run below, measured at 72cef72 on these cases (Julia 1.13.5, macOS aarch64,
+# `--check-bounds=auto`), is 576 / 304 B for the tensor B-spline slab (`Float64` / `Float32`),
+# 0 / 0 B for its direct linear solve and 3936 / 2896 B for the box scheme, which adds its one
+# residual evaluation. The smallest step is one where no record of the solve grows; a step where the
+# records grow adds the growth of the `bounds` record.
+@testset "the bound allocates nothing after its first evaluation, $T" for T in (Float64, Float32)
+    main = T === Float64 ? (tbs = 576, direct = 0, box = 3936) :
+           (tbs = 304, direct = 0, box = 2896)
+    wave(span, xstep) = Wave.problem(T = T, timespan = (zero(T), T(span)),
+        timestep = T(0.05), xstep = T(xstep), xspan = (zero(T), one(T)))
+    tbs(ncells) = TensorBSplineAnsatz(
+        degree = 2, ncells = ncells, xspan = (zero(T), one(T)),
+        n = 3)
+    cases = (
+        tbs = (wave(0.25, 0.05), SpaceTimeGalerkin(tbs((2, 20)), CoefficientRestriction())),
+        direct = (wave(0.25, 0.25),
+            SpaceTimeGalerkin(tbs((2, 4)), CoefficientRestriction(); linear_solver = true)),
+        box = (wave(0.2, 0.05), BoxScheme()))
+    for (name, (problem, method)) in pairs(cases)
+        integrate(GeometricIntegrator(problem, method))
+        int = GeometricIntegrator(problem, method)
+        steps = later_step_allocations(int)
+        x = copy(M.nlsolution(int))
+        z = RE{T}.(x)
+        r = residual_allocations(similar(z), z, int)
+        # the clause's domain is `--check-bounds=auto`; skipped where a run forces
+        # `--check-bounds=yes`
+        if Base.JLOptions().check_bounds != 1
+            if name === :box
+                # the helper sees an allocation, so a zero on a slab is the bound's
+                @test r > 0
+                @test bound_allocations(x, int) ≤ r
+                @test minimum(steps) ≤ main.box + r
+            else
+                @test bound_allocations(x, int) == 0
+                @test minimum(steps) ≤ main[name]
+            end
+        end
+    end
 end

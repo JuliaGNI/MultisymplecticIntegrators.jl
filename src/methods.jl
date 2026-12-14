@@ -105,10 +105,12 @@ other method answers `false`. A step of such a method converges at the bound onl
 tolerances, by [`roundoff_bounded`](@ref).
 """
 function has_roundoff_bound(method::SpaceTimeMethod)
-    # the types are defined after this file, and are resolved at the call
+    # the types are defined after this file, and are resolved at the call; each test names a type
+    # and builds none, so that the call folds and allocates nothing
     method isa BoxScheme && return true
-    return method isa SpaceTimeGalerkin{
-        <:Union{TensorBSplineAnsatz, SymbolicAnsatz, FixedBoundaryNetwork}}
+    method isa SpaceTimeGalerkin || return false
+    a = ansatz(method)
+    return a isa TensorBSplineAnsatz || a isa SymbolicAnsatz || a isa FixedBoundaryNetwork
 end
 
 """
