@@ -338,6 +338,32 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
         end
     end
 
+    @testset "The frame time is the time since the start of the run, T = $T" for T in (
+        Float64, Float32)
+        problem0 = landau(T; tend = 0.25)
+        problem1 = with_f0(problem0, problem0.initial_distribution;
+            timespan = (T(1), T(1.25)))
+        ansatz = RationalChebyshevKvHAnsatz(; Nx = 6, Nv = 8, Lv = T(2), Vc = T(7))
+        basis = M.kvh_basis(problem1, ansatz)
+        run0 = integrate(problem0, ansatz)
+        run1 = integrate(problem1, ansatz)
+        @test run1.times[1] == 1
+        @test run1.times ≈ run0.times .+ 1 rtol=8 * eps(T)
+        @test run1.state ≈ run0.state rtol=8 * eps(T)
+        # The electric energy of the last state, from the formula at `t = times[end] - times[1]`:
+        # the subtraction moves `t` by at most `eps(T) times[end]`, so each phase `kₘ vⱼ t` by
+        # `max|k| max|v|` times that, and the energy by twice it, beside the rounding `8 eps(T)`
+        # of its sums. At the absolute time `times[end]` the shear is one time unit too long.
+        tol = 8 * eps(T) +
+              2 * maximum(abs, basis.kx) * maximum(abs, basis.vs) * eps(T) * run1.times[end]
+        elapsed = run1.times[end] - run1.times[1]
+        @test isapprox(
+            M.kvh_hamiltonian(basis, run1.state, elapsed), run1.electric_energy[end];
+            rtol = tol)
+        @test !isapprox(M.kvh_hamiltonian(basis, run1.state, run1.times[end]),
+            run1.electric_energy[end]; rtol = tol)
+    end
+
     p64 = landau(Float64)
     f0, params = p64.initial_distribution, p64.params
     reference = reference_nonlinear_vp((x, v) -> f0(x, v, params), 4π, 6.0, 6.0, 0.05;

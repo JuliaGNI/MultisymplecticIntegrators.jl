@@ -377,7 +377,9 @@ keeping.
   RationalChebyshevKvHAnsatz(; Nx, Nv, Lv, Vc = Inf, vanhove = true))` steps the wavefunction
   `ψ = e^{i v² t/2} √(1 - y²) χ(t, x - vt, y)` on a Fourier × rational-Chebyshev basis in the
   sheared, phase-detrended frame by the implicit midpoint rule, each step a GeometricSolvers
-  `Newton` with a `GMRES` on the ForwardDiff directional derivative of the residual. The
+  `Newton` with a `GMRES` on the ForwardDiff directional derivative of the residual. Here `t` is
+  the time since the start of the run, `times[i] - times[1]` of the result: the start state is `χ`
+  at `t = 0`, whatever the start `timespan(problem)[1]`. The
   Hamiltonian is the electrostatic energy of the density that keeps the van Hove cancellation
   identity, with no `1/v²` tail; the midpoint step is canonical, and it conserves the norm
   because that energy is invariant under a phase of `χ`. Its gradient is written by hand and is
@@ -387,8 +389,9 @@ keeping.
   residual of each step, the final state and `converged`, and `energy_error` has a method for it.
   The tests check the free streaming of the Landau start against its closed form, the gradient and
   its Jacobian against ForwardDiff, the canonical step and its norm, that a density term on the
-  Nyquist mode leaves the energy unchanged, weak Landau damping against the Strang-splitting
-  reference of the tests to `T = 6` in `Float32` and `Float64`, and the negative control. The
+  Nyquist mode leaves the energy unchanged, that a start at `t0 = 1` repeats the states of `t0 = 0`
+  with `times` shifted by 1, weak Landau damping against the Strang-splitting reference of the
+  tests to `T = 6` in `Float32` and `Float64`, and the negative control. The
   midpoint step conserves the norm and no energy, so the Landau test records the maximum relative
   deviation of the total energy, not bounds it: it is `9.03e-4` in `Float64` and `8.97e-4` in
   `Float32` at `Nx = 8`, `Nv = 64`, `Lv = 3.6`, `Vc = 7`, `h = 0.05` and `t ≤ 6`, and the test

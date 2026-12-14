@@ -10,6 +10,9 @@ frame:
 v = L_v \\frac{y}{\\sqrt{1 - y^2}}.
 ```
 
+`t` is the time since the start of the run, `times[i] - times[1]` of the result of `integrate`:
+the start state is `χ` at `t = 0`, whatever the start `timespan(problem)[1]`.
+
 `χ` is held at the `Nx` equispaced nodes of the problem's `xspan` and at the `Nv` Chebyshev roots
 `yⱼ = cos θⱼ`, `θⱼ = (2j - 1)π / (2Nv)`; the rational map with the scale `Lv` covers all of `ℝ`, so
 the problem's `vspan` is not read. The electrostatic energy `(L/2) ∑_{m ≥ 2} |ρ̂ₘ|² / kₘ²` of the
