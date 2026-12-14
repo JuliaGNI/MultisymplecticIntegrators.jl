@@ -19,9 +19,9 @@ against a neutralising background of density 1, so the force on a particle is `+
 
 The element type `T` is the floating-point type of `timespan`, `float` of an integer one, and must
 be `Float32` or `Float64`. `timestep`, `k`, `v_beam`, `sigma` and `beta0` are converted to `T`.
-`k` is a finite positive real, not a `Bool`, with a finite period `2π/k`; `sigma` is a pair of finite positive reals; `v_beam`
-and `beta0` are finite reals, zero included. The timespan holds at least one step. Each violation
-throws an `ArgumentError`.
+`k` is a finite positive real, not a `Bool`, with a finite period `2π/k`; `sigma` is a pair of
+finite positive reals; `v_beam` and `beta0` are finite reals, zero included. The timespan holds at
+least one step. Each violation throws an `ArgumentError`.
 
 `VlasovMaxwellSplitting` integrates it.
 """
