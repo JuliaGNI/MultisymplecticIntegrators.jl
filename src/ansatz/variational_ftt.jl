@@ -48,13 +48,7 @@ function VariationalFTTAnsatz(q₀::AbstractVector, q̇₀::AbstractVector;
     q = _to_finite_vector(S, fn, "q₀", q₀)
     q̇ = _to_finite_vector(S, fn, "q̇₀", q̇₀)
     nq ≥ 2 || throw(ArgumentError("$fn: nq must be at least 2, got $nq"))
-    inertia isa Bool &&
-        throw(ArgumentError("$fn: inertia must be a real number, not a Bool"))
-    inertia isa Real ||
-        throw(ArgumentError("$fn: inertia must be a real number, got $(typeof(inertia))"))
-    ε = float(inertia)
-    (isfinite(ε) && ε ≥ zero(ε)) ||
-        throw(ArgumentError("$fn: inertia must be finite and non-negative, got $ε"))
+    ε = _real_scalar(float, inertia, "$fn: inertia", true)
     return VariationalFTTAnsatz{S, typeof(ε)}(q, q̇, Int(nq), ε)
 end
 
@@ -77,12 +71,11 @@ function vftt_model(problem::SeparableLagrangianPDEProblem{d, T},
         problem.c, problem.m, problem.β, convert(T, ansatz.inertia))
 end
 
-# The value of the factor `φ` of rank `r` at node `i` of axis `μ`, and its partial derivatives in
-# `x` and in the width.
-@inline function _vftt_factor(model::VFTTModel, q, off::Int, μ::Int, i::Int)
+# The value of the factor `φ` of the rank whose block starts after `off` at the coordinate `x` of
+# axis `μ`, and its partial derivatives in `x` and in the width.
+@inline function _vftt_factor(model::VFTTModel, q, off::Int, μ::Int, x)
     d = length(model.lengths)
     L = model.lengths[μ]
-    x = model.lower[μ] + (i - 1) * L / model.nq
     w = q[off + 1 + d + μ]
     θ = π * (x - q[off + 1 + μ]) / L
     s, c = sincos(θ)
@@ -102,7 +95,8 @@ function _vftt_nodes(model::VFTTModel{d, T}, q, q̇) where {d, T}
 
         off = (r - 1) * (1 + 2d)
         for i in 1:nq
-            e, e_x, e_w = _vftt_factor(model, q, off, μ, i)
+            x = model.lower[μ] + (i - 1) * model.lengths[μ] / nq
+            e, e_x, e_w = _vftt_factor(model, q, off, μ, x)
             Φ[i, r, μ] = e
             D[i, r, μ] = q̇ === nothing ? e_x :
                          -e_x * q̇[off + 1 + μ] + e_w * q̇[off + 1 + d + μ]
@@ -232,16 +226,15 @@ The field `u(x)` of the state `q` of a [`VariationalFTTAnsatz`](@ref) at the poi
 `x::NTuple{d}` of the box. Generic in the element types of `q` and `x`.
 """
 function vftt_field(problem::SeparableLagrangianPDEProblem{d, T},
-        ::VariationalFTTAnsatz, q::AbstractVector, x::NTuple{d, Real}) where {d, T}
+        ansatz::VariationalFTTAnsatz, q::AbstractVector, x::NTuple{d, Real}) where {d, T}
     bs = 1 + 2d
-    lengths = map(s -> s[2] - s[1], xspan(problem))
+    model = vftt_model(problem, ansatz)
     u = zero(promote_type(T, eltype(q), eltype(x)))
     for r in 1:(length(q) ÷ bs)
         off = (r - 1) * bs
         term = q[off + 1]
         for μ in 1:d
-            s = sin(π * (x[μ] - q[off + 1 + μ]) / lengths[μ])
-            term *= exp(-s * s / q[off + 1 + d + μ]^2)
+            term *= first(_vftt_factor(model, q, off, μ, x[μ]))
         end
         u += term
     end

@@ -18,7 +18,8 @@ is the ansatz's, as [`VariationalFTTAnsatz`](@ref) holds it.
 
 Throws an `ArgumentError` for a `T` that is not a concrete float or is `Float16`, for an empty
 `xspan` or one that is not a tuple, for a side or a time span that is not finite or not increasing,
-for a `timestep` that is not finite and positive, for a time span that holds no whole step, for a
+for a `timestep` that is not finite and positive, for a time span that holds no whole step or more
+steps than an `Int` counts, for a
 `Bool` or non-real parameter, for `c < 0` or `m < 0`, and for a parameter that is not finite in `T`.
 
 ```julia
@@ -50,24 +51,30 @@ function SeparableLagrangianPDEProblem(; xspan, timespan, timestep, c = 1, m = 0
     h = convert(T, timestep)
     (isfinite(h) && h > zero(T)) ||
         throw(ArgumentError("timestep must be finite and positive, got $h"))
+    (tspan[2] - tspan[1]) / h < typemax(Int) ||
+        throw(ArgumentError("the time span $tspan holds more steps of $h than an Int counts"))
     ntimesteps(tspan..., h) ≥ 1 ||
         throw(ArgumentError("the time span $tspan holds no step of $h"))
-    c_T = _density_parameter(T, c, :c)
-    m_T = _density_parameter(T, m, :m)
-    β_T = _density_parameter(T, β, :β)
-    (c_T ≥ zero(T)) || throw(ArgumentError("c must be finite and non-negative, got $c_T"))
-    (m_T ≥ zero(T)) || throw(ArgumentError("m must be finite and non-negative, got $m_T"))
+    to_T(x) = convert(T, x)
+    c_T = _real_scalar(to_T, c, "c", true)
+    m_T = _real_scalar(to_T, m, "m", true)
+    β_T = _real_scalar(to_T, β, "β", false)
     return SeparableLagrangianPDEProblem{length(sides), T}(tspan, h, sides, c_T, m_T, β_T)
 end
 
-# A parameter of the density in `T`: a real number other than a `Bool`, finite in `T`.
-function _density_parameter(::Type{T}, x, name::Symbol) where {T}
+# A real scalar other than a `Bool`, converted by `to`, finite after the conversion, and
+# non-negative where `nonnegative` is true.
+function _real_scalar(to, x, name::String, nonnegative::Bool)
     x isa Bool && throw(ArgumentError("$name must be a real number, not a Bool"))
     x isa Real || throw(ArgumentError("$name must be a real number, got $(typeof(x))"))
-    x_T = convert(T, x)
-    isfinite(x_T) || throw(ArgumentError(name === :β ? "β must be finite, got $x_T" :
-                        "$name must be finite and non-negative, got $x_T"))
-    return x_T
+    y = to(x)
+    if nonnegative
+        (isfinite(y) && y ≥ zero(y)) ||
+            throw(ArgumentError("$name must be finite and non-negative, got $y"))
+    else
+        isfinite(y) || throw(ArgumentError("$name must be finite, got $y"))
+    end
+    return y
 end
 
 datatype(::SeparableLagrangianPDEProblem{d, T}) where {d, T} = T

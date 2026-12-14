@@ -123,6 +123,15 @@ deviation_from_step(energy) = maximum(abs, energy[2:end] .- energy[2]) / abs(ene
 # The deviation of an energy trace from the `Float64` trace, relative to its first energy.
 trace_deviation(energy, energy64) = maximum(abs, energy .- energy64) / abs(energy64[1])
 
+# The max norm of `∂S/∂q_n + p_n` of step `k` of a result, with `S(q_n, q_{n+1}) =
+# h L((q_n + q_{n+1}) / 2, (q_{n+1} - q_n) / h)` differentiated by ForwardDiff in `q_n`.
+function step_residual(problem, ansatz, result, k)
+    h = timestep(problem)
+    q_b = result.q[:, k + 1]
+    S(q_a) = h * vftt_lagrangian(problem, ansatz, (q_a .+ q_b) ./ 2, (q_b .- q_a) ./ h)[1]
+    return maximum(abs, ForwardDiff.gradient(S, result.q[:, k]) .+ result.p[:, k])
+end
+
 # The normal-manifold residual of a `d = 2` state `(q, q̇)` on the `nq²` tensor nodes of the box.
 function normal_residual(problem, ansatz, q, q̇, nq)
     (; c, m, β) = parameters(problem)
@@ -228,6 +237,12 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         @test result.q[:, 1] == T.(COLLISION_Q0)
         @test result.q[:, 2] != result.q[:, 1]
         @test maximum(result.residual) < (T === Float64 ? 1e-12 : 5e-4)
+        # The residual against an independent gradient of the discrete action, to the rounding of
+        # a sum of the size of the momentum.
+        for k in (1, 60)
+            @test abs(result.residual[k] - step_residual(problem, ansatz, result, k)) ≤
+                  8 * eps(T) * max(1, maximum(abs, result.p[:, k]))
+        end
         @test maximum(energy_error(problem, ansatz, result)) < 1e-2
         @test deviation_from_step(result.energy) < 8e-3
         @test all(isfinite, result.cond_M)
@@ -416,6 +431,21 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         result = integrate(unstable, VariationalFTTAnsatz(q, q̇; nq = 16))
         @test !result.converged
         @test size(result.q) == (10, 6)
+        @test maximum(result.residual) > 1
+        # A run whose early steps do not succeed and whose last step does: converged stays false,
+        # and the residual of each step is that of the accepted state.
+        mixed = SeparableLagrangianPDEProblem(; xspan = unit_box(Float64, 2),
+            timespan = (0.0, 1.8), timestep = 0.3, c = 0.5, m = 0.5, β = 5)
+        mixed_ansatz = VariationalFTTAnsatz(q, q̇; nq = 16)
+        result = integrate(mixed, mixed_ansatz)
+        @test !result.converged
+        @test maximum(result.residual) > 1e-2
+        @test result.residual[end] < 1e-12
+        for k in 1:6
+            @test isapprox(
+                result.residual[k], step_residual(mixed, mixed_ansatz, result, k);
+                rtol = 1e-10, atol = 1e-13)
+        end
         # One rank runs, on a time span that starts away from zero and a box away from the origin.
         one_rank = SeparableLagrangianPDEProblem(; xspan = ((0.5, 1.5), (-1.0, 0.0)),
             timespan = (0.3, 0.345), timestep = 0.015, c = 0.5, m = 0.5, β = 1)

@@ -78,6 +78,18 @@ include("../helpers/testsetup.jl")
         refused(r"^ArgumentError: timestep must be finite and positive, got Inf"; timestep = Inf)
         refused(r"^ArgumentError: timestep must be finite and positive, got NaN"; timestep = NaN)
         refused(r"^ArgumentError: the time span \(0\.0, 1\.0\) holds no step of 2\.0"; timestep = 2.0)
+        # A step count that an `Int` cannot hold.
+        refused(
+            r"^ArgumentError: the time span \(0\.0, 1\.0\) holds more steps of 1\.0e-300 than an Int counts";
+            timestep = 1e-300)
+        refused(
+            r"^ArgumentError: the time span \(0\.0, 1\.0\) holds more steps of 5\.0e-324 than an Int counts";
+            timestep = nextfloat(0.0))
+        refused(
+            r"^ArgumentError: the time span \(0\.0, 1\.7976931348623157e308\) holds more steps of 1\.0 than an Int counts";
+            timespan = (0.0, floatmax(Float64)), timestep = 1.0)
+        @test_throws r"^ArgumentError: the time span \(0\.0f0, 1\.0f0\) holds more steps of 1\.0e-30 than an Int counts" SeparableLagrangianPDEProblem(;
+            good..., timespan = (0.0f0, 1.0f0), timestep = 1.0f-30)
 
         # The parameters of the density.
         refused(r"^ArgumentError: c must be finite and non-negative, got -1\.0"; c = -1)

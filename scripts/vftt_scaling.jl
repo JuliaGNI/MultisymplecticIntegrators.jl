@@ -1,6 +1,6 @@
 # The wall time of the variational functional tensor train at `d = 2` and `d = 6`.
 #
-#   julia --startup-file=no --project=scripts scripts/vftt_scaling.jl
+#   julia --startup-file=no --project=. scripts/vftt_scaling.jl
 #
 # Integrates the scaling case of `test/ansatz/variational_ftt.jl` in `Float64`: the box `[0, 1]^d`,
 # 15 steps of `0.015`, `c = 0.3`, `m = 0.5`, `β = 0.5`, two ranks at `nq = 32` and `inertia = 1e-4`.

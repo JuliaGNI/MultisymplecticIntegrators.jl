@@ -1047,3 +1047,41 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   asserts the row, the exception and the step.
 - kind: defect
 - found: 2026-12-12
+
+### K124 · `SeparableLagrangianPDEProblem` takes a `Bool` time step or side as `1.0`, and refuses a non-real time step with a `MethodError`.
+
+- location: `src/problems/separable_problem.jl` `h = convert(T, timestep)`
+- evidence: `SeparableLagrangianPDEProblem(; xspan = ((0.0, 1.0),), timespan = (0.0, 2.0),
+  timestep = true)` holds the time step `1.0`, `xspan = ((true, 2),)` holds the side `(1.0, 2.0)`,
+  and `timestep = "0.1"` throws a `MethodError` from `convert`, while the parameters `c`, `m` and
+  `β` refuse a `Bool` and a non-real value with an `ArgumentError`. The time step and the sides
+  take the form of `LagrangianPDEProblem`, whose constructor converts its time step the same way
+  and whose `_interval` gives `(1.0, 2.0)` for `(true, 2)`. The fix refuses a `Bool` and a
+  non-real time step and side in `_interval` and in both constructors, with a test for each.
+- kind: found late
+- found: 2026-12-14
+
+### K125 · The start check of `VariationalFTTAnsatz` refuses a state by a relative singular-value test that depends on the scale of the box.
+
+- location: `src/ansatz/variational_ftt.jl` `audit = legendre_nondegeneracy(M₀)`
+- evidence: the rows of the mass matrix carry different units (amplitude, centre, width), so its
+  smallest singular value relative to its largest changes with the side of the box. The state of
+  the collision case moved to a box of side `1e8` in `Float64`, or of side `1.3e4` or `1e-4` in
+  `Float32`, is refused as degenerate, with `σ_min = 0.34` and `σ_max = 6.1e14` at side `1e8`
+  (critic probe of the G1 branch). The spec of the part decides the start check as
+  `legendre_nondegeneracy` at its default `rtol`; a test independent of the scale needs a scaling
+  of the mass matrix by its diagonal before the audit, and a decision on that form.
+- kind: found late
+- found: 2026-12-14, the clause "Value guards of the ansatz and the start" of the G1 spec
+
+### K126 · The step of `VariationalFTTAnsatz` stops at an absolute residual, so a box of large scale reports `converged` at a residual far above the round-off floor.
+
+- location: `src/ansatz/variational_ftt.jl` `options = GeometricSolvers.Options(T; f_abstol = 512 * eps(T),`
+- evidence: the solve stops at `f_abstol = 512 eps(T)` with `f_reltol = 0`, which does not scale
+  with the size of the action. At box side `1.3e4` in `Float64` a run reports `converged = true`
+  with a largest step residual of `1.49e-8`: the solve ends on GeometricSolvers' step test before
+  the residual reaches `f_abstol` (critic probe of the G1 branch). The spec of the part decides the
+  stop as `f_abstol = 512 eps(T)` with `min_iterations = 2`; a stop relative to the size of the
+  gradient needs a decision on that form, shared with G2.
+- kind: found late
+- found: 2026-12-14, the decision "Stop of a step" of the G1 spec
