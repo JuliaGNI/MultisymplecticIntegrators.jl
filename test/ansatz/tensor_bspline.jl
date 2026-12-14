@@ -566,7 +566,8 @@ end
         run = integrate(loose)
         @test run.stats.converged == [true, true]
         @test run.solution.retcode == GeometricSolutions.ReturnCode.Success
-        # and decide convergence: at zero tolerances no step converges, and the step's status is
+        # and decide convergence: tolerances that the caller names are solved and judged without
+        # the round-off bound, so at zero tolerances no step converges, and the step's status is
         # `MAXITERS`
         strict = @test_logs (
             :warn, r"^GeometricSolvers returned MAXITERS at timestep n=1 ") (
@@ -577,6 +578,7 @@ end
             f_reltol = zero(T)))
         @test strict.stats.converged == [false, false]
         @test all(>(0), strict.stats.residuals)
+        @test all(iszero, strict.stats.bounds)
         @test strict.solution.retcode == GeometricSolutions.ReturnCode.MaxIters
 
         # a keyword that the options do not know is refused

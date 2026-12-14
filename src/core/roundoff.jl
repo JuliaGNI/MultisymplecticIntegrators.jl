@@ -27,18 +27,30 @@ struct RunningError{T <: AbstractFloat} <: Real
     bound::T
 end
 
-RunningError{T}(x::Real) where {T} = (v = T(x); RunningError{T}(v, abs(v)))
+# the real types a residual meets; a method on all of `Real` is ambiguous with packages that
+# define constructors and promotions of their own real types
+const RunningDatum = Union{AbstractFloat, Integer, Rational, AbstractIrrational}
+
+RunningError{T}(x::RunningDatum) where {T} = (v = T(x); RunningError{T}(v, abs(v)))
 function RunningError{T}(x::RunningError) where {T}
     return RunningError{T}(T(x.value), T(x.bound))
 end
 
-Base.convert(::Type{RunningError{T}}, x::Real) where {T} = RunningError{T}(x)
+Base.convert(::Type{RunningError{T}}, x::RunningDatum) where {T} = RunningError{T}(x)
 Base.convert(::Type{RunningError{T}}, x::RunningError{T}) where {T} = x
-function Base.promote_rule(::Type{RunningError{T}}, ::Type{S}) where {T, S <: Real}
+function Base.promote_rule(::Type{RunningError{T}}, ::Type{S}) where {T, S <: RunningDatum}
     RunningError{promote_type(T, S)}
 end
 function Base.promote_rule(::Type{RunningError{T}}, ::Type{RunningError{S}}) where {T, S}
     RunningError{promote_type(T, S)}
+end
+# `Base` promotes `BigFloat` with every `Real` to `BigFloat`; both directions name the result here,
+# or the two rules disagree and `promote_type` recurses
+function Base.promote_rule(::Type{RunningError{T}}, ::Type{BigFloat}) where {T}
+    RunningError{promote_type(T, BigFloat)}
+end
+function Base.promote_rule(::Type{BigFloat}, ::Type{RunningError{T}}) where {T}
+    RunningError{promote_type(T, BigFloat)}
 end
 
 Base.zero(::Type{RunningError{T}}) where {T} = RunningError{T}(zero(T), zero(T))

@@ -49,7 +49,9 @@ mode in ("default", "floor") || error("the mode is default or floor, got $mode")
 
 const BOUNDED = isdefined(M, :has_roundoff_bound)
 if mode == "floor" && BOUNDED
-    # the solve ignores the bound, which the step still evaluates and records
+    # each step of a round-off family evaluates and records its bound at the zero tolerances that
+    # the floor mode names, and the solve ignores it
+    M.roundoff_bounded(int::GeometricIntegrator) = M.has_roundoff_bound(M.method(int))
     function M.solve_bounded!(int::GeometricIntegrator, sol, params, bound)
         M.solve_step!(int, sol, params)
     end

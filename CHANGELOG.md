@@ -101,9 +101,12 @@ keeping.
     `max_iterations` only, so that a cap of zero (and a negative cap with `LevenbergMarquardt`)
     still builds a solve that takes no step, as at `Float64`, and does not fail at construction with
     "max_iterations = 0 is below min_iterations = 1"; a `min_iterations` that the caller names is
-    kept as given. At `Float64` the family keeps GeometricSolvers' `min_iterations = 0`. A caller's
-    `f_abstol` or `f_reltol` keyword replaces the default of that key alone and adds to the bound,
-    which a caller cannot turn off.
+    kept as given. At `Float64` the family keeps GeometricSolvers' `min_iterations = 0`. The bound
+    belongs to the default tolerances: a caller who names an `f_abstol` or an `f_reltol` other
+    than the defaults is solved and judged by those tolerances alone, as before, so that a run at
+    zero tolerances still ends in `MAXITERS`, and tighter tolerances still take the iterations they
+    ask for (`roundoff_bounded`; a caller who names the default values gets the defaults, bound
+    included).
   - `integrate_steps!`, `DirectLinearSolve` and the package's `initsolver` of a SimpleSolvers
     method are gone; `solver(integrator).options` replaces `config(solver(integrator))`. K63, K92
     and K93, which only a caller's SimpleSolvers `Newton` reached, are removed from
@@ -325,8 +328,8 @@ keeping.
     entry ends just above its `f_reltol = 1e-12`, where SimpleSolvers' `Newton()` converged it
     (K109).
   - At `f_reltol = √eps(T)`, GeometricSolvers' own default, in `Float32` a step can end after one
-    iteration where SimpleSolvers took two (K108); the default of a tensor B-spline slab,
-    `f_abstol = 1000 eps(T)` at `min_iterations = 1`, accepts that first iterate too (the entry
+    iteration where SimpleSolvers took two (K108); the default of a tensor B-spline slab, its
+    round-off bound at `min_iterations = 1`, accepts that first iterate too (the entry
     *The package runs on GeometricIntegratorsBase 0.8*).
   - `regularization_factor` and `verbosity` raise GeometricIntegratorsBase's `ArgumentError` when
     the integrator is built; a network's regularisation is the field `regularization` of a
@@ -574,9 +577,10 @@ keeping.
   coupling and the guess, what each keeps in the cache, and the functions of the seam.
 - **`integrate` returns `(; solution, traces, stats)`.** The solution on the output grid, per step
   the top trace at the nodes of the space quadrature, where the energy diagnostics integrate it,
-  and `stats = (; iterations, residuals, initial_residuals, converged)`, the record of each step's
-  Newton solve, with one entry per stored trace. A step has converged when its residual is at most
-  `f_abstol + f_reltol · r₀`, with the tolerances of the integrator's own solver options; the term
+  and `stats = (; iterations, residuals, initial_residuals, bounds, converged)`, the record of each
+  step's Newton solve, with one entry per stored trace. A step has converged when its residual is
+  at most `f_abstol + f_reltol · r₀ + β`, with the tolerances of the integrator's own solver
+  options and `β` the round-off bound of a method that has one, and zero for any other; the term
   in `r₀` counts only for a finite `r₀`, so a residual that is not finite never converges. A step
   that has not converged warns with `on_failure = :warn`, the default, and throws with
   `on_failure = :error`; both name the step, and another value of `on_failure` throws an
@@ -950,9 +954,10 @@ keeping.
   `Newton()` is the family's default solver, with the minimum-norm step of a pivoted QR cut at
   `1e-12` at `Float64` and `10 * eps(T)` at another element type, and `LevenbergMarquardt` — damped
   by a shift on the singular values, with the bubble's output weights eliminable by an inner Newton
-  solve — is a solver a caller names. A step converges when `residual ≤ f_abstol + f_reltol · r₀`,
-  by default at `f_abstol = 0` and the element type's own `f_reltol` at `Float64`, and at
-  `f_abstol = 8e-5`, `f_reltol = 0` and `min_iterations = 1` at `Float32`: the dead branch's twenty
+  solve — is a solver a caller names. A step converges when
+  `residual ≤ f_abstol + f_reltol · r₀ + β`, with `β` the round-off bound of its residual, by
+  default at `f_abstol = 0` and the element type's own `f_reltol` at `Float64`, and at
+  `f_abstol = 0`, `f_reltol = 0` and `min_iterations = 1` at `Float32`: the dead branch's twenty
   steps on `Wave` all reach it at `Float64`, and a live-branch row records its convergence flags
   and asserts none of them. `fixed_boundary_f_reltol(T)` is the one place that constant lives, at
   the two element types the family measured it for: a third type is refused, and a caller at such

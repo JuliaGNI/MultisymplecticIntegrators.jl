@@ -768,7 +768,8 @@ end
 
 Whether a step's nonlinear solve converged:
 `residual ≤ f_abstol + f_reltol · initial_residual + bound`, with the tolerances of the solver's
-`options` and the step's [`roundoff_bound`](@ref), zero for a method with none. The relative term
+`options` and the step's [`roundoff_bound`](@ref), zero for a method with none and for
+tolerances that the caller names (see [`roundoff_bounded`](@ref)). The relative term
 counts only for a finite `initial_residual`, and the round-off term only for a finite `bound`, so
 the right side is finite and a residual of `Inf` or `NaN` never converges.
 """
@@ -782,12 +783,29 @@ end
 """
     step_bound(x, sol, params, int)
 
-The round-off bound of the step's residual at its guess `x`: the [`roundoff_bound`](@ref) for a
-method of [`has_roundoff_bound`](@ref), and zero for any other.
+The round-off bound of the step's residual at its guess `x`: the [`roundoff_bound`](@ref) for an
+integrator of [`roundoff_bounded`](@ref), and zero for any other.
 """
 function step_bound(x::AbstractVector{T}, sol, params, int) where {T}
-    has_roundoff_bound(method(int)) || return zero(T)
+    roundoff_bounded(int) || return zero(T)
     return roundoff_bound(x, sol, params, int)
+end
+
+"""
+    roundoff_bounded(int)
+
+Whether the steps of `int` converge at their round-off bound: its method
+[`has_roundoff_bound`](@ref), and its solver holds the method's [`default_tolerances`](@ref).
+A caller who names an `f_abstol` or an `f_reltol` other than the defaults is solved and judged by
+those tolerances alone, as the caller's tolerances bind the solve. The options keep the values and
+not the keywords, so a caller who names the default values is solved at the defaults, the bound
+included.
+"""
+function roundoff_bounded(int::GeometricIntegrator)
+    m = method(int)
+    has_roundoff_bound(m) || return false
+    options = solver(int).options
+    return (options.f_abstol, options.f_reltol) == default_tolerances(m, problem(int))
 end
 
 """

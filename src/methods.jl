@@ -68,7 +68,9 @@ GeometricIntegratorsBase 0.8.1, GeometricSolvers 0.1.9):
     `timestep = xstep = 0.05`, four steps; `Wave` with its data multiplied by `s` from `1` to
     `1e4`; and `Wave` at `timestep = 0.05` with `xstep` from `0.05` to `0.0025`.
 
-Every step of these cases converges at the defaults, in both types. Every other space-time method,
+Every step of these cases converges at the defaults, in both types. The bound belongs to the
+defaults: a caller who names an `f_abstol` or an `f_reltol` other than these is solved and judged
+by those tolerances alone, without the bound (see [`roundoff_bounded`](@ref)). Every other space-time method,
 which has no such floor, keeps `f_abstol = 8 eps(T)` and solves at `f_reltol = √eps(T)`: a step
 stops at `√eps(T)` of its initial residual. A family that needs other options, such as the
 fixed-boundary network, overrides this method.
@@ -81,13 +83,26 @@ function default_options(method::SpaceTimeMethod, problem::GeometricProblem)
 end
 
 """
+    default_tolerances(method, problem)
+
+The `(f_abstol, f_reltol)` that the solver of `method` on `problem` holds when the caller names
+neither: those of [`default_options`](@ref). A family whose defaults hand a tolerance on as
+`nothing`, for its `initsolver` to resolve, overrides this method with the resolved value.
+"""
+function default_tolerances(method::SpaceTimeMethod, problem::GeometricProblem)
+    defaults = default_options(method, problem)
+    return (defaults.f_abstol, defaults.f_reltol)
+end
+
+"""
     has_roundoff_bound(method)
 
 Whether a step of `method` converges at the [`roundoff_bound`](@ref) of its residual, beside its
 solver's tolerances: a slab of a [`TensorBSplineAnsatz`](@ref), with its direct linear solve, a
 slab of a [`SymbolicAnsatz`](@ref) or of a [`FixedBoundaryNetwork`](@ref), and the
 [`BoxScheme`](@ref), whose steps end at a floor of the residual that scales with its terms. Every
-other method answers `false`.
+other method answers `false`. A step of such a method converges at the bound only at the default
+tolerances, by [`roundoff_bounded`](@ref).
 """
 function has_roundoff_bound(method::SpaceTimeMethod)
     # the types are defined after this file, and are resolved at the call

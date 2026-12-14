@@ -220,14 +220,19 @@ if !@isdefined(FixedBoundaryData)
     formula, so a run at another type names the tolerance it is solved at as an option of its own,
     and a run that names none is told the type it asked for.
     """
-    fixed_boundary_f_reltol(::Type{Float64}) = 1e-8
-
-    fixed_boundary_f_reltol(::Type{Float32}) = 3.0f-2
-
     function fixed_boundary_f_reltol(::Type{T}) where {T}
-        throw(ArgumentError("the fixed-boundary network has no measured f_reltol at $T; " *
-                            "name the tolerance as an option of its own"))
+        f_reltol = measured_f_reltol(T)
+        f_reltol === nothing &&
+            throw(ArgumentError("the fixed-boundary network has no measured f_reltol at $T; " *
+                                "name the tolerance as an option of its own"))
+        return f_reltol
     end
+
+    # the measured values of `fixed_boundary_f_reltol`, and `nothing` at an element type the family
+    # has not measured
+    measured_f_reltol(::Type{Float64}) = 1e-8
+    measured_f_reltol(::Type{Float32}) = 3.0f-2
+    measured_f_reltol(::Type) = nothing
 
     @doc """
         resolved_f_reltol(options, ::Type{T})
@@ -439,6 +444,9 @@ else
     element type's own relative tolerance, beside the bound; at `Float64` the floor of these cases
     lies 26 to 1000 times above the bound, because the cut of the truncated SVD and not the
     rounding of the residual sets it, so the relative tolerance decides.
+    The bound belongs to these defaults: a caller who names other tolerances, such as an
+    `f_reltol = nothing` at `Float32`, which resolves to `3e-2`, is solved and judged by them alone
+    (see `roundoff_bounded`).
     The options are the defaults of the family's GeometricSolvers `Newton`, and of the
     [`LevenbergMarquardt`](@ref) a caller may name instead, so that an affine control and a dead
     branch are measured under one rule.
@@ -461,6 +469,22 @@ else
         end
         return (f_abstol = zero(T), f_reltol = nothing,
             max_iterations = LM_MAX_ITERATIONS)
+    end
+
+    @doc """
+        default_tolerances(method, problem)
+
+    The family's default `(f_abstol, f_reltol)`, with the `f_reltol` that
+    [`default_options`](@ref) hands on as `nothing` resolved to the measured value, as the family's
+    `initsolver` resolves it. At an element type the family has not measured, a solver exists only
+    on a caller's own `f_reltol`, and the default `f_reltol` is `nothing`, which no tolerance equals.
+    """
+    function default_tolerances(
+            method::SpaceTimeGalerkin{<:FixedBoundaryNetwork}, problem::LagrangianPDEProblem)
+        defaults = default_options(method, problem)
+        f_reltol = defaults.f_reltol === nothing ? measured_f_reltol(datatype(problem)) :
+                   defaults.f_reltol
+        return (defaults.f_abstol, f_reltol)
     end
 
     @doc """

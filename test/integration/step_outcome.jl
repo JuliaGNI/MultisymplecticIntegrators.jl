@@ -127,9 +127,29 @@ end
         @test o.f_abstol == 8 * eps(T)
         @test o.f_reltol == 0
         @test o.min_iterations == 1
+        # the bound belongs to the default tolerances: a tolerance that the caller names other
+        # than the default, of either key, turns it off, and the default value named keeps it
+        bounded(; kw...) = M.roundoff_bounded(GeometricIntegrator(on, method; kw...))
+        @test bounded()
+        @test !bounded(f_abstol = 16 * eps(T))
+        @test !bounded(f_abstol = zero(T))
+        @test !bounded(f_reltol = T(1e-6))
+        @test bounded(f_abstol = 8 * eps(T), f_reltol = zero(T))
     end
     @testset "the fixed-boundary network" begin
-        @test M.has_roundoff_bound(last(fixed_boundary_slab(T)))
+        fb_problem, fb = fixed_boundary_slab(T)
+        @test M.has_roundoff_bound(fb)
+        bounded(; kw...) = M.roundoff_bounded(GeometricIntegrator(fb_problem, fb; kw...))
+        # its defaults hand `f_reltol` on as `nothing` outside `Float32`, resolved to the measured
+        # value; a caller's `f_reltol` of another value turns the bound off
+        @test M.default_tolerances(fb, fb_problem) ==
+              (zero(T), T === Float32 ? zero(T) : M.fixed_boundary_f_reltol(T))
+        @test bounded()
+        @test !bounded(f_reltol = T(1e-3))
+        @test !bounded(f_abstol = T(1e-5))
+        # at an element type the family has not measured the default is `nothing`, which no
+        # tolerance equals
+        @test M.measured_f_reltol(BigFloat) === nothing
     end
     @testset "a method outside the families" begin
         method = SpaceTimeGalerkin(network, WeakInitialAndBoundaryConditions())

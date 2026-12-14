@@ -13,8 +13,8 @@
 #
 # The round-off families (`tbs-*`, `sym-*`, `box-*`, `direct-*` and `fb-*`) converge at their
 # round-off bound; the network ansatz (`net-*`) has none, and solves at `f_abstol = 8 eps(T)` and
-# `f_reltol = √eps(T)`, the default of every other space-time method. The measured ratios are in
-# the docstring of `default_options`.
+# `f_reltol = √eps(T)`, the default of every other space-time method; its steps do not converge
+# (K38, K39 in `KNOWN_ISSUES.md`). The measured ratios are in the docstring of `default_options`.
 using MultisymplecticIntegrators, GeometricIntegratorsBase, Symbolics, SimpleSplines
 using Logging, Printf
 
@@ -190,7 +190,9 @@ end
 
 println("### case=$case T=$T")
 measure("default")
-# from here on the solve ignores the bound, which each step still evaluates and records
+# from here on each step of a round-off family evaluates and records its bound at the zero
+# tolerances that the floor runs name, and the solve ignores it
+M.roundoff_bounded(int::GeometricIntegrator) = M.has_roundoff_bound(M.method(int))
 function M.solve_bounded!(int::GeometricIntegrator, sol, params, bound)
     M.solve_step!(int, sol, params)
 end

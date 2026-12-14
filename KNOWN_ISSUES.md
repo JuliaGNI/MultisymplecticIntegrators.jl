@@ -631,7 +631,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 - location: `src/couplings/fixed_boundary.jl` `function fixed_boundary_f_reltol(`,
   `function default_options(`
-- evidence: a step converges at `r ≤ f_abstol + f_reltol · r₀`, and the family's `Float64`
+- evidence: a step converges at `r ≤ f_abstol + f_reltol · r₀ + β`, with `β` the round-off bound
+  of its residual, and the family's `Float64`
   defaults are `f_reltol = 1e-8` and `f_abstol = 0`. The case is a problem with a position-dependent density
   parameter, which the package does not hold, on 71 cells at `h = 0.1499` over 119 steps, `:tsr`,
   with `FixedBoundaryNetwork(Sx = 8, St = 10, ncells = 20, nq = (6, 4))`, `Continuation()` and
@@ -1055,8 +1056,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   step converges at the round-off bound of its residual alone, and a caller's keyword replaces the
   default of its own key alone. `resolved_f_reltol` reads an `f_reltol` of `nothing` as a caller
   who names none and fills in `fixed_boundary_f_reltol(Float32) = 3.0f-2`, so a caller who names
-  `f_reltol = nothing` gets the measured relative rule, which stops each step after one iteration
-  far above the floor of its residual, and not the family's default pair. On `Wave` at
+  `f_reltol = nothing` gets the measured relative rule without the round-off bound, which stops
+  each step after one iteration far above the floor of its residual, and not the family's default
+  pair. On `Wave` at
   `h = xstep = 0.05`, `FixedBoundaryNetwork(Sx = 8, St = 10, ncells = 3, nq = (6, 4), D = 1)`,
   `solver(GeometricIntegrator(problem, method; f_reltol = nothing)).options` is, for the default
   `Newton`, `GeometricSolvers.Newton()`, `GeometricSolvers.Picard()` and `LevenbergMarquardt()`

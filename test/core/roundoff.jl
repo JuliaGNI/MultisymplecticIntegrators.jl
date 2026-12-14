@@ -40,6 +40,11 @@ const RE = M.RunningError
     @test zero(RE{T}).bound == 0 && one(RE{T}).bound == 0 && one(RE{T}).value == 1
     @test x + 2 isa RE{T}
     @test x + 2.0f0 isa RE{T}
+    # `BigFloat` promotes with every `Real` in `Base`; both directions give the running error
+    @test promote_type(RE{T}, BigFloat) === RE{BigFloat}
+    @test promote_type(BigFloat, RE{T}) === RE{BigFloat}
+    # the converted `2` carries one rounding, `2`: `|2| bound(x) + |x| 2 + |6|`
+    @test (x + big(2)).value == 5 && (big(2) * x).bound == 2 + 6 + 6
     # a comparison reads the value alone
     @test RE{T}(T(1), T(5)) == RE{T}(T(1), T(0))
     @test y < x && !(x < y) && x <= x
