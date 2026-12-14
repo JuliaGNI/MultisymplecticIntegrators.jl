@@ -17,6 +17,7 @@ const TESTS = [
         "Vector wave" => "problems/vector_wave.jl",
         "Tensor B-spline ansatz" => "ansatz/tensor_bspline.jl",
         "Coefficient restriction" => "couplings/coefficient_restriction.jl",
+        "Round-off bound" => "core/roundoff.jl",
         "Coupling seam" => "core/slab_integrator.jl",
         "Initial guess" => "initial_guess/guess.jl",
         "Integrator shell" => "integration/integrator_shell.jl",

@@ -21,6 +21,7 @@ include("../helpers/testsetup.jl")
 # The registry of the scripts and no part of the package: the family's rows are built here.
 include(joinpath(@__DIR__, "..", "..", "scripts", "experiments.jl"))
 include("../helpers/fixed_boundary_setup.jl")
+include("../helpers/step_allocations.jl")
 
 # The family's default solver, which the dead branch of the registry names too: GeometricSolvers'
 # `Newton` with the truncated SVD, which the family's `initsolver` cuts at `fixed_boundary_qr_cut`,
@@ -328,8 +329,8 @@ end
             @test abs(c.residuals[end] - r₁) ≤ 8 * eps(Float64) * max(1, r₁)
             @test abs(c.initial_residuals[end] - r₀) ≤ 8 * eps(Float64) * max(1, r₀)
             @test isfinite(c.residuals[end]) && isfinite(c.initial_residuals[end])
-            @test c.converged[end] ==
-                  M.step_converged(c.residuals[end], c.initial_residuals[end], options)
+            @test c.converged[end] == M.step_converged(
+                c.residuals[end], c.initial_residuals[end], c.bounds[end], options)
             solved = copy(c.ansatz.params[1:ns])
         end
     end
@@ -383,7 +384,7 @@ end
         @test c.iterations[end] == status.iterations
         @test status.code == GeometricSolvers.MAXITERS
         @test c.converged[end] == M.step_converged(
-            c.residuals[end], c.initial_residuals[end], solver(int).options)
+            c.residuals[end], c.initial_residuals[end], c.bounds[end], solver(int).options)
     end
 end
 
@@ -589,10 +590,11 @@ end
     # caller's keywords.
     # Any GeometricSolvers method is solved at the family's options where the caller names none:
     # at `Float64`, `f_abstol = 0` with the measured `f_reltol = 1e-8`; at `Float32`,
-    # `f_abstol = 8e-5` with `f_reltol = 0` and `min_iterations = 1`; the cap of 300 at both. The
-    # caller's own options replace each default on its own, and at `Float64` GeometricSolvers'
-    # `min_iterations = 0` holds, since the family names none there.
-    abstol = Dict(Float64 => 0.0, Float32 => 8.0f-5)
+    # `f_abstol = 0` with `f_reltol = 0` and `min_iterations = 1`, so that a step converges at its
+    # round-off bound; the cap of 300 at both. The caller's own options replace each default on its
+    # own, and at `Float64` GeometricSolvers' `min_iterations = 0` holds, since the family names
+    # none there.
+    abstol = Dict(Float64 => 0.0, Float32 => 0.0f0)
     reltol = Dict(Float64 => 1e-8, Float32 => 0.0f0)
     miniter = Dict(Float64 => 0, Float32 => 1)
     for T in (Float64, Float32),
@@ -636,9 +638,8 @@ end
 end
 
 @testset "the family's Float32 default run" begin
-    # At `f_abstol = 8e-5` and `f_reltol = 0` each step of `Wave` iterates past its first Newton
-    # iterate down to the tolerance: the floor of these two steps is `7.3e-6` and `2.2e-6`, a
-    # factor 10 or more below it (`scripts/tolerance_floors.jl`).
+    # At `f_abstol = 0` and `f_reltol = 0` each step of `Wave` iterates past its first Newton
+    # iterate down to its round-off bound.
     problem = clause_problem(:wave; steps = 2, T = Float32)
     method = SpaceTimeGalerkin(clause_ansatz(problem), FixedBoundary())
     result = integrate(problem, method)
@@ -647,16 +648,17 @@ end
     @test length(result.stats.residuals) == 2
     @test all(result.stats.converged)
     @test all(≥(2), result.stats.iterations)
-    @test all(≤(8.0f-5), result.stats.residuals)
-    # On data of amplitude `0.8e-4` the first residual already lies below `8e-5`: the family's
-    # `min_iterations = 1` still takes one iteration per step, where none would end the step at
-    # its guess and record it converged.
+    @test all(result.stats.residuals .≤ result.stats.bounds)
+    # On data of amplitude `0.8e-4` at a caller's `f_abstol = 8e-5`, the first residual already
+    # lies below the tolerance: the family's `min_iterations = 1` still takes one iteration per
+    # step, where none would end the step at its guess and record it converged.
     p = WF.default_parameters()
     small = WF.problem(T = Float32,
         params = merge(p, (A1 = p.A1 * 1e-4, B1 = p.B1 * 1e-4)),
         timespan = (0.0f0, 0.1f0), timestep = 0.05f0, xstep = 0.05f0,
         xspan = (0.0f0, 1.0f0))
-    result = integrate(small, SpaceTimeGalerkin(clause_ansatz(small), FixedBoundary()))
+    result = integrate(small, SpaceTimeGalerkin(clause_ansatz(small), FixedBoundary());
+        f_abstol = 8.0f-5)
     @test length(result.stats.residuals) == 2
     @test all(≤(8.0f-5), result.stats.initial_residuals)
     @test all(≥(1), result.stats.iterations)
@@ -1243,5 +1245,30 @@ end
             lower, upper = bands[(nameof(P), h)]
             @test lower ≤ error ≤ upper
         end
+    end
+end
+
+# The round-off bound of a fixed-boundary step evaluates in buffers of the cache, so after its first
+# evaluation it allocates nothing, and a step after the first allocates no more than on `main`
+# before the bound: the smallest step of this run, measured at 72cef72 (Julia 1.13.5, macOS
+# aarch64, `--check-bounds=auto`), is 35296 / 29728 B in `Float64` / `Float32`.
+@testset "FB20 the round-off bound allocates nothing, $T" for T in (Float64, Float32)
+    main = T === Float64 ? 35296 : 29728
+    problem = Wave.problem(T = T, timespan = (zero(T), T(0.15)), timestep = T(0.05),
+        xstep = T(0.05), xspan = (zero(T), one(T)))
+    method = SpaceTimeGalerkin(
+        FixedBoundaryNetwork(
+            Sx = 8, St = 10, bubble_form = :abg, xspan = (zero(T), one(T)),
+            ncells = 20, nq = (6, 4)), FixedBoundary())
+    integrate(GeometricIntegrator(problem, method))
+    int = GeometricIntegrator(problem, method)
+    steps = later_step_allocations(int)
+    x = copy(MultisymplecticIntegrators.nlsolution(int))
+    # the clause's domain is `--check-bounds=auto`; skipped where a run forces `--check-bounds=yes`
+    if Base.JLOptions().check_bounds != 1
+        # the helper sees an allocation, so the zero below is the bound's
+        @test maximum(steps) > 0
+        @test bound_allocations(x, int) == 0
+        @test minimum(steps) ≤ main
     end
 end

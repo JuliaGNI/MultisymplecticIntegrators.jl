@@ -32,72 +32,85 @@ default_extrapolation(::SpaceTimeMethod) = NoExtrapolation()
 
 The solver options of a space-time method: GeometricIntegratorsBase's `default_options`,
 `min_iterations = 1`, `f_abstol = 8 eps(T)` and `f_reltol = 0`, with `T` the element type of the
-problem, and the tolerances below in place of its own.
+problem, and for a method that [`has_roundoff_bound`](@ref) nothing else.
 
 A step of a slab or of the box scheme ends at the round-off of its residual, which lies above
-`8 eps(T)`, so at those options the convergence rule of [`integrate`](@ref) would reject every
-such step. Four families solve at `f_abstol = c eps(T)` and `f_reltol = 0`, where `c eps(T)` lies
-ten times or more above the largest residual floor that `scripts/tolerance_floors.jl` measures for
-the family, in `Float64` and in `Float32`:
+`8 eps(T)` and scales with the residual's terms: with the state, and with the mesh. Such a step
+converges at the [`roundoff_bound`](@ref) of its residual, which the convergence rule of
+[`integrate`](@ref) adds to the tolerances and which the solve stops at: `eps(T) ‖m‖₂`, with `m`
+the componentwise bound of a running error analysis of one evaluation of the residual at the
+step's guess. The bound is a first-order estimate of the error source, not a value fitted to a
+measurement. `scripts/roundoff_bound.jl` measures the largest ratio of a step's residual floor to
+its bound, in `Float64` / `Float32`:
 
-| family | `c` | largest floor, `Float64` / `Float32` |
-|:--|--:|:--|
-| a slab of a [`TensorBSplineAnsatz`](@ref) | `1000` | `1.6e-14` / `1.1e-5` |
-| a slab of a [`SymbolicAnsatz`](@ref) | `600` | `1.3e-14` / `5.9e-6` |
-| the [`BoxScheme`](@ref) | `3000` | `5.7e-14` / `2.4e-5` |
-| the direct linear solve of a [`TensorBSplineAnsatz`](@ref) slab | `300` | `3.6e-15` / `2.5e-6` |
+| family | largest floor / bound |
+|:--|:--|
+| a slab of a [`TensorBSplineAnsatz`](@ref) | `0.018` / `0.021` |
+| its direct linear solve | `0.023` / `0.034` |
+| a slab of a [`SymbolicAnsatz`](@ref) | `0.0053` / `0.0078` |
+| the [`BoxScheme`](@ref) | `0.12` / `0.11` |
 
-The floors are measured on these cases of the script, each problem at its default parameters,
-whose data are of order one (Julia 1.13.5, GeometricIntegratorsBase 0.8.1, GeometricSolvers
-0.1.9):
+on these cases, each problem at its default parameters unless a scale is named (Julia 1.13.5,
+GeometricIntegratorsBase 0.8.1, GeometricSolvers 0.1.9):
 
   - a [`TensorBSplineAnsatz`](@ref) slab: `Wave`, `VectorWave` and sine-Gordon at
     `timestep = xstep = 0.05`, three to five steps, `degree = 2`, `ncells = (2, 20)` and `n = 3`,
-    under [`CoefficientRestriction`](@ref);
+    under [`CoefficientRestriction`](@ref); sine-Gordon with a free `x` boundary at
+    `ncells = (2, 2)`, `(2, 4)` and `(2, 8)` under
+    [`WeakInitialAndBoundaryConditions`](@ref)`(multiplier_basis = :bspline)`, three steps; and
+    `Wave` on `[0, 1]` with its initial and boundary data multiplied by `s` from `1` to `1e4`, at
+    `xstep = 0.25` and `ncells = (2, 4)`, three steps, with and without the direct linear solve;
+  - the direct linear solve: also `Wave` and `VectorWave` at `timestep = 0.05` and
+    `xstep = 0.25`, five steps, `ncells = (2, 4)`;
   - a [`SymbolicAnsatz`](@ref) slab: a scalar and a two-component travelling wave on `[0, 2π]` at
     `xstep = π/10`, five steps of `4π`, under [`WeakInitialAndBoundaryConditions`](@ref);
   - the [`BoxScheme`](@ref): `Wave`, `VectorWave` and sine-Gordon on `[0, 1]` at
-    `timestep = xstep = 0.05`, four steps;
-  - the direct linear solve: `Wave` and `VectorWave` at `timestep = 0.05` and `xstep = 0.25`,
-    five steps, `ncells = (2, 4)`, under [`CoefficientRestriction`](@ref).
+    `timestep = xstep = 0.05`, four steps; `Wave` with its data multiplied by `s` from `1` to
+    `1e4`; and `Wave` at `timestep = 0.05` with `xstep` from `0.05` to `0.0025`.
 
-The `c` of a [`TensorBSplineAnsatz`](@ref) slab applies to every coupling of the slab, but the
-margin is smaller under [`WeakInitialAndBoundaryConditions`](@ref): on the sine-Gordon slab with a
-free `x` boundary, `ncells = (2, 2)`, `(2, 4)` and `(2, 8)`, and `multiplier_basis = :bspline`, the
-floor reaches `4.8e-14` / `1.8e-5`, so `1000 eps(T)` lies 4.65 / 6.48 times above it (K124 in
-`KNOWN_ISSUES.md`).
-
-These tolerances are absolute: they scale neither with the state nor with the mesh, and the
-margin of ten holds only for the measured cases. On `Wave` with its initial and boundary data
-multiplied by `s`, at `xstep = 0.25` and `ncells = (2, 4)`, steps of a
-[`TensorBSplineAnsatz`](@ref) slab fail from `s = 26` (direct solve, `Float32`), `s = 52` (direct
-solve, `Float64`) and `s = 130` (nonlinear solve), and steps of the box scheme fail at `s = 100`
-(K127 in `KNOWN_ISSUES.md`). The floor of the box scheme grows as its mesh is refined: on `Wave`
-at `timestep = 0.05` and `xstep = 0.0025` it lies above `3000 eps(T)`, and every step fails (K128
-in `KNOWN_ISSUES.md`). Such a problem names its own `f_abstol` or `f_reltol`.
-
-Every other space-time method, which has no measured floor, keeps `f_abstol = 8 eps(T)` and
-solves at `f_reltol = √eps(T)`: a step stops at `√eps(T)` of its initial residual. A family that
-needs other options, such as the fixed-boundary network, overrides this method.
+Every step of these cases converges at the defaults, in both types. The bound belongs to the
+defaults: a caller who names an `f_abstol` or an `f_reltol` other than these is solved and judged
+by those tolerances alone, without the bound (see [`roundoff_bounded`](@ref)). Every other space-time method,
+which has no such floor, keeps `f_abstol = 8 eps(T)` and solves at `f_reltol = √eps(T)`: a step
+stops at `√eps(T)` of its initial residual. A family that needs other options, such as the
+fixed-boundary network, overrides this method.
 """
 function default_options(method::SpaceTimeMethod, problem::GeometricProblem)
-    T = datatype(problem)
     defaults = invoke(
         default_options, Tuple{GeometricMethod, GeometricProblem}, method, problem)
-    c = roundoff_factor(method)
-    c === nothing && return merge(defaults, (f_reltol = sqrt(eps(T)),))
-    return merge(defaults, (f_abstol = T(c) * eps(T), f_reltol = zero(T)))
+    has_roundoff_bound(method) && return defaults
+    return merge(defaults, (f_reltol = sqrt(eps(datatype(problem))),))
 end
 
-# The factor `c` of a family's default `f_abstol = c eps(T)`, or `nothing` for a method with no
-# measured round-off floor. The types are defined after this file, and are resolved at the call.
-# A symbolic slab has no direct solve: `linear_solver = true` is refused for its ansatz.
-function roundoff_factor(method::SpaceTimeMethod)
-    method isa BoxScheme && return 3000
-    method isa SpaceTimeGalerkin{<:TensorBSplineAnsatz} &&
-        return method.linear_solver ? 300 : 1000
-    method isa SpaceTimeGalerkin{<:SymbolicAnsatz} && return 600
-    return nothing
+"""
+    default_tolerances(method, problem)
+
+The `(f_abstol, f_reltol)` that the solver of `method` on `problem` holds when the caller names
+neither: those of [`default_options`](@ref). A family whose defaults hand a tolerance on as
+`nothing`, for its `initsolver` to resolve, overrides this method with the resolved value.
+"""
+function default_tolerances(method::SpaceTimeMethod, problem::GeometricProblem)
+    defaults = default_options(method, problem)
+    return (defaults.f_abstol, defaults.f_reltol)
+end
+
+"""
+    has_roundoff_bound(method)
+
+Whether a step of `method` converges at the [`roundoff_bound`](@ref) of its residual, beside its
+solver's tolerances: a slab of a [`TensorBSplineAnsatz`](@ref), with its direct linear solve, a
+slab of a [`SymbolicAnsatz`](@ref) or of a [`FixedBoundaryNetwork`](@ref), and the
+[`BoxScheme`](@ref), whose steps end at a floor of the residual that scales with its terms. Every
+other method answers `false`. A step of such a method converges at the bound only at the default
+tolerances, by [`roundoff_bounded`](@ref).
+"""
+function has_roundoff_bound(method::SpaceTimeMethod)
+    # the types are defined after this file, and are resolved at the call; each test names a type
+    # and builds none, so that the call folds and allocates nothing
+    method isa BoxScheme && return true
+    method isa SpaceTimeGalerkin || return false
+    a = ansatz(method)
+    return a isa TensorBSplineAnsatz || a isa SymbolicAnsatz || a isa FixedBoundaryNetwork
 end
 
 """

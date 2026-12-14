@@ -8,10 +8,11 @@ The abstract types, the weak form, the slab core with its integrator shell and i
 the box-scheme baseline.
 
 The manual is split by source layer, so that no generated page grows without bound: this page holds
-`methods.jl`, `core/` except `core/method_of_lines.jl`, `diagnostics.jl` and `baselines/`; the
-page *The ansatz families* holds `ansatz/` except `ansatz/nested_symbolic.jl`; *The method of
-lines* holds `ansatz/nested_symbolic.jl` and `core/method_of_lines.jl`; *Couplings and initial
-guesses* holds `couplings/` and `initial_guess/`; and *Example
+`methods.jl`, `core/` but for `core/roundoff.jl` and `core/method_of_lines.jl`, `diagnostics.jl`
+and `baselines/`; the page *The round-off bound* holds `core/roundoff.jl`; the page *The ansatz
+families* holds `ansatz/` but for `ansatz/nested_symbolic.jl`; *The method of lines* holds
+`ansatz/nested_symbolic.jl` and `core/method_of_lines.jl`; *Couplings and initial guesses* holds
+`couplings/` and `initial_guess/`; and *Example
 problems and diagnostics* holds the problem layer, the submodules of the five example problems and
 the figures. The page *The slab seam* says how the parts of the slab integrator fit together.
 
