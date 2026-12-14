@@ -213,20 +213,26 @@ if !@isdefined(FixedBoundaryData)
     what limits that run, since the factorization's own cut leaves one step at `3.0e-8`.
     `Float32` is `3.0f-2`, the value measured on the family's affine control at that element type,
     whose worst ratio is `1.365e-2`; it is never the `Float64` value converted. The family's
-    default options at `Float32` do not take it: they solve at `f_abstol = 8e-5` and
-    `f_reltol = 0` (see `default_options`). Any other element type is refused rather than given
+    default options at `Float32` do not take it: they solve at `f_abstol = 0` and `f_reltol = 0`,
+    so that a step converges at the round-off bound of its residual alone (see
+    `default_options`). Any other element type is refused rather than given
     the floor of its own round-off: the rule is a measurement on the family's control and not a
     formula, so a run at another type names the tolerance it is solved at as an option of its own,
     and a run that names none is told the type it asked for.
     """
-    fixed_boundary_f_reltol(::Type{Float64}) = 1e-8
-
-    fixed_boundary_f_reltol(::Type{Float32}) = 3.0f-2
-
     function fixed_boundary_f_reltol(::Type{T}) where {T}
-        throw(ArgumentError("the fixed-boundary network has no measured f_reltol at $T; " *
-                            "name the tolerance as an option of its own"))
+        f_reltol = measured_f_reltol(T)
+        f_reltol === nothing &&
+            throw(ArgumentError("the fixed-boundary network has no measured f_reltol at $T; " *
+                                "name the tolerance as an option of its own"))
+        return f_reltol
     end
+
+    # the measured values of `fixed_boundary_f_reltol`, and `nothing` at an element type the family
+    # has not measured
+    measured_f_reltol(::Type{Float64}) = 1e-8
+    measured_f_reltol(::Type{Float32}) = 3.0f-2
+    measured_f_reltol(::Type) = nothing
 
     @doc """
         resolved_f_reltol(options, ::Type{T})
@@ -421,19 +427,27 @@ else
     @doc """
         default_options(method, problem)
 
-    The family's solver options: a step converges on the rule of `step_converged`, and a solve is
-    capped at 300 iterations. At `Float32` a step converges at `f_abstol = 8e-5` and
-    `f_reltol = 0`, after one iteration at least under a positive cap (`min_iterations = 1`, and
-    none under a cap of zero or below): on `Wave` at its default parameters,
-    `h = xstep = 0.05` and `xspan = (0, 1)`, with
-    `FixedBoundaryNetwork(Sx = 8, St = 10, bubble_form = :abg, ncells = 20, nq = (6, 4))`, the
-    floor of the residual is `7.3e-6` and `2.2e-6` on the first two steps, the only ones measured
-    (`scripts/tolerance_floors.jl`, case `fb-wave`), and the relative tolerance
+    The family's solver options: a step converges on the rule of `step_converged`, which adds the
+    [`roundoff_bound`](@ref) of the step's residual to the tolerances, and a solve is capped at 300
+    iterations. At `Float32` the tolerances are `f_abstol = 0` and `f_reltol = 0`, so that a step
+    converges at its round-off bound alone, after one iteration at least under a positive cap
+    (`min_iterations = 1`, and none under a cap of zero or below). The relative tolerance
     `fixed_boundary_f_reltol(Float32) = 3e-2` would stop each step after one iteration, far above
-    it. The `Float32` `f_abstol` is absolute and does not scale with the state: on that `Wave`
-    problem with its initial and boundary data multiplied by `100`, the run fails (K127). At every
-    other element type a step converges at `f_abstol = 0` and the element type's own relative
-    tolerance. The options are the defaults of the family's GeometricSolvers `Newton`, and of the
+    the floor of its residual. On `Wave` at its default parameters, `h = xstep = 0.05` and
+    `xspan = (0, 1)`, with
+    `FixedBoundaryNetwork(Sx = 8, St = 10, bubble_form = :abg, ncells = 20, nq = (6, 4))`, two
+    steps, the floor of the residual is `7.3e-6` and `2.2e-6`
+    (`scripts/tolerance_floors.jl`, case `fb-wave`) and the bound `5.1e-5` and `5.3e-5`; with the
+    initial and boundary data multiplied by `s` from `1e-4` to `1e4`, every step converges
+    (`scripts/roundoff_bound.jl`, cases `scale-fb-*`), with the largest floor at `0.17` of its
+    bound (at `s = 1e4`). At every other element type a step converges at `f_abstol = 0` and the
+    element type's own relative tolerance, beside the bound; at `Float64` the floor of these cases
+    lies 26 to 1000 times above the bound, because the cut of the truncated SVD and not the
+    rounding of the residual sets it, so the relative tolerance decides.
+    The bound belongs to these defaults: a caller who names other tolerances, such as an
+    `f_reltol = nothing` at `Float32`, which resolves to `3e-2`, is solved and judged by them alone
+    (see `roundoff_bounded`).
+    The options are the defaults of the family's GeometricSolvers `Newton`, and of the
     [`LevenbergMarquardt`](@ref) a caller may name instead, so that an affine control and a dead
     branch are measured under one rule.
 
@@ -450,11 +464,27 @@ else
             problem::LagrangianPDEProblem)
         T = datatype(problem)
         if T === Float32
-            return (f_abstol = 8.0f-5, f_reltol = 0.0f0, min_iterations = nothing,
+            return (f_abstol = 0.0f0, f_reltol = 0.0f0, min_iterations = nothing,
                 max_iterations = LM_MAX_ITERATIONS)
         end
         return (f_abstol = zero(T), f_reltol = nothing,
             max_iterations = LM_MAX_ITERATIONS)
+    end
+
+    @doc """
+        default_tolerances(method, problem)
+
+    The family's default `(f_abstol, f_reltol)`, with the `f_reltol` that
+    [`default_options`](@ref) hands on as `nothing` resolved to the measured value, as the family's
+    `initsolver` resolves it. At an element type the family has not measured, a solver exists only
+    on a caller's own `f_reltol`, and the default `f_reltol` is `nothing`, which no tolerance equals.
+    """
+    function default_tolerances(
+            method::SpaceTimeGalerkin{<:FixedBoundaryNetwork}, problem::LagrangianPDEProblem)
+        defaults = default_options(method, problem)
+        f_reltol = defaults.f_reltol === nothing ? measured_f_reltol(datatype(problem)) :
+                   defaults.f_reltol
+        return (defaults.f_abstol, f_reltol)
     end
 
     @doc """
@@ -469,8 +499,8 @@ else
     one who names none is solved at [`fixed_boundary_f_reltol`](@ref) of the problem's element
     type, or refused at an element type the family has not measured. At `Float32` the minimum of
     iterations is resolved here too, by [`resolved_min_iterations`](@ref). The family's other
-    options, its `f_abstol` (`8e-5` at `Float32`, `0` at every other element type), the `Float32`
-    `f_reltol = 0`, and the cap of 300 iterations, reach the solver as the caller's own options do.
+    options, `f_abstol = 0`, the `Float32` `f_reltol = 0`, and the cap of 300 iterations, reach the
+    solver as the caller's own options do.
 
     A `GeometricSolvers.Newton` reaches this method with its linear solve settled: an
     `SVDFactorization` with no cut of its own is cut at [`fixed_boundary_qr_cut`](@ref) first. Any

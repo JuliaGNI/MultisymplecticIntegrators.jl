@@ -75,16 +75,16 @@ end
 """
     all_steps_converge(result, int)
 
-Whether every step of the run converged by the rule `residual ≤ f_abstol + f_reltol · r₀`, with
-the tolerances read from the integrator's own solver options and the relative term counted only for
-a finite `r₀`. The rule is applied here to the recorded residuals, beside the run's own record.
+Whether every step of the run converged by the rule `residual ≤ f_abstol + f_reltol · r₀ + β`,
+with the tolerances read from the integrator's own solver options, the round-off bound `β` of each
+step from the run's record, and the relative term counted only for a finite `r₀`. The rule is
+applied here to the recorded residuals, beside the run's own record.
 """
 function all_steps_converge(result, int)
     options = solver(int).options
-    (; residuals, initial_residuals, converged) = result.stats
-    rule = map(residuals, initial_residuals) do r, r₀
-        relative = isfinite(r₀) ? options.f_reltol * r₀ : zero(r)
-        r ≤ options.f_abstol + relative
+    (; residuals, initial_residuals, bounds, converged) = result.stats
+    rule = map(residuals, initial_residuals, bounds) do r, r₀, β
+        MultisymplecticIntegrators.step_converged(r, r₀, β, options)
     end
     return !isempty(rule) && all(rule) && all(converged)
 end

@@ -31,6 +31,7 @@ makedocs(;
         "From the old stack" => "inventory.md",
         "The slab seam" => "seam.md",
         "Library" => "library.md",
+        "The round-off bound" => "roundoff.md",
         "The ansatz families" => "ansatz.md",
         "The Koopman–van Hove wavefunction" => "rational_chebyshev_kvh.md",
         "Couplings and initial guesses" => "couplings.md",

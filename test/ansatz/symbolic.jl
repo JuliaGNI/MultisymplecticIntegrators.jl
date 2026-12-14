@@ -15,6 +15,7 @@ import GeometricSolvers
 
 include("../helpers/testsetup.jl")
 include("../helpers/action_oracle.jl")
+include("../helpers/step_allocations.jl")
 include(joinpath(@__DIR__, "..", "..", "scripts", "run_family.jl"))
 
 const M = MultisymplecticIntegrators
@@ -984,5 +985,27 @@ end
             @test all(isfinite, errors)
             @test last(errors) ≤ T(1000) * eps(T)
         end
+    end
+end
+
+# The round-off bound of a symbolic slab evaluates in buffers of the cache, so after its first
+# evaluation it allocates nothing, and a step after the first allocates no more than on `main`
+# before the bound: the smallest step of the travelling wave's run, measured at 72cef72 (Julia
+# 1.13.5, macOS aarch64, `--check-bounds=auto`), is 2832 / 2784 B in `Float64` / `Float32`. The
+# smallest step is one where no record of the solve grows.
+@testset "the round-off bound of a symbolic slab allocates nothing, $T" for T in (Float64, Float32)
+    main = T === Float64 ? 2832 : 2784
+    problem = travelling_problem(T)
+    method = SpaceTimeGalerkin(travelling_ansatz(T), WeakInitialAndBoundaryConditions())
+    integrate(GeometricIntegrator(problem, method))
+    int = GeometricIntegrator(problem, method)
+    steps = later_step_allocations(int)
+    x = copy(M.nlsolution(int))
+    # the clause's domain is `--check-bounds=auto`; skipped where a run forces `--check-bounds=yes`
+    if Base.JLOptions().check_bounds != 1
+        # the helper sees an allocation, so the zero below is the bound's
+        @test maximum(steps) > 0
+        @test bound_allocations(x, int) == 0
+        @test minimum(steps) ≤ main
     end
 end

@@ -631,7 +631,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 - location: `src/couplings/fixed_boundary.jl` `function fixed_boundary_f_reltol(`,
   `function default_options(`
-- evidence: a step converges at `r ≤ f_abstol + f_reltol · r₀`, and the family's `Float64`
+- evidence: a step converges at `r ≤ f_abstol + f_reltol · r₀ + β`, with `β` the round-off bound
+  of its residual, and the family's `Float64`
   defaults are `f_reltol = 1e-8` and `f_abstol = 0`. The case is a problem with a position-dependent density
   parameter, which the package does not hold, on 71 cells at `h = 0.1499` over 119 steps, `:tsr`,
   with `FixedBoundaryNetwork(Sx = 8, St = 10, ncells = 20, nq = (6, 4))`, `Continuation()` and
@@ -1048,45 +1049,16 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-12
 
-### K124 · The default `f_abstol` of the tensor B-spline slab lies less than ten times above its floor under `WeakInitialAndBoundaryConditions`.
-
-- location: `src/methods.jl` `function roundoff_factor(`
-- evidence: the family's default `f_abstol = 1000 eps(T)` applies to every coupling, and
-  `scripts/tolerance_floors.jl` measures the family under `CoefficientRestriction` only, where
-  `1000 eps(T)` lies ten times or more above the floor. The slab of A1f in
-  `test/couplings/weak_multipliers.jl`: sine-Gordon at `timestep = xstep = 0.05`, three steps,
-  `TensorBSplineAnsatz(degree = 2, ncells = (2, cells), n = 3, x_boundary = Free())`,
-  `WeakInitialAndBoundaryConditions(multiplier_basis = :bspline)`. The floor, at
-  `f_abstol = f_reltol = 0` and `max_iterations = 50`, and the residuals at the default options,
-  per step, with the margin `1000 eps(T)` over the largest floor of the row (Julia 1.13.5,
-  GeometricIntegratorsBase 0.8.1, GeometricSolvers 0.1.9, two BLAS threads, the package at
-  `4c6b558`):
-
-  ```
-  Float64 cells=2 floor 4.68e-14 4.2e-14 3.64e-14 default 6.42e-14 3.95e-14 5.32e-14 conv=111 margin 4.75
-  Float64 cells=4 floor 4.77e-14 3.25e-14 4.14e-14 default 4.77e-14 3.25e-14 4.14e-14 conv=111 margin 4.65
-  Float64 cells=8 floor 3.08e-14 3.29e-14 2.58e-14 default 5.96e-14 3.58e-14 5.08e-14 conv=111 margin 6.75
-  Float32 cells=2 floor 1.73e-05 1.84e-05 1.59e-05 default 2.5e-05 4.46e-05 4.46e-05 conv=111 margin 6.48
-  Float32 cells=4 floor 1.64e-05 9.21e-06 1.48e-05 default 2.34e-05 2.48e-05 3.42e-05 conv=111 margin 7.25
-  Float32 cells=8 floor 1.37e-05 1.1e-05 1.23e-05 default 1.71e-05 2.51e-05 2.3e-05 conv=111 margin 8.67
-  ```
-
-  Every step converges at the default, but `1000 eps(T)` lies only 4.65 times (`Float64`) and 6.48
-  times (`Float32`) above the largest floor, and 3.5 and 2.7 times above the largest default
-  residual. A step whose floor rises by that factor on another machine or mesh would be recorded
-  as not converged. A factor `c` of its own for the weak couplings is the fix, and needs their
-  floors measured over more meshes.
-- kind: defect
-- found: 2026-12-13
-
-### K125 · At `Float32`, a caller's `f_reltol = nothing` on a fixed-boundary network solves at the default `f_abstol = 8e-5` beside the measured `f_reltol = 3e-2`.
+### K125 · At `Float32`, a caller's `f_reltol = nothing` on a fixed-boundary network solves at the measured `f_reltol = 3e-2` in place of the default `f_reltol = 0`.
 
 - location: `src/couplings/fixed_boundary.jl` `function resolved_f_reltol(`
-- evidence: the family's `Float32` default is `f_abstol = 8.0f-5` and `f_reltol = 0.0f0`, and a
-  caller's keyword replaces the default of its own key alone. `resolved_f_reltol` reads an
-  `f_reltol` of `nothing` as a caller who names none and fills in
-  `fixed_boundary_f_reltol(Float32) = 3.0f-2`, so a caller who names `f_reltol = nothing` gets
-  neither the family's default pair nor the measured relative rule alone. On `Wave` at
+- evidence: the family's `Float32` default is `f_abstol = 0.0f0` and `f_reltol = 0.0f0`, so that a
+  step converges at the round-off bound of its residual alone, and a caller's keyword replaces the
+  default of its own key alone. `resolved_f_reltol` reads an `f_reltol` of `nothing` as a caller
+  who names none and fills in `fixed_boundary_f_reltol(Float32) = 3.0f-2`, so a caller who names
+  `f_reltol = nothing` gets the measured relative rule without the round-off bound, which stops
+  each step after one iteration far above the floor of its residual, and not the family's default
+  pair. On `Wave` at
   `h = xstep = 0.05`, `FixedBoundaryNetwork(Sx = 8, St = 10, ncells = 3, nq = (6, 4), D = 1)`,
   `solver(GeometricIntegrator(problem, method; f_reltol = nothing)).options` is, for the default
   `Newton`, `GeometricSolvers.Newton()`, `GeometricSolvers.Picard()` and `LevenbergMarquardt()`
@@ -1094,7 +1066,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
   ```
   Float64 f_reltol=nothing: f_abstol=0.0 f_reltol=1.0e-8
-  Float32 f_reltol=nothing: f_abstol=8.0f-5 f_reltol=0.03f0
+  Float32 f_reltol=nothing: f_abstol=0.0f0 f_reltol=0.03f0
   ```
 
   At `Float64` the result equals the family's default. Refusing `nothing` from a caller, or
@@ -1123,83 +1095,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   iteration, can converge on the slab's rank-deficient Jacobian (K52) is open.
 - kind: not verified
 - found: 2026-12-14
-
-### K127 · The default tolerances of the round-off families and the fixed-boundary `Float32` default are absolute, so steps fail on `Wave` data scaled by a few tens or more.
-
-- location: `src/methods.jl` `function default_options(method::SpaceTimeMethod, problem::GeometricProblem)`
-- evidence: the defaults `f_abstol = c eps(T)` of the four round-off families and the
-  fixed-boundary `f_abstol = 8e-5` at `Float32` are absolute values with `f_reltol = 0`. They lie
-  ten to twenty times above floors measured on data of order one, and a residual floor scales with
-  the state, so data scaled by about that margin already reach them. `Wave`
-  on `[0, 1]` with its initial and boundary data (amplitudes `A1 = B1 = 0.8`) multiplied by `s`,
-  at the default options against `main`'s rule `f_abstol = 8 eps(T)`, `f_reltol = √eps(T)` (Julia
-  1.13.5, GeometricIntegratorsBase 0.8.1, GeometricSolvers 0.1.9, two BLAS threads, the package at
-  `4c6b558`). The slab `TensorBSplineAnsatz(degree = 2, ncells = (2, 4), n = 3,
-  x_boundary = Dirichlet())` under `CoefficientRestriction()`, `xstep = 0.25`, three steps of
-  `0.05`:
-
-  ```
-  Float64 direct=true  s=1.3e+01 default Success  conv=111 resmax=2.91e-14 | main rule Success
-  Float64 direct=true  s=2.6e+01 default Success  conv=111 resmax=5.82e-14 | main rule Success
-  Float64 direct=true  s=5.2e+01 default MaxIters conv=000 resmax=1.16e-13 | main rule Success
-  Float64 direct=true  s=1.3e+04 default MaxIters conv=000 resmax=1.77e-11 | main rule Success
-  Float64 direct=false s=5.2e+01 default Success  conv=111 resmax=1.32e-13 | main rule Success
-  Float64 direct=false s=1.3e+02 default Stalled  conv=001 resmax=3.11e-13 | main rule Success
-  Float32 direct=true  s=1.3e+01 default Success  conv=111 resmax=1.90e-05 | main rule Success
-  Float32 direct=true  s=2.6e+01 default MaxIters conv=011 resmax=3.80e-05 | main rule Success
-  Float32 direct=true  s=1.3e+02 default MaxIters conv=000 resmax=2.01e-04 | main rule Success
-  Float32 direct=false s=5.2e+01 default Success  conv=111 resmax=8.33e-05 | main rule Success
-  Float32 direct=false s=1.3e+02 default Stalled  conv=011 resmax=1.57e-04 | main rule Success
-  ```
-
-  The box scheme at `timestep = xstep = 0.05`, four steps, and the fixed-boundary network of
-  `scripts/tolerance_floors.jl` (case `fb-wave`) at `h = xstep = 0.05`, two steps, against `main`'s
-  rule of that family at `Float32`, `f_abstol = 0` and `f_reltol = 3e-2`; the network's `Float32`
-  default includes `min_iterations = 1`:
-
-  ```
-  box Float64 s=1e+02 default InternalLineSearchFailed conv=0000 floor=1.50e-12 tol=6.66e-13 | main rule Success
-  box Float32 s=1e+02 default InternalLineSearchFailed conv=0000 floor=6.17e-04 tol=3.58e-04 | main rule Success
-  fb Float32 s=1e+02 default InternalLineSearchFailed it=[7, 8] resmax=1.30e-03 | main rule Success
-  fb Float32 s=1e-04 default Success it=[1, 1] err=1.10e-02 | main rule Success it=[1, 1] err=1.10e-02
-  fb Float32 s=1e+00 default Success it=[2, 2] err=1.98e-05 | main rule Success it=[1, 1] err=1.54e-04
-  ```
-
-  On data scaled down, the fixed-boundary `Float32` default stops each step after its one
-  iteration, at a relative error of the field of `1.1e-2` against `2.0e-5` at `s = 1`; `main`'s
-  rule does the same. The symbolic slab is not measured at a scale. A problem whose data lie away
-  from order one names its own `f_abstol` or `f_reltol`, as the docstring of `default_options`
-  says; a default that scales with the state needs a decision on the rule and the values, which
-  are the user's.
-- kind: found late
-- found: 2026-12-14
-
-### K128 · The residual floor of the box scheme grows as its mesh is refined, so its default `f_abstol = 3000 eps(T)` fails every step on a fine mesh.
-
-- location: `src/methods.jl` `function roundoff_factor(`
-- evidence: `scripts/tolerance_floors.jl` measures the box scheme at `xstep = 0.05` only. `Wave`
-  on `[0, 1]` at its default parameters and `timestep = 0.05`, four steps; the floor at
-  `f_abstol = f_reltol = 0` and `max_iterations = 50`, against `3000 eps(T)` and `main`'s rule
-  `f_abstol = 8 eps(T)`, `f_reltol = √eps(T)` (Julia 1.13.5, GeometricIntegratorsBase 0.8.1,
-  GeometricSolvers 0.1.9, two BLAS threads, the package at `4c6b558`):
-
-  ```
-  box Float64 dt=0.050 xstep=0.0500 default Success conv=1111 floor=1.35e-14 tol=6.66e-13 | main rule Success
-  box Float64 dt=0.050 xstep=0.0100 default Success conv=1111 floor=1.17e-13 tol=6.66e-13 | main rule Success
-  box Float64 dt=0.050 xstep=0.0050 default Success conv=1111 floor=3.34e-13 tol=6.66e-13 | main rule Success
-  box Float64 dt=0.050 xstep=0.0025 default InternalLineSearchFailed conv=0000 floor=9.13e-13 tol=6.66e-13 | main rule Success
-  box Float32 dt=0.050 xstep=0.0500 default Success conv=1111 floor=7.17e-06 tol=3.58e-04 | main rule Success
-  box Float32 dt=0.050 xstep=0.0100 default Success conv=1111 floor=5.92e-05 tol=3.58e-04 | main rule Success
-  box Float32 dt=0.050 xstep=0.0050 default Success conv=1111 floor=1.77e-04 tol=3.58e-04 | main rule Success
-  box Float32 dt=0.050 xstep=0.0025 default InternalLineSearchFailed conv=0000 floor=4.69e-04 tol=3.58e-04 | main rule Success
-  ```
-
-  The floor grows faster than `1/xstep`: from `xstep = 0.05` to `0.0025` it rises 68 times in
-  `Float64` and 65 times in `Float32`. At `Wave`'s own default `xstep = 0.01` the margin is about
-  6, and at `xstep = 0.0025` the floor lies above the tolerance. A default that follows
-  the mesh needs a decision on the rule, which is the user's (K127).
-- kind: found late
-- found: #120
 
 ### K129 · A finite positive `Lv` at either end of the floating-point range gives a `RationalChebyshevKvHAnsatz` run of no meaning, or a misleading error.
 
@@ -1237,10 +1132,10 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   preset with `f₀` scaled by `s` and the timestep `0.05/√s`, `Nx = 6`, `Nv = 8`, `Lv = 2`,
   `Vc = 7`, in `Float64`: the largest residual of 10 steps is `0.73 eps` at `s = 1`
   (`max|z| = 0.46`) and `8.5 eps` at `s = 100`, and one step at `s = 1000` (`max|z| = 14.5`) ends
-  at `1.15e-14` (`52 eps`), all with status `SUCCESS`. This is the pattern of K127 for the
-  space-time families. A round-off bound that replaces the absolute stop through
-  `default_options` does not reach `kvh_step`, which sets its own options. The fix is to adopt
-  the round-off bound of #121 in `kvh_step` once #121 merges.
+  at `1.15e-14` (`52 eps`), all with status `SUCCESS`. #121 has merged and replaces the same
+  absolute stop of the space-time families by its round-off bound, through `default_options`;
+  that does not reach `kvh_step`, which sets its own options. The fix is a follow-up pull request
+  that applies the bound of #121 in `kvh_step`.
 - kind: defect
 - found: #122
 
