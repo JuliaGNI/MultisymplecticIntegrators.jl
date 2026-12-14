@@ -118,7 +118,7 @@ end
 end
 
 @testset "the box scheme" begin
-    # at `f_reltol = √eps`, the default of a `SpaceTimeMethod`
+    # at the test's own `f_reltol = √eps`, beside the box scheme's default `f_abstol`
     problem = wave(Float64)
     reltol = sqrt(eps(Float64))
     int = GeometricIntegrator(problem, BoxScheme(); solver = GS.Newton(), f_reltol = reltol)
@@ -180,7 +180,7 @@ end
     # its residual of 6e185 (2.4e24), and in Float64 its field's difference of about 1e185 from a
     # run from the exact guess, are the round-off of one Newton step at that scale, far below
     # `f_reltol · r₀`. Each step is recorded as converged, and the run logs no warning. The run
-    # takes `f_reltol = √eps(T)`, the default of a `SpaceTimeMethod`.
+    # names its own `f_reltol = √eps(T)`.
     big = T === Float64 ? T(1e200) : T(1e30)
     guess = FitTo(TargetFunction((t, x, p) -> t > T(0.05) ? big : Wave.solution_u(t, x, p)))
     run = @test_logs integrate(

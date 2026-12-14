@@ -91,11 +91,15 @@ region of `GeometricSolvers.DogLeg`. A step records the solve's `iterations`, it
 residual (the whole system's norm at the returned iterate for a block-eliminating solve, which
 [`step_residual`](@ref) computes), and the norm of the residual at the step's guess as `r₀`, and the rule above decides
 convergence, whatever GeometricSolvers' return code. Every method but a fixed-boundary network
-solves at the [`default_options`](@ref) of a `SpaceTimeMethod`, `min_iterations = 1`,
-`f_abstol = 8 eps(T)` (the method defines no `solversize`) and `f_reltol = √eps(T)`, and at the
-other defaults of `GeometricSolvers.Options`; a fixed-boundary network solves at its family's options,
-with a cap of 300 iterations. At `BigFloat` a step of the truncated SVD throws a `MethodError`
-(K104 in `KNOWN_ISSUES.md`).
+solves at the [`default_options`](@ref) of a `SpaceTimeMethod`, `min_iterations = 1` and the
+tolerances of its family, and at the other defaults of `GeometricSolvers.Options`: a slab of a
+tensor B-spline ansatz at `f_abstol = 1000 eps(T)`, its direct linear solve at `300 eps(T)`, a
+slab of a symbolic ansatz at `600 eps(T)` and the box scheme at `3000 eps(T)`, each with
+`f_reltol = 0`; every other method at `f_abstol = 8 eps(T)` (the method defines no `solversize`)
+and `f_reltol = √eps(T)`. A fixed-boundary network solves at its family's options, with a cap of
+300 iterations: `f_abstol = 8e-5` and `f_reltol = 0` at `Float32`, and `f_abstol = 0` and
+[`fixed_boundary_f_reltol`](@ref) at `Float64`. At `BigFloat` a step of the truncated SVD throws a
+`MethodError` (K104 in `KNOWN_ISSUES.md`).
 
 The keyword `solver` takes another GeometricSolvers method, or the [`LevenbergMarquardt`](@ref)
 method of a fixed-boundary network. A `GeometricSolvers.Newton` that a caller names gets the same

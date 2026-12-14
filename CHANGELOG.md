@@ -16,6 +16,16 @@ keeping.
 
 ### Breaking Changes
 
+- **`SineGordon.density` builds `L = ½(c v² − w²) − (1 − cos u)`, so the vacuum `u = v = w = 0`
+  has zero energy.** It built `½(c v² − w²) + 1 + cos u`, whose vacuum has the energy density
+  `−2`, so that a relative energy error divided the drift by an energy offset of `−2` per unit
+  length. The Euler–Lagrange equation, the exact kink, its defaults and every trajectory are
+  unchanged; the energy of a sine-Gordon run rises by `2` per unit length, and its relative energy
+  error changes by the ratio of the two first energies. The co-moving spline testset's bound on that
+  error becomes `1e-3 · |E₀_old / E₀_new|`, about `1.03e-2`, which keeps its absolute drift: its
+  error rises from `6.73e-4` to `6.92e-3` with the same run. The periodic testset of
+  `test/problems/space_dependent_and_periodic.jl` keeps its bound `2e-3`.
+
 - **The package runs on GeometricIntegratorsBase 0.8, and SimpleSolvers is no longer a
   dependency.** The bounds are `GeometricIntegratorsBase = "0.8"`, `GeometricSolutions = "0.7.4"`,
   `GeometricEquations = "0.21.9"` and `GeometricSolvers = "0.1.7"`, because `init` of
@@ -53,17 +63,42 @@ keeping.
     `ErrorException`, "Nonlinear solver failed at timestep n=…", before the package's rule. The
     warnings are GeometricIntegratorsBase's, "GeometricSolvers returned <code> at timestep n=…
     (failure k of this run)", and a step that the rule rejects still warns a second time (K97).
-  - The solver options of a `SpaceTimeMethod` are the package's own `default_options`:
-    `min_iterations = 1`, `f_abstol = 8 eps(T)` and `f_reltol = √eps(T)`, with `T` the element type
-    of the problem. They are GeometricIntegratorsBase's `default_options` with its `f_reltol = 0`
-    replaced by the relative tolerance that GeometricSolvers applied before, so that a step that
-    ends at round-off above `f_abstol` converges under the package's rule
-    `residual ≤ f_abstol + f_reltol · r₀`; at `f_reltol = 0` every step of the sine-Gordon slab
+  - The solver options of a `SpaceTimeMethod` are the package's own `default_options`, with `T`
+    the element type of the problem: GeometricIntegratorsBase's `min_iterations = 1`,
+    `f_abstol = 8 eps(T)` and `f_reltol = 0`, with the tolerances of the method's family in place
+    of its own. At GeometricIntegratorsBase's tolerances every step of the sine-Gordon slab
     (residual about `1.5e-14` in `Float64`) and of the box scheme would be recorded as not
-    converged. The options cover the slab of every ansatz, its direct linear solve included, and
-    the box scheme. The fixed-boundary network keeps the options of its family: `f_abstol = 0`, its
-    measured `f_reltol` and 300 iterations. A caller's `f_abstol` or `f_reltol` keyword replaces
-    the default.
+    converged under the package's rule `residual ≤ f_abstol + f_reltol · r₀`, because a step ends
+    at the round-off of its residual, above `8 eps(T)`. Four round-off families solve at
+    `f_abstol = c eps(T)` and `f_reltol = 0`, so that a step stops near that round-off: the slab
+    of a tensor B-spline ansatz at `c = 1000`, its direct linear solve at `c = 300`, the slab of a
+    symbolic ansatz at `c = 600` and the box scheme at `c = 3000`, each at least ten times the
+    largest residual floor measured for the family in `Float64` and `Float32`
+    (`scripts/tolerance_floors.jl`), the tensor B-spline slab and its direct solve under
+    `CoefficientRestriction`. Under `WeakInitialAndBoundaryConditions` the floor of the tensor
+    B-spline slab is higher, and `1000 eps(T)` lies only 4.65 times above it in `Float64` and
+    6.48 times in `Float32` (K124). Every other `SpaceTimeMethod`, with no measured floor,
+    solves at `f_abstol = 8 eps(T)` and `f_reltol = √eps(T)`. The fixed-boundary network keeps the
+    options of its family, with 300 iterations: at `Float64` `f_abstol = 0` and its measured
+    `f_reltol = 1e-8`, and at `Float32` `f_abstol = 8e-5` and `f_reltol = 0`, ten times or more
+    above the floor of its steps on `Wave`, in place of the measured `f_reltol = 3e-2`, which
+    stopped each step after one iteration far above that floor; `fixed_boundary_f_reltol(Float32)`
+    stays `3.0f-2`. The `Float32` default sets `min_iterations = 1` too, so that a step whose
+    first residual already lies below `8e-5`, as with data of small amplitude, takes one iteration
+    and does not end at its guess recorded as converged; the minimum holds under a positive
+    `max_iterations` only, so that a cap of zero (and a negative cap with `LevenbergMarquardt`)
+    still builds a solve that takes no step, as at `Float64`, and does not fail at construction with
+    "max_iterations = 0 is below min_iterations = 1"; a `min_iterations` that the caller names is
+    kept as given. At `Float64` the family keeps GeometricSolvers' `min_iterations = 0`. A caller's
+    `f_abstol` or `f_reltol` keyword replaces the default of that key alone, so a caller who names
+    `f_reltol` on a round-off family solves at the family's `f_abstol` beside it.
+    These defaults are absolute: they assume residuals of order one, as in
+    the measured problems, and scale with neither the state nor the mesh. On `Wave` with its data
+    multiplied by `s`, steps of a tensor B-spline slab fail from `s = 26` (direct solve,
+    `Float32`), `s = 52` (direct solve, `Float64`) and `s = 130` (nonlinear solve), and steps of
+    the box scheme at `s = 100` (K127); the floor of the box scheme grows as its mesh is
+    refined, so at `timestep = 0.05` and `xstep = 0.0025` every step fails at `3000 eps(T)`
+    (K128). Such a problem names its own `f_abstol` or `f_reltol`.
   - `integrate_steps!`, `DirectLinearSolve` and the package's `initsolver` of a SimpleSolvers
     method are gone; `solver(integrator).options` replaces `config(solver(integrator))`. K63, K92
     and K93, which only a caller's SimpleSolvers `Newton` reached, are removed from
@@ -72,12 +107,13 @@ keeping.
     GeometricIntegratorsBase 0.7 gave the abstract `SolverStatus`.
   - The tests that ran a SimpleSolvers method are removed with it. The test helpers `converging(T)`
     and `converging_reltol(T)` are removed too: the call sites that passed them no longer name
-    `f_reltol = sqrt(eps(T))` and run at the default `f_reltol` of a `SpaceTimeMethod`, and test R3
-    of `test/ansatz/tensor_bspline.jl` pins that default, `options.f_reltol == sqrt(eps(T))`.
-    A test that passes its own options keeps them.
+    `f_reltol = sqrt(eps(T))` and run at the default options of their method. Test R3 of
+    `test/ansatz/tensor_bspline.jl` pins the defaults of the direct linear solve and of the
+    nonlinear slab, and a testset of `test/integration/step_outcome.jl` pins the default of each
+    family in `Float64` and `Float32`. A test that passes its own options keeps them.
   - `scripts/Project.toml` loses SimpleSolvers too, and bounds GeometricIntegratorsBase by `"0.8"`
     and GeometricSolutions by `"0.7.4"`. Its `ForwardDiff` bound is the package's, `"1.4"`, not
-    `"0.10, 1"`. Its `SimpleSplines` bound is the package's, `"0.4, 0.5"`,
+    `"0.10, 1"`. Its `SimpleSplines` bound is the package's, `"0.4, 0.5, 0.6"`,
     not the `"0.3.5, 0.4, 0.5"` it repeated: 0.3.5 lacks `evaluate!`, which the package needs, and
     the scripts environment includes the package by path, so the package's bound already decided
     the resolution. It lists GeometricSolvers as a dependency, bounded by
@@ -284,8 +320,9 @@ keeping.
     entry ends just above its `f_reltol = 1e-12`, where SimpleSolvers' `Newton()` converged it
     (K109).
   - At `f_reltol = √eps(T)`, GeometricSolvers' own default, in `Float32` a step can end after one
-    iteration where SimpleSolvers took two (K108); `f_reltol = √eps(T)` is the default of a
-    `SpaceTimeMethod` (the entry *The package runs on GeometricIntegratorsBase 0.8*).
+    iteration where SimpleSolvers took two (K108); the default of a tensor B-spline slab,
+    `f_abstol = 1000 eps(T)` at `min_iterations = 1`, accepts that first iterate too (the entry
+    *The package runs on GeometricIntegratorsBase 0.8*).
   - `regularization_factor` and `verbosity` raise GeometricIntegratorsBase's `ArgumentError` when
     the integrator is built; a network's regularisation is the field `regularization` of a
     `GeometricSolvers.Newton`.
@@ -331,6 +368,24 @@ keeping.
   its Jacobian against ForwardDiff, the canonical step and its norm, weak Landau damping against the
   Strang-splitting reference of the tests to `T = 6` in `Float32` and `Float64`, and the negative
   control. The ansatz is no `SpaceTimeAnsatz`, and `integrate` takes it directly.
+
+- **Two problems, `PeriodicVectorWave` and `LinearLayer`.** `PeriodicVectorWave` is the
+  nonlinear wave of two components, `u_tt − c² u_xx + m² u + β|u|² u = 0`, on the periodic interval
+  `[0, 2π]`, on the density of `VectorWave.vector_density`. Its `problem` is the rotating wave
+  `a (cos φ, sin φ)`, `φ = k x − ω t`, `ω = frequency(params) = √(c²k² + m² + βa²)`, with its exact
+  solution and the constant angular momentum `−2π a² ω`; its `prototype_problem` holds periodic
+  initial data with no exact solution, and its side data throws an `ArgumentError`. `frequency`
+  throws where `c²k² + m² + βa² ≤ 0`, and both constructors throw where `k` is not an integer.
+  `LinearLayer` is the Klein–Gordon layer `u_tt − u_xx + (ω² + a²(z₂ + a x)) u = 0` on `[0, 1]`
+  with the exact wave `Ai(z₂ + a x) cos(ω t)`, which vanishes at both ends; it was the test helper
+  `linear_layer_problem` of `test/problems/space_dependent_and_periodic.jl`, with its Airy series
+  `airy_ai_and_prime`, and that file now calls `LinearLayer.problem`. The exported
+  `LinearLayer.airy_ai_and_prime(z)` returns `(Ai(z), Ai′(z))` from the Maclaurin series, accurate on
+  `−4.1 ≤ z ≤ 2`, the layer's arguments and `z = 0` included: in `Float64` the absolute error is at
+  most `10 eps` for `Ai` and `33 eps` for `Ai′`, measured on a grid of step `0.001` against MPFR.
+  Outside that interval the error grows like `eps · Bi(|z|)/√3`, so `Ai` has a relative error of
+  `1e-13` at `z = 3` and `6e-8` at `z = 6`.
+
 - **Structural diagnostic audits (`symplecticity_defect`, `legendre_nondegeneracy`,
   `saddle_inf_sup`, `normal_manifold_residual`, `caustic_margin`, `gauge_nullity_audit`,
   `pareto_frontier_summary`) and `Diagnostics` Makie plotting recipes (`plot_pareto_frontier`,
@@ -428,7 +483,7 @@ keeping.
   that eliminates a block reports the norm of its outer equations as `fnorm`, so its residual is the
   whole system's norm, evaluated once at the iterate it returns. The step's
   verdict is `step_converged` on these norms, not GeometricSolvers' return code. A fixed-boundary
-  network solves at its family's `f_reltol`, `f_abstol = 0` and cap of 300 iterations. The options
+  network solves at its family's options and cap of 300 iterations. The options
   `regularization_factor` and `verbosity` are refused with GeometricIntegratorsBase's
   `ArgumentError` when the integrator is built, as is `linear_solver_method` with a
   GeometricSolvers method other than `Newton`; a
@@ -909,11 +964,13 @@ keeping.
   `1e-12` at `Float64` and `10 * eps(T)` at another element type, and `LevenbergMarquardt` — damped
   by a shift on the singular values, with the bubble's output weights eliminable by an inner Newton
   solve — is a solver a caller names. A step converges when `residual ≤ f_abstol + f_reltol · r₀`,
-  at `f_abstol = 0` and the element type's own `f_reltol`: the dead branch's twenty steps on `Wave`
-  all reach it at `Float64`, and a live-branch row records its convergence flags and asserts none
-  of them. `fixed_boundary_f_reltol(T)` is the one place that constant lives, at the two element
-  types the family measured it for: a third type is refused, and a caller at such a type names its
-  own `f_reltol`. A failed step is carried, with its statistics recorded, as every family's is.
+  by default at `f_abstol = 0` and the element type's own `f_reltol` at `Float64`, and at
+  `f_abstol = 8e-5`, `f_reltol = 0` and `min_iterations = 1` at `Float32`: the dead branch's twenty
+  steps on `Wave` all reach it at `Float64`, and a live-branch row records its convergence flags
+  and asserts none of them. `fixed_boundary_f_reltol(T)` is the one place that constant lives, at
+  the two element types the family measured it for: a third type is refused, and a caller at such
+  a type names its own `f_reltol`. A failed step is carried, with its statistics recorded, as
+  every family's is.
   `ForwardDiff` (compat `0.10.36, 1`) joins `[deps]`, because the family differentiates the side
   data in `t`, the initial data's momentum on the level's parameters and the Jacobian of the
   Levenberg–Marquardt routines with it directly rather than through `SimpleSolvers`' re-export; the
@@ -1037,7 +1094,7 @@ keeping.
   and it satisfies the discrete multisymplectic conservation law `δₜω + δₓκ = 0` per box. A density
   outside its class raises an `ArgumentError`, and the class is decided on the partial derivatives
   the density supplies rather than on the problem's type or its component count, so `SineGordon`'s
-  `½(c v² − w²) + 1 + cos u` is in it and `LinearTransport`'s doubled field is not. The package's
+  `½(c v² − w²) − (1 − cos u)` is in it and `LinearTransport`'s doubled field is not. The package's
   diagnostics gain `solution_error(problem, result)`, the error of every stored step against the
   problem's exact solution and `nothing` where the problem has none, `noether_charge`, the rotation
   charge of a density with that symmetry and `nothing` for one without it,
@@ -1258,7 +1315,7 @@ keeping.
   `test/integration/geometric_solvers.jl` runs the direct mode on
   `GeometricSolvers.Newton()` and tests `factorise_held`.
 - **Compat only: the bounds admit the latest releases of the dependencies.** `Project.toml` and
-  `scripts/Project.toml` admit `SimpleSplines` 0.5 (`"0.4, 0.5"`), and
+  `scripts/Project.toml` admit `SimpleSplines` 0.5 and 0.6 (`"0.4, 0.5, 0.6"`), and
   `scripts/Project.toml`, which admitted only 0.3, now admits 0.4 too; 0.4 is the floor of both.
   SimpleSplines 0.5 throws an `ArgumentError` for a mesh that 0.4 built silently and wrong — an
   overflowing domain length, or breakpoints that are not finite and strictly increasing — and
@@ -1266,7 +1323,19 @@ keeping.
   on `[0, 1]` and on an increasing `xspan`, and of the meshes it built before only four kinds are
   now refused: a span with an infinite end, a span whose length overflows, a span whose length is
   finite but whose breakpoints overflow, and a span too narrow for its cells at the coordinate
-  precision, where breakpoints round onto each other. No API of this package changes.
+  precision, where breakpoints round onto each other. SimpleSplines 0.6 removes the supertypes
+  `CompactBasisFunctions.Basis` and `QuasiArrays.AbstractQuasiMatrix` from `AbstractBSplineBasis`.
+  Nothing in `src/`, `ext/`, `test/`, `docs/` or `scripts/` dispatches on either, tests
+  `isa Basis` or takes the adjoint `b'` of a basis, so no source changes, and the scripts
+  environment resolves with SimpleSplines 0.6.6. From SimpleSplines 0.6.2 the `Float64` error of
+  the extrapolation of the previous slab is 100.4 `eps` of the sample's largest entry, where
+  0.5.0 and 0.6.1 give 64.6, and testset A4c of `test/initial_guess/guess.jl`, which bounded it
+  by a fixed `100 * eps(T) * maximum(abs, sample)`, failed. The bound is now `8 G eps(T)
+  maximum(abs, sample)`, with `G = max_δ Σ_a |b_a(1 + δ)|` the growth of the top time cell's
+  basis beyond its end (37.56 for the fixture), derived in the test's comment from the rounding
+  of the projection that sets the coefficients; the test also asserts its premise,
+  `2 maximum(abs, c) < maximum(abs, sample)`. The change is in the test alone: the
+  extrapolation is the same. No API of this package changes.
 - **The ladders, the runs and the long-time settings of the two verification files move into
   `test/helpers/manufactured.jl`**, with their values: `COUPLINGS`, `slab_run`, `box_run`,
   `self_differences`, `wave_run`, `quadrature_energy`, `energy_periods`, the ladder constants and
@@ -1554,7 +1623,7 @@ keeping.
   spline_evaluate! not defined`, and the Downgrade job, which resolves each bound to the version it
   names, reported 14 such errors. Of the 29 SimpleSplines names that `src/`, `ext/` and `test/`
   use, 0.3.5 lacks only `evaluate!` and 0.4.0 lacks none; at 0.4.0 the three Low Vlasov problem
-  files pass 174, 231 and 237 tests. The bound of `Project.toml` is `SimpleSplines = "0.4, 0.5"`,
+  files pass 174, 231 and 237 tests. The bound of `Project.toml` is `SimpleSplines = "0.4, 0.5, 0.6"`,
   which supersedes the floor of the entry *`SimpleSplines` 0.3.5 is the floor*. K114 is removed
   from `KNOWN_ISSUES.md`.
 
