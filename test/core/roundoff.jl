@@ -106,6 +106,16 @@ end
     @test (x^T(2)).bound == (x^2).bound == 1 + T(1) / 4
     # a zero base, where the partial in the exponent vanishes
     @test (RE{T}(zero(T), T(1))^T(2)).bound == 0
+    # a zero exponent, where the power is one at every base and the partial in the base vanishes:
+    # z = 1 carries its rounding, |z| = 1, and at a positive base |z log(x)| bound(y)
+    for y in (RE{T}(zero(T), zero(T)), RE{T}(zero(T), T(1) / 4))
+        w = RE{T}(zero(T), T(1))^y
+        @test w.value == 1 && w.bound == 1
+    end
+    @test (RE{T}(T(4), T(1))^RE{T}(zero(T), zero(T))).bound == 1
+    w = RE{T}(T(4), T(1))^RE{T}(zero(T), T(1) / 4)
+    @test w.value == 1
+    @test w.bound ≈ log(T(2)) / 2 + 1 rtol = 8 * eps(T)
     @test abs2(RE{T}(T(3), T(1))).bound == 3 + 3 + 9
     # z = 1/2: (0 + |z| 1) / 2 + |z|
     @test inv(RE{T}(T(2), T(1))).bound == T(1) / 4 + T(1) / 2

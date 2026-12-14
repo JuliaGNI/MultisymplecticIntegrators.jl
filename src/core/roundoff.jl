@@ -25,7 +25,8 @@ about twice that term; a function that `Base` evaluates in several roundings, su
 `asec`, `sinc` or `log` of two arguments, about three times. A term that is too low can only
 reject a step. The partial of `x^y` in `y`, `z log(x)`, counts at a positive base alone: a real
 power of a negative base has an integer exponent, which is exact, and the partial at a zero base
-vanishes for a positive exponent. The piecewise `mod`, `rem`, `mod2pi`, `rem2pi` and
+vanishes for a positive exponent. The partial in `x`, `y x^(y - 1)`, vanishes at a zero exponent,
+where the power is one at every base. The piecewise `mod`, `rem`, `mod2pi`, `rem2pi` and
 `ldexp`, the rounding functions `round`, `floor`, `ceil` and `trunc`, and the functions of other
 modules have none.
 
@@ -100,7 +101,7 @@ function Base.:^(x::RunningError{T}, n::Integer) where {T}
 end
 function Base.:^(x::RunningError{T}, y::RunningError{T}) where {T}
     z = x.value^y.value
-    m = propagated(y.value * x.value^(y.value - 1), x.bound)
+    m = iszero(y.value) ? zero(T) : propagated(y.value * x.value^(y.value - 1), x.bound)
     if x.value > 0
         m += propagated(log(x.value) * z, y.bound)
     end
