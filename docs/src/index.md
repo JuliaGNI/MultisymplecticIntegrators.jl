@@ -24,7 +24,8 @@ the shell that drives an integrator over the slabs of the time span.
 - [From the old stack](inventory.md): every feature of `294f023`, with its test and its page.
 - The reference: [the slab seam](seam.md), the [library](library.md),
   [the ansatz families](ansatz.md),
-  [the variational functional tensor train](variational_ftt.md), [the couplings and initial guesses](couplings.md), and
+  [the variational functional tensor train](variational_ftt.md),
+  [the couplings and initial guesses](couplings.md), and
   [the example problems and diagnostics](problems.md).
 
 ```@index
