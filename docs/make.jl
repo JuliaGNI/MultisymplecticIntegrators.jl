@@ -32,6 +32,7 @@ makedocs(;
         "The slab seam" => "seam.md",
         "Library" => "library.md",
         "The ansatz families" => "ansatz.md",
+        "The method of lines" => "method_of_lines.md",
         "Couplings and initial guesses" => "couplings.md",
         "Example problems and diagnostics" => "problems.md"
     ]
