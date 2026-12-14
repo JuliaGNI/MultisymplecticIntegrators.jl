@@ -41,9 +41,11 @@ the accuracy of the Gauss rule.
 `stats` is the named tuple `(; iterations, residuals, initial_residuals, converged)` of the
 nonlinear solves, with one entry per stored trace, as the method's [`solve_stats`](@ref) records
 them, or `nothing` where the method keeps no record; `on_failure` then has nothing to act on. A
-step has converged when its residual is at most `f_abstol + f_reltol · r₀`, with `r₀` its
-initial residual and the tolerances of the integrator's own solver options; the term in `r₀`
-counts only for a finite `r₀`, so a residual that is not finite never converges. A step that has
+step of a slab or of the box scheme has converged when its residual is at most
+`f_abstol + f_reltol · r₀`, with `r₀` its initial residual and the tolerances of the integrator's
+own solver options; the term in `r₀` counts only for a finite `r₀`, so a residual that is not
+finite never converges. A step of a [`MethodOfLines`](@ref) has converged where the status it
+returns has the code `SUCCESS`, as [`step_status`](@ref) decides. A step that has
 not converged warns with `on_failure = :warn`, the default, and throws an `ErrorException` with
 `on_failure = :error`; both name the step. Any other value of `on_failure` throws an
 `ArgumentError` before the first step.
@@ -59,7 +61,8 @@ run: `integrate` returns the initial solution, with `ReturnCode.Default` and emp
 `stats`. The keyword arguments other than `on_failure` go to the integrator's constructor, and
 to nothing else.
 
-Each step returns the `GeometricSolvers.SolverStatus` of its solve, and the run acts on it.
+Each step returns the `GeometricSolvers.SolverStatus` of its solve, a step of a method of lines
+as [`step_status`](@ref) returns it, and the run acts on it.
 `solution.retcode` and `solution.stats` are the run's: `ReturnCode.Success` where no step failed,
 and the `IntegrationStats` of the run, whose `naccept` counts the steps copied into the solution.
 They are a record of their own beside the package's `stats` above. `on_failure` goes to the run
@@ -83,18 +86,22 @@ as well as to the rule above:
   only a step that returns no status reaches the error of the NaN under `:error`.
 
 The default solver of every method is GeometricSolvers' `Newton`: with the LU of
-`GeometricSolvers.LUFactorization` as its linear solve for a tensor B-spline ansatz and the box
-scheme, and with the truncated SVD of `GeometricSolvers.SVDFactorization` for a symbolic, a network
-and a fixed-boundary network ansatz, cut at `√eps(T)` for the first two and at
-[`fixed_boundary_qr_cut`](@ref) for the third. It globalises the Newton step by the dogleg trust
-region of `GeometricSolvers.DogLeg`. A step records the solve's `iterations`, its `fnorm` as the
+`GeometricSolvers.LUFactorization` as its linear solve for a tensor B-spline ansatz, the box
+scheme and a method of lines, and with the truncated SVD of `GeometricSolvers.SVDFactorization`
+for a symbolic, a network and a fixed-boundary network ansatz, cut at `√eps(T)` for the first two
+and at [`fixed_boundary_qr_cut`](@ref) for the third. It globalises the Newton step by the dogleg
+trust region of `GeometricSolvers.DogLeg`, and for a method of lines by the line search of
+`GeometricSolvers.Backtracking`. A step records the solve's `iterations`, its `fnorm` as the
 residual (the whole system's norm at the returned iterate for a block-eliminating solve, which
-[`step_residual`](@ref) computes), and the norm of the residual at the step's guess as `r₀`, and the rule above decides
-convergence, whatever GeometricSolvers' return code. Every method but a fixed-boundary network
-solves at the [`default_options`](@ref) of a `SpaceTimeMethod`, `min_iterations = 1`,
-`f_abstol = 8 eps(T)` (the method defines no `solversize`) and `f_reltol = √eps(T)`, and at the
-other defaults of `GeometricSolvers.Options`; a fixed-boundary network solves at its family's options,
-with a cap of 300 iterations. At `BigFloat` a step of the truncated SVD throws a `MethodError`
+[`step_residual`](@ref) computes), and the norm of the residual at the step's guess as `r₀`. For a
+slab and the box scheme the residual rule above decides convergence, whatever GeometricSolvers'
+return code; for a method of lines the returned code does. Every method but a fixed-boundary
+network and a method of lines solves at the [`default_options`](@ref) of a `SpaceTimeMethod`,
+`min_iterations = 1`, `f_abstol = 8 eps(T)` (the method defines no `solversize`) and
+`f_reltol = √eps(T)`, and at the other defaults of `GeometricSolvers.Options`; a fixed-boundary
+network solves at its family's options, with a cap of 300 iterations, and a method of lines at
+`min_iterations = 1`, `f_abstol = 64 eps(T)`, `f_reltol = 0`, `x_reltol = 4 eps(T)` and the max
+norm. At `BigFloat` a step of the truncated SVD throws a `MethodError`
 (K104 in `KNOWN_ISSUES.md`).
 
 The keyword `solver` takes another GeometricSolvers method, or the [`LevenbergMarquardt`](@ref)

@@ -2,8 +2,8 @@
 # sine-Gordon kink, which the ansatz contains exactly; the rotating wave of two components on a
 # periodic interval, with its order and its angular momentum, and the prototype's vector wave data;
 # and the Airy layer, fitted and anchored. Beside them the discrete action against its definition,
-# the guards, the fit of a chain without a linear block, the convergence rule of a step's record,
-# the quality entry on the forced problem, and the embeddings.
+# the guards, the fit of a chain without a linear block, the status that a step returns and the
+# kink under `on_failure = :error`, the quality entry on the forced problem, and the embeddings.
 
 using AbstractNeuralNetworks: Affine, DictionaryLayer, Linear, NestedSymbolicChain,
                               NeuralNetwork,
@@ -15,7 +15,7 @@ using GeometricEquations: problem as gproblem
 using GeometricIntegratorsBase: GeometricIntegrator, cache, current, init, nlsolution,
                                 solve!,
                                 solve_step!, solutionstep
-using GeometricSolutions: GeometricSolution
+using GeometricSolutions: GeometricSolution, ReturnCode
 using LinearAlgebra: dot, norm
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: step_action, xgrid
@@ -213,7 +213,9 @@ end
     fitted = [4x * (1 - x) * only(airy_chain()([2x - 1], unflatten(layout, θ0)))
               for x in nodes]
     initial = vec(problem.ics_function(nodes, problem.params).u)
-    # the fit of this chain reaches a relative residual of 8.9e-4, as the prototype's does
+    # the fit of this chain measures a relative residual of 8.9e-4, here and in the prototype; the
+    # bound keeps a factor of 1.5 or more over it, and a fit that stays at its zero-amplitude start
+    # has a residual of 1
     @test sqrt(sum(weights .* (fitted .- initial) .^ 2) / sum(weights .* initial .^ 2)) <
           2e-3
     method = MethodOfLines(ansatz, θ0; anchor = :kinetic, μ = 5e-2)
@@ -223,7 +225,10 @@ end
     @test maximum(energy_error(problem, method, result.traces)) < 2e-2
     @test all(u -> abs(first(u)) < 8eps() && abs(last(u)) < 8eps(), result.solution.u)
     flow, q0, p0 = step_map(problem, method)
-    # the prototype's finite-difference step for this case; the default step gives about 1.2e-5
+    # the prototype's finite-difference step for a mass matrix of condition above 500
+    # (`integrate_pde_nested_chain` of prototype_stage7_activations_and_nested_symbolic.jl); the
+    # default step eps^(1/5) gives 1.19e-5, the δ⁴ truncation of the stencil, and 1e-5 gives
+    # 4.94e-10
     @test MSI.symplecticity_defect(flow, q0, p0; eps_fd = 1e-5).defect < 1e-8
     # the anchor's energy of each trace, ½ μ Σ θ̇ⱼ² over the nonlinear block 1:2 of the chain
     θs = first.(momentum_history(problem, method))
@@ -400,19 +405,47 @@ end
     @test isapprox(θ, [γ, 0]; atol = 1e-10)
 end
 
-@testset "The convergence of a step's record" begin
+@testset "The status of a step" begin
     options = GeometricSolvers.Options(Float64; f_abstol = 1e-14, x_abstol = 0.0,
         x_reltol = 1e-15)
-    x = [3.0, 4.0]  # ‖x‖₂ = 5, so the step test holds for ‖Δx‖₂ ≤ 5e-15
-    status(code, stepnorm) = GeometricSolvers.SolverStatus{Float64}(code, Int32(3), 1e-13,
+    x = [3.0, 4.0]  # ‖x‖₂ = 5, so the step test holds for ‖Δx‖₂ ≤ 1e-15 ‖x‖₂
+    bound = 1e-15 * norm(x)
+    status(code, stepnorm) = GeometricSolvers.SolverStatus{Float64}(
+        code, Int32(3), 1.25e-13,
         stepnorm, Int32(0), false)
-    converged(code, stepnorm) = MSI.step_test_converged(status(code, stepnorm), x, options)
-    @test converged(GeometricSolvers.SUCCESS, 1.0)
-    @test converged(GeometricSolvers.STALLED, 4e-15)
-    @test converged(GeometricSolvers.STALLED, 1e-15 * norm(x))
-    @test !converged(GeometricSolvers.STALLED, nextfloat(1e-15 * norm(x)))
-    @test converged(GeometricSolvers.STALLED, 0.0)
-    @test !converged(GeometricSolvers.MAXITERS, 4e-15)
+    @testset "$(code), ‖Δx‖₂ = $(stepnorm)" for (code, stepnorm, returned) in (
+        (GeometricSolvers.SUCCESS, 1.0, GeometricSolvers.SUCCESS),
+        (GeometricSolvers.STALLED, 0.0, GeometricSolvers.SUCCESS),
+        (GeometricSolvers.STALLED, bound / 2, GeometricSolvers.SUCCESS),
+        (GeometricSolvers.STALLED, bound, GeometricSolvers.SUCCESS),
+        (GeometricSolvers.STALLED, nextfloat(bound), GeometricSolvers.STALLED),
+        (GeometricSolvers.MAXITERS, bound / 2, GeometricSolvers.MAXITERS),
+        (GeometricSolvers.LINESEARCH_FAILED, bound / 2, GeometricSolvers.LINESEARCH_FAILED))
+        input = status(code, stepnorm)
+        output = MSI.step_status(input, x, options)
+        @test output.code == returned
+        @test output.iterations == input.iterations
+        @test output.fnorm == input.fnorm
+        @test output.stepnorm == input.stepnorm
+        @test output.step_failures == input.step_failures
+    end
+end
+
+@testset "The kink under on_failure = :error" begin
+    # the kink stalls at the round-off of θ on most steps, and each such step returns SUCCESS
+    problem = SineGordon.problem(timespan = (0.0, 2.0), timestep = 0.05)
+    γ = SineGordon.lorentz_factor(problem.params)
+    result = integrate(problem, MethodOfLines(kink_ansatz(), [γ, 0.0]); on_failure = :error)
+    @test result.solution.retcode == ReturnCode.Success
+    @test result.solution.stats.nstalled == 0
+    @test result.solution.stats.naccept == 40
+    @test all(result.stats.converged)
+    # one Newton iteration a step leaves steps at MAXITERS, and the record follows the codes
+    capped = integrate(problem, MethodOfLines(kink_ansatz(), [γ, 0.0]); max_iterations = 1)
+    failed = capped.solution.stats.nmaxiters + capped.solution.stats.nstalled +
+             capped.solution.stats.nlinesearchfail
+    @test failed > 0
+    @test count(!, capped.stats.converged) == failed
 end
 
 @testset "The quality entry on the forced problem" begin
