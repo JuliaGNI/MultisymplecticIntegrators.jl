@@ -30,9 +30,9 @@
 #
 # Measured with Julia 1.13.5, GeometricIntegratorsBase 0.8.1 and GeometricSolvers 0.1.9, every case
 # in both element types: every case ends `Success` with every step converged in `default`, on this
-# tree and on the tree before the absolute defaults (`518e19c`), with the same error of the field
-# at the last step, except the `Float32` fixed-boundary cases, whose error is smaller here. The
-# largest ratios of `floor` are in the docstring of `default_options`.
+# tree and at `518e19c`, whose defaults are relative tolerances alone, with the same error of the
+# field at the last step, except the `Float32` fixed-boundary cases, whose error is smaller here.
+# The largest ratios of `floor` are in the docstring of `default_options`.
 using MultisymplecticIntegrators, GeometricIntegratorsBase, Symbolics, SimpleSplines
 using Logging, Printf
 

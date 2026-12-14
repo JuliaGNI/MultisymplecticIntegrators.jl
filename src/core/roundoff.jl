@@ -17,6 +17,12 @@ operation, and the modulus of its own rounded result:
 | `x / y` | `(bound(x) + abs(z) bound(y)) / abs(value(y)) + abs(z)` |
 | `f(x)` | `abs(f′(value(x))) bound(x) + abs(z)` |
 
+The derivatives of the elementary functions of `Base`, and the partials of `atan`, `hypot`, `log`
+and `\\` of two arguments, are the rules of DiffRules, by which ForwardDiff differentiates a
+residual: a residual of the functions of `Base` whose Jacobian ForwardDiff forms has a running
+error too. The piecewise
+`mod`, `rem`, `mod2pi`, `rem2pi` and `ldexp` and the functions of other modules have none.
+
 A sum of `n` terms thus carries the moduli of its `n` partial sums, the `γₙ` of a normwise
 analysis, and a difference that cancels keeps the bounds of its operands. A number converted from
 another real type is a datum that was rounded once, and carries `abs(value)`; `zero` and `one` are
@@ -88,15 +94,29 @@ function Base.:^(x::RunningError{T}, y::RunningError{T}) where {T}
         abs(y.value * x.value^(y.value - 1)) * x.bound + abs(log(x.value) * z) * y.bound)
 end
 
-# one rounded evaluation of an elementary function, with the modulus of its derivative
-for (f, df) in ((:sqrt, :(inv(2 * sqrt(v)))), (:cbrt, :(inv(3 * cbrt(v)^2))),
-    (:exp, :(exp(v))), (:expm1, :(exp(v))), (:log, :(inv(v))), (:log1p, :(inv(1 + v))),
-    (:sin, :(cos(v))), (:cos, :(sin(v))), (:tan, :(1 + tan(v)^2)),
-    (:sinh, :(cosh(v))), (:cosh, :(sinh(v))), (:tanh, :(1 - tanh(v)^2)),
-    (:atan, :(inv(1 + v^2))))
-    @eval function Base.$f(x::RunningError{T}) where {T}
-        v = x.value
-        return rounded($f(v), abs($df) * x.bound)
+# One rounded evaluation of an elementary function of `Base`, with the moduli of its partial
+# derivatives from the rules of DiffRules, which ForwardDiff differentiates a residual by: a
+# residual that the Jacobian of a step can differentiate carries its running error too. The
+# arithmetic above is written out; the piecewise `mod`, `rem`, `mod2pi`, `rem2pi` and `ldexp`, whose
+# rule is undefined at their jumps, and the three-argument `hypot` have no running error. The
+# constants of the rules are bound in `T`, so that the bound keeps the element type.
+const WRITTEN_RULES = (:+, :-, :*, :/, :^, :inv, :abs, :abs2, :max, :min)
+const PIECEWISE_RULES = (:mod, :rem, :mod2pi, :rem2pi, :ldexp)
+for (M, f, arity) in diffrules(; filter_modules = (:Base,))
+    (f in WRITTEN_RULES || f in PIECEWISE_RULES) && continue
+    if arity == 1
+        df = diffrule(M, f, :v)
+        @eval function Base.$f(x::RunningError{T}) where {T}
+            v = x.value
+            logtwo, logten = log(T(2)), log(T(10))
+            return rounded($f(v), T(abs($df)) * x.bound)
+        end
+    elseif arity == 2
+        da, db = diffrule(M, f, :a, :b)
+        @eval function Base.$f(x::RunningError{T}, y::RunningError{T}) where {T}
+            a, b = x.value, y.value
+            return rounded($f(a, b), T(abs($da)) * x.bound + T(abs($db)) * y.bound)
+        end
     end
 end
 

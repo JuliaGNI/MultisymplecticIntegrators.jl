@@ -72,11 +72,15 @@ keeping.
     that round-off scales with the state and with the mesh. So the slab of a tensor B-spline
     ansatz, its direct linear solve, the slab of a symbolic ansatz and of a fixed-boundary network,
     and the box scheme converge at the round-off bound of their residual: the rule is
-    `residual ≤ f_abstol + f_reltol · r₀ + β`, and the solve of the step stops at `f_abstol + β`.
+    `residual ≤ f_abstol + f_reltol · r₀ + β`, and the solve of the step raises its `f_abstol` by
+    `β`.
     `β = eps(T) ‖m‖₂` is computed at each step from one evaluation of the residual at its guess in
     `RunningError` arithmetic, a running error analysis whose entry `m_i` sums the moduli of the
     intermediate results that form the residual's component `i`; it is derived from the rounding
-    of each operation and fitted to no measurement. On the cases of `scripts/tolerance_floors.jl`,
+    of each operation and fitted to no measurement. Its elementary functions take the rules of
+    DiffRules, now a direct dependency, by which ForwardDiff forms the Jacobian of a step, so it
+    covers the functions of `Base` that a residual may call; the manual documents it on the page
+    *The round-off bound*. On the cases of `scripts/tolerance_floors.jl`,
     on the tensor B-spline slab under `WeakInitialAndBoundaryConditions`, on `Wave` with its data
     multiplied by `s` from `1` to `1e4` and on the box scheme from `xstep = 0.05` to `0.0025`,
     every step converges in `Float64` and `Float32`, with the same error of the field at the last

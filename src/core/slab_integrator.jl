@@ -826,7 +826,7 @@ function solve_bounded!(int::GeometricIntegrator, sol, params, bound)
     O = typeof(o)
     options = O(ntuple(
         i -> fieldname(O, i) === :f_abstol ? o.f_abstol + bound : getfield(o, i),
-        fieldcount(O))...)
+        Val(fieldcount(O)))...)
     return last(GeometricSolvers.solve!(
         s, nlsolution(int), (sol, params, withoutsolver(int)); options))
 end

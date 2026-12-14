@@ -1,3 +1,4 @@
+using ForwardDiff
 using GeometricIntegratorsBase
 using LinearAlgebra: norm
 using MultisymplecticIntegrators
@@ -49,6 +50,31 @@ const RE = M.RunningError
     @test RE{T}(T(1), T(5)) == RE{T}(T(1), T(0))
     @test y < x && !(x < y) && x <= x
     @test isfinite(x) && !isnan(x) && iszero(zero(RE{T}))
+end
+
+# The elementary functions take their rules from DiffRules, as ForwardDiff does: each gives its
+# value and `|f′(x)| bound(x) + |f(x)|`, with `f′` from ForwardDiff in `Float64`, at a point inside
+# the domain of every function. The two-argument functions weigh each bound by its own partial.
+@testset "the elementary functions of RunningError, $T" for T in (Float64, Float32)
+    v, β = T(0.37), T(0.25)
+    @testset "$f" for f in (sqrt, cbrt, exp, exp2, exp10, expm1, log, log2, log10, log1p, sin,
+        cos, tan, sinpi, cospi, sinh, cosh, tanh, asin, acos, atan, asinh, atanh, sec, csc, cot,
+        sind, cosd, deg2rad, rad2deg, sinc)
+        y = f(RE{T}(v, β))
+        d = ForwardDiff.derivative(f, Float64(v))
+        @test y isa RE{T}
+        @test y.value == f(v)
+        @test y.bound ≈ abs(d) * β + abs(f(v)) rtol = 16 * eps(T)
+    end
+    a, b, βa, βb = T(1.3), T(0.6), T(0.5), T(0.75)
+    @testset "$g" for g in (atan, hypot, log, \)
+        y = g(RE{T}(a, βa), RE{T}(b, βb))
+        da = ForwardDiff.derivative(s -> g(s, Float64(b)), Float64(a))
+        db = ForwardDiff.derivative(s -> g(Float64(a), s), Float64(b))
+        @test y isa RE{T}
+        @test y.value == g(a, b)
+        @test y.bound ≈ abs(da) * βa + abs(db) * βb + abs(g(a, b)) rtol = 16 * eps(T)
+    end
 end
 
 # The bound of one residual evaluation in `Float32` bounds its error, componentwise, against the

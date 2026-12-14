@@ -8,7 +8,8 @@ The abstract types, the weak form, the slab core with its integrator shell and i
 the box-scheme baseline.
 
 The manual is split by source layer, so that no generated page grows without bound: this page holds
-`methods.jl`, `core/`, `diagnostics.jl` and `baselines/`; the page *The ansatz families* holds
+`methods.jl`, `core/` but for `core/roundoff.jl`, `diagnostics.jl` and `baselines/`; the page
+*The round-off bound* holds `core/roundoff.jl`; the page *The ansatz families* holds
 `ansatz/`; *Couplings and initial guesses* holds `couplings/` and `initial_guess/`; and *Example
 problems and diagnostics* holds the problem layer, the submodules of the five example problems and
 the figures. The page *The slab seam* says how the parts of the slab integrator fit together.
@@ -19,8 +20,7 @@ out of the manual, which the build reports.
 
 ```@autodocs
 Modules = [MultisymplecticIntegrators]
-Pages = ["src/methods.jl", "src/core/integrate.jl", "src/core/roundoff.jl",
-    "src/core/slab_integrator.jl", "src/core/weak_form.jl", "src/core/levenberg_marquardt.jl",
+Pages = ["src/methods.jl", "src/core/integrate.jl", "src/core/slab_integrator.jl", "src/core/weak_form.jl", "src/core/levenberg_marquardt.jl",
     "src/diagnostics.jl"]
 ```
 

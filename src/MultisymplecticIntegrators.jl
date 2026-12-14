@@ -9,6 +9,7 @@ using LinearAlgebra: Diagonal, I, Symmetric, UpperTriangular, axpy!,
                      mul!, norm, qr, rdiv!, svd!, svdvals!
 using SimpleSplines
 import GeometricSolvers
+import DiffRules: diffrule, diffrules
 import ForwardDiff: Dual, Tag, gradient, jacobian, partials as dual_partials, value
 using SparseArrays
 using Random: AbstractRNG, Xoshiro

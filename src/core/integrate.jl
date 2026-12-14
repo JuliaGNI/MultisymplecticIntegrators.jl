@@ -92,8 +92,8 @@ and a fixed-boundary network ansatz, cut at `√eps(T)` for the first two and at
 region of `GeometricSolvers.DogLeg`. A step records the solve's `iterations`, its `fnorm` as the
 residual (the whole system's norm at the returned iterate for a block-eliminating solve, which
 [`step_residual`](@ref) computes), and the norm of the residual at the step's guess as `r₀`, and the rule above decides
-convergence, whatever GeometricSolvers' return code; the solve of a step stops at `f_abstol + β`
-(see [`solve_bounded!`](@ref)). Every method but a fixed-boundary network solves at the
+convergence, whatever GeometricSolvers' return code; the solve of a step raises its `f_abstol` by
+`β` (see [`solve_bounded!`](@ref)). Every method but a fixed-boundary network solves at the
 [`default_options`](@ref) of a `SpaceTimeMethod`, `min_iterations = 1` and
 `f_abstol = 8 eps(T)` (the method defines no `solversize`), and at the other defaults of
 `GeometricSolvers.Options`: a slab of a tensor B-spline or a symbolic ansatz and the box scheme
