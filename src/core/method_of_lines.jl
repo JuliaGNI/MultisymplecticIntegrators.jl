@@ -54,9 +54,9 @@ positional one, at the midpoint. [`energy_error`](@ref) reads it.
 # The checks
 
 The constructor throws an `ArgumentError` for parameters of another length than the chain's, for
-a parameter that is not finite, for a `μ` that is negative or not finite, and for an `anchor` other
-than `:kinetic` and `:positional`. The cache, which `GeometricIntegrator` and [`integrate`](@ref)
-build, throws a `DimensionMismatch` where the chain's output dimension differs from the problem's
+a parameter that is not finite, for a `μ` that is negative or not finite, each as the `Float64`
+that the method stores, and for an `anchor` other than `:kinetic` and `:positional`. The cache,
+which `GeometricIntegrator` and [`integrate`](@ref) build, throws a `DimensionMismatch` where the chain's output dimension differs from the problem's
 components or its input dimension from the embedding's, and an `ArgumentError` for `Periodic()`
 with a `quadrature_span` other than the problem's `xspan`, for `Dirichlet()` on a problem whose side
 data of `u` at `t₀` exceeds `√eps(T) max(1, max|u₀|)` in absolute value, and, with
@@ -76,19 +76,22 @@ struct MethodOfLines{A <: NestedSymbolicAnsatz, L} <: SpaceTimeMethod
 end
 
 function MethodOfLines(ansatz::NestedSymbolicAnsatz, parameters::AbstractVector;
-        anchor::Symbol = :kinetic, μ::Real = 0, gauge_check::Bool = true)
-    anchor in (:kinetic, :positional) ||
+        anchor = :kinetic, μ::Real = 0, gauge_check::Bool = true)
+    (anchor === :kinetic || anchor === :positional) ||
         throw(ArgumentError("anchor must be :kinetic or :positional, got $(repr(anchor))"))
-    (isfinite(μ) && μ ≥ 0) ||
+    # the checks read the stored Float64 values, which a finite wider number can overflow
+    weight = Float64(μ)
+    (isfinite(weight) && weight ≥ 0) ||
         throw(ArgumentError("μ must be finite and non-negative, got $(μ)"))
     layout, partition = chain_layout(ansatz.chain, Float64)
     length(parameters) == length(layout) ||
         throw(ArgumentError("the chain has $(length(layout)) parameters, got " *
                             "$(length(parameters))"))
-    all(isfinite, parameters) ||
+    θ0 = Vector{Float64}(parameters)
+    all(isfinite, θ0) ||
         throw(ArgumentError("the parameters must be finite, got $(parameters)"))
-    return MethodOfLines(ansatz, Vector{Float64}(parameters), layout,
-        partition.nonlinear, anchor, Float64(μ), gauge_check)
+    return MethodOfLines(ansatz, θ0, layout, partition.nonlinear, anchor, weight,
+        gauge_check)
 end
 
 ansatz(method::MethodOfLines) = method.ansatz
@@ -172,14 +175,11 @@ end
 
 @inline node_lagrangian(density, u, v, w, params) = density(u, v, w, params)
 
-# The anchor's term of the averaged Lagrangian.
+# The anchor's term of the averaged Lagrangian: its energy for the kinetic anchor, and the negative
+# of its energy for the positional one.
 function anchor_lagrangian(method::MethodOfLines, μ, θ, θ̇, θ0)
-    total = zero(promote_type(eltype(θ), eltype(θ̇)))
-    iszero(μ) && return total
-    for j in method.nonlinear
-        total += method.anchor === :kinetic ? θ̇[j]^2 : -(θ[j] - θ0[j])^2
-    end
-    return μ * total / 2
+    energy = anchor_energy(method, μ, θ, θ̇, θ0)
+    return method.anchor === :kinetic ? energy : -energy
 end
 
 """
@@ -565,14 +565,15 @@ end
 The status of a step's solve as the method returns it: a `STALLED` status whose last step lies
 within the step test of the solver's `options`, `‖Δx‖₂ ≤ max(x_abstol, x_reltol ‖x‖₂)`, a step of
 norm zero included, comes back with the code `SUCCESS` and every other field unchanged; every other
-status comes back as it is. A solve whose residual floor lies above `f_abstol` stalls at the
-round-off of `x`, with a last step below the step test or of norm zero, where `x + Δx` rounds to
-`x`; GeometricSolvers' own step test needs a step of nonzero norm, and reports such a solve as
-`STALLED`.
+status comes back as it is, as does a `STALLED` status at an `x` whose norm is not finite. A solve
+whose residual floor lies above `f_abstol` stalls at the round-off of `x`, with a last step below
+the step test or of norm zero, where `x + Δx` rounds to `x`; GeometricSolvers' own step test needs
+a step of nonzero norm, and reports such a solve as `STALLED`.
 """
 function step_status(status::GeometricSolvers.SolverStatus{R}, x, options) where {R}
     status.code == GeometricSolvers.STALLED || return status
-    status.stepnorm ≤ max(options.x_abstol, options.x_reltol * norm(x)) || return status
+    bound = max(options.x_abstol, options.x_reltol * norm(x))
+    (isfinite(bound) && status.stepnorm ≤ bound) || return status
     return GeometricSolvers.SolverStatus{R}(
         GeometricSolvers.SUCCESS, status.f_calls, status.iterations, status.fnorm,
         status.stepnorm, status.step_failures, status.promoted, status.stationary,

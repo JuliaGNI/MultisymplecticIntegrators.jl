@@ -18,8 +18,10 @@ follows `x_boundary`, one of SimpleSplines' boundary conditions:
 
 `modes` is read by `Periodic()` alone. The constructor throws an `ArgumentError` for another
 boundary condition, for `modes` other than a non-empty tuple of positive integers, for
-`ncells < 1` or `nq < 1`, and for a `quadrature_span` that is not two finite increasing numbers.
-The chain is checked against a problem where [`MethodOfLines`](@ref) builds its cache, and by
+`ncells < 1` or `nq < 1`, and for a `quadrature_span` that is not two finite increasing numbers of
+a finite length, and for a number of nodes `ncells nq` beyond `typemax(Int)`; the span throws the
+same where it loses a finite length in the element type of a problem. The chain is checked
+against a problem where [`MethodOfLines`](@ref) builds its cache, and by
 [`fit_parameters`](@ref).
 """
 struct NestedSymbolicAnsatz{C <: Chain, B, M <: Tuple, S}
@@ -41,18 +43,31 @@ function NestedSymbolicAnsatz(chain::Chain; x_boundary = Free(), modes = (1,),
         throw(ArgumentError("modes must be a tuple of positive integers, got $(modes)"))
     ncells ≥ 1 || throw(ArgumentError("ncells must be at least 1, got $(ncells)"))
     nq ≥ 1 || throw(ArgumentError("nq must be at least 1, got $(nq)"))
+    # the number of nodes, which an overflow of Int would wrap
+    widemul(Int(ncells), Int(nq)) ≤ typemax(Int) ||
+        throw(ArgumentError("ncells nq = $(widemul(Int(ncells), Int(nq))) nodes exceed " *
+                            "typemax(Int)"))
     span = quadrature_span === nothing ? nothing : nested_span(quadrature_span)
     return NestedSymbolicAnsatz(chain, x_boundary, map(Int, modes), Int(ncells), Int(nq),
         span)
 end
 
-# A quadrature span given by hand: two finite increasing numbers, kept as floats.
+# A quadrature span given by hand: two finite increasing numbers, kept as floats, of a finite
+# length.
 function nested_span(span)
     (length(span) == 2 && all(x -> x isa Real && isfinite(x), span) && span[1] < span[2]) ||
         throw(ArgumentError("quadrature_span must be two finite increasing numbers, " *
                             "got $(span)"))
     a, b = float.(promote(span[1], span[2]))
+    check_span_length(a, b, span)
     return (a, b)
+end
+
+function check_span_length(a, b, span)
+    (isfinite(a) && isfinite(b) && a < b && isfinite(b - a)) ||
+        throw(ArgumentError("quadrature_span $(span) has no finite positive length in " *
+                            "$(typeof(b - a))"))
+    return nothing
 end
 
 function Base.show(io::IO, ansatz::NestedSymbolicAnsatz)
@@ -86,7 +101,9 @@ end
 function quadrature_span(ansatz::NestedSymbolicAnsatz, problem::LagrangianPDEProblem{T}) where {T}
     span = ansatz.quadrature_span
     span === nothing && return xspan(problem)
-    return (T(span[1]), T(span[2]))
+    a, b = T(span[1]), T(span[2])
+    check_span_length(a, b, span)
+    return (a, b)
 end
 
 """
@@ -178,7 +195,9 @@ globalisation: on the reduced problem of a `VariableProjection` over the chain's
 parameters of a last `Linear`, `Affine` or `MaskedAffine` layer, where that block is not empty, and
 on all parameters otherwise. It throws a `DimensionMismatch` for a chain that does not fit the
 problem, as the cache of a [`MethodOfLines`](@ref) does, and for a `start` whose length is not the
-chain's number of parameters.
+chain's number of parameters. It returns the solver's last iterate whatever the status of the
+solve, so a `start` that is not finite gives parameters that are not finite, which
+[`MethodOfLines`](@ref) refuses; the residual of the fit is the caller's check.
 """
 function fit_parameters(ansatz::NestedSymbolicAnsatz, problem::LagrangianPDEProblem{T},
         start::AbstractVector) where {T}

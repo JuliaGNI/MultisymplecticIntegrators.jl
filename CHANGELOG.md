@@ -78,8 +78,7 @@ keeping.
     `CoefficientRestriction`. Under `WeakInitialAndBoundaryConditions` the floor of the tensor
     B-spline slab is higher, and `1000 eps(T)` lies only 4.65 times above it in `Float64` and
     6.48 times in `Float32` (K124). Every other `SpaceTimeMethod`, with no measured floor,
-    solves at `f_abstol = 8 eps(T)` and `f_reltol = √eps(T)`, unless its family has options of its
-    own, as `MethodOfLines` has. The fixed-boundary network keeps the
+    solves at `f_abstol = 8 eps(T)` and `f_reltol = √eps(T)`. The fixed-boundary network keeps the
     options of its family, with 300 iterations: at `Float64` `f_abstol = 0` and its measured
     `f_reltol = 1e-8`, and at `Float32` `f_abstol = 8e-5` and `f_reltol = 0`, ten times or more
     above the floor of its steps on `Wave`, in place of the measured `f_reltol = 3e-2`, which
@@ -361,9 +360,11 @@ keeping.
   gauge_check = true)` steps `θ` by the midpoint discrete action of the averaged Lagrangian, with
   the forcing and a kinetic or positional anchor of weight `μ` on the chain's nonlinear parameters,
   from the momentum of the least-squares initial velocity. Its default solver is GeometricSolvers'
-  `Newton` with an LU solve and backtracking, at `f_abstol = 64 eps(T)`, `f_reltol = 0` and
-  `x_reltol = 4 eps(T)`. GeometricSolvers reports a solve that stalls at the round-off of `θ`,
-  its last step within the step test or of norm zero and its residual above `f_abstol`, as
+  `Newton` with an LU solve and backtracking, at options of its own, `f_abstol = 64 eps(T)`,
+  `f_reltol = 0` and `x_reltol = 4 eps(T)`, in place of the default options of a
+  `SpaceTimeMethod` without a measured floor. GeometricSolvers reports a solve that stalls at the
+  round-off of `θ`, its last step within the step test or of norm zero and its residual above
+  `f_abstol`, as
   `STALLED`; the step returns that status with the code `SUCCESS`, so that the run accepts it
   under `on_failure = :error`, and every other status as the solver returned it. With
   `gauge_check`, the cache throws an `ArgumentError` for a chain whose tangent map `∂u/∂θ` at `θ⁰`

@@ -2,8 +2,9 @@
 # sine-Gordon kink, which the ansatz contains exactly; the rotating wave of two components on a
 # periodic interval, with its order and its angular momentum, and the prototype's vector wave data;
 # and the Airy layer, fitted and anchored. Beside them the discrete action against its definition,
-# the guards, the fit of a chain without a linear block, the status that a step returns and the
-# kink under `on_failure = :error`, the quality entry on the forced problem, and the embeddings.
+# the guards, the fits of a chain without and with a linear block, the status that a step returns
+# and the kink under `on_failure = :error`, the quality entry on the forced problem, the
+# embeddings, the composite rule, and the Pareto record of the three cases.
 
 using AbstractNeuralNetworks: Affine, DictionaryLayer, Linear, NestedSymbolicChain,
                               NeuralNetwork,
@@ -124,6 +125,65 @@ end
 
 angular_momenta(history) = [dot(p, rotation_generator(θ)) for (θ, p) in history]
 
+"""
+    relative_error(problem, result, field)
+
+The relative discrete L² error of the last stored `field`, `:v` or `:w`, against the problem's exact
+`v` or `w` at the nodes of `xgrid`.
+"""
+function relative_error(problem, result, field::Symbol)
+    nodes = collect(xgrid(problem))
+    exact = getproperty(problem.solutions, field)(result.solution.t[end], nodes, problem.params)
+    return norm(getproperty(result.solution, field)[end] .- exact) / norm(exact)
+end
+
+"""
+    mass_matrix(problem, method)
+
+The prototype's mass matrix `M(θ⁰) = ∂²L̄/∂θ̇²` at the start `(θ⁰, θ̇⁰, t₀)` of a run, with the
+method's anchor, by a ForwardDiff Hessian of the averaged Lagrangian on the rule of the cache; and
+the cache.
+"""
+function mass_matrix(problem, method)
+    c = cache(GeometricIntegrator(problem, method))
+    t0 = first(problem.timespan)
+    M = ForwardDiff.hessian(
+        θ̇ -> MSI.averaged_lagrangian(
+            method, problem, c.nodes, c.weights, c.θ0, c.θ0, θ̇, t0),
+        c.θ̇0)
+    return M, c
+end
+
+"""
+    kink_normal_residual(problem, cache; curvature = true)
+
+The normal-manifold residual `R⊥` of the kink at `t₀` on the nodes and the weights of the cache:
+`a_pde = (∂ₓ²u − sin u)/c` of the density `½(c v² − w²) − (1 − cos u)`, `a_curv = ∂²u/∂θ²[θ̇⁰, θ̇⁰]`
+(zero for `curvature = false`) and `J_u = ∂u/∂θ`, all by ForwardDiff on the chain written out here.
+"""
+function kink_normal_residual(problem, c; curvature = true)
+    T = eltype(c.θ0)
+    layout = chain_layout(kink_chain())
+    u(x, θ) = only(kink_chain()([x], unflatten(layout, θ)))
+    slope(y) = ForwardDiff.derivative(z -> u(z, c.θ0), y)
+    a_pde = [(ForwardDiff.derivative(slope, x) - sin(u(x, c.θ0))) / T(problem.params.c)
+             for x in c.nodes]
+    along(x, s) = ForwardDiff.derivative(r -> u(x, c.θ0 .+ r .* c.θ̇0), s)
+    a_curv = [curvature ? ForwardDiff.derivative(s -> along(x, s), zero(T)) : zero(T)
+              for x in c.nodes]
+    J_u = reduce(vcat, [ForwardDiff.gradient(θ -> u(x, θ), c.θ0)' for x in c.nodes])
+    return MSI.normal_manifold_residual(a_pde, a_curv, J_u, c.weights)
+end
+
+# Whether every floating-point field of a named tuple of diagnostics has the type `T`; its other
+# fields are a flag, a count or a label.
+function floats_of_type(x::NamedTuple, ::Type{T}) where {T}
+    all(v -> !(v isa AbstractFloat) || v isa T, values(x))
+end
+
+# The Float64 runs of the three cases, recorded by their testsets for the Pareto record.
+const RUNS = Dict{String, NamedTuple}()
+
 # A refusal with its exception type and a message matched from its start.
 function refuses(f, ::Type{E}, pattern::Regex) where {E}
     err = try
@@ -147,6 +207,10 @@ end
         result = integrate(problem, method)
         @test all(result.stats.converged)
         @test relative_error(problem, result) < (T === Float64 ? 1e-11 : 1e-4)
+        # v = ∂u/∂θ(θₙ₊₁) θ̇ and w of θₙ₊₁: the kink's θ is linear in t, so both are exact to the
+        # same round-off; they measure 9.8e-13 and 2.1e-12 in Float64, 5.2e-6 and 4.5e-7 in Float32
+        @test relative_error(problem, result, :v) < (T === Float64 ? 1e-11 : 1e-4)
+        @test relative_error(problem, result, :w) < (T === Float64 ? 1e-11 : 1e-4)
         energy = energy_error(problem, method, result.traces)
         @test maximum(energy) < (T === Float64 ? 1e-11 : 1e-4)
         assert_no_upcast(θ̇0, T)
@@ -164,7 +228,11 @@ end
         assert_no_upcast(energy, T)
         if T === Float64
             flow, q0, p0 = step_map(problem, method)
-            @test MSI.symplecticity_defect(flow, q0, p0).defect < 1e-8
+            defect = MSI.symplecticity_defect(flow, q0, p0).defect
+            @test defect < 1e-8
+            RUNS["kink"] = (problem = problem, method = method,
+                error = relative_error(problem, result), rel_dE = maximum(energy),
+                symp_defect = defect)
         end
     end
 end
@@ -185,7 +253,13 @@ end
         assert_no_upcast(J, T)
         assert_no_upcast(result.solution.u[end], T)
         assert_no_upcast(result.traces[end], T)
-        assert_no_upcast(energy_error(problem, method, result.traces), T)
+        energy = energy_error(problem, method, result.traces)
+        assert_no_upcast(energy, T)
+        if T === Float64 && h == 0.05
+            RUNS["rotating wave"] = (problem = problem, method = method,
+                error = relative_error(problem, result), rel_dE = maximum(energy),
+                symp_defect = NaN)
+        end
     end
     errors = map((0.05, 0.025)) do h
         problem = PeriodicVectorWave.problem(T = Float64, timestep = h)
@@ -228,14 +302,19 @@ end
     result = integrate(problem, method)
     @test all(result.stats.converged)
     @test relative_error(problem, result) < 5e-2
-    @test maximum(energy_error(problem, method, result.traces)) < 2e-2
+    energy = energy_error(problem, method, result.traces)
+    @test maximum(energy) < 2e-2
     @test all(u -> abs(first(u)) < 8eps() && abs(last(u)) < 8eps(), result.solution.u)
     flow, q0, p0 = step_map(problem, method)
     # the prototype's finite-difference step for a mass matrix of condition above 500
     # (`integrate_pde_nested_chain` of prototype_stage7_activations_and_nested_symbolic.jl); the
     # default step eps^(1/5) gives 1.19e-5, the δ⁴ truncation of the stencil, and 1e-5 gives
     # 4.94e-10
-    @test MSI.symplecticity_defect(flow, q0, p0; eps_fd = 1e-5).defect < 1e-8
+    defect = MSI.symplecticity_defect(flow, q0, p0; eps_fd = 1e-5).defect
+    @test defect < 1e-8
+    RUNS["Airy layer"] = (problem = problem, method = method,
+        error = relative_error(problem, result), rel_dE = maximum(energy),
+        symp_defect = defect)
     # the anchor's energy of each trace, ½ μ Σ θ̇ⱼ² over the nonlinear block 1:2 of the chain
     θs = first.(momentum_history(problem, method))
     anchors = [5e-2 / 2 * sum(((θs[n + 1] .- θs[n]) ./ 0.05)[1:2] .^ 2) for n in 1:20]
@@ -291,13 +370,24 @@ end
         @test maximum(abs, ∂b .- pb) < 1e-12
         @test θb != θa
     end
-    # the positional anchor's energy of each trace, ½ μ Σ (θₘ,ⱼ − θ⁰ⱼ)² over the block 1:2
-    positional = MethodOfLines(ansatz, θ⁰; anchor = :positional, μ = 0.3)
-    θs = first.(momentum_history(problem, positional))
-    anchors = [0.3 / 2 * sum((((θs[n] .+ θs[n + 1]) ./ 2)[1:2] .- θ⁰[1:2]) .^ 2)
-               for n in 1:20]
-    traces = integrate(problem, positional).traces
-    @test isapprox(getfield.(traces, :anchor), anchors; rtol = 16eps())
+    # the positional anchor's energy of each trace, ½ μ Σ (θₘ,ⱼ − θ⁰ⱼ)² over the block 1:2, with θ
+    # and the trace of each step read from one run, from the fitted start of the Airy layer to
+    # t = 0.5 at μ = 3, where every step converges in at most 4 iterations
+    short = LinearLayer.problem(T = Float64, timespan = (0.0, 0.5), timestep = 0.05)
+    θfit = fit_parameters(ansatz, short, [-1.2, 2.2, 0, 0, 0])
+    int = GeometricIntegrator(short,
+        MethodOfLines(ansatz, θfit; anchor = :positional, μ = 3.0))
+    c = cache(int)
+    θs, traces = [copy(c.θ0)], Float64[]
+    solve!(init(GeometricSolution(short), int, 1, ntime(short);
+        callback = (run, n, status) -> (push!(θs, copy(c.θ));
+            push!(traces, MSI.top_trace(c).anchor))))
+    @test length(MSI.solve_stats(c).converged) == 10
+    @test all(MSI.solve_stats(c).converged)
+    anchors = [3.0 / 2 * sum((((θs[n] .+ θs[n + 1]) ./ 2)[1:2] .- θfit[1:2]) .^ 2)
+               for n in 1:10]
+    @test all(>(0), anchors)
+    @test isapprox(traces, anchors; rtol = 16eps())
     # θ̇⁰ is the weighted least-squares fit of an initial velocity outside the tangent space, and
     # p₀ = ∂L̄/∂θ̇ there
     moving = LagrangianPDEProblem(problem.density;
@@ -324,12 +414,18 @@ end
     build(problem, method) = () -> GeometricIntegrator(problem, method)
     raw = NestedSymbolicAnsatz(raw_chain(); x_boundary = Free(), ncells = 16, nq = 4)
     θraw = collect(range(0.3, 1.1; length = 8))
-    @test refuses(build(layer, MethodOfLines(raw, θraw)), ArgumentError,
-        r"^the tangent map ∂u/∂θ at the initial parameters has nullity [1-9]")
-    @test cache(GeometricIntegrator(layer, MethodOfLines(raw, θraw; gauge_check = false))) isa
-          MSI.MethodOfLinesCache{Float64}
-    @test refuses(build(layer, MethodOfLines(airy_ansatz(), [-1.2, 2.2, 0, 0, 0])),
-        ArgumentError, r"^the tangent map ∂u/∂θ at the initial parameters has nullity 2 ")
+    # the gauge check evaluates the tangent map in Float64 at either precision: in Float32 the
+    # raw PR chain's map has its three smallest singular values at 7e-10 to 5e-8 of the largest,
+    # the round-off of Float32 above the rank rule's 1e-11, and would show nullity 0
+    @testset "gauge at T = $T" for T in (Float64, Float32)
+        layerT = LinearLayer.problem(T = T, timespan = (zero(T), one(T)), timestep = T(0.05))
+        @test refuses(build(layerT, MethodOfLines(raw, θraw)), ArgumentError,
+            r"^the tangent map ∂u/∂θ at the initial parameters has nullity 3 ")
+        @test cache(GeometricIntegrator(layerT, MethodOfLines(raw, θraw; gauge_check = false))) isa
+              MSI.MethodOfLinesCache{T}
+        @test refuses(build(layerT, MethodOfLines(airy_ansatz(), [-1.2, 2.2, 0, 0, 0])),
+            ArgumentError, r"^the tangent map ∂u/∂θ at the initial parameters has nullity 2 ")
+    end
     # two scalar linear layers, u = W₂ W₁ x, have the one gauge (W₁, W₂) ↦ (s W₁, W₂ / s)
     scaling = NestedSymbolicAnsatz(NestedSymbolicChain(Linear(1, 1), Linear(1, 1));
         x_boundary = Free(), ncells = 4)
@@ -341,12 +437,18 @@ end
         r"^the parameters must be finite")
     @test refuses(() -> MethodOfLines(airy_ansatz(), [Inf, 2.2, 1, 1, 1]), ArgumentError,
         r"^the parameters must be finite")
-    @testset "μ = $μ" for μ in (-1, -eps(), NaN, Inf)
+    # a finite BigFloat beyond floatmax(Float64) is stored as Inf, so it is refused
+    @test refuses(() -> MethodOfLines(airy_ansatz(), [big(10)^400, 2.2, 1, 1, 1]),
+        ArgumentError, r"^the parameters must be finite")
+    @testset "μ = $μ" for μ in (-1, -eps(), NaN, Inf, big(10)^400)
         @test refuses(() -> MethodOfLines(airy_ansatz(), [-1.2, 2.2, 1, 1, 1]; μ),
             ArgumentError, r"^μ must be finite and non-negative")
     end
     @test refuses(() -> MethodOfLines(airy_ansatz(), [-1.2, 2.2, 1, 1, 1]; anchor = :mass),
         ArgumentError, r"^anchor must be :kinetic or :positional, got :mass$")
+    @test refuses(
+        () -> MethodOfLines(airy_ansatz(), [-1.2, 2.2, 1, 1, 1]; anchor = "kinetic"),
+        ArgumentError, r"^anchor must be :kinetic or :positional, got \"kinetic\"$")
     @test refuses(build(wave, MethodOfLines(kink_ansatz(), [1.0, 0.0])), DimensionMismatch,
         r"^the chain has 1 outputs and the problem 2 components$")
     @test refuses(
@@ -381,16 +483,40 @@ end
     # the side data a Dirichlet ansatz accepts: at most √eps(T) max(1, max|u₀|), here √eps
     # because the Airy layer's initial data stays below 1
     @test maximum(abs, layer.ics.u) < 1
-    lifted(δ) = LagrangianPDEProblem(layer.density; ics_function = layer.ics_function,
+    lifted(δ, side) = LagrangianPDEProblem(
+        layer.density; ics_function = layer.ics_function,
         bcs_function = (t, p) -> (s = layer.bcs_function(t, p);
-            (left = merge(s.left, (u = s.left.u .+ δ,)), right = s.right)),
+            merge(s, (; side => merge(getfield(s, side), (u = getfield(s, side).u .+ δ,))))),
         timespan = layer.timespan, timestep = layer.timestep, xspan = layer.xspan,
         xstep = layer.xstep, params = layer.params)
     airy_method = MethodOfLines(airy_ansatz(), [-1.2, 2.2, 1, 1, 1])
-    @test cache(GeometricIntegrator(lifted(sqrt(eps()) / 2), airy_method)) isa
-          MSI.MethodOfLinesCache{Float64}
-    @test refuses(build(lifted(2sqrt(eps())), airy_method), ArgumentError,
-        r"^a Dirichlet ansatz vanishes at both ends")
+    @testset "side data lifted at the $side end" for side in (:left, :right)
+        @test cache(GeometricIntegrator(lifted(sqrt(eps()) / 2, side), airy_method)) isa
+              MSI.MethodOfLinesCache{Float64}
+        @test refuses(build(lifted(2sqrt(eps()), side), airy_method), ArgumentError,
+            r"^a Dirichlet ansatz vanishes at both ends")
+    end
+    # a span of finite ends whose length overflows, here or in the element type of the problem
+    @test refuses(
+        () -> NestedSymbolicAnsatz(kink_chain(); ncells = 4,
+            quadrature_span = (-1e308, 1e308)),
+        ArgumentError, r"^quadrature_span \(-1\.0e308, 1\.0e308\) has no finite positive length")
+    wide = NestedSymbolicAnsatz(kink_chain(); ncells = 4, quadrature_span = (0, 1e39))
+    sine_gordon32 = SineGordon.problem(T = Float32, timespan = (0.0f0, 2.0f0),
+        timestep = 0.05f0)
+    @test refuses(() -> MSI.nested_quadrature(wide, sine_gordon32), ArgumentError,
+        r"^quadrature_span \(0\.0, 1\.0e39\) has no finite positive length in Float32$")
+    @test MSI.nested_quadrature(wide, sine_gordon) isa
+          Tuple{Vector{Float64}, Vector{Float64}}
+    # two ends 1e-10 apart are one Float32
+    narrow = NestedSymbolicAnsatz(kink_chain(); ncells = 4, quadrature_span = (
+        1, 1 + 1e-10))
+    @test refuses(() -> MSI.nested_quadrature(narrow, sine_gordon32), ArgumentError,
+        r"^quadrature_span \(1\.0, 1\.0000000001\) has no finite positive length in Float32$")
+    @test MSI.nested_quadrature(narrow, sine_gordon) isa
+          Tuple{Vector{Float64}, Vector{Float64}}
+    @test refuses(() -> NestedSymbolicAnsatz(kink_chain(); ncells = 2^62, nq = 4),
+        ArgumentError, r"^ncells nq = 18446744073709551616 nodes exceed typemax\(Int\)$")
     @test refuses(
         () -> NestedSymbolicAnsatz(kink_chain(); ncells = 4, quadrature_span = (1, 1)),
         ArgumentError, r"^quadrature_span must be two finite increasing numbers")
@@ -416,6 +542,20 @@ end
     @test isapprox(θ, [γ, 0]; atol = 1e-10)
 end
 
+@testset "The fit of a chain with a linear block" begin
+    # the variable projection solves the linear block from the nonlinear parameters at each
+    # iterate, so its fit does not depend on the start of the linear block; a Gauss–Newton over all
+    # five parameters from the second start reaches another minimum, of residual 1.7e-4 against
+    # 8.9e-4
+    @testset "T = $T" for T in (Float64, Float32)
+        problem = LinearLayer.problem(T = T, timespan = (zero(T), one(T)), timestep = T(0.05))
+        θa = fit_parameters(airy_ansatz(), problem, [-1.2, 2.2, 0, 0, 0])
+        θb = fit_parameters(airy_ansatz(), problem, [-1.2, 2.2, 10, -10, 5])
+        assert_no_upcast(θb, T)
+        @test isapprox(θa, θb; rtol = 8 * eps(T))
+    end
+end
+
 @testset "The status of a step" begin
     options = GeometricSolvers.Options(Float64; f_abstol = 1e-14, x_abstol = 0.0,
         x_reltol = 1e-15)
@@ -439,6 +579,11 @@ end
         @test output.fnorm == input.fnorm
         @test output.stepnorm == input.stepnorm
         @test output.step_failures == input.step_failures
+    end
+    # an x whose norm is not finite makes no step test: the status stays STALLED
+    @testset "STALLED at x = $y" for y in ([Inf, 1.0], [NaN, 1.0])
+        @test MSI.step_status(status(GeometricSolvers.STALLED, 1e3), y, options).code ==
+              GeometricSolvers.STALLED
     end
 end
 
@@ -507,5 +652,52 @@ end
         exact = (b^(degree + 1) - a^(degree + 1)) / (degree + 1)
         @test isapprox(sum(weights), b - a; rtol = 16eps())
         @test isapprox(sum(weights .* nodes .^ degree), exact; rtol = 1e3eps())
+    end
+end
+
+@testset "The Pareto record of the three cases" begin
+    # the pullback conditioning of each case at its start, and the kink's normal-manifold residual;
+    # measured on the chains: the kink's cond_M = 1.62 in both precisions and its R⊥ = 2.2e-15
+    # (Float64) and 1.3e-6 (Float32), 0.297 without a_curv; the rotating wave's cond_M − 1 = 6 eps
+    # (Float64) and 5 eps (Float32), its M a multiple of the identity because ∂²L/∂v² = 1 and the
+    # rule of 16 cells sums e^{imφ} exactly for 0 < |m| ≤ 6; the Airy layer's cond_M = 6.1e3
+    a = PeriodicVectorWave.default_parameters().a
+    @testset "T = $T" for T in (Float64, Float32)
+        sine_gordon = SineGordon.problem(T = T, timespan = (zero(T), T(2)), timestep = T(0.05))
+        γ = T(SineGordon.lorentz_factor(sine_gordon.params))
+        M, c = mass_matrix(sine_gordon, MethodOfLines(kink_ansatz(), [γ, zero(T)]))
+        kink = MSI.legendre_nondegeneracy(M)
+        @test kink.nondegenerate
+        @test isfinite(kink.cond)
+        @test floats_of_type(kink, T)
+        R⊥ = kink_normal_residual(sine_gordon, c)
+        @test R⊥.residual ≤ 64 * eps(T)
+        @test floats_of_type(R⊥, T)
+        # the kink moves on its manifold, so a_pde = a_curv: without a_curv the residual is O(1)
+        @test kink_normal_residual(sine_gordon, c; curvature = false).residual > 0.1
+        wave = PeriodicVectorWave.problem(T = T, timestep = T(0.05))
+        M, _ = mass_matrix(wave, MethodOfLines(periodic_ansatz(), [a, 0, 0, a, 0, 0, 0, 0]))
+        rotating = MSI.legendre_nondegeneracy(M)
+        @test rotating.nondegenerate
+        @test rotating.cond ≤ 1 + 64 * eps(T)
+        @test floats_of_type(rotating, T)
+        if T === Float64
+            airy = RUNS["Airy layer"]
+            M, _ = mass_matrix(airy.problem, airy.method)
+            layer = MSI.legendre_nondegeneracy(M)
+            @test layer.nondegenerate
+            @test isfinite(layer.cond)
+            conds = Dict("kink" => kink.cond, "rotating wave" => rotating.cond,
+                "Airy layer" => layer.cond)
+            records = [(label = label, dof = length(RUNS[label].method.parameters),
+                           error = RUNS[label].error, rel_dE = RUNS[label].rel_dE,
+                           cond_M = conds[label],
+                           R_perp = label == "kink" ? R⊥.residual : NaN,
+                           symp_defect = RUNS[label].symp_defect)
+                       for label in ("kink", "rotating wave", "Airy layer")]
+            summary = MSI.pareto_frontier_summary(records)
+            @test length(summary.rows) == 3
+            @test all(row -> floats_of_type(row, T), summary.rows)
+        end
     end
 end
