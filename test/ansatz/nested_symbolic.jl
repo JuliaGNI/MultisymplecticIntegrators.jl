@@ -1,0 +1,375 @@
+# The method of lines of a nested symbolic chain on the three cases of its prototype: the
+# sine-Gordon kink, which the ansatz contains exactly; the rotating wave of two components on a
+# periodic interval, with its order and its angular momentum, and the prototype's vector wave data;
+# and the Airy layer, fitted and anchored. Beside them the discrete action against its definition,
+# the guards, and the embeddings.
+
+using AbstractNeuralNetworks: Affine, DictionaryLayer, Linear, NestedSymbolicChain,
+                              NeuralNetwork,
+                              PolynomialLayer, nested_symbolic_pr, params
+import ForwardDiff
+import GeometricSolvers
+using GeometricBase: ntime, parameters
+using GeometricEquations: problem as gproblem
+using GeometricIntegratorsBase: GeometricIntegrator, cache, current, init, nlsolution,
+                                solve!,
+                                solve_step!, solutionstep
+using GeometricSolutions: GeometricSolution
+using LinearAlgebra: dot, norm
+using MultisymplecticIntegrators
+using MultisymplecticIntegrators: step_action, xgrid
+using NeuralNetworkParameters: flatten, unflatten
+using Random: Xoshiro
+using SimpleSplines: Dirichlet, Free, Periodic
+using Test
+
+include("../helpers/testsetup.jl")
+include("../helpers/quality_cases.jl")
+
+const MSI = MultisymplecticIntegrators
+
+function kink_chain()
+    NestedSymbolicChain(Affine(1, 1), DictionaryLayer(1, (exp,)),
+        DictionaryLayer(1, (x -> 4atan(x),)))
+end
+periodic_chain() = NestedSymbolicChain(Linear(4, 2))
+function airy_chain()
+    nested_symbolic_pr(1, (exp, cos, sin); use_bias = false, channels = (1, 2, 2))
+end
+raw_chain() = nested_symbolic_pr(1, (exp, sin); use_bias = true, include_constant = true)
+
+function kink_ansatz()
+    NestedSymbolicAnsatz(kink_chain(); x_boundary = Free(), ncells = 64, nq = 6,
+        quadrature_span = (-16, 16))
+end
+function periodic_ansatz(; modes = (1, 3), chain = periodic_chain(), kwargs...)
+    NestedSymbolicAnsatz(
+        chain; x_boundary = Periodic(), modes, ncells = 16, nq = 4, kwargs...)
+end
+function airy_ansatz()
+    NestedSymbolicAnsatz(airy_chain(); x_boundary = Dirichlet(), ncells = 16, nq = 4)
+end
+
+# The chain's own layout, read here from AbstractNeuralNetworks and not from the method.
+chain_layout(chain) = last(flatten(params(NeuralNetwork(chain, Float64))))
+
+"""
+    relative_error(problem, result)
+
+The relative discrete L² error of the last stored `u` against the problem's exact solution at the
+nodes of `xgrid`, all components.
+"""
+function relative_error(problem, result)
+    nodes = collect(xgrid(problem))
+    exact = problem.solutions.u(result.solution.t[end], nodes, problem.params)
+    return norm(result.solution.u[end] .- exact) / norm(exact)
+end
+
+"""
+    step_map(problem, method)
+
+The step map `(θₙ, pₙ) ↦ (θₙ₊₁, pₙ₊₁)` of the method's first step, by the integrator's own solve
+of the step equation from the guess `θₙ + h θ̇⁰`, with `pₙ₊₁ = ∂S/∂θₙ₊₁` by ForwardDiff on
+[`step_action`](@ref); and the start `(θ⁰, p₀)` of the run.
+"""
+function step_map(problem, method)
+    int = GeometricIntegrator(problem, method)
+    c = cache(int)
+    sol = current(solutionstep(int, GeometricSolution(problem)[0]))
+    ps = parameters(gproblem(int))
+    T = eltype(c.θ)
+    h = problem.timestep
+    tm = first(problem.timespan) + h / 2
+    θ̇0 = copy(c.θ̇0)
+    flow = function (q, p)
+        copyto!(c.θ, q)
+        copyto!(c.p, p)
+        x = nlsolution(int)
+        x .= q .+ h .* θ̇0
+        solve_step!(int, sol, ps)
+        q1 = copy(x)
+        p1 = ForwardDiff.gradient(θ -> step_action(method, problem, q, θ, tm), q1)
+        return q1, convert(Vector{T}, p1)
+    end
+    return flow, copy(c.θ0), copy(c.p0)
+end
+
+"""
+    momentum_history(problem, method)
+
+The parameters and momenta `(θₙ, pₙ)` of every step of a run, the start included, read from the
+cache after each step.
+"""
+function momentum_history(problem, method)
+    int = GeometricIntegrator(problem, method)
+    c = cache(int)
+    history = [(copy(c.θ0), copy(c.p0))]
+    solve!(init(GeometricSolution(problem), int, 1, ntime(problem);
+        callback = (run, n, status) -> push!(history, (copy(c.θ), copy(c.p)))))
+    return history
+end
+
+# The generator of the rotation of the two components on the flat parameters of `Linear(4, 2)`,
+# whose weight `W` is 2 × 4 and flattened column by column: each column `(W₁ⱼ, W₂ⱼ)` turns to
+# `(−W₂ⱼ, W₁ⱼ)`.
+function rotation_generator(θ)
+    g = similar(θ)
+    for j in 1:2:length(θ)
+        g[j] = -θ[j + 1]
+        g[j + 1] = θ[j]
+    end
+    return g
+end
+
+angular_momenta(history) = [dot(p, rotation_generator(θ)) for (θ, p) in history]
+
+# A refusal with its exception type and a message matched from its start.
+function refuses(f, ::Type{E}, pattern::Regex) where {E}
+    err = try
+        f()
+        nothing
+    catch e
+        e
+    end
+    return err isa E && occursin(pattern, err.msg)
+end
+
+@testset "The kink to round-off" begin
+    @testset "T = $T" for T in (Float64, Float32)
+        problem = SineGordon.problem(T = T, timespan = (zero(T), T(2)), timestep = T(0.05))
+        γ = T(SineGordon.lorentz_factor(problem.params))
+        method = MethodOfLines(kink_ansatz(), [γ, zero(T)])
+        int = GeometricIntegrator(problem, method)
+        θ̇0 = cache(int).θ̇0
+        expected = [zero(T), -γ * problem.params.velocity]
+        @test norm(θ̇0 .- expected) ≤ 8 * eps(T) * norm(expected)
+        result = integrate(problem, method)
+        @test all(result.stats.converged)
+        @test relative_error(problem, result) < (T === Float64 ? 1e-11 : 1e-4)
+        energy = energy_error(problem, method, result.traces)
+        @test maximum(energy) < (T === Float64 ? 1e-11 : 1e-4)
+        assert_no_upcast(θ̇0, T)
+        assert_no_upcast(result.solution.u[end], T)
+        assert_no_upcast(result.solution.v[end], T)
+        assert_no_upcast(result.solution.w[end], T)
+        assert_no_upcast(result.traces[end], T)
+        assert_no_upcast(result.stats.residuals, T)
+        assert_no_upcast(energy, T)
+        if T === Float64
+            flow, q0, p0 = step_map(problem, method)
+            @test MSI.symplecticity_defect(flow, q0, p0).defect < 1e-8
+        end
+    end
+end
+
+@testset "The rotating wave: order and angular momentum" begin
+    params = PeriodicVectorWave.default_parameters()
+    ω = PeriodicVectorWave.frequency(params)
+    a = params.a
+    method = MethodOfLines(periodic_ansatz(), [a, 0, 0, a, 0, 0, 0, 0])
+    @testset "T = $T, h = $h" for (T, h) in ((Float64, 0.05), (Float64, 0.025), (
+        Float32, 0.05))
+        problem = PeriodicVectorWave.problem(T = T, timestep = T(h))
+        result = integrate(problem, method)
+        @test all(result.stats.converged)
+        @test relative_error(problem, result) < 2ω^3 * h^2 * 2 / 12
+        J = angular_momenta(momentum_history(problem, method))
+        @test maximum(abs, J .- J[1]) ≤ (T === Float64 ? 1e-12 : 1e-4) * abs(J[1])
+        assert_no_upcast(J, T)
+        assert_no_upcast(result.solution.u[end], T)
+        assert_no_upcast(result.traces[end], T)
+        assert_no_upcast(energy_error(problem, method, result.traces), T)
+    end
+    errors = map((0.05, 0.025)) do h
+        problem = PeriodicVectorWave.problem(T = Float64, timestep = h)
+        relative_error(problem, integrate(problem, method))
+    end
+    @test 1.9 ≤ log2(errors[1] / errors[2]) ≤ 2.1
+end
+
+@testset "The prototype's vector wave data" begin
+    problem = PeriodicVectorWave.prototype_problem(T = Float64)
+    method = MethodOfLines(periodic_ansatz(), [0.6, 0, 0, 0.5, 0, 0, 0, 0])
+    θ̇0 = cache(GeometricIntegrator(problem, method)).θ̇0
+    @test maximum(abs, θ̇0 .- [0, 0.5, 0.4, 0, 0, 0, 0, 0]) ≤ 8 * eps()
+    result = integrate(problem, method)
+    @test all(result.stats.converged)
+    @test maximum(energy_error(problem, method, result.traces)) < 1e-3
+    J = angular_momenta(momentum_history(problem, method))
+    @test maximum(abs, J .- J[1]) ≤ 1e-12 * abs(J[1])
+    flow, q0, p0 = step_map(problem, method)
+    @test MSI.symplecticity_defect(flow, q0, p0).defect < 1e-9
+end
+
+@testset "The Airy layer, fitted and anchored" begin
+    problem = LinearLayer.problem(T = Float64, timespan = (0.0, 1.0), timestep = 0.05)
+    ansatz = airy_ansatz()
+    θ0 = fit_parameters(ansatz, problem, [-1.2, 2.2, 0, 0, 0])
+    assert_no_upcast(θ0, Float64)
+    # the fit's residual at the quadrature nodes, with the bubble and the chain written out here
+    nodes, weights = MSI.nested_quadrature(ansatz, problem)
+    layout = chain_layout(airy_chain())
+    fitted = [4x * (1 - x) * only(airy_chain()([2x - 1], unflatten(layout, θ0)))
+              for x in nodes]
+    initial = vec(problem.ics_function(nodes, problem.params).u)
+    # the fit of this chain reaches a relative residual of 8.9e-4, as the prototype's does
+    @test sqrt(sum(weights .* (fitted .- initial) .^ 2) / sum(weights .* initial .^ 2)) <
+          2e-3
+    method = MethodOfLines(ansatz, θ0; anchor = :kinetic, μ = 5e-2)
+    result = integrate(problem, method)
+    @test all(result.stats.converged)
+    @test relative_error(problem, result) < 5e-2
+    @test maximum(energy_error(problem, method, result.traces)) < 2e-2
+    @test all(u -> abs(first(u)) < 8eps() && abs(last(u)) < 8eps(), result.solution.u)
+    flow, q0, p0 = step_map(problem, method)
+    # the prototype's finite-difference step for this case, whose mass matrix is ill-conditioned
+    @test MSI.symplecticity_defect(flow, q0, p0; eps_fd = 1e-5).defect < 1e-8
+    # the anchor's energy of each trace, ½ μ Σ θ̇ⱼ² over the nonlinear block 1:2 of the chain
+    θs = first.(momentum_history(problem, method))
+    anchors = [5e-2 / 2 * sum(((θs[n + 1] .- θs[n]) ./ 0.05)[1:2] .^ 2) for n in 1:20]
+    @test isapprox(getfield.(result.traces, :anchor), anchors; rtol = 16eps())
+    # energy_error adds the anchor: an anchor energy of (n − 1) δ, far above the field's drift,
+    # makes the deviation grow as n − 1
+    shifted = [merge(trace, (anchor = (n - 1) * 1e3,))
+               for (n, trace) in enumerate(result.traces)]
+    deviation = energy_error(problem, method, shifted)
+    @test deviation[2] > 1
+    @test isapprox(deviation, (0:19) .* deviation[2]; rtol = 1e-6)
+end
+
+@testset "The discrete action, its anchors and its forcing" begin
+    problem = LinearLayer.problem(T = Float64, timespan = (0.0, 1.0), timestep = 0.05)
+    forced = LagrangianPDEProblem(problem.density; ics_function = problem.ics_function,
+        bcs_function = problem.bcs_function, solutions = problem.solutions,
+        timespan = problem.timespan, timestep = problem.timestep, xspan = problem.xspan,
+        xstep = problem.xstep, params = problem.params, forcing = (t, x, p) -> t + x^2)
+    ansatz = airy_ansatz()
+    θ⁰ = [-0.8, 0.3, 0.2, -0.6, 0.7]
+    h = problem.timestep
+    tm = 0.3
+    nodes, weights = MSI.nested_quadrature(ansatz, problem)
+    layout = chain_layout(airy_chain())
+    field(x, θ) = 4x * (1 - x) * only(airy_chain()([2x - 1], unflatten(layout, θ)))
+    rng = Xoshiro(20261214)
+    @testset "pair $k" for k in 1:3
+        θa = θ⁰ .+ [randn(rng) for _ in 1:5] ./ 10
+        θb = θa .+ [randn(rng) for _ in 1:5] ./ 50
+        θm = (θa .+ θb) ./ 2
+        θ̇ = (θb .- θa) ./ h
+        S(μ, anchor, p = problem) = step_action(
+            MethodOfLines(ansatz, θ⁰; anchor, μ, gauge_check = false), p, θa, θb, tm)
+        # relative to the action: the difference of two actions carries their round-off
+        kinetic = h * 0.3 / 2 * sum(θ̇[1:2] .^ 2)
+        @test isapprox(S(0.3, :kinetic), S(0.0, :kinetic) + kinetic; rtol = 16eps())
+        positional = -h * 0.3 / 2 * sum((θm[1:2] .- θ⁰[1:2]) .^ 2)
+        @test isapprox(S(0.3, :positional), S(0.0, :positional) + positional; rtol = 16eps())
+        work = h * sum(weights[r] * (tm + nodes[r]^2) * field(nodes[r], θm)
+        for r in eachindex(nodes))
+        @test isapprox(S(0.0, :kinetic, forced), S(0.0, :kinetic) + work; rtol = 16eps())
+    end
+end
+
+@testset "Guards" begin
+    sine_gordon = SineGordon.problem(timespan = (0.0, 2.0), timestep = 0.05)
+    layer = LinearLayer.problem(timespan = (0.0, 1.0), timestep = 0.05)
+    wave = PeriodicVectorWave.problem()
+    build(problem, method) = () -> GeometricIntegrator(problem, method)
+    raw = NestedSymbolicAnsatz(raw_chain(); x_boundary = Free(), ncells = 16, nq = 4)
+    θraw = collect(range(0.3, 1.1; length = 8))
+    @test refuses(build(layer, MethodOfLines(raw, θraw)), ArgumentError,
+        r"^the tangent map ∂u/∂θ at the initial parameters has nullity [1-9]")
+    @test cache(GeometricIntegrator(layer, MethodOfLines(raw, θraw; gauge_check = false))) isa
+          MSI.MethodOfLinesCache{Float64}
+    @test refuses(build(layer, MethodOfLines(airy_ansatz(), [-1.2, 2.2, 0, 0, 0])),
+        ArgumentError, r"^the tangent map ∂u/∂θ at the initial parameters has nullity 2 ")
+    @test refuses(() -> MethodOfLines(airy_ansatz(), [1.0, 2.0, 3.0]), ArgumentError,
+        r"^the chain has 5 parameters, got 3$")
+    @test refuses(() -> MethodOfLines(airy_ansatz(), [NaN, 2.2, 1, 1, 1]), ArgumentError,
+        r"^the parameters must be finite")
+    @test refuses(() -> MethodOfLines(airy_ansatz(), [Inf, 2.2, 1, 1, 1]), ArgumentError,
+        r"^the parameters must be finite")
+    @testset "μ = $μ" for μ in (-1, -eps(), NaN, Inf)
+        @test refuses(() -> MethodOfLines(airy_ansatz(), [-1.2, 2.2, 1, 1, 1]; μ),
+            ArgumentError, r"^μ must be finite and non-negative")
+    end
+    @test refuses(() -> MethodOfLines(airy_ansatz(), [-1.2, 2.2, 1, 1, 1]; anchor = :mass),
+        ArgumentError, r"^anchor must be :kinetic or :positional, got :mass$")
+    @test refuses(build(wave, MethodOfLines(kink_ansatz(), [1.0, 0.0])), DimensionMismatch,
+        r"^the chain has 1 outputs and the problem 2 components$")
+    @test refuses(
+        build(wave, MethodOfLines(periodic_ansatz(; modes = (1,)), zeros(8) .+ 0.1)),
+        DimensionMismatch, r"^the chain has 4 inputs and the embedding of Periodic\(\)")
+    @test refuses(
+        build(wave,
+            MethodOfLines(periodic_ansatz(; quadrature_span = (0, 1)), [
+                0.5, 0, 0, 0.5, 0, 0, 0, 0])),
+        ArgumentError, r"^a periodic ansatz integrates over the problem's xspan")
+    dirichlet_kink = NestedSymbolicAnsatz(kink_chain(); x_boundary = Dirichlet(), ncells = 8)
+    @test refuses(
+        build(sine_gordon, MethodOfLines(dirichlet_kink, [1.0, 0.0])), ArgumentError,
+        r"^a Dirichlet ansatz vanishes at both ends; the problem's side data of u at t₀")
+    @test refuses(
+        () -> energy_error(layer, MethodOfLines(airy_ansatz(), [-1.2, 2.2, 1, 1, 1]), []),
+        ArgumentError, r"^the run stored no trace, so it has no energy")
+    @test refuses(() -> NestedSymbolicAnsatz(kink_chain(); ncells = 0), ArgumentError,
+        r"^ncells must be at least 1")
+    @test refuses(
+        () -> NestedSymbolicAnsatz(kink_chain(); ncells = 4, nq = 0), ArgumentError,
+        r"^nq must be at least 1")
+    @test refuses(
+        () -> NestedSymbolicAnsatz(kink_chain(); x_boundary = Periodic(), modes = (1, 0),
+            ncells = 4),
+        ArgumentError, r"^modes must be a tuple of positive integers")
+    @test refuses(
+        () -> NestedSymbolicAnsatz(kink_chain(); ncells = 4, quadrature_span = (1, 0)),
+        ArgumentError, r"^quadrature_span must be two finite increasing numbers")
+end
+
+@testset "The convergence of a step's record" begin
+    options = GeometricSolvers.Options(Float64; f_abstol = 1e-14, x_abstol = 0.0,
+        x_reltol = 1e-15)
+    x = [3.0, 4.0]  # ‖x‖₂ = 5, so the step test holds for ‖Δx‖₂ ≤ 5e-15
+    status(code, stepnorm) = GeometricSolvers.SolverStatus{Float64}(code, Int32(3), 1e-13,
+        stepnorm, Int32(0), false)
+    converged(code, stepnorm) = MSI.step_test_converged(status(code, stepnorm), x, options)
+    @test converged(GeometricSolvers.SUCCESS, 1.0)
+    @test converged(GeometricSolvers.STALLED, 4e-15)
+    @test converged(GeometricSolvers.STALLED, 5e-15)
+    @test !converged(GeometricSolvers.STALLED, 6e-15)
+    @test converged(GeometricSolvers.STALLED, 0.0)
+    @test !converged(GeometricSolvers.MAXITERS, 4e-15)
+end
+
+@testset "The quality entry on the forced problem" begin
+    make = Dict(QUALITY_METHODS)["method of lines"]
+    @testset "T = $T, D = $D" for (T, D) in Iterators.product(QUALITY_TYPES, QUALITY_COMPONENTS)
+        problem = quality_forced_problem(T, D)
+        method = make(T, D)
+        result = integrate(problem, method)
+        @test length(result.stats.converged) == 2
+        @test all(result.stats.converged)
+        @test result.solution.u[end] != result.solution.u[0]
+        assert_no_upcast(result.solution.u[end], T)
+    end
+end
+
+@testset "The embeddings" begin
+    layout = chain_layout(periodic_chain())
+    θ = [0.6, -0.2, 0.3, 0.5, -0.4, 0.1, 0.7, -0.3]
+    W = reshape(θ, 2, 4)
+    span = (0.5, 2.0)
+    ansatz = periodic_ansatz()
+    @testset "x = $x" for x in (0.5, 0.9, 1.7, 2.0)
+        φ = 2π * (x - 0.5) / 1.5
+        features = [cos(φ), sin(φ), cos(3φ), sin(3φ)]
+        @test MSI.nested_field(ansatz, unflatten(layout, θ), x, span) ≈ W * features rtol = 16eps()
+    end
+    kink = NestedSymbolicAnsatz(kink_chain(); x_boundary = Dirichlet(), ncells = 4)
+    klayout = chain_layout(kink_chain())
+    @testset "Dirichlet at x = $x" for x in (0.5, 1.1, 2.0)
+        ξ = 2 * (x - 0.5) / 1.5 - 1
+        bubble = 4 * (x - 0.5) * (2.0 - x) / 1.5^2
+        @test only(MSI.nested_field(kink, unflatten(klayout, [0.7, 0.2]), x, span)) ≈
+              bubble * 4atan(exp(0.7ξ + 0.2)) atol = 16eps()
+    end
+end

@@ -44,7 +44,8 @@ const TESTS = [
         "Co-moving spline ansatz" => "ansatz/comoving_spline.jl",
         "Symbolic ansatz" => "ansatz/symbolic.jl",
         "Network ansatz" => "ansatz/network.jl",
-        "Network ansatz: cases" => "ansatz/network_cases.jl"
+        "Network ansatz: cases" => "ansatz/network_cases.jl",
+        "Nested symbolic ansatz" => "ansatz/nested_symbolic.jl"
     ],
     "couplings" => [
         "Weak multipliers" => "couplings/weak_multipliers.jl",
