@@ -1220,23 +1220,61 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 - location: `src/ansatz/variational_ftt.jl` `audit = legendre_nondegeneracy(M₀)`
 - evidence: the rows of the mass matrix carry different units (amplitude, centre, width), so its
-  smallest singular value relative to its largest changes with the side of the box. The state of
-  the collision case moved to a box of side `1e8` in `Float64`, or of side `1.3e4` or `1e-4` in
-  `Float32`, is refused as degenerate, with `σ_min = 0.34` and `σ_max = 6.1e14` at side `1e8`
-  (critic probe of the G1 branch). The spec of the part decides the start check as
-  `legendre_nondegeneracy` at its default `rtol`; a test independent of the scale needs a scaling
-  of the mass matrix by its diagonal before the audit, and a decision on that form.
+  smallest singular value relative to its largest changes with the side of the box. The collision
+  state of `test/ansatz/variational_ftt.jl` (`COLLISION_Q0`, `COLLISION_V0`, `nq = 48`,
+  `inertia = 0`) on the box `[0, s]²`, scaled as in K132, audited at the start by
+  `legendre_nondegeneracy(vftt_mass_matrix(problem, ansatz, q₀))` (Julia 1.13.5, GeometricSolvers
+  0.1.9, the package at `cd1ff88`):
+
+  ```
+  T        s      nondegenerate  smin       smax
+  Float64  1e-4   true           1.94e-11   0.562
+  Float64  1      true           1.94e-3    0.562
+  Float64  1e6    true           0.344      6.06e10
+  Float64  1e8    false          0.344      6.06e14
+  Float32  1e-4   false          6.49e-12   0.562
+  Float32  1e-2   false          1.95e-7    0.562
+  Float32  1      true           1.94e-3    0.562
+  Float32  100    true           0.344      606
+  Float32  3e3    false          0.344      5.45e5
+  ```
+
+  `integrate` refuses each state of a `false` row with "the mass matrix at the start is
+  degenerate". The check is `legendre_nondegeneracy` at its default `rtol`; a test independent of
+  the scale needs a scaling of the mass matrix by its diagonal before the audit, and a decision on
+  that form.
 - kind: found late
 - found: 2026-12-14, the clause "Value guards of the ansatz and the start" of the G1 spec
 
-### K132 · The step of `VariationalFTTAnsatz` stops at an absolute residual, so a box of large scale reports `converged` at a residual far above the round-off floor.
+### K132 · The step of `VariationalFTTAnsatz` stops at the absolute `f_abstol = 512 eps(T)`, so on a box of side a few tens its solves fail, or report success with a residual above that stop.
 
 - location: `src/ansatz/variational_ftt.jl` `options = GeometricSolvers.Options(T; f_abstol = 512 * eps(T),`
-- evidence: the solve stops at `f_abstol = 512 eps(T)` with `f_reltol = 0`, which does not scale
-  with the size of the action. At box side `1.3e4` in `Float64` a run reports `converged = true`
-  with a largest step residual of `1.49e-8`: the solve ends on GeometricSolvers' step test before
-  the residual reaches `f_abstol` (critic probe of the G1 branch). The spec of the part decides the
-  stop as `f_abstol = 512 eps(T)` with `min_iterations = 2`; a stop relative to the size of the
-  gradient needs a decision on that form, shared with G2.
-- kind: found late
+- evidence: the stop has `f_reltol = 0` and does not scale with the action, whose terms grow as
+  `s^d` on a box of side `s`. The collision case of `test/ansatz/variational_ftt.jl`
+  (`collision_problem`, `COLLISION_Q0`, `COLLISION_V0`, `nq = 48`, `inertia = 0`, 60 steps of
+  `0.015`) on the box `[0, s]²`, with the centres, the centre velocities and `c` multiplied by
+  `s` and the amplitudes, the widths, `m`, `β` and the time step unchanged, so that every term of
+  the density scales as `s²` and the dynamics in box units do not change (Julia 1.13.5,
+  GeometricSolvers 0.1.9, 12 BLAS threads, the package at `cd1ff88`). "failed" counts the solves
+  that do not return `SUCCESS`, "above" the steps whose residual lies above the stop:
+
+  ```
+  T        s       converged  failed  above  max residual / stop  max energy_error
+  Float64  1       true        0       0          0.22           0.005654387042627
+  Float64  10      true        0       0          0.61           0.005654387042620
+  Float64  30      false      10      23          4.16           0.005654387042623
+  Float64  1.3e4   false      25      60     573440              0.005654387042623
+  Float32  1       true        0       0          0.048          0.0056657
+  Float32  10      true        0       0          0.82           0.0056544
+  Float32  30      false      13      22          2.63           0.0056593
+  ```
+
+  At `s = 30` in `Float64` the run is correct: its largest `energy_error` agrees with `s = 1` to
+  `4e-15`, and `q[1, end]` to `3e-14`. Its failed solves are steps 27, 33, 39, 40, 42, 48 and four
+  more, and 13 further steps end on GeometricSolvers' step test with `SUCCESS` and a residual above
+  the stop. This is the pattern of K127 for the space-time families and of K141 for `kvh_step`. A
+  round-off bound that replaces the absolute stops through `default_options` does not reach
+  `vftt_stepper`, which sets its own options. The resolution adopts #121's `roundoff_bound` in
+  `vftt_stepper` once #121 merges, as K141 does for `kvh_step`.
+- kind: defect
 - found: 2026-12-14, the decision "Stop of a step" of the G1 spec

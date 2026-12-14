@@ -8,6 +8,14 @@
 # `uptime`, the Julia version, both times and their ratio, and exits non-zero when the time at
 # `d = 6` is not below `40×` that at `d = 2`. The test file asserts the allocation ratio; no test
 # asserts a wall time.
+#
+# The source of the bound is the cost model of a step. One evaluation of the Lagrangian costs
+# `O(d R² nq + d³ R² + d R⁴ nq)` (the docstring of `VariationalFTTAnsatz`): 1312 at `d = 2` and
+# 4704 at `d = 6` for `R = 2` and `nq = 32`, a factor 3.6. The Newton solve differentiates it in
+# forward mode over the `n = R(1 + 2d)` unknowns, 10 and 26: the gradient in `n` directions, a
+# further factor 2.6, and the Jacobian in `n²`, a further factor 6.8. The expected ratio is so
+# about 9 where the gradients dominate and about 24 where the Jacobians do; the bound `40` is that
+# 24 with a margin of 1.6 for the load of the machine.
 
 using MultisymplecticIntegrators
 using Printf

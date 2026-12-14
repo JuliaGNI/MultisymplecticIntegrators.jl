@@ -4,7 +4,7 @@ using JET
 using LinearAlgebra: svdvals
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: vftt_field, vftt_lagrangian, vftt_mass_matrix, vftt_step,
-                                  vftt_run, vftt_step!
+                                  vftt_run, vftt_step!, vftt_stepper, vftt_model
 using Random: Xoshiro
 using Test
 
@@ -133,6 +133,12 @@ function step_residual(problem, ansatz, result, k)
     return maximum(abs, ForwardDiff.gradient(S, result.q[:, k]) .+ result.p[:, k])
 end
 
+# The stop of the solve of a step: `f_abstol` of the options that `vftt_stepper` sets.
+function step_stop(problem, ansatz)
+    model = vftt_model(problem, ansatz)
+    return vftt_stepper(model, timestep(problem), length(ansatz.q₀)).options.f_abstol
+end
+
 # The step of `vftt_run` that reports the solve of call `j` as failed and returns the values of
 # `vftt_step!` otherwise.
 function fail_at(j)
@@ -173,7 +179,6 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
             (3, 16, ((0.0, 1.0), (-0.5, 1.5), (0.25, 1.0)))),
         T in (Float64, Float32)
 
-        rtol = T === Float64 ? 1e-12 : 5e-4
         problem = SeparableLagrangianPDEProblem(;
             xspan = sides, timespan = (zero(T), one(T)),
             timestep = T(0.1), c = 0.5, m = 0.5, β = 1)
@@ -183,8 +188,15 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
             ansatz = VariationalFTTAnsatz(q, q̇; nq, inertia = 1e-4)
             L, E = vftt_lagrangian(problem, ansatz, q, q̇)
             L_grid, E_grid = grid_action(sides, nq, (0.5, 0.5, 1.0), Float64(T(1e-4)), q, q̇)
-            @test abs(L - L_grid) ≤ rtol * abs(L_grid)
-            @test abs(E - E_grid) ≤ rtol * abs(E_grid)
+            # The error source is the rounding of the sums: the contractions sum `nq` nodes per
+            # axis in `T`, and the reference sums the `nq^d` grid points in `Float64`. A sum of
+            # `N` terms rounds to at most `N eps` times the sum of its absolute terms, which is
+            # `T_kin + V = E_grid` here, since every term of the density is non-negative. Relative
+            # to `abs(L_grid)`, the bound is `E_grid / abs(L_grid)` times larger: the cancellation
+            # in `T_kin - V`.
+            tol = (nq * eps(T) + nq^d * eps(Float64)) * E_grid
+            @test abs(L - L_grid) ≤ tol
+            @test abs(E - E_grid) ≤ tol
             assert_no_upcast(L, T)
             assert_no_upcast(E, T)
         end
@@ -248,7 +260,9 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         @test result.times[end] ≈ T(0.9)
         @test result.q[:, 1] == T.(COLLISION_Q0)
         @test result.q[:, 2] != result.q[:, 1]
-        @test maximum(result.residual) < (T === Float64 ? 1e-12 : 5e-4)
+        # The solve of each step stops at `step_stop`; a step that ends on GeometricSolvers' step
+        # test above it (K132) fails here.
+        @test maximum(result.residual) ≤ step_stop(problem, ansatz)
         # The residual against an independent gradient of the discrete action, to the rounding of
         # a sum of the size of the momentum.
         for k in (1, 60)
@@ -296,7 +310,8 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         result = scaling[(T, d)]
         @test size(result.q) == (2 * (1 + 2d), 16)
         @test result.converged
-        @test maximum(result.residual) < (T === Float64 ? 1e-12 : 5e-4)
+        # The solve of each step stops at `step_stop` (K132).
+        @test maximum(result.residual) ≤ step_stop(problem, ansatz)
         @test maximum(energy_error(problem, ansatz, result)) < 5e-3
         @test trace_deviation(result.energy, scaling[(Float64, d)].energy) < 1e-4
         assert_no_upcast(typed_fields(result), T)
@@ -476,13 +491,16 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         # One rank runs, on a time span that starts away from zero and a box away from the origin.
         one_rank = SeparableLagrangianPDEProblem(; xspan = ((0.5, 1.5), (-1.0, 0.0)),
             timespan = (0.3, 0.345), timestep = 0.015, c = 0.5, m = 0.5, β = 1)
-        result = integrate(one_rank,
-            VariationalFTTAnsatz([q[1]; q[2] + 0.5; q[3] - 1; q[4:5]], q̇[1:5]; nq = 32))
+        one_rank_ansatz = VariationalFTTAnsatz(
+            [q[1]; q[2] + 0.5; q[3] - 1; q[4:5]], q̇[1:5];
+            nq = 32)
+        result = integrate(one_rank, one_rank_ansatz)
         @test result.converged
         @test size(result.q) == (5, 4)
         @test result.times ≈ [0.3, 0.315, 0.33, 0.345] rtol=8 * eps(Float64)
         @test result.q[:, end] != result.q[:, 1]
-        @test maximum(result.residual) < 1e-12
+        # The solve of each step stops at `step_stop` (K132).
+        @test maximum(result.residual) ≤ step_stop(one_rank, one_rank_ansatz)
     end
 
     @testset "inference, JET and the type, $T" for T in (Float64, Float32)
