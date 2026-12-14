@@ -75,10 +75,13 @@ keeping.
     stopped each step after one iteration far above that floor; `fixed_boundary_f_reltol(Float32)`
     stays `3.0f-2`. The `Float32` default sets `min_iterations = 1` too, so that a step whose
     first residual already lies below `8e-5`, as with data of small amplitude, takes one iteration
-    and does not end at its guess recorded as converged; at `Float64` the family keeps
-    GeometricSolvers' `min_iterations = 0`. A caller's `f_abstol` or `f_reltol` keyword replaces
-    the default of that key alone, so a caller who names `f_reltol` on a round-off family solves
-    at the family's `f_abstol` beside it.
+    and does not end at its guess recorded as converged; the minimum holds under a positive
+    `max_iterations` only, so that a cap of zero (and a negative cap with `LevenbergMarquardt`)
+    still builds a solve that takes no step, as at `Float64`, and does not fail at construction with
+    "max_iterations = 0 is below min_iterations = 1"; a `min_iterations` that the caller names is
+    kept as given. At `Float64` the family keeps GeometricSolvers' `min_iterations = 0`. A caller's
+    `f_abstol` or `f_reltol` keyword replaces the default of that key alone, so a caller who names
+    `f_reltol` on a round-off family solves at the family's `f_abstol` beside it.
     These defaults are absolute: they assume residuals of order one, as in
     the measured problems, and scale with neither the state nor the mesh. On `Wave` with its data
     multiplied by `s`, steps of a tensor B-spline slab fail from `s = 26` (direct solve,

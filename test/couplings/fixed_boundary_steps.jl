@@ -662,6 +662,32 @@ end
     @test all(≥(1), result.stats.iterations)
 end
 
+@testset "a Float32 step capped at zero iterations" begin
+    # The family's `Float32` minimum of one iteration holds under a positive cap only: a cap of zero
+    # takes no step under either solver, as at `Float64`, and so does Levenberg–Marquardt's cap
+    # below zero. A caller who names the minimum keeps it, and is refused under a cap of zero.
+    problem = clause_problem(:wave; T = Float32)
+    method = SpaceTimeGalerkin(clause_ansatz(problem), FixedBoundary())
+    build(s; kwargs...) = GeometricIntegrator(problem, method; solver = s, kwargs...)
+    for s in (FAMILY_NEWTON, LevenbergMarquardt())
+        o = solver(build(s; max_iterations = 0)).options
+        @test (o.min_iterations, o.max_iterations) == (0, 0)
+        o = solver(build(s; max_iterations = 5)).options
+        @test (o.min_iterations, o.max_iterations) == (1, 5)
+        @test_throws r"^ArgumentError: max_iterations = 0 is below min_iterations = 1$" build(
+            s; max_iterations = 0, min_iterations = 1)
+        run = @test_logs (:warn, r"^GeometricSolvers returned MAXITERS at timestep n=1 ") (
+            :warn, r"^The nonlinear solve did not converge at timestep n=1: ") integrate(build(
+            s; max_iterations = 0))
+        @test run.stats.iterations == [0]
+        @test run.stats.converged == [false]
+        @test isapprox(only(run.stats.residuals), only(run.stats.initial_residuals);
+            rtol = 8 * eps(Float32))
+    end
+    o = solver(build(LevenbergMarquardt(); max_iterations = -1)).options
+    @test (o.min_iterations, o.max_iterations) == (0, 0)
+end
+
 @testset "N14 one converged slab under GeometricSolvers.Newton" begin
     # The step is judged by the family's rule, and its initial residual is the norm of the residual
     # at the same guess as the default run's.

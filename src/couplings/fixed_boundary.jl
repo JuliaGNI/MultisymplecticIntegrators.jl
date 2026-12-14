@@ -246,6 +246,19 @@ if !@isdefined(FixedBoundaryData)
         return merge(options, (f_reltol = fixed_boundary_f_reltol(T),))
     end
 
+    @doc """
+        resolved_min_iterations(options)
+
+    The solver options with their `min_iterations` filled in where [`default_options`](@ref) hands
+    it on as `nothing`, at `Float32`: one iteration under a positive `max_iterations`, and none
+    under a cap of zero or below, so that such a cap is solved as at every other element type. A
+    caller's own `min_iterations`, and options that name none, come back as they are.
+    """
+    function resolved_min_iterations(options::NamedTuple)
+        get(options, :min_iterations, 0) === nothing || return options
+        return merge(options, (min_iterations = clamp(options.max_iterations, 0, 1),))
+    end
+
 else
     # ---- the second pass: the methods that dispatch on the network's ansatz and block ----------
 
@@ -410,8 +423,9 @@ else
 
     The family's solver options: a step converges on the rule of `step_converged`, and a solve is
     capped at 300 iterations. At `Float32` a step converges at `f_abstol = 8e-5` and
-    `f_reltol = 0`, after one iteration at least (`min_iterations = 1`): on `Wave` at its default
-    parameters, `h = xstep = 0.05` and `xspan = (0, 1)`, with
+    `f_reltol = 0`, after one iteration at least under a positive cap (`min_iterations = 1`, and
+    none under a cap of zero or below): on `Wave` at its default parameters,
+    `h = xstep = 0.05` and `xspan = (0, 1)`, with
     `FixedBoundaryNetwork(Sx = 8, St = 10, bubble_form = :abg, ncells = 20, nq = (6, 4))`, the
     floor of the residual is `7.3e-6` and `2.2e-6` on the first two steps, the only ones measured
     (`scripts/tolerance_floors.jl`, case `fb-wave`), and the relative tolerance
@@ -427,14 +441,16 @@ else
     `GeometricIntegrator` merges these defaults into the caller's keywords before any solver is
     built: the family's `initsolver` resolves it from [`fixed_boundary_f_reltol`](@ref) once the
     caller's own keywords are known, so that a caller who names an `f_reltol` at an element type
-    the family has not measured is not refused for it.
+    the family has not measured is not refused for it. At `Float32` the minimum of iterations is
+    handed on as `nothing` for the same reason: [`resolved_min_iterations`](@ref) sets it once the
+    caller's cap is known.
     """
     function default_options(
             method::SpaceTimeGalerkin{<:FixedBoundaryNetwork},
             problem::LagrangianPDEProblem)
         T = datatype(problem)
         if T === Float32
-            return (f_abstol = 8.0f-5, f_reltol = 0.0f0, min_iterations = 1,
+            return (f_abstol = 8.0f-5, f_reltol = 0.0f0, min_iterations = nothing,
                 max_iterations = LM_MAX_ITERATIONS)
         end
         return (f_abstol = zero(T), f_reltol = nothing,
@@ -451,10 +467,10 @@ else
     `GeometricIntegrator` merges those defaults into the caller's keywords before any solver is
     built. Here the caller's own keywords are known: a caller who names an `f_reltol` keeps it, and
     one who names none is solved at [`fixed_boundary_f_reltol`](@ref) of the problem's element
-    type, or refused at an element type the family has not measured. The family's other options,
-    its `f_abstol` (`8e-5` at `Float32`, `0` at every other element type), the `Float32`
-    `f_reltol = 0` and `min_iterations = 1`, and the cap of 300 iterations, reach the solver as the
-    caller's own options do.
+    type, or refused at an element type the family has not measured. At `Float32` the minimum of
+    iterations is resolved here too, by [`resolved_min_iterations`](@ref). The family's other
+    options, its `f_abstol` (`8e-5` at `Float32`, `0` at every other element type), the `Float32`
+    `f_reltol = 0`, and the cap of 300 iterations, reach the solver as the caller's own options do.
 
     A `GeometricSolvers.Newton` reaches this method with its linear solve settled: an
     `SVDFactorization` with no cut of its own is cut at [`fixed_boundary_qr_cut`](@ref) first. Any
@@ -463,7 +479,8 @@ else
     function initsolver(solvermethod::GeometricSolvers.NonlinearMethod,
             method::SpaceTimeGalerkin{<:FixedBoundaryNetwork}, caches::CacheDict, p;
             kwargs...)
-        options = resolved_f_reltol(values(kwargs), eltype(nlsolution(caches)))
+        options = resolved_min_iterations(
+            resolved_f_reltol(values(kwargs), eltype(nlsolution(caches))))
         return invoke(initsolver,
             Tuple{GeometricSolvers.NonlinearMethod, GeometricMethod, CacheDict, Any},
             solvermethod, method, caches, p; options...)
@@ -488,7 +505,8 @@ else
     @doc """
         initsolver(solvermethod::LevenbergMarquardt, method, caches, p; kwargs...)
 
-    The Levenberg–Marquardt solver a caller may name, its tolerance resolved as above.
+    The Levenberg–Marquardt solver a caller may name, its tolerance and its minimum of iterations
+    resolved as above.
 
     It is a method of its own because the method of [`LevenbergMarquardt`](@ref) for every
     `GeometricMethod` and the family's method for every GeometricSolvers method would otherwise both
@@ -497,7 +515,8 @@ else
     function initsolver(solvermethod::LevenbergMarquardt,
             method::SpaceTimeGalerkin{<:FixedBoundaryNetwork}, caches::CacheDict, p;
             kwargs...)
-        options = resolved_f_reltol(values(kwargs), eltype(nlsolution(caches)))
+        options = resolved_min_iterations(
+            resolved_f_reltol(values(kwargs), eltype(nlsolution(caches))))
         return invoke(
             initsolver, Tuple{LevenbergMarquardt, GeometricMethod, CacheDict, Any},
             solvermethod, method, caches, p; options...)
