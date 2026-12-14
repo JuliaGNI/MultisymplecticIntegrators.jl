@@ -109,10 +109,24 @@ end
         sample = Array{T, 3}(undef, qt, qx, 1)
         M.evaluate!(sample, PreviousSlab(), c, ansatz, problem, nothing)
         xq = space_quadrature_nodes(ansatz)
-        scale = T(100) * eps(T) * maximum(abs, sample)
+        tn = c.ansatz.tabulation.time.node
+        top = c.ansatz.top_derivatives
+        # The extrapolation evaluates the top time cell's polynomial beyond its end, at t̂ = 1 + δ,
+        # so an error in the coefficients reaches the sample multiplied by the growth
+        # `G = max_δ Σ_a |b_a(1 + δ)|` of that cell's time basis; the space basis sums to one. The
+        # projection leaves about 10 eps(T) max|c| of rounding in the coefficients, and
+        # max|c| < max|sample| / 2 for this field, which grows in t̂: at most 5 G eps(T) max|sample|.
+        # The bound 8 G eps(T) max|sample| covers that and the rounding of the Taylor sum.
+        growth = maximum(tn) do δ
+            sum(axes(top, 1)) do a
+                abs(sum(top[a, k + 1] * δ^k / factorial(k) for k in 0:(size(top, 2) - 1)))
+            end
+        end
+        @test 2 * maximum(abs, c.ansatz.coeffs) < maximum(abs, sample)
+        scale = 8 * growth * eps(T) * maximum(abs, sample)
         for q in 1:qt, r in 1:qx
 
-            u = one(T) + c.ansatz.tabulation.time.node[q]
+            u = one(T) + tn[q]
             @test abs(sample[q, r, 1] - field(u, xq[r])) ≤ scale
         end
     end
