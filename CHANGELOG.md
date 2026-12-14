@@ -1210,9 +1210,10 @@ keeping.
   asserts `@inferred residual!(b, x, sol, params, int)` and `@inferred cache(int, T)`, and
   `test/quality/jet.jl` asserts that `JET.report_opt` with
   `target_modules = (MultisymplecticIntegrators,)` reports nothing on either. Both run in the `quality`
-  group over 80 entries, built in `test/helpers/quality_cases.jl`: nine of the ten pairs of an
+  group over 88 entries, built in `test/helpers/quality_cases.jl`: nine of the ten pairs of an
   ansatz and a coupling that `SpaceTimeGalerkin` accepts, with a network's two modes counted apart
-  (all but a `:last_layer` network under `HardConstraintLifting`), and `BoxScheme()`, in `Float64`
+  (all but a `:last_layer` network under `HardConstraintLifting`), `BoxScheme()` and a
+  `MethodOfLines`, in `Float64`
   and `Float32`, with `D = 1` and `D = 2`, unforced and forced. The unforced entries run on
   `Wave.problem` (`D = 1`) and `VectorWave.problem` (`D = 2`) with `sol = nothing`; the forced ones
   on the manufactured problem of `test/helpers/manufactured.jl`, whose forcing returns a real number
@@ -1230,7 +1231,7 @@ keeping.
 - **Every method type of the package keeps the contract of `GeometricBase.AbstractMethod`, and a
   test checks it.** `test/quality/interface.jl`, in the `quality` group, asserts that
   `GeometricBase.interface_violations` finds no entry on one instance of each concrete method type
-  the package owns: the ten methods of the inference and JET checks at `Float64` and `D = 1`, the
+  the package owns: the eleven methods of the inference and JET checks at `Float64` and `D = 1`, the
   B-spline ansatz under the coefficient restriction with `linear_solver = true`,
   `LevenbergMarquardt(variable_projection = true)`, and `T()` of each owned type with a
   constructor of no argument, which are `BoxScheme` and `LevenbergMarquardt`. The methods are

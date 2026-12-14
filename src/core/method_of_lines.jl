@@ -41,8 +41,8 @@ round-off of `θ` with its last step within the step test and the residual test 
 GeometricSolvers reports as `STALLED`, and its residual at most the Frobenius norm of the step
 equation's Jacobian times the bound of the step test. The step returns such a status with the
 code `SUCCESS`, as [`step_status`](@ref) does, so that GeometricIntegratorsBase's run accepts the
-step, and every other status as the solver returned it; [`solve_stats`](@ref) records whether the returned code is
-`SUCCESS`, and the solve's residual norm beside it.
+step, and every other status as the solver returned it; [`solve_stats`](@ref) records whether the
+returned code is `SUCCESS`, and the solve's residual norm beside it.
 
 # The output
 
@@ -57,8 +57,9 @@ positional one, at the midpoint. [`energy_error`](@ref) reads it.
 The constructor throws an `ArgumentError` for parameters of another length than the chain's, for
 a parameter that is not finite, for a `μ` that is negative or not finite, each as the `Float64`
 that the method stores, and for an `anchor` other than `:kinetic` and `:positional`. The cache,
-which `GeometricIntegrator` and [`integrate`](@ref) build, throws a `DimensionMismatch` where the chain's output dimension differs from the problem's
-components or its input dimension from the embedding's, and an `ArgumentError` for `Periodic()`
+which `GeometricIntegrator` and [`integrate`](@ref) build, throws a `DimensionMismatch` where the
+chain's output dimension differs from the problem's components or its input dimension from the
+embedding's, and an `ArgumentError` for `Periodic()`
 with a `quadrature_span` other than the problem's `xspan`, for `Dirichlet()` on a problem whose side
 data of `u` at `t₀` exceeds `√eps(T) max(1, max|u₀|)` in absolute value, and, with
 `gauge_check = true`, where the tangent map `∂u/∂θ(x_r; θ⁰)` at the nodes of the rule has a
