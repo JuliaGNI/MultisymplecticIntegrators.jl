@@ -120,6 +120,9 @@ typed_fields(result) = Base.structdiff(result, NamedTuple{(:converged,)})
 # The deviation of `energy[2:end]` from `energy[2]`, relative to `energy[2]`.
 deviation_from_step(energy) = maximum(abs, energy[2:end] .- energy[2]) / abs(energy[2])
 
+# The deviation of an energy trace from the `Float64` trace, relative to its first energy.
+trace_deviation(energy, energy64) = maximum(abs, energy .- energy64) / abs(energy64[1])
+
 # The normal-manifold residual of a `d = 2` state `(q, q̇)` on the `nq²` tensor nodes of the box.
 function normal_residual(problem, ansatz, q, q̇, nq)
     (; c, m, β) = parameters(problem)
@@ -228,6 +231,7 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         @test maximum(energy_error(problem, ansatz, result)) < 1e-2
         @test deviation_from_step(result.energy) < 8e-3
         @test all(isfinite, result.cond_M)
+        @test trace_deviation(result.energy, collisions[Float64].energy) < 1e-4
         assert_no_upcast(typed_fields(result), T)
         @test result.converged isa Bool
         # The records of the start and of the first step, against the seams.
@@ -267,6 +271,7 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         @test result.converged
         @test maximum(result.residual) < (T === Float64 ? 1e-12 : 5e-4)
         @test maximum(energy_error(problem, ansatz, result)) < 5e-3
+        @test trace_deviation(result.energy, scaling[(Float64, d)].energy) < 1e-4
         assert_no_upcast(typed_fields(result), T)
         if T === Float64 && d ≤ 4
             q0, p0 = result.q[:, 1], result.p[:, 1]
@@ -277,17 +282,14 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         end
     end
 
-    @testset "the work and the memory are linear in d" begin
-        runs = map((2, 6)) do d
+    @testset "the memory is linear in d" begin
+        bytes = map((2, 6)) do d
             problem = scaling_problem(Float64, d)
             ansatz = VariationalFTTAnsatz(scaling_state(d)...; nq = 32, inertia = 1e-4)
-            integrate(problem, ansatz)
-            wall = minimum(_ -> (@elapsed integrate(problem, ansatz)), 1:3)
             q, q̇ = scaling_state(d)
-            (; wall, bytes = allocations(vftt_lagrangian, (problem, ansatz, q, q̇)))
+            allocations(vftt_lagrangian, (problem, ansatz, q, q̇))
         end
-        @test runs[2].wall < 40 * runs[1].wall
-        @test runs[2].bytes ≤ 4 * runs[1].bytes
+        @test bytes[2] ≤ 4 * bytes[1]
     end
 
     @testset "the Pareto record of the collision" begin

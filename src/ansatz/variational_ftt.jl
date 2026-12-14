@@ -294,16 +294,17 @@ end
 
 # The problem, the method and the options of a step, and the workspace of the momenta: a
 # `StationarityProblem` of the action in its first `n` equations and its last `n` unknowns, solved
-# with the datum `p_n`. Every solve takes at least one Newton step: in `Float32` the residual of the
-# extrapolated guess can already lie below `f_abstol`, and a solve that accepts the guess makes the
-# step an extrapolation, whose energy drifts.
+# with the datum `p_n`. Every solve takes at least two Newton steps: in `Float32` the residual of the
+# extrapolated guess, and the remainder of one Newton step, can already lie below `f_abstol`, and a
+# solve that stops there leaves the energy off the `Float64` trace. `Float64` takes two or more
+# steps on every case, so its values do not change.
 function vftt_stepper(model::VFTTModel{d, T}, h::T, n::Int) where {d, T}
     S = VFTTAction(model, h, n)
     problem = GeometricSolvers.StationarityProblem(S; E = 1:n, U = (n + 1):(2n))
     method = GeometricSolvers.Newton(; linsolve = GeometricSolvers.LUFactorization(),
         globalization = GeometricSolvers.Backtracking())
     options = GeometricSolvers.Options(T; f_abstol = 512 * eps(T), f_reltol = zero(T),
-        norm = GeometricSolvers.MaxNorm(), min_iterations = 1)
+        norm = GeometricSolvers.MaxNorm(), min_iterations = 2)
     x = zeros(T, 2n)
     action = Base.Fix2(S, nothing)
     config = GradientConfig(action, x, Chunk{1 + 2d}())
@@ -311,16 +312,14 @@ function vftt_stepper(model::VFTTModel{d, T}, h::T, n::Int) where {d, T}
 end
 
 # One step from `(q_n, p_n)`, starting the solve at `guess`: the state and the momentum at the top,
-# the max norm of `∂S/∂q_n + p_n` at the accepted state, and whether the solve succeeded. The
-# solver's state of GeometricSolvers does not infer, because its chunk follows the length of the
-# iterate at run time, so the step calls `solve` and asserts the type of its result.
+# the max norm of `∂S/∂q_n + p_n` at the accepted state, and whether the solve succeeded. The step
+# calls `solve`, whose result infers, and builds no solver state of its own.
 function vftt_step!(stepper, q_n::AbstractVector{T}, p_n::AbstractVector{T},
         guess::AbstractVector{T}) where {T}
     (; problem, method, options, action, config, x, gradient, n) = stepper
     copyto!(view(x, 1:n), q_n)
     copyto!(view(x, (n + 1):(2n)), guess)
-    x̂, status = GeometricSolvers.solve(problem, x, method, nothing; b = p_n,
-        options)::Tuple{Vector{T}, GeometricSolvers.SolverStatus{T}}
+    x̂, status = GeometricSolvers.solve(problem, x, method, nothing; b = p_n, options)
     gradient!(gradient, action, x̂, config)
     q_next = x̂[(n + 1):(2n)]
     p_next = gradient[(n + 1):(2n)]
@@ -384,7 +383,7 @@ integrator: for each step `[t_n, t_{n+1}]` of the problem's time step `h`, the d
 `S(q_n, q_{n+1}) = h L((q_n + q_{n+1}) / 2, (q_{n+1} - q_n) / h)`, the solve of
 `∂S/∂q_n + p_n = 0` for `q_{n+1}` by GeometricSolvers' `Newton` with `LUFactorization` and
 `Backtracking`, at `f_abstol = 512 eps(T)` and `f_reltol = 0` in the max norm and with at least
-one Newton step, and the momentum
+two Newton steps, and the momentum
 `p_{n+1} = ∂S/∂q_{n+1}`. The start is `(q₀, M(q₀) q̇₀)` of the ansatz, converted to the problem's
 element type `T`; the solve of the first step starts at `q₀ + h q̇₀` and that of step `n + 1` at
 `2q_n - q_{n-1}`.
