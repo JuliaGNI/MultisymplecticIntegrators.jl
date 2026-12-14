@@ -267,6 +267,42 @@ end
         for r in eachindex(nodes))
         @test isapprox(S(0.0, :kinetic, forced), S(0.0, :kinetic) + work; rtol = 16eps())
     end
+    # a forced run solves the step equation of the action at each step's own midpoint time
+    method = MethodOfLines(ansatz, θ⁰; anchor = :kinetic, μ = 0.3)
+    history = momentum_history(forced, method)
+    @testset "step $n" for n in 1:2
+        (θa, pa), (θb, pb) = history[n], history[n + 1]
+        tm = first(forced.timespan) + (n - 1 / 2) * h
+        ∂a = ForwardDiff.gradient(θ -> step_action(method, forced, θ, θb, tm), θa)
+        ∂b = ForwardDiff.gradient(θ -> step_action(method, forced, θa, θ, tm), θb)
+        @test maximum(abs, ∂a .+ pa) < 1e-12
+        @test maximum(abs, ∂b .- pb) < 1e-12
+        @test θb != θa
+    end
+    # the positional anchor's energy of each trace, ½ μ Σ (θₘ,ⱼ − θ⁰ⱼ)² over the block 1:2
+    positional = MethodOfLines(ansatz, θ⁰; anchor = :positional, μ = 0.3)
+    θs = first.(momentum_history(problem, positional))
+    anchors = [0.3 / 2 * sum((((θs[n] .+ θs[n + 1]) ./ 2)[1:2] .- θ⁰[1:2]) .^ 2)
+               for n in 1:20]
+    traces = integrate(problem, positional).traces
+    @test isapprox(getfield.(traces, :anchor), anchors; rtol = 16eps())
+    # θ̇⁰ is the weighted least-squares fit of an initial velocity outside the tangent space, and
+    # p₀ = ∂L̄/∂θ̇ there
+    moving = LagrangianPDEProblem(problem.density;
+        ics_function = (x, p) -> (s = problem.ics_function(x, p);
+            merge(s, (v = sinpi.(3 .* x) .* (1 .+ x) .+ 0 .* s.v,))),
+        bcs_function = problem.bcs_function, timespan = problem.timespan,
+        timestep = problem.timestep, xspan = problem.xspan, xstep = problem.xstep,
+        params = problem.params)
+    c = cache(GeometricIntegrator(moving, MethodOfLines(ansatz, θ⁰)))
+    J = reduce(vcat, [ForwardDiff.gradient(θ -> field(x, θ), θ⁰)' for x in nodes])
+    v0 = sinpi.(3 .* nodes) .* (1 .+ nodes)
+    θ̇⁰ = (sqrt.(weights) .* J) \ (sqrt.(weights) .* v0)
+    @test norm(J * θ̇⁰ .- v0) > 1e-2 * norm(v0)
+    @test isapprox(c.θ̇0, θ̇⁰; rtol = 1e-10)
+    # the layer's kinetic density is ½ v², so p₀ = Σ_r w_r v_r ∂v_r/∂θ̇ = Jᵀ W J θ̇⁰; θ̇⁰ is large
+    # here, and v = J θ̇⁰ cancels to about 1e-12 of p₀
+    @test isapprox(c.p0, J' * (weights .* (J * c.θ̇0)); rtol = 1e-10)
 end
 
 @testset "Guards" begin
@@ -311,6 +347,36 @@ end
     @test refuses(
         () -> energy_error(layer, MethodOfLines(airy_ansatz(), [-1.2, 2.2, 1, 1, 1]), []),
         ArgumentError, r"^the run stored no trace, so it has no energy")
+    @test refuses(
+        () -> fit_parameters(airy_ansatz(), layer, [-1.2, 2.2, 0]), DimensionMismatch,
+        r"^start has 3 entries and the chain")
+    @test refuses(() -> NestedSymbolicAnsatz(kink_chain(); x_boundary = :free, ncells = 4),
+        ArgumentError, r"^x_boundary must be Free\(\), Dirichlet\(\) or Periodic\(\)")
+    @testset "modes = $modes" for modes in ((), (1.5,), (1, -1), [1, 2])
+        @test refuses(
+            () -> NestedSymbolicAnsatz(kink_chain(); x_boundary = Periodic(), modes,
+                ncells = 4),
+            ArgumentError, r"^modes must be a tuple of positive integers")
+    end
+    @test refuses(
+        () -> NestedSymbolicAnsatz(kink_chain(); ncells = 4, quadrature_span = (0, Inf)),
+        ArgumentError, r"^quadrature_span must be two finite increasing numbers")
+    # the side data a Dirichlet ansatz accepts: at most √eps(T) max(1, max|u₀|), here √eps
+    # because the Airy layer's initial data stays below 1
+    @test maximum(abs, layer.ics.u) < 1
+    lifted(δ) = LagrangianPDEProblem(layer.density; ics_function = layer.ics_function,
+        bcs_function = (t, p) -> (s = layer.bcs_function(t, p);
+            (left = merge(s.left, (u = s.left.u .+ δ,)), right = s.right)),
+        timespan = layer.timespan, timestep = layer.timestep, xspan = layer.xspan,
+        xstep = layer.xstep, params = layer.params)
+    airy_method = MethodOfLines(airy_ansatz(), [-1.2, 2.2, 1, 1, 1])
+    @test cache(GeometricIntegrator(lifted(sqrt(eps()) / 2), airy_method)) isa
+          MSI.MethodOfLinesCache{Float64}
+    @test refuses(build(lifted(2sqrt(eps())), airy_method), ArgumentError,
+        r"^a Dirichlet ansatz vanishes at both ends")
+    @test refuses(
+        () -> NestedSymbolicAnsatz(kink_chain(); ncells = 4, quadrature_span = (1, 1)),
+        ArgumentError, r"^quadrature_span must be two finite increasing numbers")
     @test refuses(() -> NestedSymbolicAnsatz(kink_chain(); ncells = 0), ArgumentError,
         r"^ncells must be at least 1")
     @test refuses(
@@ -325,6 +391,14 @@ end
         ArgumentError, r"^quadrature_span must be two finite increasing numbers")
 end
 
+@testset "The fit of a chain without a linear block" begin
+    # the kink chain has no linear block, so the fit is the plain Gauss–Newton of every parameter
+    problem = SineGordon.problem(timespan = (0.0, 2.0), timestep = 0.05)
+    γ = SineGordon.lorentz_factor(problem.params)
+    θ = fit_parameters(kink_ansatz(), problem, [1.0, 0.1])
+    @test isapprox(θ, [γ, 0]; atol = 1e-10)
+end
+
 @testset "The convergence of a step's record" begin
     options = GeometricSolvers.Options(Float64; f_abstol = 1e-14, x_abstol = 0.0,
         x_reltol = 1e-15)
@@ -334,8 +408,8 @@ end
     converged(code, stepnorm) = MSI.step_test_converged(status(code, stepnorm), x, options)
     @test converged(GeometricSolvers.SUCCESS, 1.0)
     @test converged(GeometricSolvers.STALLED, 4e-15)
-    @test converged(GeometricSolvers.STALLED, 5e-15)
-    @test !converged(GeometricSolvers.STALLED, 6e-15)
+    @test converged(GeometricSolvers.STALLED, 1e-15 * norm(x))
+    @test !converged(GeometricSolvers.STALLED, nextfloat(1e-15 * norm(x)))
     @test converged(GeometricSolvers.STALLED, 0.0)
     @test !converged(GeometricSolvers.MAXITERS, 4e-15)
 end
