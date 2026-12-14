@@ -584,8 +584,9 @@ end
 # ---- N14 -----------------------------------------------------------------------------
 
 @testset "N14 the family's tolerance reaches a GeometricSolvers method" begin
-    # N14: `default_options` hands the tolerance on unresolved, and the family's `initsolver` fills
-    # it in, because `GeometricIntegrator` merges `default_options` before the caller's keywords.
+    # N14: outside `Float32`, `default_options` hands the tolerance on unresolved, and the family's
+    # `initsolver` fills it in, because `GeometricIntegrator` merges `default_options` before the
+    # caller's keywords.
     # Any GeometricSolvers method is solved at the family's options where the caller names none:
     # at `Float64`, `f_abstol = 0` with the measured `f_reltol = 1e-8`; at `Float32`,
     # `f_abstol = 8e-5` with `f_reltol = 0`; the cap of 300 at both. The caller's own options

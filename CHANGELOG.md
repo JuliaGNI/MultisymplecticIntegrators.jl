@@ -75,7 +75,9 @@ keeping.
     stopped each step after one iteration far above that floor; `fixed_boundary_f_reltol(Float32)`
     stays `3.0f-2`. A caller's `f_abstol` or `f_reltol` keyword replaces the default of that key
     alone, so a caller who names `f_reltol` on a round-off family solves at the family's
-    `f_abstol` beside it.
+    `f_abstol` beside it. These defaults are absolute: they assume residuals of order one, as in
+    the measured problems, and do not scale with the state, so a problem whose data lie far from
+    order one names its own `f_abstol` or `f_reltol` (K127).
   - `integrate_steps!`, `DirectLinearSolve` and the package's `initsolver` of a SimpleSolvers
     method are gone; `solver(integrator).options` replaces `config(solver(integrator))`. K63, K92
     and K93, which only a caller's SimpleSolvers `Newton` reached, are removed from

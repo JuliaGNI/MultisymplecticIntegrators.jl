@@ -1074,3 +1074,79 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   floors measured over more meshes.
 - kind: defect
 - found: 2026-12-13
+
+### K125 · At `Float32`, a caller's `f_reltol = nothing` on a fixed-boundary network solves at the default `f_abstol = 8e-5` beside the measured `f_reltol = 3e-2`.
+
+- location: `src/couplings/fixed_boundary.jl` `function resolved_f_reltol(`
+- evidence: the family's `Float32` default is `f_abstol = 8.0f-5` and `f_reltol = 0.0f0`, and a
+  caller's keyword replaces the default of its own key alone. `resolved_f_reltol` reads an
+  `f_reltol` of `nothing` as a caller who names none and fills in
+  `fixed_boundary_f_reltol(Float32) = 3.0f-2`, so a caller who names `f_reltol = nothing` gets
+  neither the family's default pair nor the measured relative rule alone. On `Wave` at
+  `h = xstep = 0.05`, `FixedBoundaryNetwork(Sx = 8, St = 10, ncells = 3, nq = (6, 4), D = 1)`,
+  `solver(GeometricIntegrator(problem, method; f_reltol = nothing)).options` is, for the default
+  `Newton`, `GeometricSolvers.Newton()`, `GeometricSolvers.Picard()` and `LevenbergMarquardt()`
+  alike (Julia 1.13.5, GeometricIntegratorsBase 0.8.1, GeometricSolvers 0.1.9):
+
+  ```
+  Float64 f_reltol=nothing: f_abstol=0.0 f_reltol=1.0e-8
+  Float32 f_reltol=nothing: f_abstol=8.0f-5 f_reltol=0.03f0
+  ```
+
+  At `Float64` the result equals the family's default. Refusing `nothing` from a caller, or
+  reading it as the default pair, needs a decision on what `nothing` means as a caller's value.
+- kind: found late
+- found: 2026-12-14; a limit of the chosen form: each keyword resolves on its own
+
+### K126 · A caller's `GeometricSolvers.Newton()` or `GeometricSolvers.Picard()` ends a `Float32` fixed-boundary run at its first step.
+
+- location: `src/couplings/fixed_boundary.jl` `function initsolver(solvermethod::GeometricSolvers.NonlinearMethod,`
+- evidence: on `Wave` at `h = xstep = 0.05` over two steps, with
+  `FixedBoundaryNetwork(Sx = 8, St = 10, ncells = 3, nq = (6, 4), D = 1)` and `FixedBoundary()`
+  in `Float32`, `integrate(GeometricIntegrator(problem, method; solver = s))` ends with no step
+  recorded for `s = GeometricSolvers.Newton()`, whose linear solve is `LUFactorization()`, and for
+  `s = GeometricSolvers.Picard()`; the family's default `Newton`, with the truncated SVD, and
+  `LevenbergMarquardt()` end `Success`. The same on the package at `903f829`, so the failure does
+  not depend on the default tolerances (Julia 1.13.5, GeometricIntegratorsBase 0.8.1,
+  GeometricSolvers 0.1.9):
+
+  ```
+  Float32 run Newton: retcode=InternalLinearSolveFailed residuals=Float32[] iterations=Int64[] converged=Bool[]
+  Float32 run Picard: retcode=Unstable residuals=Float32[] iterations=Int64[] converged=Bool[]
+  ```
+
+  The `Float64` runs are not measured. Whether a Newton step with an LU solve, or a Picard
+  iteration, can converge on the slab's rank-deficient Jacobian (K52) is open.
+- kind: not verified
+- found: 2026-12-14
+
+### K127 · The default tolerances of the round-off families and the fixed-boundary `Float32` default are absolute, so a tensor B-spline slab whose data lie far above order one fails every step.
+
+- location: `src/methods.jl` `function default_options(method::SpaceTimeMethod, problem::GeometricProblem)`
+- evidence: the defaults `f_abstol = c eps(T)` of the four round-off families and the
+  fixed-boundary `f_abstol = 8e-5` at `Float32` are absolute values with `f_reltol = 0`. They are
+  measured on problems whose data are of order one, and a residual floor scales with the state. A
+  linear `Wave` problem on `xstep = 0.25` over three steps of `0.05`, with its initial and boundary
+  data multiplied by `s` and the slab `TensorBSplineAnsatz(degree = 2, ncells = (2, 4), n = 3,
+  x_boundary = Dirichlet())` under `CoefficientRestriction()`, at the default options (Julia
+  1.13.5, GeometricIntegratorsBase 0.8.1, GeometricSolvers 0.1.9):
+
+  ```
+  Float64 direct=true  s=1.3e+00 retcode=Success    converged=111 residual max 3.92e-15
+  Float64 direct=true  s=1.3e+04 retcode=MaxIters   converged=000 residual max 2.97e-11
+  Float64 direct=false s=1.3e+00 retcode=Success    converged=111 residual max 3.41e-15
+  Float64 direct=false s=1.3e+04 retcode=Stalled    converged=000 residual max 2.54e-11
+  Float32 direct=true  s=1.3e+00 retcode=Success    converged=111 residual max 1.79e-06
+  Float32 direct=true  s=1.3e+04 retcode=MaxIters   converged=000 residual max 1.32e-02
+  Float32 direct=false s=1.3e+00 retcode=Success    converged=111 residual max 1.55e-06
+  Float32 direct=false s=1.3e+04 retcode=Stalled    converged=000 residual max 1.87e-02
+  ```
+
+  `s = 1.3e8` fails in the same way, and every scale from `1.3e-8` to `1.3e0` ends `Success`. The
+  package at `903f829`, whose default is `f_reltol = √eps(T)`, ends `Success` at every scale. The
+  symbolic slab, the box scheme and the fixed-boundary network are not measured at a scale. A
+  problem whose data lie far from order one names its own `f_abstol` or `f_reltol`, as the
+  docstring of `default_options` says; a default that scales with the state needs a decision on
+  the values, which are the user's.
+- kind: found late
+- found: 2026-12-14

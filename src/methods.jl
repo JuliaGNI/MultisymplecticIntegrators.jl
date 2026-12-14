@@ -54,6 +54,10 @@ is smaller under [`WeakInitialAndBoundaryConditions`](@ref): on the sine-Gordon 
 reaches `5.1e-14` / `2.5e-5`, so `1000 eps(T)` lies about 4.4 / 4.8 times above it (K124 in
 `KNOWN_ISSUES.md`).
 
+These tolerances are absolute: they assume residuals of order one, as in the measured problems,
+and do not scale with the state. A problem whose data lie far from order one names its own
+`f_abstol` or `f_reltol` (K127 in `KNOWN_ISSUES.md`).
+
 Every other space-time method, which has no measured floor, keeps `f_abstol = 8 eps(T)` and
 solves at `f_reltol = √eps(T)`: a step stops at `√eps(T)` of its initial residual. A family that
 needs other options, such as the fixed-boundary network, overrides this method.

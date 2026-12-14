@@ -413,10 +413,11 @@ else
     `f_reltol = 0`: on `Wave` at `h = 0.05` the floor of its residual is `7.3e-6` and `2.2e-6` on
     the first two steps (`scripts/tolerance_floors.jl`), and the relative tolerance
     `fixed_boundary_f_reltol(Float32) = 3e-2` would stop each step after one iteration, far above
-    it. At every other element type a step converges at `f_abstol = 0` and the element type's
-    own relative tolerance. The options are the defaults of the family's GeometricSolvers
-    `Newton`, and of the [`LevenbergMarquardt`](@ref) a caller may name instead, so that an affine
-    control and a dead branch are measured under one rule.
+    it. The `Float32` `f_abstol` is absolute: it assumes residuals of order one, as on `Wave`, and
+    does not scale with the state (K127). At every other element type a step converges at
+    `f_abstol = 0` and the element type's own relative tolerance. The options are the defaults of
+    the family's GeometricSolvers `Newton`, and of the [`LevenbergMarquardt`](@ref) a caller may
+    name instead, so that an affine control and a dead branch are measured under one rule.
 
     Outside `Float32` the relative tolerance is handed on as `nothing`, because
     `GeometricIntegrator` merges these defaults into the caller's keywords before any solver is
