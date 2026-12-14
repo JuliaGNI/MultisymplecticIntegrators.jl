@@ -255,17 +255,28 @@ end
         assert_no_upcast(result.traces[end], T)
         energy = energy_error(problem, method, result.traces)
         assert_no_upcast(energy, T)
+        assert_no_upcast(noether_charge(problem, method, result.traces), T)
         if T === Float64 && h == 0.05
             RUNS["rotating wave"] = (problem = problem, method = method,
                 error = relative_error(problem, result), rel_dE = maximum(energy),
                 symp_defect = NaN)
         end
     end
-    errors = map((0.05, 0.025)) do h
+    runs = map((0.05, 0.025)) do h
         problem = PeriodicVectorWave.problem(T = Float64, timestep = h)
-        relative_error(problem, integrate(problem, method))
+        (problem, integrate(problem, method))
     end
+    errors = [relative_error(problem, result) for (problem, result) in runs]
     @test 1.9 ≤ log2(errors[1] / errors[2]) ≤ 2.1
+    # the rotating wave u = a (cos(x − ωt), sin(x − ωt)) has the charge
+    # ∫ (u₁v₂ − u₂v₁) dx = −2π a² ω; noether_charge reads the trace, the midpoint of a step's
+    # chord, which misses it at second order
+    charges = map(runs) do (problem, result)
+        charge = noether_charge(problem, method, result.traces)
+        @test length(charge) == length(result.traces)
+        maximum(abs, charge .+ 2π * a^2 * ω)
+    end
+    @test 1.9 ≤ log2(charges[1] / charges[2]) ≤ 2.1
 end
 
 @testset "The prototype's vector wave data" begin
@@ -293,9 +304,8 @@ end
     fitted = [4x * (1 - x) * only(airy_chain()([2x - 1], unflatten(layout, θ0)))
               for x in nodes]
     initial = vec(problem.ics_function(nodes, problem.params).u)
-    # the fit of this chain measures a relative residual of 8.9e-4, here and in the prototype; the
-    # bound keeps a factor of 1.5 or more over it, and a fit that stays at its zero-amplitude start
-    # has a residual of 1
+    # the fit of this chain measures a relative residual of 8.9e-4; the bound keeps a factor of 1.5
+    # or more over it, and a fit that stays at its zero-amplitude start has a residual of 1
     @test sqrt(sum(weights .* (fitted .- initial) .^ 2) / sum(weights .* initial .^ 2)) <
           2e-3
     method = MethodOfLines(ansatz, θ0; anchor = :kinetic, μ = 5e-2)
@@ -306,10 +316,8 @@ end
     @test maximum(energy) < 2e-2
     @test all(u -> abs(first(u)) < 8eps() && abs(last(u)) < 8eps(), result.solution.u)
     flow, q0, p0 = step_map(problem, method)
-    # the prototype's finite-difference step for a mass matrix of condition above 500
-    # (`integrate_pde_nested_chain` of prototype_stage7_activations_and_nested_symbolic.jl); the
-    # default step eps^(1/5) gives 1.19e-5, the δ⁴ truncation of the stencil, and 1e-5 gives
-    # 4.94e-10
+    # a finite-difference step for a mass matrix of condition above 500; the default step
+    # eps^(1/5) gives 1.19e-5, the δ⁴ truncation of the stencil, and 1e-5 gives 4.94e-10
     defect = MSI.symplecticity_defect(flow, q0, p0; eps_fd = 1e-5).defect
     @test defect < 1e-8
     RUNS["Airy layer"] = (problem = problem, method = method,
@@ -462,7 +470,17 @@ end
     dirichlet_kink = NestedSymbolicAnsatz(kink_chain(); x_boundary = Dirichlet(), ncells = 8)
     @test refuses(
         build(sine_gordon, MethodOfLines(dirichlet_kink, [1.0, 0.0])), ArgumentError,
-        r"^a Dirichlet ansatz vanishes at both ends; the problem's side data of u at t₀")
+        r"^a Dirichlet ansatz vanishes at both ends; the problem's side data of u at t = 0\.0 ")
+    # side data that vanish at t₀ and not after it: the bubble cannot follow them, so the cache
+    # reads every time of the run and refuses the first nonzero one
+    moving = LagrangianPDEProblem(layer.density; ics_function = layer.ics_function,
+        bcs_function = (t, p) -> (left = (u = layer.bcs_function(t, p).left.u .+ t,),
+            right = layer.bcs_function(t, p).right),
+        timespan = layer.timespan, timestep = layer.timestep, xspan = layer.xspan,
+        xstep = layer.xstep, params = layer.params)
+    @test refuses(build(moving, MethodOfLines(airy_ansatz(), [-1.2, 2.2, 1, 1, 1])),
+        ArgumentError,
+        r"^a Dirichlet ansatz vanishes at both ends; the problem's side data of u at t = 0\.05 ")
     @test refuses(
         () -> energy_error(layer, MethodOfLines(airy_ansatz(), [-1.2, 2.2, 1, 1, 1]), []),
         ArgumentError, r"^the run stored no trace, so it has no energy")

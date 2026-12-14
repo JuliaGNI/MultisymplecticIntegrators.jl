@@ -1147,11 +1147,20 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: 2026-12-14
 
-### K148 · The CHANGELOG says that all sixteen JET checks of the box scheme are `@test_broken`, where eight are.
+### K149 · `MethodOfLines` stops a step on an absolute residual, `f_abstol = 64 eps(T)`, so the acceptance of a step depends on the scale of the state.
 
-- location: `CHANGELOG.md` `The box scheme's sixteen JET checks are`
-- evidence: `test/quality/jet.jl` marks only the `residual!` check of the box scheme
-  `@test_broken`, on its 8 entries (2 element types × 2 component counts × 2 forcings); its 8
-  `cache` checks are plain `@test`. A JET run reports 8 broken.
-- kind: docs
-- found: 2026-12-14
+- location: `src/core/method_of_lines.jl` `function default_options(::MethodOfLines`
+- evidence: the method sets `f_abstol = 64 eps(T)` in the max norm and `f_reltol = 0`, with no
+  error source for the factor 64, and `has_roundoff_bound(::MethodOfLines)` is `false`, so the
+  componentwise `roundoff_bound` of the other space-time families does not apply. A probe scales
+  the Airy layer, a linear problem, by `s`, with the kinetic anchor at `μ = 5e-2 s²`, so that the
+  discrete flow is covariant, and starts each run from the same fitted `θ⁰`, scaled, for 20 steps
+  (Julia 1.13.5, GeometricSolvers 0.1.9, GeometricIntegratorsBase 0.8.2, `--check-bounds=auto`).
+  At `s = 1` all 20 steps pass the residual test in 2–3 iterations. At `s = 1e4` and `s = 1e6`
+  none passes it: all 20 are stalls that `step_status` accepts, in 3–7 and 3–8 iterations, each
+  with one more ForwardDiff Jacobian. At `s = 1e-4` all 20 pass it after 2 iterations, and the
+  unscaled final `θ` deviates from the `s = 1` run by `1.7e-10` (relative), against `1.9e-13` and
+  `3.3e-13` at `s = 1e4` and `s = 1e6`. The stop of the step equation is to come from the error
+  source of its residual, as `roundoff_bound` gives it for the other families.
+- kind: defect
+- found: #124; the pattern of K141 (#122) and K132 (#123)

@@ -61,7 +61,8 @@ which `GeometricIntegrator` and [`integrate`](@ref) build, throws a `DimensionMi
 chain's output dimension differs from the problem's components or its input dimension from the
 embedding's, and an `ArgumentError` for `Periodic()`
 with a `quadrature_span` other than the problem's `xspan`, for `Dirichlet()` on a problem whose side
-data of `u` at `t₀` exceeds `√eps(T) max(1, max|u₀|)` in absolute value, and, with
+data of `u` at a time `t₀ + n h` of the run, `n = 0, …, ntime(problem)`, exceeds
+`√eps(T) max(1, max|u₀|)` in absolute value, and, with
 `gauge_check = true`, where the tangent map `∂u/∂θ(x_r; θ⁰)` at the nodes of the rule has a
 nullity above zero. The gauge check evaluates the tangent map in `Float64` whatever the element type
 of the problem, and counts the singular values at most `1e-11` times the largest, as
@@ -381,7 +382,8 @@ end
     check_method_of_lines(problem, method)
 
 The checks of the problem against the method that the cache runs, before it reads the initial
-data: the chain's dimensions, the span of a periodic rule and the side data of a Dirichlet ansatz.
+data: the chain's dimensions, the span of a periodic rule and the side data of a Dirichlet ansatz
+at every time of the run.
 """
 function check_method_of_lines(problem::LagrangianPDEProblem{T},
         method::MethodOfLines) where {T}
@@ -393,12 +395,15 @@ function check_method_of_lines(problem::LagrangianPDEProblem{T},
                                 "$(xspan(problem)), got quadrature_span $(a.quadrature_span)"))
     end
     if a.x_boundary isa Dirichlet
-        side = problem.bcs_function(first(timespan(problem)), problem.params)
-        data = max(maximum(abs, side.left.u), maximum(abs, side.right.u))
         scale = sqrt(eps(T)) * max(one(T), maximum(abs, problem.ics.u))
-        data ≤ scale ||
-            throw(ArgumentError("a Dirichlet ansatz vanishes at both ends; the problem's side " *
-                                "data of u at t₀ reaches $(data), above $(scale)"))
+        for n in 0:ntime(problem)
+            t = first(timespan(problem)) + n * timestep(problem)
+            side = problem.bcs_function(t, problem.params)
+            data = max(maximum(abs, side.left.u), maximum(abs, side.right.u))
+            data ≤ scale ||
+                throw(ArgumentError("a Dirichlet ansatz vanishes at both ends; the problem's " *
+                                    "side data of u at t = $(t) reaches $(data), above $(scale)"))
+        end
     end
     return nothing
 end
