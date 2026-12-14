@@ -127,6 +127,33 @@ function energy_error(problem::LagrangianPDEProblem, method::BoxScheme, traces)
 end
 
 """
+    energy_error(problem, method::MethodOfLines, traces)
+
+The relative deviation of a method of lines run's energy from its value at the first stored step,
+one value per stored step and the first of which is zero.
+
+The energy of a step is `Σ_r w_r H(u_r, v_r, w_r) + E_A`, with `H = v ∂L/∂v − L` the density's
+[`energy_density`](@ref) at the parameters of each node, on the nodes and weights of the ansatz's
+rule, and `E_A` the energy of the anchor that the trace carries: the trace of a step is its midpoint
+state, so the first entry is the energy of the midpoint of the first step and not that of `t₀`. A
+forcing of the problem does work on the field, and the deviation is then a diagnostic only.
+"""
+function energy_error(problem::LagrangianPDEProblem{T}, method::MethodOfLines,
+        traces) where {T}
+    isempty(traces) &&
+        throw(ArgumentError("the run stored no trace, so it has no energy; `integrate` returns " *
+                            "an empty `traces` for a run that took no step"))
+    nodes, weights = nested_quadrature(method.ansatz, problem)
+    energies = Vector{T}(undef, length(traces))
+    step_energies!(
+        energies, problem.density, problem.params, weights, traces, Val(problem.D), nodes)
+    for (n, trace) in enumerate(traces)
+        energies[n] += trace.anchor
+    end
+    return relative_deviation(energies)
+end
+
+"""
     solution_error(problem, result) -> Union{Vector, Nothing}
 
 The error of every stored step of a run against the problem's exact solution, as the largest
