@@ -154,13 +154,15 @@ end
 
     @testset "R1a a step that does not converge, $T" for T in (Float64, Float32)
         # One Newton iteration on the nonlinear sine-Gordon density leaves a residual of about
-        # `3e-5` of the initial one, which the relative tolerance `100 eps(T)` does not accept.
+        # `3e-5` of the initial one, which the relative tolerance `100 eps(T)` beside the absolute
+        # tolerance `8 eps(T)` does not accept. The slab's default `f_abstol = 1000 eps(T)` would
+        # accept the first `Float32` step, so the test names its own.
         short = SineGordon.problem(
             T = T, timespan = (zero(T), T(0.15)), timestep = T(0.05),
             xstep = T(0.05))
         slab = SpaceTimeGalerkin(TensorBSplineAnsatz(degree = 2, ncells = (2, 20),
             xspan = (zero(T), one(T)), n = 3))
-        options = (max_iterations = 1, f_reltol = 100 * eps(T))
+        options = (max_iterations = 1, f_abstol = 8 * eps(T), f_reltol = 100 * eps(T))
         # GeometricIntegratorsBase's warning of a step that ends at its cap comes before the
         # integrator's, at the failures 1, 2, 4, … of the run (K97 in `KNOWN_ISSUES.md`)
         warned = @test_logs (
@@ -192,8 +194,8 @@ end
             short, slab; on_failure = :error, options...)
         @test_throws ErrorException integrate(
             GeometricIntegrator(short, slab; options...); on_failure = :error)
-        # a run that converges warns of nothing, under either policy; at `f_reltol = √eps(T)`, the
-        # default of a `SpaceTimeMethod`, one iteration reaches the tolerance in `Float32`, with a
+        # a run that converges warns of nothing, under either policy; at the test's own
+        # `f_reltol = √eps(T)`, one iteration reaches the tolerance in `Float32`, with a
         # residual of `2.7e-5` to `4.3e-5` of the initial one, and two in `Float64`.
         converged = @test_logs integrate(short, slab; on_failure = :error,
             f_reltol = sqrt(eps(T)))

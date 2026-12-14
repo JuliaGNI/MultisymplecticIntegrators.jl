@@ -5,8 +5,8 @@ CurrentModule = MultisymplecticIntegrators
 # Example problems and diagnostics
 
 The problem layer: the Lagrangian density, the problem type and the data a slab of a problem hands
-out. Then the six example problems, each of which lives in its own submodule, and the figures of a
-run.
+out. Then the eight example problems, each of which lives in its own submodule, and the figures of
+a run.
 
 ```@autodocs
 Modules = [MultisymplecticIntegrators]
@@ -20,7 +20,8 @@ Pages = [
 
 ```@autodocs
 Modules = [MultisymplecticIntegrators.Wave, MultisymplecticIntegrators.VectorWave,
-    MultisymplecticIntegrators.SineGordon, MultisymplecticIntegrators.LinearTransport,
+    MultisymplecticIntegrators.SineGordon, MultisymplecticIntegrators.PeriodicVectorWave,
+    MultisymplecticIntegrators.LinearLayer, MultisymplecticIntegrators.LinearTransport,
     MultisymplecticIntegrators.LinearisedParityVlasov,
     MultisymplecticIntegrators.NonlinearVlasovPoisson,
     MultisymplecticIntegrators.Diagnostics]

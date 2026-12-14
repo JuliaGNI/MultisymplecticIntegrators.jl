@@ -239,7 +239,18 @@ end
         @test maximum(res_sg.stats.residuals) < (T === Float64 ? T(1e-8) : T(1e-3))
         eerr = energy_error(prob, m_sg, res_sg.traces)
         @test eltype(eerr) === T
-        @test maximum(eerr) < T(1e-3)
+        # The bound is the drift `1e-3` relative to the first stored energy `E₀_old` of the density
+        # `½(c v² − w²) + 1 + cos u`, whose vacuum has the energy density `−2`, carried to the first
+        # stored energy `E₀_new` of `SineGordon.density`, whose vacuum has zero energy. The two
+        # energies differ by the constant `2 L` and their drifts not at all, so the bound
+        # `1e-3 |E₀_old / E₀_new|` holds the same absolute drift.
+        E₀_new = MultisymplecticIntegrators.step_energy(prob.density, prob.params,
+            MultisymplecticIntegrators.space_quadrature_weights(a_sg), first(res_sg.traces),
+            1, Val(1))
+        E₀_old = E₀_new - 2 * L
+        ratio = abs(E₀_old / E₀_new)
+        @test 10.2 < ratio < 10.4
+        @test maximum(eerr) < T(1e-3) * ratio
 
         # 4-level asymptotic order-2 temporal refinement in Float64
         if T === Float64
