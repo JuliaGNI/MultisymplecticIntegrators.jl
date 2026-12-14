@@ -19,9 +19,11 @@ operation, and the modulus of its own rounded result:
 
 The derivatives of the elementary functions of `Base`, and the partials of `atan`, `hypot`, `log`
 and `\\` of two arguments, are the rules of DiffRules, by which ForwardDiff differentiates a
-residual: a residual of the functions of `Base` whose Jacobian ForwardDiff forms has a running
-error too. The piecewise
-`mod`, `rem`, `mod2pi`, `rem2pi` and `ldexp` and the functions of other modules have none.
+residual. Each counts as one rounding of its result, `abs(z)`: a function that `Base` evaluates in
+several roundings, such as `sec`, `asec`, `sinc` or `log` of two arguments, errs by more, and its
+own term of the bound is low by that count. The piecewise `mod`, `rem`, `mod2pi`, `rem2pi` and
+`ldexp`, the rounding functions `round`, `floor`, `ceil` and `trunc`, and the functions of other
+modules have none.
 
 A sum of `n` terms thus carries the moduli of its `n` partial sums, the `γₙ` of a normwise
 analysis, and a difference that cancels keeps the bounds of its operands. A number converted from
@@ -95,11 +97,11 @@ function Base.:^(x::RunningError{T}, y::RunningError{T}) where {T}
 end
 
 # One rounded evaluation of an elementary function of `Base`, with the moduli of its partial
-# derivatives from the rules of DiffRules, which ForwardDiff differentiates a residual by: a
-# residual that the Jacobian of a step can differentiate carries its running error too. The
+# derivatives from the rules of DiffRules, which ForwardDiff differentiates a residual by. The
 # arithmetic above is written out; the piecewise `mod`, `rem`, `mod2pi`, `rem2pi` and `ldexp`, whose
-# rule is undefined at their jumps, and the three-argument `hypot` have no running error. The
-# constants of the rules are bound in `T`, so that the bound keeps the element type.
+# rule is undefined at their jumps, have no running error, and the three-argument `hypot` runs the
+# generic method of `Base` in this arithmetic. The constants of the rules are bound in `T`, so that
+# the bound keeps the element type.
 const WRITTEN_RULES = (:+, :-, :*, :/, :^, :inv, :abs, :abs2, :max, :min)
 const PIECEWISE_RULES = (:mod, :rem, :mod2pi, :rem2pi, :ldexp)
 for (M, f, arity) in diffrules(; filter_modules = (:Base,))
@@ -119,6 +121,12 @@ for (M, f, arity) in diffrules(; filter_modules = (:Base,))
         end
     end
 end
+# `Base` promotes the arguments of a mixed `hypot` into its generic method, which needs `eps` of
+# the type; these promote them into the rule above, as `Base` does for `atan` and `log`. The pair
+# of two element types names both, or it would be more specific than the rule
+Base.hypot(x::RunningError{S}, y::RunningError{T}) where {S, T} = hypot(promote(x, y)...)
+Base.hypot(x::RunningError, y::RunningDatum) = hypot(promote(x, y)...)
+Base.hypot(x::RunningDatum, y::RunningError) = hypot(promote(x, y)...)
 
 Base.:(==)(x::RunningError, y::RunningError) = x.value == y.value
 Base.:<(x::RunningError, y::RunningError) = x.value < y.value

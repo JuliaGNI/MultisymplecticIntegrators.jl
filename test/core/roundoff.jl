@@ -74,6 +74,13 @@ end
         @test y isa RE{T}
         @test y.value == g(a, b)
         @test y.bound ≈ abs(da) * βa + abs(db) * βb + abs(g(a, b)) rtol = 16 * eps(T)
+        # a datum or a running error of another type is promoted into the same rule
+        for (x, z) in ((RE{T}(a, βa), b), (a, RE{T}(b, βb)), (
+            RE{T}(a, βa), RE{Float16}(b, βb)))
+            w = g(x, z)
+            @test w isa RE{T}
+            @test w.bound ≈ g(RE{T}(x), RE{T}(z)).bound rtol = 16 * eps(T)
+        end
     end
 end
 
