@@ -1048,7 +1048,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-12
 
-### K124 · `SeparableLagrangianPDEProblem` takes a `Bool` time step or side as `1.0`, and refuses a non-real time step with a `MethodError`.
+### K130 · `SeparableLagrangianPDEProblem` takes a `Bool` time step or side as `1.0`, and refuses a non-real time step with a `MethodError`.
 
 - location: `src/problems/separable_problem.jl` `h = convert(T, timestep)`
 - evidence: `SeparableLagrangianPDEProblem(; xspan = ((0.0, 1.0),), timespan = (0.0, 2.0),
@@ -1061,7 +1061,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: 2026-12-14
 
-### K125 · The start check of `VariationalFTTAnsatz` refuses a state by a relative singular-value test that depends on the scale of the box.
+### K131 · The start check of `VariationalFTTAnsatz` refuses a state by a relative singular-value test that depends on the scale of the box.
 
 - location: `src/ansatz/variational_ftt.jl` `audit = legendre_nondegeneracy(M₀)`
 - evidence: the rows of the mass matrix carry different units (amplitude, centre, width), so its
@@ -1074,7 +1074,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: 2026-12-14, the clause "Value guards of the ansatz and the start" of the G1 spec
 
-### K126 · The step of `VariationalFTTAnsatz` stops at an absolute residual, so a box of large scale reports `converged` at a residual far above the round-off floor.
+### K132 · The step of `VariationalFTTAnsatz` stops at an absolute residual, so a box of large scale reports `converged` at a residual far above the round-off floor.
 
 - location: `src/ansatz/variational_ftt.jl` `options = GeometricSolvers.Options(T; f_abstol = 512 * eps(T),`
 - evidence: the solve stops at `f_abstol = 512 eps(T)` with `f_reltol = 0`, which does not scale
