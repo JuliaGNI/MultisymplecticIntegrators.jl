@@ -6,73 +6,6 @@ using Test
 
 include("../helpers/testsetup.jl")
 
-# Exact Airy function Ai(z) and derivative Ai'(z) via the convergent Maclaurin series, accurate to
-# full Float64 precision for |z| <= 6 without external dependencies.
-function airy_ai_and_prime(z::T) where {T <: AbstractFloat}
-    zd = Float64(z)
-    c1 = 0.35502805388781723926
-    c2 = 0.258819403792806798405
-    f = 1.0
-    fp = 0.0
-    term_f = 1.0
-    g = zd
-    gp = 1.0
-    term_g = zd
-    z3 = zd * zd * zd
-    for k in 1:40
-        term_f *= z3 / ((3k - 1) * (3k))
-        f += term_f
-        fp += (3k) * term_f / zd
-        term_g *= z3 / ((3k) * (3k + 1))
-        g += term_g
-        gp += (3k + 1) * term_g / zd
-        abs(term_f) + abs(term_g) < 1e-17 && break
-    end
-    return T(c1 * f - c2 * g), T(c1 * fp - c2 * gp)
-end
-
-# 1D spatially varying Klein-Gordon ("LinearLayer") standing wave:
-#   u_tt - u_xx + (ω² + a² (z₂ + a x)) u = 0,   x ∈ [0, 1],
-# whose exact solution u(t, x) = Ai(z₂ + a x) cos(ω t) satisfies homogeneous Dirichlet conditions
-# at both ends because z₂ and z₁ = z₂ + a are the second and first zeros of Ai.
-function linear_layer_problem(::Type{T}; timespan = (zero(T), T(0.4)),
-        timestep = T(0.05), xstep = T(0.05)) where {T <: AbstractFloat}
-    z1 = T(-2.33810741045976703849)
-    z2 = T(-4.08794944413097061664)
-    a = z1 - z2
-    ω = T(4.0)
-
-    u_sym = Symbolics.variable(:u)
-    v_sym = Symbolics.variable(:v)
-    w_sym = Symbolics.variable(:w)
-    x_sym = Symbolics.variable(:x)
-    ω_sym = Symbolics.variable(:ω)
-    a_sym = Symbolics.variable(:a)
-    z2_sym = Symbolics.variable(:z2)
-    L_expr = (v_sym^2 - w_sym^2 -
-              (ω_sym^2 + a_sym^2 * (z2_sym + a_sym * x_sym)) * u_sym^2) / 2
-    params = (x = zero(T), ω = ω, a = a, z2 = z2)
-    density = LagrangianDensity(L_expr, u_sym, v_sym, w_sym; params = params)
-
-    u_ex(t, x, p) = airy_ai_and_prime(p.z2 + p.a * x)[1] * cos(p.ω * t)
-    v_ex(t, x, p) = -p.ω * airy_ai_and_prime(p.z2 + p.a * x)[1] * sin(p.ω * t)
-    w_ex(t, x, p) = p.a * airy_ai_and_prime(p.z2 + p.a * x)[2] * cos(p.ω * t)
-
-    sols = (u = field_exact(u_ex, 1), v = field_exact(v_ex, 1), w = field_exact(w_ex, 1))
-    ics = (x, p) -> field_initial_data(sols, x, p, 1, zero(T))
-    bcs = (t, p) -> field_side_data(sols, t, p, 1, (zero(T), one(T)))
-
-    return LagrangianPDEProblem(density;
-        ics_function = ics,
-        bcs_function = bcs,
-        solutions = sols,
-        timespan = timespan,
-        timestep = timestep,
-        xspan = (zero(T), one(T)),
-        xstep = xstep,
-        params = params)
-end
-
 @testset "Space-dependent densities, graded meshes, and periodic BCs" begin
     @testset "point_parameters inference and precision" for T in (Float64, Float32)
         p_nox = (c = one(T), k = T(2))
@@ -135,7 +68,7 @@ end
     end
 
     @testset "1D LinearLayer spatially varying Klein-Gordon" for T in (Float64, Float32)
-        prob = linear_layer_problem(T; timespan = (zero(T), T(0.4)),
+        prob = LinearLayer.problem(T = T, timespan = (zero(T), T(0.4)),
             timestep = T(0.05), xstep = T(0.05))
 
         # Uniform TensorBSplineAnsatz
@@ -253,7 +186,7 @@ end
             dts = (0.08, 0.04, 0.02)
             errs = Float64[]
             for dt in dts
-                p_ref = linear_layer_problem(Float64; timespan = (0.0, 0.32),
+                p_ref = LinearLayer.problem(timespan = (0.0, 0.32),
                     timestep = dt, xstep = 0.05)
                 a_ref = TensorBSplineAnsatz(degree = (1, 3), ncells = (1, 16),
                     xspan = (0.0, 1.0), x_boundary = Dirichlet())

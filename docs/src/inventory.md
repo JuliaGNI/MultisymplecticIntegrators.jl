@@ -37,10 +37,13 @@ names the pull request that removed it.
 | 24 | `Lagrangian_PDE_solution.jl` (`LPDE_solution`) | — | — | **no own functionality**: never included, superseded by `GeometricSolution`, removed by #25 |
 | 25 | `solvers.jl` (`initsolver` with backtracking) | — | — | **no own functionality**: never included, names undefined at load, removed by #25 |
 
-Row 1's tests check the wave energy alone. The sine-Gordon and transport energies are checked only
-for their element type, by "a Float32 SineGordon problem evaluates its energy in Float32" of
-`test/problems/lagrangian_problem.jl` and "a Float32 problem evaluates its energy in Float32" of
-`test/problems/linear_transport.jl`. Row 3's `multiplier_stride` is gone: every trace function
+Row 1's tests check the wave energy and the sine-Gordon vacuum energy: "the vacuum has zero energy"
+of `test/problems/sine_gordon.jl` checks that the sine-Gordon energy density is zero at the vacuum
+and `½(c v² + w²) + 2` at `u = π`. The transport energy is checked only for its element type, by
+"a Float32 problem evaluates its energy in Float32" of `test/problems/linear_transport.jl`, and the
+sine-Gordon energy for its element type too, by "a Float32 SineGordon problem evaluates its energy
+in Float32" of `test/problems/lagrangian_problem.jl`.
+Row 3's `multiplier_stride` is gone: every trace function
 carries a multiplier, the corners excepted. Row 7 needs no start-up, because the step is a one-step
 form, and its velocity is the ansatz's `∂u/∂t̂ / h`. Row 19's carry is each coupling's; the lifting
 of the TrialNN family carries none, and the other couplings' carries are tested in

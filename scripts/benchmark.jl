@@ -460,9 +460,13 @@ time — their stored steps times their problem's time step — marked
 `test/helpers/reference_values.jl`, and the matrix reproduces none of them. The set is a choice of
 names and not a query of a record's status, so a record that converged is still marked — which is
 what makes the comparison honest, and why the table reads the records by name. A record's series is
-its energy error — the relative error of its slabs' quadrature energy, the quantity the matrix's
-drift measures — so it is printed where a live row prints its energy drift and the record's error
-cell is a dash.
+its energy error, printed unchanged where a live row prints its energy drift, and the record's error
+cell is a dash. The two numbers differ in their reference: a record's is the old stack's signed
+relative error of each slab's quadrature energy against the exact solution's energy on the same
+nodes, and a live drift is the absolute deviation from the first stored step's energy, relative to
+that energy. For `SineGordon` the old stack's density has the vacuum energy density `−2`, so its
+exact energy on `[0, 1]` is about `1.78` where the live density gives about `3.78`, and the same
+absolute deviation reads about twice as large in a `SineGordon` record.
 """
 function benchmark_tables(runs; records = HISTORICAL)
     groups = Set{Tuple{String, Union{Float64, Nothing}}}()
