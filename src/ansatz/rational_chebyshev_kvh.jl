@@ -250,20 +250,17 @@ end
     kvh_step(basis, zn, tn) -> (z₁, residual, converged)
 
 One implicit midpoint step of the length `basis.h` from the state `zn` at the time `tn` since the
-start, solved by a GeometricSolvers `Newton` with a `GMRES` to `f_abstol = 512 eps(T)` in the max
-norm, in at least two Newton iterations. `residual` is the max norm of the midpoint residual at
-`z₁`, and `converged` whether the solve returned `SUCCESS`.
-
-In `Float32` the first Newton iterate can already have a residual below `512 eps(T)`, about
-`5e-5`, and an error of that size changes the norm by about as much at every step; the second
-iteration reduces that error, and with it the drift of the norm and the energy.
+start, solved by a GeometricSolvers `Newton` with a `GMRES` to `f_abstol = 8 eps(T)` in the max
+norm. `residual` is the max norm of the midpoint residual `r` at `z₁`, and `converged` whether the
+solve returned `SUCCESS`. The Hamiltonian is invariant under a phase of `χ`, so the step changes
+the norm `w_tot ∑ z²` by exactly `2 w_tot z_m ⋅ r`, `z_m = (zₙ + z₁)/2`.
 """
 function kvh_step(basis::KvHBasis{T}, zn::AbstractVector{T}, tn::Real) where {T}
     p = (; basis, zn, tm = convert(T, tn) + basis.h / 2)
     problem = GeometricSolvers.NonlinearProblem(_kvh_residual!)
     method = GeometricSolvers.Newton(; linsolve = GeometricSolvers.GMRES())
-    options = GeometricSolvers.Options(T; f_abstol = 512 * eps(T), f_reltol = zero(T),
-        norm = GeometricSolvers.MaxNorm(), min_iterations = 2)
+    options = GeometricSolvers.Options(T; f_abstol = 8 * eps(T), f_reltol = zero(T),
+        norm = GeometricSolvers.MaxNorm())
     z1, status = GeometricSolvers.solve(problem, copy(zn), method, p; options)
     r = _kvh_residual!(similar(z1), z1, p)
     return z1, maximum(abs, r), status.code === GeometricSolvers.SUCCESS

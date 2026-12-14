@@ -110,6 +110,7 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
             @test converged
             assert_no_upcast(z, T)
             assert_no_upcast(residual, T)
+            @test residual ≤ 8 * eps(T)
             @test abs(w_tot * sum(abs2, z) - norm0) / norm0 <
                   (T === Float64 ? 1.0e-13 : 5.0e-5)
         end
