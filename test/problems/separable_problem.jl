@@ -90,6 +90,14 @@ include("../helpers/testsetup.jl")
             timespan = (0.0, floatmax(Float64)), timestep = 1.0)
         @test_throws r"^ArgumentError: the time span \(0\.0f0, 1\.0f0\) holds more steps of 1\.0e-30 than an Int counts" SeparableLagrangianPDEProblem(;
             good..., timespan = (0.0f0, 1.0f0), timestep = 1.0f-30)
+        # The bound is strict: in BigFloat, a span of exactly typemax(Int) steps is refused, and
+        # one step fewer is accepted.
+        big_kw = (; xspan = ((big"0.0", big"1.0"),), timestep = big"1.0")
+        @test_throws r"^ArgumentError: the time span \(0\.0, 9\.223372036854775807e\+?18\) holds more steps of 1\.0 than an Int counts" SeparableLagrangianPDEProblem(;
+            big_kw..., timespan = (big"0.0", BigFloat(typemax(Int))))
+        @test timespan(SeparableLagrangianPDEProblem(;
+            big_kw..., timespan = (big"0.0", BigFloat(typemax(Int)) - 1))) ==
+              (big"0.0", BigFloat(typemax(Int)) - 1)
 
         # The parameters of the density.
         refused(r"^ArgumentError: c must be finite and non-negative, got -1\.0"; c = -1)

@@ -404,8 +404,14 @@ ansatz = VariationalFTTAnsatz([0.6, 0.25, 0.45, 0.16, 0.16, 0.5, 0.75, 0.55, 0.1
 result = integrate(problem, ansatz)
 ```
 """
-function integrate(problem::SeparableLagrangianPDEProblem{d, T},
-        ansatz::VariationalFTTAnsatz) where {d, T}
+function integrate(problem::SeparableLagrangianPDEProblem, ansatz::VariationalFTTAnsatz)
+    return vftt_run(vftt_step!, problem, ansatz)
+end
+
+# The run of `integrate`, with the step as an argument: `step!(stepper, q_n, p_n, guess)` returns
+# what `vftt_step!` returns, so that a test can set the status of a step.
+function vftt_run(step!::F, problem::SeparableLagrangianPDEProblem{d, T},
+        ansatz::VariationalFTTAnsatz) where {F, d, T}
     q₀, q̇₀, model = vftt_start(problem, ansatz)
     L₀, E₀ = _vftt_lagrangian(model, q₀, q̇₀)
     M₀ = _vftt_mass_matrix(model, q₀)
@@ -435,7 +441,7 @@ function integrate(problem::SeparableLagrangianPDEProblem{d, T},
     for k in 1:N
         q_n = q[:, k]
         guess = k == 1 ? q₀ .+ h .* q̇₀ : 2 .* q_n .- view(q, :, k - 1)
-        q_next, p_next, residual[k], success = vftt_step!(stepper, q_n, p[:, k], guess)
+        q_next, p_next, residual[k], success = step!(stepper, q_n, p[:, k], guess)
         converged &= success
         times[k + 1] = t₀ + k * h
         q[:, k + 1] = q_next

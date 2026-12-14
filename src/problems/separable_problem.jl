@@ -51,6 +51,7 @@ function SeparableLagrangianPDEProblem(; xspan, timespan, timestep, c = 1, m = 0
     h = convert(T, timestep)
     (isfinite(h) && h > zero(T)) ||
         throw(ArgumentError("timestep must be finite and positive, got $h"))
+    # The bound is strict, so that the N + 1 time points of a result fit in an Int.
     (tspan[2] - tspan[1]) / h < typemax(Int) ||
         throw(ArgumentError("the time span $tspan holds more steps of $h than an Int counts"))
     ntimesteps(tspan..., h) ≥ 1 ||

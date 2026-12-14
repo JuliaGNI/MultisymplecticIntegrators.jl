@@ -3,7 +3,8 @@ using GeometricBase: parameters, timestep
 using JET
 using LinearAlgebra: svdvals
 using MultisymplecticIntegrators
-using MultisymplecticIntegrators: vftt_field, vftt_lagrangian, vftt_mass_matrix, vftt_step
+using MultisymplecticIntegrators: vftt_field, vftt_lagrangian, vftt_mass_matrix, vftt_step,
+                                  vftt_run, vftt_step!
 using Random: Xoshiro
 using Test
 
@@ -130,6 +131,17 @@ function step_residual(problem, ansatz, result, k)
     q_b = result.q[:, k + 1]
     S(q_a) = h * vftt_lagrangian(problem, ansatz, (q_a .+ q_b) ./ 2, (q_b .- q_a) ./ h)[1]
     return maximum(abs, ForwardDiff.gradient(S, result.q[:, k]) .+ result.p[:, k])
+end
+
+# The step of `vftt_run` that reports the solve of call `j` as failed and returns the values of
+# `vftt_step!` otherwise.
+function fail_at(j)
+    calls = Ref(0)
+    return function (stepper, q_n, p_n, guess)
+        calls[] += 1
+        q_next, p_next, residual, success = vftt_step!(stepper, q_n, p_n, guess)
+        return q_next, p_next, residual, success && calls[] != j
+    end
 end
 
 # The normal-manifold residual of a `d = 2` state `(q, q̇)` on the `nq²` tensor nodes of the box.
@@ -428,23 +440,35 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         # A run whose steps do not succeed goes on to its end, with converged = false.
         unstable = SeparableLagrangianPDEProblem(; xspan = unit_box(Float64, 2),
             timespan = (0.0, 2.5), timestep = 0.5, c = 0.5, m = 0.5, β = -50)
-        result = integrate(unstable, VariationalFTTAnsatz(q, q̇; nq = 16))
+        unstable_ansatz = VariationalFTTAnsatz(q, q̇; nq = 16)
+        result = integrate(unstable, unstable_ansatz)
         @test !result.converged
         @test size(result.q) == (10, 6)
-        @test maximum(result.residual) > 1
-        # A run whose early steps do not succeed and whose last step does: converged stays false,
-        # and the residual of each step is that of the accepted state.
-        mixed = SeparableLagrangianPDEProblem(; xspan = unit_box(Float64, 2),
-            timespan = (0.0, 1.8), timestep = 0.3, c = 0.5, m = 0.5, β = 5)
-        mixed_ansatz = VariationalFTTAnsatz(q, q̇; nq = 16)
-        result = integrate(mixed, mixed_ansatz)
-        @test !result.converged
-        @test maximum(result.residual) > 1e-2
-        @test result.residual[end] < 1e-12
-        for k in 1:6
-            @test isapprox(
-                result.residual[k], step_residual(mixed, mixed_ansatz, result, k);
-                rtol = 1e-10, atol = 1e-13)
+        # The state after a failed solve depends on round-off, so only the first step, which
+        # starts from the given state, is read: its residual is that of its accepted state.
+        @test result.residual[1] > 1e-2
+        @test isapprox(
+            result.residual[1], step_residual(unstable, unstable_ansatz, result, 1);
+            rtol = 1e-10)
+        # The status of a step, set through the step of the run: a step that does not succeed
+        # clears converged, and leaves the stored states as they are.
+        for T in (Float64, Float32)
+            short = SeparableLagrangianPDEProblem(; xspan = unit_box(T, 2),
+                timespan = (zero(T), T(0.045)), timestep = T(0.015), c = 0.5, m = 0.5, β = 1)
+            short_ansatz = VariationalFTTAnsatz(q, q̇; nq = 16, inertia = 0)
+            reference = integrate(short, short_ansatz)
+            seam = vftt_run(vftt_step!, short, short_ansatz)
+            @test length(seam.residual) == 3
+            @test seam.converged === reference.converged === true
+            for field in (:q, :p, :residual, :energy, :cond_M)
+                @test getfield(seam, field) == getfield(reference, field)
+            end
+            failed_first = vftt_run(fail_at(1), short, short_ansatz)
+            @test !failed_first.converged
+            for field in (:q, :p, :residual)
+                @test getfield(failed_first, field) == getfield(reference, field)
+            end
+            @test !vftt_run(fail_at(3), short, short_ansatz).converged
         end
         # One rank runs, on a time span that starts away from zero and a box away from the origin.
         one_rank = SeparableLagrangianPDEProblem(; xspan = ((0.5, 1.5), (-1.0, 0.0)),
