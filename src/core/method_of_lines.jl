@@ -38,9 +38,10 @@ The default solver is GeometricSolvers' `Newton` with an LU linear solve, `Backt
 Jacobian of the step equation by ForwardDiff, at the [`default_options`](@ref) of the method. A step
 has converged where its solve passes the residual test, status `SUCCESS`, or stalls at the
 round-off of `θ` with its last step within the step test and the residual test failing, which
-GeometricSolvers reports as `STALLED`. The step returns such a status with the code `SUCCESS`, as
-[`step_status`](@ref) does, so that GeometricIntegratorsBase's run accepts the step, and every other
-status as the solver returned it; [`solve_stats`](@ref) records whether the returned code is
+GeometricSolvers reports as `STALLED`, and its residual at most the Frobenius norm of the step
+equation's Jacobian times the bound of the step test. The step returns such a status with the
+code `SUCCESS`, as [`step_status`](@ref) does, so that GeometricIntegratorsBase's run accepts the
+step, and every other status as the solver returned it; [`solve_stats`](@ref) records whether the returned code is
 `SUCCESS`, and the solve's residual norm beside it.
 
 # The output
@@ -539,7 +540,9 @@ One step of a method of lines: the integrator's nonlinear solver determines `θ�
 records the solve, and [`update!`](@ref) writes the step into the solution and the cache.
 
 The step returns the `GeometricSolvers.SolverStatus` of `solve_step!` as [`step_status`](@ref)
-reads it, and GeometricIntegratorsBase's run acts on that status; a step whose status is
+reads it, with the Frobenius norm of the ForwardDiff Jacobian of [`residual!`](@ref) at the
+returned parameters, which it evaluates only for a `STALLED` status whose last step lies within
+the step test; GeometricIntegratorsBase's run acts on that status. A step whose status is
 `NONFINITE` or `SINGULAR` records nothing and updates nothing. The record of a step is converged
 where the returned code is `SUCCESS`.
 """
@@ -550,7 +553,8 @@ function integrate_step!(sol, history, params,
     r₀ = guess_residual(x, sol, params, int)
     status = solve_step!(int, sol, params)
     ends_run(status) && return status
-    status = step_status(status, x, solver(int).options)
+    status = step_status(status, x, solver(int).options,
+        () -> norm(jacobian((b, y) -> residual!(b, y, sol, params, int), similar(x), x)))
     push!(c.iterations, status.iterations)
     push!(c.residuals, status.fnorm)
     push!(c.initial_residuals, r₀)
@@ -560,20 +564,30 @@ function integrate_step!(sol, history, params,
 end
 
 """
-    step_status(status, x, options)
+    step_status(status, x, options, jacobian_norm)
 
-The status of a step's solve as the method returns it: a `STALLED` status whose last step lies
-within the step test of the solver's `options`, `‖Δx‖₂ ≤ max(x_abstol, x_reltol ‖x‖₂)`, a step of
-norm zero included, comes back with the code `SUCCESS` and every other field unchanged; every other
-status comes back as it is, as does a `STALLED` status at an `x` whose norm is not finite. A solve
-whose residual floor lies above `f_abstol` stalls at the round-off of `x`, with a last step below
-the step test or of norm zero, where `x + Δx` rounds to `x`; GeometricSolvers' own step test needs
-a step of nonzero norm, and reports such a solve as `STALLED`.
+The status of a step's solve as the method returns it. With the bound of the step test of the
+solver's `options`, `s = max(x_abstol, x_reltol ‖x‖₂)`, a `STALLED` status comes back with the code
+`SUCCESS` and every other field unchanged where its last step lies within the step test,
+`‖Δx‖₂ ≤ s`, a step of norm zero included, and its residual lies within the reach of such a step,
+`‖F‖₂ ≤ ‖J‖_F s`, where `‖J‖_F` is the Frobenius norm of the Jacobian of the step equation at `x`
+that the function `jacobian_norm()` returns, and both bounds are finite. `jacobian_norm` is called
+only for a `STALLED` status whose last step passes the step test. Every other status comes back as
+it is, a residual that is not finite included.
+
+A solve whose residual floor lies above `f_abstol` stalls at the round-off of `x`, with a last step
+below the step test or of norm zero, where `x + Δx` rounds to `x`; GeometricSolvers' own step test
+needs a step of nonzero norm, and reports such a solve as `STALLED`. A line search that ends on a
+step of norm zero far from a root also stalls, with a residual above the reach of a step at the
+round-off of `x`, and stays `STALLED`.
 """
-function step_status(status::GeometricSolvers.SolverStatus{R}, x, options) where {R}
+function step_status(status::GeometricSolvers.SolverStatus{R}, x, options,
+        jacobian_norm) where {R}
     status.code == GeometricSolvers.STALLED || return status
     bound = max(options.x_abstol, options.x_reltol * norm(x))
     (isfinite(bound) && status.stepnorm ≤ bound) || return status
+    reach = jacobian_norm() * bound
+    (isfinite(reach) && status.fnorm ≤ reach) || return status
     return GeometricSolvers.SolverStatus{R}(
         GeometricSolvers.SUCCESS, status.f_calls, status.iterations, status.fnorm,
         status.stepnorm, status.step_failures, status.promoted, status.stationary,

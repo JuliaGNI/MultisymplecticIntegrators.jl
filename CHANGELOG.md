@@ -364,9 +364,11 @@ keeping.
   `f_reltol = 0` and `x_reltol = 4 eps(T)`, in place of the default options of a
   `SpaceTimeMethod` without a measured floor. GeometricSolvers reports a solve that stalls at the
   round-off of `θ`, its last step within the step test or of norm zero and its residual above
-  `f_abstol`, as
-  `STALLED`; the step returns that status with the code `SUCCESS`, so that the run accepts it
-  under `on_failure = :error`, and every other status as the solver returned it. With
+  `f_abstol`, as `STALLED`. Where that residual is at most the Frobenius norm of the step
+  equation's Jacobian times the bound of the step test, the step returns the status with the code
+  `SUCCESS`, so that the run accepts it under `on_failure = :error`; a stall farther from the root,
+  as a line search that ends on a step of norm zero, and every other status go to the run as the
+  solver returned them. With
   `gauge_check`, the cache throws an `ArgumentError` for a chain whose tangent map `∂u/∂θ` at `θ⁰`
   has a nullity above zero. `fit_parameters(ansatz, problem, start)` fits
   `θ⁰` to the initial data by GeometricSolvers' Gauss–Newton with Levenberg–Marquardt, on the

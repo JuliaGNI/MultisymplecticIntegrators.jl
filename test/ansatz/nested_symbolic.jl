@@ -556,35 +556,60 @@ end
     end
 end
 
-@testset "The status of a step" begin
-    options = GeometricSolvers.Options(Float64; f_abstol = 1e-14, x_abstol = 0.0,
-        x_reltol = 1e-15)
-    x = [3.0, 4.0]  # ‖x‖₂ = 5, so the step test holds for ‖Δx‖₂ ≤ 1e-15 ‖x‖₂
-    bound = 1e-15 * norm(x)
-    status(code, stepnorm) = GeometricSolvers.SolverStatus{Float64}(
-        code, Int32(3), 1.25e-13,
-        stepnorm, Int32(0), false)
-    @testset "$(code), ‖Δx‖₂ = $(stepnorm)" for (code, stepnorm, returned) in (
-        (GeometricSolvers.SUCCESS, 1.0, GeometricSolvers.SUCCESS),
-        (GeometricSolvers.STALLED, 0.0, GeometricSolvers.SUCCESS),
-        (GeometricSolvers.STALLED, bound / 2, GeometricSolvers.SUCCESS),
-        (GeometricSolvers.STALLED, bound, GeometricSolvers.SUCCESS),
-        (GeometricSolvers.STALLED, nextfloat(bound), GeometricSolvers.STALLED),
-        (GeometricSolvers.MAXITERS, bound / 2, GeometricSolvers.MAXITERS),
-        (GeometricSolvers.LINESEARCH_FAILED, bound / 2, GeometricSolvers.LINESEARCH_FAILED))
-        input = status(code, stepnorm)
-        output = MSI.step_status(input, x, options)
+@testset "The status of a step, T = $T" for T in (Float64, Float32)
+    options = GeometricSolvers.Options(T; f_abstol = 64 * eps(T), x_abstol = zero(T),
+        x_reltol = 4 * eps(T))
+    x = T[3, 4]  # ‖x‖₂ = 5, so the step test holds for ‖Δx‖₂ ≤ s = 4 eps(T) ‖x‖₂
+    s = 4 * eps(T) * norm(x)
+    status(code, stepnorm, fnorm) = GeometricSolvers.SolverStatus{T}(
+        code, Int32(3), T(fnorm), T(stepnorm), Int32(0), false)
+    STALLED = GeometricSolvers.STALLED
+    # the residual bound ‖J‖_F s at ‖J‖_F = 3 and 700, the residual at half and at twice the bound
+    @testset "$(code), ‖Δx‖₂ = $(stepnorm), ‖F‖₂ = $(fnorm), ‖J‖_F = $(J)" for (
+        code, stepnorm, fnorm, J, returned) in (
+        (GeometricSolvers.SUCCESS, 1, 3s / 2, 3, GeometricSolvers.SUCCESS),
+        (STALLED, 0, 3s / 2, 3, GeometricSolvers.SUCCESS),
+        (STALLED, 0, 700s / 2, 700, GeometricSolvers.SUCCESS),
+        (STALLED, 0, 2 * 3s, 3, STALLED),
+        (STALLED, 0, 2 * 700s, 700, STALLED),
+        (STALLED, s / 2, 3s / 2, 3, GeometricSolvers.SUCCESS),
+        (STALLED, s, 3s / 2, 3, GeometricSolvers.SUCCESS),
+        (STALLED, nextfloat(s), 3s / 2, 3, STALLED),
+        (STALLED, 0, 3s / 2, Inf, STALLED),
+        (STALLED, 0, 3s / 2, NaN, STALLED),
+        (STALLED, 0, NaN, 3, STALLED),
+        (GeometricSolvers.MAXITERS, s / 2, 3s / 2, 3, GeometricSolvers.MAXITERS),
+        (GeometricSolvers.LINESEARCH_FAILED, s / 2, 3s / 2, 3,
+        GeometricSolvers.LINESEARCH_FAILED))
+        input = status(code, stepnorm, fnorm)
+        # the Jacobian's norm is read only for a stall within the step test
+        reads = code == STALLED && input.stepnorm ≤ s
+        jacobian_norm = reads ? () -> T(J) : () -> error("the Jacobian's norm was read")
+        output = MSI.step_status(input, x, options, jacobian_norm)
         @test output.code == returned
         @test output.iterations == input.iterations
-        @test output.fnorm == input.fnorm
+        @test isequal(output.fnorm, input.fnorm)
         @test output.stepnorm == input.stepnorm
         @test output.step_failures == input.step_failures
     end
     # an x whose norm is not finite makes no step test: the status stays STALLED
-    @testset "STALLED at x = $y" for y in ([Inf, 1.0], [NaN, 1.0])
-        @test MSI.step_status(status(GeometricSolvers.STALLED, 1e3), y, options).code ==
-              GeometricSolvers.STALLED
+    @testset "STALLED at x = $y" for y in (T[Inf, 1], T[NaN, 1])
+        @test MSI.step_status(status(STALLED, 1e3, 3s / 2), y, options,
+            () -> error("the Jacobian's norm was read")).code == STALLED
     end
+end
+
+@testset "The Airy layer with the positional anchor to t = 1" begin
+    # a line search that ends on a step of norm zero far from the root stays STALLED: every step
+    # recorded converged has the residual of a solution, and the record follows the codes
+    problem = LinearLayer.problem(T = Float64, timespan = (0.0, 1.0), timestep = 0.05)
+    θ⁰ = fit_parameters(airy_ansatz(), problem, [-1.2, 2.2, 0, 0, 0])
+    result = integrate(problem, MethodOfLines(airy_ansatz(), θ⁰; anchor = :positional, μ = 3.0))
+    converged = result.stats.converged
+    @test length(converged) == 20
+    @test all(<(1e-10), result.stats.residuals[converged])
+    stats = result.solution.stats
+    @test count(!, converged) == stats.nstalled + stats.nmaxiters + stats.nlinesearchfail
 end
 
 @testset "The kink under on_failure = :error" begin

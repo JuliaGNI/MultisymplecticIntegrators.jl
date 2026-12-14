@@ -45,7 +45,9 @@ step of a slab or of the box scheme has converged when its residual is at most
 `f_abstol + f_reltol · r₀`, with `r₀` its initial residual and the tolerances of the integrator's
 own solver options; the term in `r₀` counts only for a finite `r₀`, so a residual that is not
 finite never converges. A step of a [`MethodOfLines`](@ref) has converged where the status it
-returns has the code `SUCCESS`, as [`step_status`](@ref) decides. A step that has
+returns has the code `SUCCESS`, as [`step_status`](@ref) decides: a solve that passes its residual
+test, or that stalls with its last step within the step test and its residual at most the norm of
+the step equation's Jacobian times the bound of that test. A step that has
 not converged warns with `on_failure = :warn`, the default, and throws an `ErrorException` with
 `on_failure = :error`; both name the step. Any other value of `on_failure` throws an
 `ArgumentError` before the first step.
