@@ -1160,7 +1160,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   none passes it: all 20 are stalls that `step_status` accepts, in 3–7 and 3–8 iterations, each
   with one more ForwardDiff Jacobian. At `s = 1e-4` all 20 pass it after 2 iterations, and the
   unscaled final `θ` deviates from the `s = 1` run by `1.7e-10` (relative), against `1.9e-13` and
-  `3.3e-13` at `s = 1e4` and `s = 1e6`. The stop of the step equation is to come from the error
-  source of its residual, as `roundoff_bound` gives it for the other families.
+  `3.3e-13` at `s = 1e4` and `s = 1e6`. The follow-up pull request derives the stop of the step
+  equation from the error source of its residual, as `roundoff_bound` does for the other families.
+  Because the stop changes there, the same pull request derives the tolerances of
+  `test/ansatz/nested_symbolic.jl` from their error sources; most are set from measured values.
 - kind: defect
 - found: #124; the pattern of K141 (#122) and K132 (#123)

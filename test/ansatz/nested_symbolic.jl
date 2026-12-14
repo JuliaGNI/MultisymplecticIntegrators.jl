@@ -423,8 +423,9 @@ end
     raw = NestedSymbolicAnsatz(raw_chain(); x_boundary = Free(), ncells = 16, nq = 4)
     θraw = collect(range(0.3, 1.1; length = 8))
     # the gauge check evaluates the tangent map in Float64 at either precision: in Float32 the
-    # raw PR chain's map has its three smallest singular values at 7e-10 to 5e-8 of the largest,
-    # the round-off of Float32 above the rank rule's 1e-11, and would show nullity 0
+    # raw PR chain's map, its columns scaled to unit norm, has its three smallest singular values
+    # at 1.2e-8 to 9.7e-8 of the largest, the round-off of Float32 above the rank rule's 1e-11,
+    # and would show nullity 0
     @testset "gauge at T = $T" for T in (Float64, Float32)
         layerT = LinearLayer.problem(T = T, timespan = (zero(T), one(T)), timestep = T(0.05))
         @test refuses(build(layerT, MethodOfLines(raw, θraw)), ArgumentError,
@@ -439,6 +440,19 @@ end
         x_boundary = Free(), ncells = 4)
     @test refuses(build(layer, MethodOfLines(scaling, [0.5, 2.0])), ArgumentError,
         r"^the tangent map ∂u/∂θ at the initial parameters has nullity 1 ")
+    # the gauge check scales each column of the tangent map to unit norm, which keeps its rank:
+    # with the Airy chain's linear block scaled by s, the smallest singular value of the scaled
+    # map stays at 5.3e-6 of the largest at every s, and the scaling chain's gauge at 1e-16, on
+    # either side of the rule's 1e-11; on the unscaled map, whose nonlinear columns scale with s,
+    # the rule counts nullity 1 for the Airy chain at s = 1e-8, 1e7 and 1e8
+    θfit = fit_parameters(airy_ansatz(), layer, [-1.2, 2.2, 0, 0, 0])
+    @testset "gauge at amplitude s = $s" for s in (1e-8, 1.0, 1e7, 1e8)
+        θs = [θfit[1:2]; s .* θfit[3:5]]
+        @test cache(GeometricIntegrator(layer, MethodOfLines(airy_ansatz(), θs))) isa
+              MSI.MethodOfLinesCache{Float64}
+        @test refuses(build(layer, MethodOfLines(scaling, [0.5, 2.0 * s])), ArgumentError,
+            r"^the tangent map ∂u/∂θ at the initial parameters has nullity 1 ")
+    end
     @test refuses(() -> MethodOfLines(airy_ansatz(), [1.0, 2.0, 3.0]), ArgumentError,
         r"^the chain has 5 parameters, got 3$")
     @test refuses(() -> MethodOfLines(airy_ansatz(), [NaN, 2.2, 1, 1, 1]), ArgumentError,

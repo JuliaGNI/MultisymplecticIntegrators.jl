@@ -391,9 +391,13 @@ keeping.
   equation's Jacobian times the bound of the step test, the step returns the status with the code
   `SUCCESS`, so that the run accepts it under `on_failure = :error`; a stall farther from the root,
   as a line search that ends on a step of norm zero, and every other status go to the run as the
-  solver returned them. With
-  `gauge_check`, the cache throws an `ArgumentError` for a chain whose tangent map `∂u/∂θ` at `θ⁰`
-  has a nullity above zero. `fit_parameters(ansatz, problem, start)` fits
+  solver returned them. With `gauge_check`, the cache throws an `ArgumentError` for a chain whose
+  tangent map `∂u/∂θ` at the nodes of the rule and `θ⁰` has a nullity above zero. The check
+  evaluates the map in `Float64`, scales each nonzero column to unit norm, and counts the singular
+  values at most `1e-11` times the largest; a column scaling keeps the rank, so the verdict does
+  not depend on the amplitude of the field or on the element type. A zero column, a parameter the
+  field does not depend on, stays zero and counts as a gauge.
+  `fit_parameters(ansatz, problem, start)` fits
   `θ⁰` to the initial data by GeometricSolvers' Gauss–Newton with Levenberg–Marquardt, on the
   variable projection of the chain's linear block where it has one. `energy_error` takes the method
   and its traces, with the anchor's energy, and so does `noether_charge`, which integrates its

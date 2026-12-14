@@ -65,8 +65,9 @@ data of `u` at a time `t₀ + n h` of the run, `n = 0, …, ntime(problem)`, exc
 `√eps(T) max(1, max|u₀|)` in absolute value, and, with
 `gauge_check = true`, where the tangent map `∂u/∂θ(x_r; θ⁰)` at the nodes of the rule has a
 nullity above zero. The gauge check evaluates the tangent map in `Float64` whatever the element type
-of the problem, and counts the singular values at most `1e-11` times the largest, as
-[`gauge_nullity_audit`](@ref) does: a gauge is a property of the chain, not of the precision.
+of the problem, scales each nonzero column to unit norm, and counts the singular values at most
+`1e-11` times the largest, as [`gauge_nullity_audit`](@ref) does: a gauge is a property of the
+chain, not of the precision or of the amplitude of the field. A zero column counts as a gauge.
 """
 struct MethodOfLines{A <: NestedSymbolicAnsatz, L} <: SpaceTimeMethod
     ansatz::A
@@ -412,11 +413,20 @@ end
     check_gauge(method, problem, nodes, θ0)
 
 Refuse initial parameters at which the tangent map `∂u/∂θ` at the nodes of the rule has a nullity
-above zero, by [`gauge_nullity_audit`](@ref) with `rtol = 1e-11` on the map evaluated in `Float64`.
+above zero, by [`gauge_nullity_audit`](@ref) with `rtol = 1e-11` on the map evaluated in `Float64`,
+each of its nonzero columns scaled to unit norm. A zero column, a parameter the field does not
+depend on, stays zero and counts as a gauge.
 """
 function check_gauge(method::MethodOfLines, problem::LagrangianPDEProblem, nodes, θ0)
     J = tangent_map(method, problem, convert(Vector{Float64}, nodes),
         convert(Vector{Float64}, θ0))
+    # A column scaling J D, with D diagonal and invertible, keeps the rank of J. The columns of
+    # the nonlinear block scale with the amplitude of the field and those of the linear block do
+    # not, so the rank rule reads the amplitude on the raw map and the rank on the scaled one.
+    for j in axes(J, 2)
+        c = norm(view(J, :, j))
+        iszero(c) || (J[:, j] ./= c)
+    end
     nullity = gauge_nullity_audit(J; rtol = 1e-11).nullity
     nullity == 0 ||
         throw(ArgumentError("the tangent map ∂u/∂θ at the initial parameters has nullity " *
