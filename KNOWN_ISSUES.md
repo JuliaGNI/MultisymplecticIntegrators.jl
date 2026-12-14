@@ -1110,7 +1110,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   AbstractNeuralNetworks' `initialparameters` of a `Chain`.
 - kind: upstream
 - found: 2026-12-14; the same cause as AbstractNeuralNetworks K4 (`NeuralNetwork(chain, T)` infers
-  a non-concrete parameter type, AbstractNeuralNetworks 0.11.0 `src/chain.jl:69`)
+  a non-concrete parameter type, AbstractNeuralNetworks 0.11.0 `src/chain.jl:79`)
 
 ### K145 · The end-to-end test of a relabelled stall reads the residuals of steps that run after a failed step.
 
