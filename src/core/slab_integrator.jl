@@ -769,7 +769,8 @@ end
 Whether a step's nonlinear solve converged:
 `residual ≤ f_abstol + f_reltol · initial_residual + bound`, with the tolerances of the solver's
 `options` and the step's [`roundoff_bound`](@ref), zero for a method with none and for
-tolerances that the caller names (see [`roundoff_bounded`](@ref)). The relative term
+tolerances that the caller names with a value other than the default (see
+[`roundoff_bounded`](@ref)). The relative term
 counts only for a finite `initial_residual`, and the round-off term only for a finite `bound`, so
 the right side is finite and a residual of `Inf` or `NaN` never converges.
 """
