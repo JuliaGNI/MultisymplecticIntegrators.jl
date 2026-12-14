@@ -74,6 +74,9 @@ export FibredLagrangianProblem, LinearisedParityVlasov, vspan
 include("problems/low_vlasov_problem.jl")
 export LowVlasovProblem, LowVlasov2DProblem, LowVlasov3DProblem, NonlinearVlasovPoisson
 
+include("problems/vlasov_maxwell_1d2v.jl")
+export VlasovMaxwell1D2VProblem
+
 # the weak form of a slab on its tensor quadrature
 include("core/weak_form.jl")
 
@@ -154,6 +157,10 @@ export LowVariationalCoupling
 
 include("couplings/low_variational_2d.jl")
 include("couplings/low_variational_3d.jl")
+
+# the exact Hamiltonian splitting of 1D2V Vlasov–Maxwell with Fourier fields
+include("couplings/vlasov_maxwell_splitting.jl")
+export VlasovMaxwellSplitting
 
 export Continuation, FitTo, Projection, InitialCondition, PreviousSlab
 export ExactSolution, TargetFunction
