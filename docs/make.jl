@@ -33,6 +33,7 @@ makedocs(;
         "Library" => "library.md",
         "The round-off bound" => "roundoff.md",
         "The ansatz families" => "ansatz.md",
+        "The variational functional tensor train" => "variational_ftt.md",
         "The Koopman–van Hove wavefunction" => "rational_chebyshev_kvh.md",
         "Couplings and initial guesses" => "couplings.md",
         "Example problems and diagnostics" => "problems.md"
