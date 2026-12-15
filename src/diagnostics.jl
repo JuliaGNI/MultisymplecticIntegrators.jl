@@ -84,6 +84,18 @@ function energy_error(problem::LagrangianPDEProblem,
         space_quadrature_nodes(ansatz))
 end
 
+"""
+    energy_error(problem::LowVlasovProblem, ansatz::RationalChebyshevKvHAnsatz, result)
+
+The relative deviation of the total energy `result.total_energy` of an `integrate` run of a
+[`RationalChebyshevKvHAnsatz`](@ref) from its first entry, one entry per stored step. The kinetic
+energy of that total is windowed as the field is, so it is the energy that the windowed coupling
+exchanges with the field.
+"""
+function energy_error(::LowVlasovProblem, ::RationalChebyshevKvHAnsatz, result)
+    return relative_deviation(result.total_energy)
+end
+
 # The energy deviation of a run whose traces are stored at the nodes of a space rule with these
 # weights, one weight per node.
 function quadrature_energy_error(problem::LagrangianPDEProblem{T}, weights::AbstractVector,

@@ -156,6 +156,10 @@ export LowVariationalCoupling
 include("couplings/low_variational_2d.jl")
 include("couplings/low_variational_3d.jl")
 
+# the 1D1V classical Koopman–van Hove wavefunction on a rational-Chebyshev basis
+include("ansatz/rational_chebyshev_kvh.jl")
+export RationalChebyshevKvHAnsatz
+
 export Continuation, FitTo, Projection, InitialCondition, PreviousSlab
 export ExactSolution, TargetFunction
 export default_fit

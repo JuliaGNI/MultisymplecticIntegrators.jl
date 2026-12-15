@@ -33,6 +33,7 @@ makedocs(;
         "Library" => "library.md",
         "The round-off bound" => "roundoff.md",
         "The ansatz families" => "ansatz.md",
+        "The Koopman–van Hove wavefunction" => "rational_chebyshev_kvh.md",
         "The method of lines" => "method_of_lines.md",
         "Couplings and initial guesses" => "couplings.md",
         "Example problems and diagnostics" => "problems.md"
