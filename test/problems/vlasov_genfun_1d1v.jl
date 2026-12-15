@@ -1,6 +1,6 @@
 using ForwardDiff: ForwardDiff
 using JET
-using LinearAlgebra: det, norm
+using LinearAlgebra: I, det, norm
 using MultisymplecticIntegrators
 using Random: Xoshiro, randn
 using SpecialFunctions: erfinv
@@ -19,6 +19,31 @@ const GENFUN_COUPLINGS = (
     "type2" => Type2GeneratingVlasov())
 
 const PROBES = ((0.7, 0.4), (2.3, -1.2), (5.1, 2.1), (9.4, -0.3))
+
+# The floating-point fields of the result of `integrate`.
+const FLOAT_FIELDS = (:times, :electric_energy, :kinetic_energy, :total_energy, :momentum,
+    :gauss_residual, :coefficients, :positions, :velocities, :weights, :min_caustic)
+
+# The histories of the run `r` of a Landau preset from the sampled particles `p0`: the kinetic
+# energy `½ Σ w v²` and the momentum `Σ w v` at `t_0` from `p0` and at the end from the returned
+# particles, and the total energy at each time. A sum of `n` terms in another order differs by at
+# most `n eps(T)` of the sum of their magnitudes.
+function test_histories(r, p0, ::Type{T}) where {T}
+    n = length(p0.weights)
+    @test r.weights == p0.weights
+    for (k, V) in ((1, p0.velocities), (length(r.times), r.velocities))
+        ek = sum(r.weights .* V .^ 2) / 2
+        @test abs(r.kinetic_energy[k] - ek) ≤ n * eps(T) * ek
+        scale = sum(r.weights .* abs.(V))
+        @test abs(r.momentum[k] - sum(r.weights .* V)) ≤ n * eps(T) * scale
+    end
+    # The reflection pairs of the preset cancel the initial momentum.
+    @test abs(r.momentum[1]) ≤ 16 * eps(T) * sum(p0.weights .* abs.(p0.velocities))
+    @test r.velocities != p0.velocities
+    @test all(abs.(r.total_energy .- (r.kinetic_energy .+ r.electric_energy)) .≤
+              8 * eps(T) .* r.total_energy)
+    return nothing
+end
 
 landau_f0(alpha; k = 0.5) = (x, v) -> (1 + alpha * cos(k * x)) * exp(-v^2 / 2) / sqrt(2π)
 function two_stream_f0(alpha; k = 0.5)
@@ -84,6 +109,15 @@ function recording_solve(counts, tols, guesses)
         θ, status = M.GeometricSolvers.solve(residual, guess, method, cache; options)
         n[] += 1
         return θ, (; iterations = counts[n[]], code = status.code)
+    end
+end
+
+# A field solve for the seam of the integration kernel: it solves with GeometricSolvers and reports
+# the status code `code` in place of the solver's own.
+function status_solve(code)
+    return function (residual, guess, method, cache; options)
+        θ, status = M.GeometricSolvers.solve(residual, guess, method, cache; options)
+        return θ, (; iterations = status.iterations, code)
     end
 end
 
@@ -234,21 +268,40 @@ end
                 @test all(agrees.(collect(m), vec(permutedims(J))))
             end
         end
+
+        # The order-4 caustic margin is `det(I - (h/2) J H)`, `H` the Hessian of `G₄` at the
+        # converged midpoint `(x̄, v̄)`. At `h = 1.5` the determinant at `(x_n, v_n)` differs from it
+        # by more than 100 times the bound.
+        h₁ = T(1.5)
+        G₄₁(z) = z[2]^2 / 2 + φ(z[1]) + h₁^2 / 24 * (z[2]^2 * D(D(φ))(z[1]) + D(φ)(z[1])^2)
+        det_at(z) = det(I - h₁ / 2 * T[0 1; -1 0] * ForwardDiff.hessian(G₄₁, z))
+        x0, v0 = T(0.7), T(0.9)
+        x1, v1, dm, margin, converged = M._particle_step(
+            PoincareGeneratingVlasov(order = 4), f, θ, x0, v0, h₁)
+        at_midpoint = det_at([x0 + dm, (v0 + v1) / 2])
+        @test converged
+        @test margin isa T
+        @test agrees(margin, at_midpoint)
+        @test abs(det_at([x0, v0]) - at_midpoint) > 100 * bound * max(1, abs(at_midpoint))
     end
 
-    @testset "The caustic margin and its threshold" begin
-        f = M._FourierField1D{Float64}(0.0, 2π, 1)
-        θ = [2.0, 0.0]
+    @testset "The caustic margin and its threshold, $T" for T in (Float64, Float32)
+        f = M._FourierField1D{T}(zero(T), T(2π), 1)
+        θ = T[2, 0]
         c2 = PoincareGeneratingVlasov(order = 2)
-        margin(c, h) = M._particle_step(c, f, θ, 0.0, 0.0, h)[4]
-        @test margin(c2, 1.2) ≈ 1 - 1.2^2 / 2
+        margin(c, h) = M._particle_step(c, f, θ, zero(T), zero(T), T(h))[4]
+        for (_, c) in GENFUN_COUPLINGS
+            @test margin(c, 1.2) isa T
+        end
+        @test abs(margin(c2, 1.2) - (1 - T(1.2)^2 / 2)) ≤ 8 * eps(T)
         @test margin(c2, 1.2) > 0
-        @test margin(c2, 1.6) ≈ 1 - 1.6^2 / 2
+        @test abs(margin(c2, 1.6) - (1 - T(1.6)^2 / 2)) ≤ 8 * eps(T)
         @test margin(c2, 1.6) < 0
         @test margin(Type2GeneratingVlasov(), 0.3) > 0
-        @test abs(margin(Type2GeneratingVlasov(), 2.0) + 3) ≤ 8 * eps()
-        _, d2, _, _ = M._phi_derivatives(f, θ, 0.0)
-        @test abs(margin(c2, 1.2) - caustic_margin([d2 0; 0 1], 1.2).det_margin) ≤ 8 * eps()
+        @test abs(margin(Type2GeneratingVlasov(), 2.0) + 3) ≤ 8 * eps(T)
+        _, d2, _, _ = M._phi_derivatives(f, θ, zero(T))
+        @test abs(margin(c2, 1.2) - caustic_margin([d2 0; 0 1], T(1.2)).det_margin) ≤
+              8 * eps(T)
     end
 
     @testset "Self-consistent runs: $name" for name in ("poincare2", "poincare4", "type2")
@@ -269,25 +322,11 @@ end
         @test relative_drift(r) < 1e-2
     end
 
-    # The kinetic energy `½ Σ w v²`, the momentum `Σ w v` and the total energy of each Landau run,
-    # at `t_0` from the sampled particles and at the end from the returned ones. A sum of `n` terms
-    # in another order differs by at most `n eps` of the sum of their magnitudes.
+    # The histories of each Landau run in Float64; the Float32 runs of "Float32, inference and JET"
+    # assert them in both precisions.
     @testset "The energy and momentum histories: $name" for (name, _) in GENFUN_COUPLINGS
-        r = landau_runs[name]
-        p0 = sample_particles(landau_ansatz.sampler, landau)
-        n = length(p0.weights)
-        @test r.weights == p0.weights
-        for (k, V) in ((1, p0.velocities), (length(r.times), r.velocities))
-            ek = sum(r.weights .* V .^ 2) / 2
-            @test abs(r.kinetic_energy[k] - ek) ≤ n * eps() * ek
-            scale = sum(r.weights .* abs.(V))
-            @test abs(r.momentum[k] - sum(r.weights .* V)) ≤ n * eps() * scale
-        end
-        # The reflection pairs of the preset cancel the initial momentum.
-        @test abs(r.momentum[1]) ≤ 16 * eps() * sum(p0.weights .* abs.(p0.velocities))
-        @test r.velocities != p0.velocities
-        @test all(abs.(r.total_energy .- (r.kinetic_energy .+ r.electric_energy)) .≤
-                  8 * eps() .* r.total_energy)
+        test_histories(landau_runs[name], sample_particles(landau_ansatz.sampler, landau),
+            Float64)
     end
 
     @testset "Quiet start against Halton and the δf control" begin
@@ -451,16 +490,32 @@ end
         end
     end
 
-    @testset "The status, the caustic and the Gauss residual of a step" begin
-        one_step = NonlinearVlasovPoisson.landau_damping(;
-            alpha = 0.25, timespan = (0, 0.1), timestep = 0.1)
+    @testset "The status, the caustic and the Gauss residual of a step, $T" for T in (
+        Float64, Float32)
+        one_step = NonlinearVlasovPoisson.landau_damping(; T, k = T(0.5), alpha = T(0.25),
+            vmax = T(6), timespan = (zero(T), T(0.1)), timestep = T(0.1))
+        x_a, x_b = xspan(one_step)
         ansatz = GeneratingFunctionVlasovAnsatz(;
             sampler = HaltonSampler(npairs = 200, sigma = 1.6))
-        # A field solve capped at one Newton step stops above its tolerance at the first step.
+        # A field solve capped at one Newton step stops above its tolerance at the first step. In
+        # Float32 one step already meets the default tolerance `100 eps(T) max(1, ‖P(X_0)‖∞)`, so
+        # the capped solve there takes `tol = 1e-9`, below its residual after one step.
+        tol = T === Float32 ? 1e-9 : nothing
         capped = integrate(one_step,
-            SpaceTimeGalerkin(ansatz, PoincareGeneratingVlasov(max_iterations = 1)))
+            SpaceTimeGalerkin(ansatz, PoincareGeneratingVlasov(; max_iterations = 1, tol)))
         @test !capped.converged
         @test capped.max_iterations == 1
+        for key in FLOAT_FIELDS
+            assert_no_upcast(capped[key], T)
+        end
+        # A field solve whose status is not `SUCCESS` clears `converged`; the status comes through
+        # the kernel's seam, and the same solve reported as `SUCCESS` keeps it.
+        for (code, converged) in ((M.GeometricSolvers.STALLED, false),
+            (M.GeometricSolvers.SUCCESS, true))
+            r = M._integrate_genfun(one_step, ansatz, PoincareGeneratingVlasov(),
+                M._PARTICLE_ITERATIONS, status_solve(code))
+            @test r.converged == converged
+        end
         # A particle solve capped at one Newton step misses its stop; the seam is the kernel's
         # cap on the particle iterations, which is 30 in every run.
         for order in (2, 4)
@@ -476,23 +531,28 @@ end
             f = field_of(one_step, 6)
             θ = r.coefficients[:, 1]
             p0 = sample_particles(ansatz.sampler, one_step)
-            y = zeros(12)
+            y = zeros(T, 12)
             for p in eachindex(p0.positions)
                 _, _, dm, _, _ = M._particle_step(c, f, θ, p0.positions[p],
-                    p0.velocities[p], 0.1)
+                    p0.velocities[p], T(0.1))
                 M._accumulate_modes!(y, f, p0.positions[p], p0.weights[p], dm)
             end
             M._modes_to_coefficients!(y, f)
-            @test r.gauss_residual[2] ≈ maximum(abs.(θ .- y)) rtol=8 * eps()
-            @test all(x -> 0 ≤ x ≤ 4π, r.positions)
+            @test r.gauss_residual[2] ≈ maximum(abs.(θ .- y)) rtol=8 * eps(T)
+            @test all(x -> x_a ≤ x ≤ x_b, r.positions)
+            for key in FLOAT_FIELDS
+                assert_no_upcast(r[key], T)
+            end
         end
 
         # A step of h = 3 crosses a caustic; it is reported, not refused. The run's field solve
         # fails there, so only the identity between the two stored fields is asserted.
         caustic = integrate(
-            NonlinearVlasovPoisson.landau_damping(; alpha = 0.25, timespan = (0, 3), timestep = 3),
+            NonlinearVlasovPoisson.landau_damping(; T, k = T(0.5), alpha = T(0.25),
+                vmax = T(6), timespan = (zero(T), T(3)), timestep = T(3)),
             SpaceTimeGalerkin(ansatz, Type2GeneratingVlasov()))
         @test caustic.caustic_free == (caustic.min_caustic > 0)
+        @test caustic.min_caustic isa T
     end
 
     # The field solves through the kernel's seam: the tolerance that each solve receives, and
@@ -730,7 +790,11 @@ end
                 (x, v, p) -> NonlinearVlasovPoisson._landau_f0(x, v,
                     (k = T(0.5), alpha = T(0.25)));
                 timespan = (zero(T), T(0.1)))
-            @test length(integrate(one_step, method).electric_energy) == 2
+            one_run = integrate(one_step, method)
+            for key in (:times, :electric_energy, :kinetic_energy, :total_energy, :momentum,
+                :gauss_residual)
+                @test length(one_run[key]) == 2
+            end
 
             huge = problem_of(
                 (x, v, p) -> NonlinearVlasovPoisson._landau_f0(x, v,
@@ -755,11 +819,10 @@ end
             method = SpaceTimeGalerkin(ansatz, c)
             r = @inferred integrate(problem, method)
             @test r.converged
-            for key in (:times, :electric_energy, :kinetic_energy, :total_energy, :momentum,
-                :gauss_residual, :coefficients, :positions, :velocities, :weights,
-                :min_caustic)
+            for key in FLOAT_FIELDS
                 assert_no_upcast(r[key], T)
             end
+            test_histories(r, sample_particles(ansatz.sampler, problem), T)
             scale = T === Float32 ? 2^29 : 1
             f = field_of(problem, 6)
             @test run_det_defect(c, f, r, T(0.1)) < 1e-14 * scale
