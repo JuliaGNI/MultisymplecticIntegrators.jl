@@ -445,13 +445,14 @@ keeping.
   ForwardDiff Jacobian) and moves the particles by a kick-drift-kick composition of shears, by the
   Poincaré generating function of order 2 or 4 (`PoincareGeneratingVlasov(; order)`), or by the
   type-2 generating function. `integrate` returns the energy, momentum and Gauss-residual
-  histories, the coefficients of every step, the final particles, and the caustic margin
-  `det(I - (h/2) J H_G)` of the particle steps as `min_caustic` and `caustic_free`; a caustic is
-  reported, not refused. The potential `φ` of these couplings is `-ϕ` of the Low problems. The
-  methods run in `Float32` and `Float64`; a `BigFloat` problem is refused. On strong Landau damping
-  (`alpha = 0.25`, 3000 Halton particles, 6 modes, `h = 0.1` to `t = 15`) the relative energy
-  drift of the four couplings is between `7.3e-5` and `2.8e-4`, and the electric energy is within
-  `0.019` (relative 2-norm) of a Fourier–Fourier Strang-splitting reference.
+  histories, the coefficients of every step, the final particles, and the smallest caustic margin
+  of the particle steps, `det(I - (h/2) J H_G)` for the Poincaré couplings, as `min_caustic` and
+  `caustic_free`; a caustic is reported, not refused. The potential `φ` of these couplings is `-ϕ`
+  of the Low problems. The methods run in `Float32` and `Float64`; a `BigFloat` problem is refused.
+  On strong Landau damping (`alpha = 0.25`, 3000 Halton particles, 6 modes, `h = 0.1` to
+  `t = 15`) the relative energy drift of the four couplings is between `7.3e-5` and `2.8e-4`, and
+  the electric energy is within `0.019` (relative 2-norm) of a Fourier–Fourier Strang-splitting
+  reference.
 - **2+1D (`t + x + v`) fibred variational slab for linearised split-parity Vlasov–Poisson
   (`FibredLagrangianProblem`, `LinearisedParityVlasov`, `FibredSpaceTimeAnsatz`,
   `FibredSchurCoupling`, `resonant_velocity_mesh`, `vspan`).** Implements periodic-in-`x` ×

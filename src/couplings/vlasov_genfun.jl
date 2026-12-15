@@ -159,7 +159,7 @@ function _phi(f::_FourierField1D, θ::AbstractVector, x)
     return s
 end
 
-# The derivatives `(φ', φ'', φ''', φ'''')` of the potential of `θ` at `x + dx`.
+# The derivatives `(φ', φ'', φ''', φ'''')` of the potential of `θ` at `x`, or at `x + dx`.
 function _phi_derivatives(f::_FourierField1D, θ::AbstractVector, x)
     _phi_derivatives(f, θ, x, zero(x))
 end
@@ -413,9 +413,11 @@ Returns a named tuple:
 - `coefficients`: the `2K × nsteps` matrix whose column `n` is a copy of the slab coefficients
   `θ_n` of the potential `φ`.
 - `positions`, `velocities`, `weights`: the final particles, positions wrapped into `xspan`.
-- `min_caustic`: the minimum over the steps and the particles of the caustic determinant
-  `det(I - (h/2) J H_G)` at the converged midpoint, and `caustic_free = min_caustic > 0`. A caustic
-  is reported here, not refused.
+- `min_caustic`: the minimum over the steps and the particles of the caustic determinant that the
+  docstring of `C` defines: `det(I - (h/2) J H_G)` at the converged midpoint for
+  `PoincareGeneratingVlasov`, `1 + (h²/2) φ''(x_n)` for `Type2GeneratingVlasov` and `1` for
+  `ComposedFlowMapVlasov`; and `caustic_free = min_caustic > 0`. A caustic is reported here, not
+  refused.
 - `max_iterations`: the largest Newton count of a field solve.
 - `converged`: `true` when every field solve reports convergence and every particle solve meets
   its stop. An unconverged solve sets it to `false`, and the run goes on.

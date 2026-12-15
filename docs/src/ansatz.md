@@ -5,8 +5,9 @@ CurrentModule = MultisymplecticIntegrators
 # The ansatz families
 
 The space-time ansätze: the tensor B-spline basis, the co-moving periodic B-spline basis, the
-fibred space-time B-spline basis, the Low Lagrangian flow-map ansatz, the networks and the symbolic
-field. The fibred and the Low ansätze have an `integrate` method of their own. Each other ansatz
+fibred space-time B-spline basis, the Low Lagrangian flow-map ansatz, the generating-function
+Vlasov ansatz, the networks and the symbolic field. The fibred, the Low and the
+generating-function Vlasov ansätze have an `integrate` method of their own. Each other ansatz
 keeps its own block in the slab cache and supplies the seam functions that the page *The slab
 seam* describes.
 
