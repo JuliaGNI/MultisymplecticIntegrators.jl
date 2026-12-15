@@ -21,6 +21,7 @@ makedocs(;
             "The B-spline family" => "bspline.md",
             "The multiplier network" => "network.md",
             "The ELM family" => "elm.md",
+            "The spatial ELM ansatz" => "spatial_elm.md",
             "The TrialNN family" => "trialnn.md",
             "The symbolic family" => "symbolic.md",
             "The fixed-boundary network" => "fixed_boundary.md",
