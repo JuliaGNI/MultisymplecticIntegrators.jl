@@ -1096,7 +1096,180 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: not verified
 - found: 2026-12-14
 
-### K143 · The order-4 particle stop of `PoincareGeneratingVlasov` is not met on a large Fourier field, so the run reports `converged = false`.
+### K129 · A finite positive `Lv` at either end of the floating-point range gives a `RationalChebyshevKvHAnsatz` run of no meaning, or a misleading error.
+
+- location: `src/ansatz/rational_chebyshev_kvh.jl` `function RationalChebyshevKvHAnsatz(;`
+- evidence: the guard `isfinite(LvT) && LvT > zero(T)` admits `Lv = nextfloat(0.0)`, and the weight
+  `w_χ = Lv π/Nv` and some nodes `vⱼ = Lv yⱼ/sⱼ` underflow. With `Nx = 8`, `Nv = 8` on the Landau
+  preset, `integrate` throws `ArgumentError: the start has zero norm: initial_distribution
+  vanishes at every quadrature point`, which blames `f₀`. A critic's run with another grid
+  returned `NaN` energies, a norm of `1.9e-322` and `converged = false`. At the other end,
+  `Lv = floatmax(T)/2` passes the guard in `Float64` and `Float32`, the outer nodes `vⱼ`
+  overflow to `±Inf`, and `kvh_initial_state` on the Landau preset with `Nx = 3`, `Nv = 8`
+  throws `DomainError with Inf: Cannot be NaN or Inf.` from `exponent`, not an `ArgumentError`.
+  A lower and an upper bound on `Lv`, or on `w_χ`, are the fix, and their values are a decision
+  of the plan.
+- kind: found late
+- found: 2026-12-14, the decided edge "`Lv` finite and `> 0`" of the ansatz's spec
+
+### K140 · The start of a `RationalChebyshevKvHAnsatz` costs about `Nv² log Nv` per x node, so a fine velocity grid takes tens of seconds before the first step.
+
+- location: `src/ansatz/rational_chebyshev_kvh.jl` `uniform = [m / nu for m in 1:(`
+- evidence: `kvh_initial_state` puts first panels `w_χ = Lv π/Nv` apart in `s = uv` up to
+  `s = |vⱼ|`, so node `j` starts with about `Nv |yⱼ|/(π sⱼ)` panels, and the sum over the nodes
+  grows about as `Nv² log Nv`. A critic's warm-session timings of `kvh_initial_state` on the Landau
+  preset with `Nx = 8`: `Nv = 64` 0.35 s, `Nv = 256` 0.51 s, `Nv = 1000` 6.2 s, `Nv = 2000` about
+  25 s. No clause bounds the cost. Breaks only where the integrand is not negligible would lower
+  it; the uniform breaks are the form that the ansatz's spec prescribes.
+- kind: found late
+- found: 2026-12-14, the start-amplitude requirement of the ansatz's spec (uniform breaks)
+
+### K141 · `kvh_step` stops at the absolute `f_abstol = 8 eps(T)`, so on a state above order one a step reports `converged` with a residual above that stop.
+
+- location: `src/ansatz/rational_chebyshev_kvh.jl` `options = GeometricSolvers.Options(T; f_abstol = 8 * eps(T), f_reltol = zero(T),`
+- evidence: the residual floor of the midpoint step grows with `max|z|`, and the step test
+  `x_reltol = 2 eps(T)` then returns `SUCCESS` before the residual reaches the stop. The Landau
+  preset with `f₀` scaled by `s` and the timestep `0.05/√s`, `Nx = 6`, `Nv = 8`, `Lv = 2`,
+  `Vc = 7`, in `Float64`: the largest residual of 10 steps is `0.73 eps` at `s = 1`
+  (`max|z| = 0.46`) and `8.5 eps` at `s = 100`, and one step at `s = 1000` (`max|z| = 14.5`) ends
+  at `1.15e-14` (`52 eps`), all with status `SUCCESS`. #121 has merged and replaces the same
+  absolute stop of the space-time families by its round-off bound, through `default_options`;
+  that does not reach `kvh_step`, which sets its own options. The fix is a follow-up pull request
+  that applies the bound of #121 in `kvh_step`.
+- kind: defect
+- found: #122
+
+### K142 · The total energy of a `RationalChebyshevKvHAnsatz` run deviates by an amount that is not monotone in `Nv` or `Nx`, from `3.4e-5` to `0.55` on the Landau preset.
+
+- location: `src/ansatz/rational_chebyshev_kvh.jl` `function _kvh_record(`
+- evidence: `maximum(energy_error(problem, ansatz, integrate(problem, ansatz)))` on
+  `NonlinearVlasovPoisson.landau_damping(; alpha = 0.05, k = 0.5, timespan = (0.0, 6.0),
+  timestep = 0.05)` with `RationalChebyshevKvHAnsatz(; Nx, Nv, Lv = 3.6, Vc = 7.0)`, `Float64`,
+  Julia 1.13.5, every run converged:
+
+  | `Nv` \ `Nx` | 6 | 7 | 8 | 9 | 10 | 12 |
+  |--:|--:|--:|--:|--:|--:|--:|
+  | 32 | 2.92e-3 | 4.10e-3 | 9.68e-3 | 2.48e-2 | 2.70e-2 | 2.75e-2 |
+  | 48 | 6.33e-3 | 6.99e-2 | 1.74e-2 | 9.57e-3 | 6.48e-3 | 1.19e-2 |
+  | 64 | 7.80e-2 | 5.12e-3 | 9.03e-4 | 6.26e-2 | 3.76e-3 | 2.54e-3 |
+  | 96 | 4.63e-1 | 2.46e-2 | 1.02e-1 | 7.28e-5 | 8.94e-5 | 8.83e-5 |
+  | 128 | 5.13e-1 | 7.29e-3 | 5.51e-1 | 2.96e-3 | 3.41e-5 | 4.24e-5 |
+
+  The midpoint step conserves the norm and no energy: its Hamiltonian, the electric energy in
+  the sheared frame, depends on time, and it is quartic in the state. The deviation is the
+  energy-balance defect of the flow that is semi-discrete in `x` and `v`:
+  `D = ∇KE ⋅ ż + ∂ₜH̃`, integrated along the run by the trapezoid rule over the steps, predicts
+  `8.68e-4` of the measured `9.03e-4` at `Nx = 8`, `Nv = 64`, and `9.57e-3` of `9.68e-3` at
+  `Nv = 32`. At the timestep `0.025` the deviation at `Nx = 8`, `Nv = 64` is `8.57e-4`. At the
+  start state at `t = 2`, `|D|` is `0.13 %` of `|∂ₜH̃|` at `Nv = 64` and `1.8 %` at `Nv = 32`
+  with `Vc = 7`, and `41` times `|∂ₜH̃|` with `Vc = Inf`. The leading hypothesis, not shown, is
+  that the product rule and the integration by parts that the energy balance needs hold on the
+  grid only up to the aliasing of the quadratic density in `x` and the truncation of the
+  velocity derivative, and that the two trade differently at each `Nx` and `Nv`.
+- kind: defect
+- found: #122
+
+### K130 · `_interval` takes a `Bool` bound of a span as `1.0`, and the problem constructors other than `SeparableLagrangianPDEProblem` take a `Bool` time step as `1.0` and refuse a non-real one with a `MethodError`.
+
+- location: `src/problems/lagrangian_problem.jl` `function _interval(`
+- evidence: `_interval(Float64, (true, 2), :xspan)` gives `(1.0, 2.0)`, so
+  `SeparableLagrangianPDEProblem(; xspan = ((true, 2),), timespan = (0.0, 2.0), timestep = 0.1)`
+  holds the side `(1.0, 2.0)`. Every constructor that calls `_interval` takes a `Bool` bound the
+  same way. `LagrangianPDEProblem`, `FibredLagrangianProblem` and the problems of
+  `src/problems/low_vlasov_problem.jl` convert their time step with `convert(T, timestep)`, which
+  gives `1.0` for `true` and throws a `MethodError` for `"0.1"`. `SeparableLagrangianPDEProblem`
+  refuses a `Bool` and a non-real time step with an `ArgumentError`. The fix refuses a `Bool` and
+  a non-real bound in `_interval` and a `Bool` and a non-real time step in each constructor, with a
+  test for each.
+- kind: found late
+- found: 2026-12-14
+
+### K131 · The start check of `VariationalFTTAnsatz` refuses a state by a relative singular-value test that depends on the scale of the box.
+
+- location: `src/ansatz/variational_ftt.jl` `audit = legendre_nondegeneracy(M₀)`
+- evidence: the rows of the mass matrix carry different units (amplitude, centre, width), so its
+  smallest singular value relative to its largest changes with the side of the box. The collision
+  state of `test/ansatz/variational_ftt.jl` (`COLLISION_Q0`, `COLLISION_V0`, `nq = 48`,
+  `inertia = 0`) on the box `[0, s]²`, scaled as in K132, audited at the start by
+  `legendre_nondegeneracy(vftt_mass_matrix(problem, ansatz, q₀))` (Julia 1.13.5, GeometricSolvers
+  0.1.9, the package at `cd1ff88`):
+
+  ```
+  T        s      nondegenerate  smin       smax
+  Float64  1e-4   true           1.94e-11   0.562
+  Float64  1      true           1.94e-3    0.562
+  Float64  1e6    true           0.344      6.06e10
+  Float64  1e8    false          0.344      6.06e14
+  Float32  1e-4   false          6.49e-12   0.562
+  Float32  1e-2   false          1.95e-7    0.562
+  Float32  1      true           1.94e-3    0.562
+  Float32  100    true           0.344      606
+  Float32  3e3    false          0.344      5.45e5
+  ```
+
+  `integrate` refuses each state of a `false` row with "the mass matrix at the start is
+  degenerate". The check is `legendre_nondegeneracy` at its default `rtol`; a test independent of
+  the scale needs a scaling of the mass matrix by its diagonal before the audit, and a decision on
+  that form.
+- kind: found late
+- found: 2026-12-14, the clause "Value guards of the ansatz and the start" of the G1 spec
+
+### K132 · The step of `VariationalFTTAnsatz` stops at the absolute `f_abstol = 512 eps(T)`, so on a box of side a few tens its solves fail, or report success with a residual above that stop.
+
+- location: `src/ansatz/variational_ftt.jl` `options = GeometricSolvers.Options(T; f_abstol = 512 * eps(T),`
+- evidence: the stop has `f_reltol = 0` and does not scale with the action, whose terms grow as
+  `s^d` on a box of side `s`. The collision case of `test/ansatz/variational_ftt.jl`
+  (`collision_problem`, `COLLISION_Q0`, `COLLISION_V0`, `nq = 48`, `inertia = 0`, 60 steps of
+  `0.015`) on the box `[0, s]²`, with the centres, the centre velocities and `c` multiplied by
+  `s` and the amplitudes, the widths, `m`, `β` and the time step unchanged, so that every term of
+  the density scales as `s²` and the dynamics in box units do not change (Julia 1.13.5,
+  GeometricSolvers 0.1.9, 12 BLAS threads, the package at `cd1ff88`). "failed" counts the solves
+  that do not return `SUCCESS`, "above" the steps whose residual lies above the stop:
+
+  ```
+  T        s       converged  failed  above  max residual / stop  max energy_error
+  Float64  1       true        0       0          0.22           0.005654387042627
+  Float64  10      true        0       0          0.61           0.005654387042620
+  Float64  30      false      10      23          4.16           0.005654387042623
+  Float64  1.3e4   false      25      60     573440              0.005654387042623
+  Float32  1       true        0       0          0.048          0.0056657
+  Float32  10      true        0       0          0.82           0.0056544
+  Float32  30      false      13      22          2.63           0.0056593
+  ```
+
+  At `s = 30` in `Float64` the run is correct: its largest `energy_error` agrees with `s = 1` to
+  `4e-15`, and `q[1, end]` to `3e-14`. Its failed solves are steps 27, 33, 39, 40, 42, 48 and four
+  more, and 13 further steps end on GeometricSolvers' step test with `SUCCESS` and a residual above
+  the stop. `kvh_step` shows the same pattern (K141). #121 has merged and replaces the absolute
+  stop of the space-time families by its componentwise round-off bound, `roundoff_bound`, through
+  `default_options`; that does not reach `vftt_stepper`, which sets its own options. The fix is a
+  follow-up pull request that applies the componentwise round-off bound of #121 in
+  `vftt_stepper`.
+- kind: defect
+- found: 2026-12-14, the decision "Stop of a step" of the G1 spec
+
+### K143 · The step count of a time span takes a step that does not fit when the time origin is large, because its endpoint allowance scales with the time and not with the duration.
+
+- location: `src/problems/separable_problem.jl` `ntimesteps(tspan..., h) ≥ 1 ||`
+- evidence: GeometricEquations 0.21.9's `ntimesteps((t₀, t₁), h)`, which GeometricSolutions 0.7.4's
+  `ntimesteps(t₀, t₁, h)` calls, rounds `(t₁ - t₀)/h` to the nearest count `n` where
+  `|t₀ + n h - t₁| ≤ 8 eps(T) max(|t₀|, |t₁|)`. At `t₀ = 1e12` that allowance is about `1.8e-3`
+  in `Float64`, so a step of `1.001` counts as filling a span of `1` (Julia 1.13.5):
+
+  ```
+  ntimesteps(1e12, 1e12 + 1, 1.001) = 1
+  ntimesteps(0.0, 1.0, 1.001)       = 0
+  ```
+
+  `SeparableLagrangianPDEProblem(; xspan = ((0, 1),), timespan = (1e12, 1e12 + 1),
+  timestep = 1.001)` is accepted, and `vftt_run` takes that step past `t₁`; the span that starts
+  at `0` is refused. Every problem of the package and the time grid of its solutions count steps
+  by the same rule. The fix is an allowance in `eps(T)` times the duration `|t₁ - t₀|`, in
+  GeometricEquations.
+- kind: upstream
+- found: #123
+
+### K150 · The order-4 particle stop of `PoincareGeneratingVlasov` is not met on a large Fourier field, so the run reports `converged = false`.
 
 - location: `src/couplings/vlasov_genfun.jl` `function _particle_stop(`
 - evidence: `landau_damping(; k = 0.02, alpha = 0.5, vmax = 6, timespan = (0, 1),

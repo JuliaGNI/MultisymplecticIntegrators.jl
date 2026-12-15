@@ -372,6 +372,60 @@ keeping.
 
 ### New Features
 
+- **The separable φ⁴ Klein–Gordon problem on a periodic box of any dimension
+  (`SeparableLagrangianPDEProblem`) and the variational functional tensor train ansatz
+  (`VariationalFTTAnsatz`).**
+  The ansatz is a canonical sum of rank-one products of periodic Gaussian factors with one
+  amplitude per rank. Its Lagrangian is contracted exactly, one axis at a time, so no grid of the
+  whole box is formed. `integrate(problem, VariationalFTTAnsatz(q₀, q̇₀))` steps the
+  midpoint discrete action with GeometricSolvers' `StationarityProblem` and `Newton`, and returns
+  the times, the states, the momenta, the energy, the condition number of the mass matrix, the
+  step residuals and `converged`, which is `false` where the solve of any step did not succeed,
+  in `Float32` and `Float64`. A start with a degenerate mass matrix is refused; the keyword
+  `inertia` regularises the widths and centres of a rank whose amplitude is zero, and not its
+  amplitude, so two ranks of equal centres and widths stay degenerate.
+  `energy_error` has a method for the result.
+
+- **The classical Koopman–van Hove wavefunction of a 1D1V Vlasov–Poisson problem
+  (`RationalChebyshevKvHAnsatz`).** `integrate(problem::LowVlasovProblem,
+  RationalChebyshevKvHAnsatz(; Nx, Nv, Lv, Vc = Inf, vanhove = true))` steps the wavefunction
+  `ψ = e^{i v² t/2} √(1 - y²) χ(t, x - vt, y)` on a Fourier × rational-Chebyshev basis in the
+  sheared, phase-detrended frame by the implicit midpoint rule, each step a GeometricSolvers
+  `Newton` with a `GMRES` on the ForwardDiff directional derivative of the residual. Here `t` is
+  the time since the start of the run, `times[i] - times[1]` of the result: the start state is `χ`
+  at `t = 0`, whatever the start `timespan(problem)[1]`. The
+  Hamiltonian is the electrostatic energy of the density that keeps the van Hove cancellation
+  identity, with no `1/v²` tail; the midpoint step is canonical, and it conserves the norm
+  because that energy is invariant under a phase of `χ`. Its gradient is written by hand and is
+  generic in the element type. The start is `|ψ₀|² = v⁻² ∫₀^v s f₀(x, s) ds` by an adaptive
+  quadrature, and `vanhove = false` gives the Koopman–von Neumann density `|ψ|²` as a negative
+  control. The run returns the electric, the windowed kinetic and the total energy, the norm, the
+  residual of each step, the final state and `converged`, and `energy_error` has a method for it.
+  The tests check the free streaming of the Landau start against its closed form, the gradient and
+  its Jacobian against ForwardDiff, the canonical step and its norm, that a density term on the
+  Nyquist mode leaves the energy unchanged, that a start at `t0 = 1` repeats the states of `t0 = 0`
+  with `times` shifted by 1, weak Landau damping against the Strang-splitting reference of the
+  tests to `T = 6` in `Float32` and `Float64`, and the negative control. The
+  midpoint step conserves the norm and no energy, so the Landau test records the maximum relative
+  deviation of the total energy, not bounds it: it is `9.03e-4` in `Float64` and `8.97e-4` in
+  `Float32` at `Nx = 8`, `Nv = 64`, `Lv = 3.6`, `Vc = 7`, `h = 0.05` and `t ≤ 6`, and the test
+  asserts it finite, because the deviation is not monotone in `Nv` or `Nx` (K142). Each step stops
+  at the absolute `f_abstol = 8 eps(T)`. On a state above order one the solver's step test
+  `x_reltol = 2 eps(T)` returns success before the residual reaches that stop, so a step reports
+  `converged` with a residual above `8 eps(T)` (K141); the tests that assert the stop run on
+  `max|z| < 1`. The rounding and truncation tolerances are derived from their error sources. The
+  comparisons with the Strang reference and between runs (relative error below 0.01 to `t = 4.5`
+  and below 0.05 to `t = 6`, the ratio 0.35 against `Nv = 14`, the factor 6 against the KvN
+  control) keep their bounds and record their measured values, because the run does not converge
+  monotonically in `Nv` or `Nx` (K142). The ansatz is no `SpaceTimeAnsatz`, and `integrate` takes
+  it directly.
+
+  The field holds the modes `m ≥ 2`. At an even `Nx` the Nyquist mode `m = Nx ÷ 2 + 1` is excluded
+  too, as the differentiation in `x` excludes it, because the grid holds no partner of it at `-k`:
+  the electric energy, the Hamiltonian and its gradient leave it out. The constructor requires
+  `Nx ≥ 3`, because `Nx = 2` holds the Nyquist mode alone and so no field; a smaller `Nx` throws
+  `ArgumentError("Nx must be at least 3, got $Nx")`.
+
 - **Two problems, `PeriodicVectorWave` and `LinearLayer`.** `PeriodicVectorWave` is the
   nonlinear wave of two components, `u_tt − c² u_xx + m² u + β|u|² u = 0`, on the periodic interval
   `[0, 2π]`, on the density of `VectorWave.vector_density`. Its `problem` is the rotating wave
