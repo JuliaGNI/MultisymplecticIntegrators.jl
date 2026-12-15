@@ -269,14 +269,20 @@ end
             Float16(0), Float16(1)))
         @test_throws r"^ArgumentError: xspan must hold floating-point values" elm_span((
             0.0 + 0im, 1.0 + 0im))
-        for xs in ((NaN, 1.0), (0.0, Inf), (-Inf, 0.0))
-            @test_throws r"^ArgumentError: xspan must be finite" elm_span(xs)
+        for T in (Float64, Float32)
+            for xs in ((T(NaN), one(T)), (zero(T), T(Inf)), (-T(Inf), zero(T)))
+                @test_throws r"^ArgumentError: xspan must be finite" elm_span(xs)
+            end
+            for xs in ((one(T), zero(T)), (T(0.5), T(0.5)))
+                @test_throws r"^ArgumentError: xspan must increase" elm_span(xs)
+            end
+            edge = T === Float32 ? 3.0f38 : 1.0e308
+            @test_throws r"^ArgumentError: xspan width overflows" elm_span((
+                -T(edge), T(edge)))
+            for xs in ((), (zero(T),), (zero(T), T(0.5), one(T)))
+                @test_throws r"^ArgumentError: xspan must hold two values" elm_span(xs)
+            end
         end
-        for xs in ((1.0, 0.0), (0.5, 0.5))
-            @test_throws r"^ArgumentError: xspan must increase" elm_span(xs)
-        end
-        @test_throws r"^ArgumentError: xspan width overflows" elm_span((-3.0f38, 3.0f38))
-        @test_throws r"^ArgumentError: xspan must hold two values" elm_span((0.0, 0.5, 1.0))
 
         # the element type is compared before the span
         p = Wave.problem(timespan = (0.0, 0.1), timestep = 0.05)
@@ -301,6 +307,13 @@ end
             @test_throws Regex("^ArgumentError: $key must be an integer, got 1.0") elm(
                 Float64; kw...)
         end
+        for key in (:nfeatures, :ncells, :n, :seed), k in (typemax(UInt64), -big(2)^70)
+
+            kw = merge((nfeatures = 6, features = :tanh), NamedTuple{(key,)}((k,)))
+            @test_throws Regex("^ArgumentError: $key must fit in Int, got $k\$") elm(
+                Float64; kw...)
+        end
+        @test elm(Float64; nfeatures = big(6), features = :tanh, seed = UInt8(7)).seed === 7
         for key in (:nfeatures, :ncells, :n), k in (0, -1)
 
             kw = merge((nfeatures = 6, features = :tanh), NamedTuple{(key,)}((k,)))
@@ -376,5 +389,29 @@ end
         end
         @test newton.solution.u[5] != newton.solution.u[0]
         foreach(trace -> assert_no_upcast(trace, T), newton.traces)
+    end
+
+    @testset "concrete fields and the copy of the slab block, $T" for T in (Float64, Float32)
+        for kind in (Dirichlet(), Periodic(), Free())
+            a = elm(T; nfeatures = 6, features = :tanh, x_boundary = kind)
+            for x in (a, a.raw)
+                @test all(isconcretetype, fieldtypes(typeof(x)))
+            end
+        end
+        transport = LinearTransport.problem(T = T, timespan = (zero(T), T(0.05)),
+            timestep = T(0.025))
+        a = SpatialELMAnsatz(xspan = transport.xspan, nfeatures = 6, features = :tanh,
+            x_boundary = InflowOutflow())
+        @test all(isconcretetype, fieldtypes(typeof(a)))
+        block = M.ansatz_data(a, transport, T)
+        @test block isa M.ansatz_data_type(a, transport, T)
+        for x in (block, block.output, first(block.tabulations))
+            @test all(isconcretetype, fieldtypes(typeof(x)))
+        end
+        # the start time of the slab is the one datum that a copy of the block carries over
+        other = M.ansatz_data(a, transport, T)
+        block.start[1] = T(0.7)
+        @test M.copy_ansatz_data!(other, block) === nothing
+        @test other.start[1] === T(0.7)
     end
 end

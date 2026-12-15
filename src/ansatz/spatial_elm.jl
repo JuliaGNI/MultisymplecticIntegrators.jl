@@ -189,10 +189,12 @@ function _composite_gauss(xspan::NTuple{2, T}, ncells::Int, n::Int) where {T}
     return vec(nodes), vec(weights)
 end
 
-# An integer keyword: any `Integer` but a `Bool`, converted to `Int`.
+# An integer keyword: any `Integer` but a `Bool` whose value fits in `Int`, converted to `Int`.
 function _integer_keyword(x, name::Symbol)
     x isa Bool && throw(ArgumentError("$name must be an integer, not a Bool, got $x"))
     x isa Integer || throw(ArgumentError("$name must be an integer, got $(repr(x))"))
+    typemin(Int) ≤ x ≤ typemax(Int) ||
+        throw(ArgumentError("$name must fit in Int, got $x"))
     return Int(x)
 end
 

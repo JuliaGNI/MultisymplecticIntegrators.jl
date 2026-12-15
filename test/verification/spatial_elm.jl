@@ -23,6 +23,9 @@ end
 
 function wave_error(problem, a)
     result = integrate(problem, method(a))
+    T = eltype(problem.xspan)
+    assert_no_upcast(result.solution.u, T)
+    foreach(trace -> assert_no_upcast(trace, T), result.traces)
     t, p = problem.timespan[2], parameters(problem)
     return all(result.stats.converged),
     relative_error(a, result, x -> problem.solutions.u(t, x, p)[1]), result
@@ -45,6 +48,8 @@ function canonical_pairs(problem, a)
         push!(ps, copy(c.coupling.flux))
         push!(converged, c.converged[end])
     end
+    T = eltype(problem.xspan)
+    @test all(q -> eltype(q) === T, qs) && all(p -> eltype(p) === T, ps)
     return qs, ps, converged
 end
 
@@ -107,8 +112,6 @@ end
         @test converged
         @test length(result.traces) == 40
         @test err < 1e-4
-        assert_no_upcast(result.solution.u, T)
-        foreach(trace -> assert_no_upcast(trace, T), result.traces)
         # the lift is evaluated in the element type of the span
         sides = problem.bcs_function(T(0.3), parameters(problem))
         @test M.dirichlet_lift(sides, 1, T(0.4), problem.xspan) isa NTuple{3, T}
@@ -243,6 +246,10 @@ end
             x_boundary = InflowOutflow())
         result = integrate(problem, method(a))
         @test all(result.stats.converged) && length(result.traces) == 40
+        assert_no_upcast(result.solution.u, T)
+        foreach(trace -> assert_no_upcast(trace, T), result.traces)
+        sides = problem.bcs_function(T(0.3), parameters(problem))
+        @test M.inflow_lift(sides, c > 0, T) isa NTuple{3, T}
         exact(t, x) = exp(-(big(x) + 2 - big(c) * big(t))^2) / (2 * sqrt(big(π)))
         @test relative_error(a, result, x -> T(exact(1, x))) < 5e-2
         # component 1 at the inflow end carries the inflow value at every stored step
