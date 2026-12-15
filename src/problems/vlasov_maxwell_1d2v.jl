@@ -21,7 +21,7 @@ The element type `T` is the floating-point type of `timespan`, `float` of an int
 be `Float32` or `Float64`. `timestep`, `k`, `v_beam`, `sigma` and `beta0` are converted to `T`.
 `k` is a finite positive real, not a `Bool`, with a finite period `2π/k`; `sigma` is a pair of
 finite positive reals; `v_beam` and `beta0` are finite reals, zero included. The timespan holds at
-least one step. Each violation throws an `ArgumentError`.
+least one step and fewer than `2^62` steps. Each violation throws an `ArgumentError`.
 
 `VlasovMaxwellSplitting` integrates it.
 """
@@ -48,6 +48,8 @@ function VlasovMaxwell1D2VProblem(;
     h = convert(T, timestep)
     (isfinite(h) && h > zero(T)) ||
         throw(ArgumentError("timestep must be finite and positive, got $h"))
+    (Float64(tspan[2]) - Float64(tspan[1])) / Float64(h) < 2.0^62 ||
+        throw(ArgumentError("timespan $tspan holds too many steps of $h"))
     ntimesteps(tspan..., h) ≥ 1 ||
         throw(ArgumentError("timespan $tspan holds no step of $h"))
     k isa Bool && throw(ArgumentError("k must not be a Bool, got $k"))

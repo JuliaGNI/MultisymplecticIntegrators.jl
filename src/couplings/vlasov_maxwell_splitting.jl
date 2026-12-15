@@ -25,7 +25,11 @@ exact flows over a time `τ` are those of
 One step of size `h` is `H_E(h/2) H_B(h/2) H_{p_y}(h/2) H_{p_x}(h) H_{p_y}(h/2) H_B(h/2) H_E(h/2)`.
 Each flow is exact and symplectic, `p_y` of every particle is kept to round-off, and so is the
 Gauss law, because the exact current of `H_{p_x}` changes `E_x` by the change of the particles'
-charge density.
+charge density. These hold while the run is stable: the fields' part of the step,
+`H_E(h/2) H_B(h) H_E(h/2)`, is the Störmer–Verlet method for the light waves of wave number `k_m`,
+which is stable only for `h k_m < 2`. A run with `h · nmodes · k` above 2 can diverge; the
+default problem over `(0, 35)` with `h = 0.1` keeps its invariants at `nmodes = 16`
+(`h · nmodes · k = 2`) and diverges at `nmodes = 17`.
 
 The loading is a quiet start of `N = 2 nx nv` particles of weight `L/N`: for each of the `nx`
 positions `x = L (i - ½)/nx` and each `j = 1, …, nv/2`, the speeds
@@ -33,7 +37,8 @@ positions `x = L (i - ½)/nx` and each `j = 1, …, nv/2`, the speeds
 inverse in base `b` and `Φ⁻¹` the normal quantile, give the four particles `(s_x |v_x|, s_y v_y)`,
 `s_x, s_y ∈ (-1, 1)`. The quantile is Acklam's rational approximation, accurate to a relative
 `1.15e-9` on `[1e-12, 1 - 1e-12]`. `nmodes`, `nx` and `nv` are integers of at least 1 and not
-`Bool`s, and `nv` is even; each violation throws an `ArgumentError`.
+`Bool`s, `nv` is even, and each count and `N` fit in `Int`; each violation throws an
+`ArgumentError`. `VlasovMaxwellSplitting(nmodes, nx, nv)` takes the same counts by position.
 """
 struct VlasovMaxwellSplitting
     nmodes::Int
@@ -45,6 +50,9 @@ struct VlasovMaxwellSplitting
         _vm_count(nx, :nx)
         _vm_count(nv, :nv)
         iseven(nv) || throw(ArgumentError("nv must be even, got $nv"))
+        (nv <= typemax(Int) ÷ 2 && nx <= typemax(Int) ÷ (2 * Int(nv))) ||
+            throw(ArgumentError(
+                "the particle count 2 nx nv must fit in Int, got nx = $nx, nv = $nv"))
         return new(nmodes, nx, nv)
     end
 end
@@ -56,13 +64,13 @@ end
 function _vm_count(n::Integer, name::Symbol)
     (n isa Bool || n < 1) && throw(ArgumentError(
         "$name must be an integer of at least 1, not a Bool, got $n"))
+    n <= typemax(Int) || throw(ArgumentError("$name must fit in Int, got $n"))
     return nothing
 end
 
 # Acklam's rational approximation of the standard normal quantile `Φ⁻¹(p)`, with a relative error
-# below 1.15e-9 on `[1e-12, 1 - 1e-12]`; `p` is clamped to that interval.
+# below 1.15e-9 on `[1e-12, 1 - 1e-12]`, for `p` in `(0, 1)`.
 function _acklam_norminv(p::Float64)
-    p = clamp(p, 1.0e-12, 1.0 - 1.0e-12)
     a = (-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02,
         1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00)
     b = (-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02,
@@ -173,6 +181,10 @@ function _vm_gauss_residual(s::_VMState{T}) where {T}
     return g
 end
 
+# The position `L (ix - ½)/nx`, in `[0, L)`: the quotient is formed first, so that no product with
+# `L` overflows, and a node that rounds to `L` wraps to 0.
+_vm_node(L::T, ix::Int, nx::Int) where {T} = mod(L * (T(2ix - 1) / T(2nx)), L)
+
 function _vm_setup(problem::VlasovMaxwell1D2VProblem{T},
         method::VlasovMaxwellSplitting) where {T}
     K = method.nmodes
@@ -191,7 +203,7 @@ function _vm_setup(problem::VlasovMaxwell1D2VProblem{T},
     vb = problem.v_beam
     p = 0
     for ix in 1:nx
-        xi = L * T(2ix - 1) / T(2nx)
+        xi = _vm_node(L, ix, nx)
         for j in 1:nh
             r2 = _radical_inverse(j, 2, Float64)
             r3 = _radical_inverse(j, 3, Float64)
@@ -274,16 +286,18 @@ end
 # The exact flow of `H_{p_x} = ½ Σ w v_x²`: each particle moves on its straight path, and `E_x`
 # changes by the current integrated exactly along it,
 # `∫₀^τ v_x (cos, sin)(k_m (x + t v_x)) dt = ((sin, -cos)(k_m x') - (sin, -cos)(k_m x)) / k_m`.
-# Returns `false`, before it moves the particle, at the first non-finite `x'`.
+# Returns `false`, before it moves the particle, at the first `x'` whose highest phase
+# `k_K x'` is not finite.
 function _vm_flow_px!(s::_VMState{T}, τ::T) where {T}
     (; x, vx, vy, w, Ac, As, Exc, Exs, cbuf, sbuf, k, L) = s
     fill!(cbuf, zero(T))
     fill!(sbuf, zero(T))
     A0 = s.A0
+    kK = length(cbuf) * k
     @inbounds for p in eachindex(x)
         xo = x[p]
         xn = xo + τ * vx[p]
-        isfinite(xn) || return false
+        isfinite(kK * xn) || return false
         Ay_old = A0
         Ay_new = A0
         for m in eachindex(cbuf)
@@ -370,7 +384,8 @@ per time, and the final particles:
 - `weights`: the particle weights, each `L/N`.
 
 A highest wave number `nmodes * k` that is not finite throws an `ArgumentError`, and so does a
-step after which the state is not finite; that error names the step.
+step after which the state is not finite; that error names the step. A finite state whose energy
+overflows gives `Inf` or `NaN` in the histories and throws no error.
 """
 function integrate(problem::VlasovMaxwell1D2VProblem{T},
         method::VlasovMaxwellSplitting) where {T}
@@ -400,9 +415,7 @@ function integrate(problem::VlasovMaxwell1D2VProblem{T},
     end
     total_energy = kinetic_energy .+ Ex_energy .+ Ey_energy .+ Bz_energy
 
-    velocities = Matrix{T}(undef, 2, length(s.x))
-    velocities[1, :] .= s.vx
-    velocities[2, :] .= s.vy
+    velocities = permutedims(hcat(s.vx, s.vy))
     return (; times, kinetic_energy, Ex_energy, Ey_energy, Bz_energy, total_energy,
         gauss_residual, py_residual, positions = copy(s.x), velocities, weights = copy(s.w))
 end
