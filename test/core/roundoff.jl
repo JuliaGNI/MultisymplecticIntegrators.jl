@@ -1,0 +1,214 @@
+using ForwardDiff
+using GeometricIntegratorsBase
+using LinearAlgebra: norm
+using MultisymplecticIntegrators
+using Test
+
+include("../helpers/step_allocations.jl")
+
+const M = MultisymplecticIntegrators
+const RE = M.RunningError
+
+"""The allocations of one residual evaluation at `z`, after one warm-up call."""
+function residual_allocations(b, z, int)
+    M.residual!(b, z, nothing, nothing, int)
+    return @allocated M.residual!(b, z, nothing, nothing, int)
+end
+
+# Each rule of the running error analysis, against its closed form on operands whose values and
+# bounds are exact in both element types.
+@testset "the rules of RunningError, $T" for T in (Float64, Float32)
+    x = RE{T}(T(3), T(1))
+    y = RE{T}(T(-2), T(1) / 2)
+    @test (x + y).value == 1 && (x + y).bound == 1 + 1 / 2 + 1
+    @test (x - y).value == 5 && (x - y).bound == 1 + 1 / 2 + 5
+    @test (-y).value == 2 && (-y).bound == 1 / 2
+    # |x| bound(y) + |y| bound(x) + |xy|
+    @test (x * y).value == -6 && (x * y).bound == 3 / 2 + 2 + 6
+    # (bound(x) + |z| bound(y)) / |y| + |z|, z = x / y = -3/2
+    @test (x / y).value == -3 / 2 && (x / y).bound == (1 + 3 / 4) / 2 + 3 / 2
+    # |3 x²| bound(x) + |x³|
+    @test (x^3).value == 27 && (x^3).bound == 27 + 27
+    @test (x^0).value == 1 && (x^0).bound == 0
+    @test abs(y).value == 2 && abs(y).bound == 1 / 2
+    # one rounding of `sin`, and the derivative's modulus on the operand's bound
+    s = sin(RE{T}(T(1) / 2, T(1)))
+    @test s.value == sin(T(1) / 2)
+    @test s.bound ≈ cos(T(1) / 2) + sin(T(1) / 2) rtol = 8 * eps(T)
+    e = exp(RE{T}(T(1), T(2)))
+    @test e.bound ≈ 3 * exp(T(1)) rtol = 8 * eps(T)
+    # a sum of three exact terms carries its two partial sums
+    a, b, c = RE{T}(T(1), zero(T)), RE{T}(T(2), zero(T)), RE{T}(T(-4), zero(T))
+    @test ((a + b) + c).bound == 3 + 1
+    # a difference that cancels keeps the bounds of its operands
+    d = RE{T}(one(T)) - RE{T}(prevfloat(one(T)))
+    @test d.value == eps(T) / 2
+    @test d.bound ≈ 2 rtol = 8 * eps(T)
+    # a converted datum carries one rounding; zero and one are exact
+    @test RE{T}(-5 // 2).value == -5 / 2 && RE{T}(-5 // 2).bound == 5 / 2
+    @test zero(RE{T}).bound == 0 && one(RE{T}).bound == 0 && one(RE{T}).value == 1
+    @test x + 2 isa RE{T}
+    @test x + 2.0f0 isa RE{T}
+    # `BigFloat` promotes with every `Real` in `Base`; both directions give the running error
+    @test promote_type(RE{T}, BigFloat) === RE{BigFloat}
+    @test promote_type(BigFloat, RE{T}) === RE{BigFloat}
+    # the converted `2` carries one rounding, `2`: `|2| bound(x) + |x| 2 + |6|`
+    @test (x + big(2)).value == 5 && (big(2) * x).bound == 2 + 6 + 6
+    # a comparison reads the value alone
+    @test RE{T}(T(1), T(5)) == RE{T}(T(1), T(0))
+    @test y < x && !(x < y) && x <= x
+    @test isfinite(x) && !isnan(x) && iszero(zero(RE{T}))
+end
+
+# The elementary functions take their rules from DiffRules, as ForwardDiff does: each gives its
+# value and `|f′(x)| bound(x) + |f(x)|`, with `f′` from ForwardDiff in `Float64`, at a point inside
+# the domain of every function. The two-argument functions weigh each bound by its own partial.
+@testset "the elementary functions of RunningError, $T" for T in (Float64, Float32)
+    v, β = T(0.37), T(0.25)
+    @testset "$f" for f in (sqrt, cbrt, exp, exp2, exp10, expm1, log, log2, log10, log1p, sin,
+        cos, tan, sinpi, cospi, sinh, cosh, tanh, asin, acos, atan, asinh, atanh, sec, csc, cot,
+        sind, cosd, deg2rad, rad2deg, sinc)
+        y = f(RE{T}(v, β))
+        d = ForwardDiff.derivative(f, Float64(v))
+        @test y isa RE{T}
+        @test y.value == f(v)
+        @test y.bound ≈ abs(d) * β + abs(f(v)) rtol = 16 * eps(T)
+    end
+    a, b, βa, βb = T(1.3), T(0.6), T(0.5), T(0.75)
+    @testset "$g" for g in (atan, hypot, log, \)
+        y = g(RE{T}(a, βa), RE{T}(b, βb))
+        da = ForwardDiff.derivative(s -> g(s, Float64(b)), Float64(a))
+        db = ForwardDiff.derivative(s -> g(Float64(a), s), Float64(b))
+        @test y isa RE{T}
+        @test y.value == g(a, b)
+        @test y.bound ≈ abs(da) * βa + abs(db) * βb + abs(g(a, b)) rtol = 16 * eps(T)
+        # a datum or a running error of another type is promoted into the same rule
+        for (x, z) in ((RE{T}(a, βa), b), (a, RE{T}(b, βb)), (
+            RE{T}(a, βa), RE{Float16}(b, βb)))
+            w = g(x, z)
+            @test w isa RE{T}
+            @test w.bound ≈ g(RE{T}(x), RE{T}(z)).bound rtol = 16 * eps(T)
+        end
+    end
+end
+
+# The written rules, three partials of DiffRules and the edges of the domains, against closed forms
+# that take nothing from DiffRules: a power with a running-error exponent, `abs2`, `inv`, and exact
+# operands, which add no term where their partial is not finite.
+@testset "the written rules and the edges of RunningError, $T" for T in (Float64, Float32)
+    # z = 4^(1/2) = 2: |y x^(y - 1)| bound(x) + |z log(x)| bound(y) + |z|
+    p = RE{T}(T(4), T(1))^RE{T}(T(1) / 2, T(1) / 4)
+    @test p.value == 2
+    @test p.bound ≈ T(1) / 4 + log(T(2)) + 2 rtol = 8 * eps(T)
+    # a negative base with an integral exponent, whose own term is zero, as in `x^2`
+    x = RE{T}(-T(1) / 2, T(1))
+    @test (x^T(2)).value == T(1) / 4
+    @test (x^T(2)).bound == (x^2).bound == 1 + T(1) / 4
+    # a zero base, where the partial in the exponent vanishes
+    @test (RE{T}(zero(T), T(1))^T(2)).bound == 0
+    # a zero exponent, where the power is one at every base and the partial in the base vanishes:
+    # z = 1 carries its rounding, |z| = 1, and at a positive base |z log(x)| bound(y)
+    for y in (RE{T}(zero(T), zero(T)), RE{T}(zero(T), T(1) / 4))
+        w = RE{T}(zero(T), T(1))^y
+        @test w.value == 1 && w.bound == 1
+    end
+    @test (RE{T}(T(4), T(1))^RE{T}(zero(T), zero(T))).bound == 1
+    w = RE{T}(T(4), T(1))^RE{T}(zero(T), T(1) / 4)
+    @test w.value == 1
+    @test w.bound ≈ log(T(2)) / 2 + 1 rtol = 8 * eps(T)
+    @test abs2(RE{T}(T(3), T(1))).bound == 3 + 3 + 9
+    # z = 1/2: (0 + |z| 1) / 2 + |z|
+    @test inv(RE{T}(T(2), T(1))).bound == T(1) / 4 + T(1) / 2
+    v, β = T(0.37), T(0.25)
+    @test log10(RE{T}(v, β)).bound ≈ β / (v * log(T(10))) + abs(log10(v)) rtol = 16 * eps(T)
+    @test sqrt(RE{T}(v, β)).bound ≈ β / (2 * sqrt(v)) + sqrt(v) rtol = 16 * eps(T)
+    a, b, βa, βb = T(1.3), T(0.6), T(0.5), T(0.75)
+    @test atan(RE{T}(a, βa), RE{T}(b, βb)).bound ≈
+          (b * βa + a * βb) / (a^2 + b^2) + atan(a, b) rtol = 16 * eps(T)
+    # an exact zero adds no term where its partial is not finite; a zero with a bound has an
+    # infinite one
+    @test sqrt(zero(RE{T})).bound == 0
+    @test hypot(zero(RE{T}), zero(RE{T})).bound == 0
+    @test isinf(sqrt(RE{T}(zero(T), T(1))).bound)
+end
+
+# The bound of one residual evaluation in `Float32` bounds its error, componentwise, against the
+# same evaluation in `Float64` at the same iterate and the same data: the running error analysis
+# is a first-order bound on every rounding, and the `Float64` evaluation's own error lies eight
+# orders below it. On a linear density no elementary function rounds, so the bound holds.
+@testset "the bound of a Float32 residual, $name" for (name, problem, method) in (
+    ("tensor B-spline slab",
+    Wave.problem(T = Float32, timespan = (0.0f0, 0.1f0), timestep = 0.05f0,
+        xstep = 0.05f0),
+    SpaceTimeGalerkin(TensorBSplineAnsatz(degree = 2, ncells = (2, 20),
+        xspan = (0.0f0, 1.0f0), n = 3))),
+    ("box scheme",
+    Wave.problem(T = Float32, timespan = (0.0f0, 0.1f0), timestep = 0.05f0,
+        xstep = 0.05f0, xspan = (0.0f0, 1.0f0)),
+    BoxScheme()))
+    int = GeometricIntegrator(problem, method)
+    result = integrate(int)
+    @test all(result.stats.converged)
+    # the iterate and the data of the last step, perturbed off the solution so that the residual
+    # has terms of order one
+    x₀ = M.nlsolution(int)
+    x = x₀ .* (1 .+ 0.01f0 .* sin.(Float32.(eachindex(x₀))))
+    @test eltype(x) === Float32
+    r32 = similar(x)
+    M.residual!(r32, x, nothing, nothing, int)
+    r64 = zeros(Float64, length(x))
+    M.residual!(r64, Float64.(x), nothing, nothing, int)
+    z = RE{Float32}.(x)
+    b = similar(z)
+    M.residual!(b, z, nothing, nothing, int)
+    m = [e.bound for e in b]
+    @test all(abs.(Float64.(r32) .- r64) .≤ eps(Float32) / 2 .* m)
+    @test [e.value for e in b] ≈ r32 rtol = 8 * eps(Float32)
+    @test M.roundoff_bound(x, nothing, nothing, int) ≈ eps(Float32) * norm(m) rtol = 8 *
+                                                                                     eps(Float32)
+end
+
+# The bound evaluates in the vectors `roundoff_x` and `roundoff_b` of the cache of element type
+# `RunningError{T}`, so after its first evaluation it allocates nothing on a slab; on the box scheme
+# it allocates what one evaluation of the box residual allocates at that type, the runtime dispatch
+# of K61. A step after the first then allocates no more than on `main` before the bound: the
+# smallest step of each run below, measured at 72cef72 on these cases (Julia 1.13.5, macOS aarch64,
+# `--check-bounds=auto`), is 576 / 304 B for the tensor B-spline slab (`Float64` / `Float32`),
+# 0 / 0 B for its direct linear solve and 3936 / 2896 B for the box scheme, which adds its one
+# residual evaluation. The smallest step is one where no record of the solve grows; a step where the
+# records grow adds the growth of the `bounds` record.
+@testset "the bound allocates nothing after its first evaluation, $T" for T in (Float64, Float32)
+    main = T === Float64 ? (tbs = 576, direct = 0, box = 3936) :
+           (tbs = 304, direct = 0, box = 2896)
+    wave(span, xstep) = Wave.problem(T = T, timespan = (zero(T), T(span)),
+        timestep = T(0.05), xstep = T(xstep), xspan = (zero(T), one(T)))
+    tbs(ncells) = TensorBSplineAnsatz(
+        degree = 2, ncells = ncells, xspan = (zero(T), one(T)),
+        n = 3)
+    cases = (
+        tbs = (wave(0.25, 0.05), SpaceTimeGalerkin(tbs((2, 20)), CoefficientRestriction())),
+        direct = (wave(0.25, 0.25),
+            SpaceTimeGalerkin(tbs((2, 4)), CoefficientRestriction(); linear_solver = true)),
+        box = (wave(0.2, 0.05), BoxScheme()))
+    for (name, (problem, method)) in pairs(cases)
+        integrate(GeometricIntegrator(problem, method))
+        int = GeometricIntegrator(problem, method)
+        steps = later_step_allocations(int)
+        x = copy(M.nlsolution(int))
+        z = RE{T}.(x)
+        r = residual_allocations(similar(z), z, int)
+        # the clause's domain is `--check-bounds=auto`; skipped where a run forces
+        # `--check-bounds=yes`
+        if Base.JLOptions().check_bounds != 1
+            if name === :box
+                # the helper sees an allocation, so a zero on a slab is the bound's
+                @test r > 0
+                @test bound_allocations(x, int) ≤ r
+                @test minimum(steps) ≤ main.box + r
+            else
+                @test bound_allocations(x, int) == 0
+                @test minimum(steps) ≤ main[name]
+            end
+        end
+    end
+end

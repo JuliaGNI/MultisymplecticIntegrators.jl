@@ -153,16 +153,16 @@ end
     end
 
     @testset "R1a a step that does not converge, $T" for T in (Float64, Float32)
-        # One Newton iteration on the nonlinear sine-Gordon density leaves a residual of about
-        # `3e-5` of the initial one, which the relative tolerance `100 eps(T)` beside the absolute
-        # tolerance `8 eps(T)` does not accept. The slab's default `f_abstol = 1000 eps(T)` would
-        # accept the first `Float32` step, so the test names its own.
+        # A cap of zero iterations leaves each step of the nonlinear sine-Gordon density at its
+        # guess, whose residual the tolerances `8 eps(T)` and `100 eps(T)` beside the step's
+        # round-off bound do not accept. One Newton iteration would reach the bound in `Float32`.
         short = SineGordon.problem(
             T = T, timespan = (zero(T), T(0.15)), timestep = T(0.05),
             xstep = T(0.05))
         slab = SpaceTimeGalerkin(TensorBSplineAnsatz(degree = 2, ncells = (2, 20),
             xspan = (zero(T), one(T)), n = 3))
-        options = (max_iterations = 1, f_abstol = 8 * eps(T), f_reltol = 100 * eps(T))
+        options = (min_iterations = 0, max_iterations = 0, f_abstol = 8 * eps(T),
+            f_reltol = 100 * eps(T))
         # GeometricIntegratorsBase's warning of a step that ends at its cap comes before the
         # integrator's, at the failures 1, 2, 4, … of the run (K97 in `KNOWN_ISSUES.md`)
         warned = @test_logs (
@@ -175,7 +175,7 @@ end
         @test warned.solution.retcode == GeometricSolutions.ReturnCode.MaxIters
         @test warned.solution.stats.naccept == 3
         @test warned.stats.converged == [false, false, false]
-        @test warned.stats.iterations == [1, 1, 1]
+        @test warned.stats.iterations == [0, 0, 0]
         @test all(r -> r > zero(T), warned.stats.residuals)
         @test eltype(warned.stats.residuals) === T
         @test eltype(warned.stats.initial_residuals) === T
@@ -234,8 +234,9 @@ end
         # One Newton iteration leaves a residual of `3e-5` to `4.3e-5` of the step's initial one,
         # which only the relative term of the rule accepts: the absolute tolerance is zero and the
         # relative one is `5e-5`. Step 2's residual is `6.7e-5` of step 1's initial residual, so a
-        # rule that reads the previous step's initial residual rejects step 2. The default options
-        # of the integrator, `f_reltol = 0`, reject every step.
+        # rule that reads the previous step's initial residual rejects step 2. In `Float64` the
+        # default options of the integrator, `f_reltol = 0` and the round-off bound, reject every
+        # step.
         short = SineGordon.problem(
             T = T, timespan = (zero(T), T(0.15)), timestep = T(0.05),
             xstep = T(0.05))
@@ -283,22 +284,32 @@ end
 
     @testset "the rule of a step: the sum of the tolerances, and an infinite initial residual, $T" for T in (
         Float64, Float32)
-        # the rule is `‖F‖ ≤ f_abstol + f_reltol ‖F₀‖`, not GeometricSolvers'
+        # the rule is `‖F‖ ≤ f_abstol + f_reltol ‖F₀‖ + β`, not GeometricSolvers'
         # `max(f_abstol, f_reltol ‖F₀‖)`: at `‖F₀‖ = 1` and both tolerances `0.6`, the sum `1.2`
-        # accepts `‖F‖ = 1`, which the larger `0.6` rejects, and rejects `‖F‖ = 1.3`
+        # accepts `‖F‖ = 1`, which the larger `0.6` rejects, and rejects `‖F‖ = 1.3`, which the
+        # round-off bound `β = 0.25` then accepts
         sum_opts = (f_abstol = T(0.6), f_reltol = T(0.6))
-        @test MultisymplecticIntegrators.step_converged(one(T), one(T), sum_opts)
-        @test !MultisymplecticIntegrators.step_converged(T(1.3), one(T), sum_opts)
+        converged = MultisymplecticIntegrators.step_converged
+        @test converged(one(T), one(T), zero(T), sum_opts)
+        @test !converged(T(1.3), one(T), zero(T), sum_opts)
+        @test converged(T(1.3), one(T), T(0.25), sum_opts)
+        @test !converged(T(1.5), one(T), T(0.25), sum_opts)
+        # a bound that is not finite counts as zero, so it accepts no residual of its own
+        @test !converged(T(1.3), one(T), T(Inf), sum_opts)
+        @test !converged(T(Inf), one(T), T(Inf), sum_opts)
+        @test !converged(T(1.3), one(T), T(NaN), sum_opts)
+        @test converged(one(T), one(T), T(Inf), sum_opts)
         opts = (f_abstol = 8eps(T), f_reltol = sqrt(eps(T)))
-        @test !MultisymplecticIntegrators.step_converged(T(Inf), T(Inf), opts)
-        @test !MultisymplecticIntegrators.step_converged(one(T), T(Inf), opts)
-        @test !MultisymplecticIntegrators.step_converged(T(NaN), T(NaN), opts)
-        @test MultisymplecticIntegrators.step_converged(T(1e-20), T(Inf), opts)
+        @test !converged(T(Inf), T(Inf), zero(T), opts)
+        @test !converged(one(T), T(Inf), zero(T), opts)
+        @test !converged(T(NaN), T(NaN), zero(T), opts)
+        @test !converged(T(NaN), one(T), one(T), opts)
+        @test converged(T(1e-20), T(Inf), zero(T), opts)
         # the bound itself is accepted
-        @test MultisymplecticIntegrators.step_converged(opts.f_abstol, T(Inf), opts)
+        @test converged(opts.f_abstol, T(Inf), zero(T), opts)
         # on finite data the rule is the relative one
-        @test MultisymplecticIntegrators.step_converged(T(1e-3), T(1e6), opts)
-        @test !MultisymplecticIntegrators.step_converged(T(1e-3), one(T), opts)
+        @test converged(T(1e-3), T(1e6), zero(T), opts)
+        @test !converged(T(1e-3), one(T), zero(T), opts)
     end
 
     @testset "a run that starts at a time other than zero" begin

@@ -18,6 +18,7 @@ const TESTS = [
         "Separable Lagrangian problem" => "problems/separable_problem.jl",
         "Tensor B-spline ansatz" => "ansatz/tensor_bspline.jl",
         "Coefficient restriction" => "couplings/coefficient_restriction.jl",
+        "Round-off bound" => "core/roundoff.jl",
         "Coupling seam" => "core/slab_integrator.jl",
         "Initial guess" => "initial_guess/guess.jl",
         "Integrator shell" => "integration/integrator_shell.jl",
@@ -46,7 +47,8 @@ const TESTS = [
         "Symbolic ansatz" => "ansatz/symbolic.jl",
         "Network ansatz" => "ansatz/network.jl",
         "Network ansatz: cases" => "ansatz/network_cases.jl",
-        "Variational functional tensor train" => "ansatz/variational_ftt.jl"
+        "Variational functional tensor train" => "ansatz/variational_ftt.jl",
+        "Rational-Chebyshev KvH ansatz" => "ansatz/rational_chebyshev_kvh.jl"
     ],
     "couplings" => [
         "Weak multipliers" => "couplings/weak_multipliers.jl",

@@ -19,7 +19,7 @@ The [`SpaceTimeGalerkinCache`](@ref) holds what every method fills, whatever its
 | `u`, `v`, `w` | the field and its derivatives at the points of the slab's quadrature | the ansatz, then the coupling's transform |
 | `du`, `dv`, `dw` | the density's derivatives at those points | the core |
 | `trace_u`, `trace_v`, `trace_w` | the field at the top of the last slab, at the nodes of the space quadrature | the ansatz, then the coupling's transform |
-| `iterations`, `residuals`, `initial_residuals`, `converged` | the record of every step's Newton solve | the core |
+| `iterations`, `residuals`, `initial_residuals`, `bounds`, `converged` | the record of every step's Newton solve, with its round-off bound | the core |
 | `steps` | the number of steps taken in the run | the core |
 | `ansatz` | the ansatz's block | the ansatz |
 | `coupling` | the coupling's block | the coupling |
