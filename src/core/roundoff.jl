@@ -181,7 +181,23 @@ function roundoff_bound(x::AbstractVector{T}, sol, params, int) where {T}
     c = cache(int, RunningError{T})
     z = resize!(c.roundoff_x, length(x))
     b = resize!(c.roundoff_b, length(x))
+    p = solver(int).options.norm isa GeometricSolvers.MaxNorm ? Inf : 2
+    return running_bound((b, z) -> residual!(b, z, sol, params, int), b, z, x, p)
+end
+
+"""
+    running_bound(residual!, b, z, x, p = 2)
+
+The round-off bound of a residual at the iterate `x` of element type `T`, as
+[`roundoff_bound`](@ref) gives it for a step of an integrator: `eps(T) ‖m‖ₚ`, with `m` the
+componentwise bound of [`RunningError`](@ref) from one call `residual!(b, z)` at `z = x`, in the
+vectors `b` and `z` of element type `RunningError{T}`. `p` is the norm of the residual test that
+the bound enters, `2` or `Inf`: the limiting residual is componentwise, `u m` at the returned
+iterate and `u m` from the last correction, so in the max norm it is `eps(T) ‖m‖∞`.
+"""
+function running_bound(residual!::F, b::AbstractVector{RunningError{T}},
+        z::AbstractVector{RunningError{T}}, x::AbstractVector{T}, p::Real = 2) where {F, T}
     z .= RunningError{T}.(x)
-    residual!(b, z, sol, params, int)
-    return eps(T) * norm(e.bound for e in b)
+    residual!(b, z)
+    return eps(T) * norm((e.bound for e in b), p)
 end

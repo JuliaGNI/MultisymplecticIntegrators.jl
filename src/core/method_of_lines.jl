@@ -116,13 +116,15 @@ newton_cut(::MethodOfLines, ::Type) = nothing
     default_options(method::MethodOfLines, problem)
 
 The solver options of a method of lines: GeometricIntegratorsBase's `default_options` with
-`f_abstol = 64 eps(T)`, `f_reltol = 0` and `x_reltol = 4 eps(T)` in the element type `T` of the
-problem, and the max norm in the residual test. A step stops at the round-off of `θ` where the
-floor of its residual lies above `f_abstol`, as in `Float32`.
+`f_abstol = 8 eps(T)`, `f_reltol = 0` and `x_reltol = 4 eps(T)` in the element type `T` of the
+problem, and the max norm in the residual test. A step converges at the [`roundoff_bound`](@ref)
+of its step equation in that norm, `eps(T) ‖m‖∞`, which the solve adds to `f_abstol` (see
+[`has_roundoff_bound`](@ref)), so that the stop scales with the state as the residual's floor
+does. A step can also stop at the round-off of `θ`, which [`step_status`](@ref) reads.
 """
 function default_options(::MethodOfLines, problem::GeometricProblem)
     T = datatype(problem)
-    return (min_iterations = 1, f_abstol = 64 * eps(T), f_reltol = zero(T),
+    return (min_iterations = 1, f_abstol = 8 * eps(T), f_reltol = zero(T),
         x_reltol = 4 * eps(T), norm = GeometricSolvers.MaxNorm())
 end
 
@@ -354,8 +356,10 @@ end
 The cache of a method of lines: the nodes and the weights of the ansatz's rule, the nodes of the
 output grid, the initial parameters `θ⁰`, the initial velocity `θ̇⁰` and the initial momentum `p₀`;
 the parameters `θₙ` and the momentum `pₙ` of the last step and the parameters `θₙ₋₁` before them;
-the solver's vector; the trace of the last step and the energy of its anchor; and the record of the
-solve of every step.
+the solver's vector; the trace of the last step and the energy of its anchor; the record of the
+solve of every step; and, in `roundoff_x` and `roundoff_b`, the iterate and the residual of the
+evaluation of [`roundoff_bound`](@ref), in the cache of element type `RunningError{T}`, empty in
+every other cache.
 """
 mutable struct MethodOfLinesCache{ST} <: IntegratorCache{ST}
     nodes::Vector{ST}
@@ -375,8 +379,11 @@ mutable struct MethodOfLinesCache{ST} <: IntegratorCache{ST}
     iterations::Vector{Int}
     residuals::Vector{ST}
     initial_residuals::Vector{ST}
+    bounds::Vector{ST}
     converged::Vector{Bool}
     steps::Int
+    roundoff_x::Vector{ST}
+    roundoff_b::Vector{ST}
 end
 
 """
@@ -456,7 +463,7 @@ function Cache{ST}(problem::LagrangianPDEProblem{T}, method::MethodOfLines;
     return MethodOfLinesCache{ST}(S(nodes), S(weights), S(collect(xgrid(problem))), S(θ0),
         S(θ̇0), S(p0), S(θ0), S(p0), S(θ0), S(θ0 .+ h .* θ̇0),
         zeros(ST, D * n), zeros(ST, D * n), zeros(ST, D * n), zero(ST),
-        Int[], ST[], ST[], Bool[], 0)
+        Int[], ST[], ST[], ST[], Bool[], 0, ST[], ST[])
 end
 
 CacheType(ST, problem::LagrangianPDEProblem, ::MethodOfLines) = MethodOfLinesCache{ST}
@@ -485,6 +492,7 @@ function reset!(c::MethodOfLinesCache)
     empty!(c.iterations)
     empty!(c.residuals)
     empty!(c.initial_residuals)
+    empty!(c.bounds)
     empty!(c.converged)
     return nothing
 end
@@ -493,13 +501,14 @@ end
     solve_stats(cache::MethodOfLinesCache)
 
 The records of the steps' nonlinear solves, as the named tuple
-`(; iterations, residuals, initial_residuals, converged)`, one entry per step taken since the last
-[`reset!`](@ref): `converged` is whether the code of the status that [`step_status`](@ref) returns
-is `SUCCESS`, and `residuals` the norm the solve returned.
+`(; iterations, residuals, initial_residuals, bounds, converged)`, one entry per step taken since
+the last [`reset!`](@ref): `converged` is whether the code of the status that
+[`step_status`](@ref) returns is `SUCCESS`, `residuals` the norm the solve returned, and `bounds`
+the [`step_bound`](@ref) of the step at its guess.
 """
 function solve_stats(c::MethodOfLinesCache)
     return (; iterations = c.iterations, residuals = c.residuals,
-        initial_residuals = c.initial_residuals, converged = c.converged)
+        initial_residuals = c.initial_residuals, bounds = c.bounds, converged = c.converged)
 end
 
 """
@@ -571,13 +580,15 @@ function integrate_step!(sol, history, params,
     c = cache(int)
     x = nlsolution(int)
     r₀ = guess_residual(x, sol, params, int)
-    status = solve_step!(int, sol, params)
+    β = step_bound(x, sol, params, int)
+    status = solve_bounded!(int, sol, params, β)
     ends_run(status) && return status
     status = step_status(status, x, solver(int).options,
         () -> norm(jacobian((b, y) -> residual!(b, y, sol, params, int), similar(x), x)))
     push!(c.iterations, status.iterations)
     push!(c.residuals, status.fnorm)
     push!(c.initial_residuals, r₀)
+    push!(c.bounds, β)
     push!(c.converged, status.code == GeometricSolvers.SUCCESS)
     update!(sol, params, x, int)
     return status

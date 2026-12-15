@@ -108,6 +108,7 @@ function has_roundoff_bound(method::SpaceTimeMethod)
     # the types are defined after this file, and are resolved at the call; each test names a type
     # and builds none, so that the call folds and allocates nothing
     method isa BoxScheme && return true
+    method isa MethodOfLines && return true
     method isa SpaceTimeGalerkin || return false
     a = ansatz(method)
     return a isa TensorBSplineAnsatz || a isa SymbolicAnsatz || a isa FixedBoundaryNetwork
