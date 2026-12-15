@@ -378,13 +378,15 @@ keeping.
   slab in a time basis of `:midpoint`, `:gauss2` or `:newmark_beta16` times a fixed spatial basis:
   raw features of one of ten families (seven AbstractNeuralNetworks activations, `:periodic_rbf`,
   `:fourier`, `:chebykan`), shaped by the envelope of the boundary kind and orthonormalised by a
-  weighted SVD that cuts at `rtol σ₁`. It pairs with `CoefficientRestriction` alone, imposes
-  Dirichlet side data by a linear lift, and converges at the round-off bound of its residual.
+  weighted SVD that cuts at `rtol σ₁`. It pairs with `CoefficientRestriction` alone, refuses a
+  `FitTo` guess when the integrator is built, imposes Dirichlet side data by a linear lift, and
+  converges at the round-off bound of its residual.
   `InflowOutflow()` takes the transport density of `LinearTransport`, with the inflow end chosen by
   the sign of `c`. The tests check the basis against closed forms and ForwardDiff, the moving
   sine-Gordon kink, every family on the wave, the fourth-order `:gauss2` scheme, symplecticity and
   the discrete charge of the vector waves, a state-dependent negative control, the transported
-  Gaussian for both signs of `c`, and record an equal-DOF comparison with a B-spline ansatz.
+  Gaussian for both signs of `c`, and record an equal-DOF comparison with a B-spline ansatz on the
+  quadratic time basis.
 
 - **The classical Koopman–van Hove wavefunction of a 1D1V Vlasov–Poisson problem
   (`RationalChebyshevKvHAnsatz`).** `integrate(problem::LowVlasovProblem,

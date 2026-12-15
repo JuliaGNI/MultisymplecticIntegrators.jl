@@ -256,9 +256,12 @@ end
 
     @testset "the equal-DOF baseline" begin
         problem = Wave.problem(timespan = (0.0, 2.0), timestep = 0.05)
-        a = SpatialELMAnsatz(xspan = problem.xspan, nfeatures = 12, features = :chebykan)
+        # Both runs take the quadratic time basis on the 2-node Gauss rule, the one time rule that
+        # both ansätze offer.
+        a = SpatialELMAnsatz(xspan = problem.xspan, nfeatures = 12, features = :chebykan,
+            time_scheme = :gauss2)
         r = M.nspace_functions(a)
-        spline = TensorBSplineAnsatz(degree = (1, 2), ncells = (1, r), n = (2, 3),
+        spline = TensorBSplineAnsatz(degree = (2, 2), ncells = (1, r), n = (2, 3),
             xspan = problem.xspan)
         @test M.total_free_coefficients(method(a), problem) ==
               M.total_free_coefficients(method(spline), problem)
@@ -275,6 +278,6 @@ end
         end
         @test records[1].error < 5e-3
         summary = pareto_frontier_summary(collect(records))
-        @info "equal-DOF baseline on the Dirichlet wave, h = 0.05, t = 2" records summary.rows
+        @info "equal-DOF baseline on the Dirichlet wave, h = 0.05, t = 2, quadratic time basis" records summary.rows
     end
 end

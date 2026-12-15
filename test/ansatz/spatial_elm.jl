@@ -250,6 +250,11 @@ end
             p, SpaceTimeGalerkin(a, WeakInitialCondition()))
         @test_throws r"^ArgumentError: FixedBoundary cannot pair with a SpatialELMAnsatz" GeometricIntegrator(
             p, SpaceTimeGalerkin(a, FixedBoundary()))
+        for target in (InitialCondition(), ExactSolution())
+            @test_throws r"^ArgumentError: SpatialELMAnsatz takes the initial guess Continuation\(\), got FitTo" GeometricIntegrator(
+                p, SpaceTimeGalerkin(a, CoefficientRestriction();
+                    initial_guess = FitTo(target)))
+        end
     end
 
     @testset "element types and the span" begin

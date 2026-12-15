@@ -39,7 +39,8 @@ end
         time_scheme = :midpoint, ncells = 32, n = 4, seed = 1234, rtol = nothing)
 
 A space-time ansatz of one slab with a fixed, orthonormal spatial basis of random or deterministic
-features, which pairs with [`CoefficientRestriction`](@ref).
+features, which pairs with [`CoefficientRestriction`](@ref). It takes the initial guess
+`Continuation()` only; a `FitTo` guess is refused when the integrator is built.
 
 On `xspan = (a, b)`, with `L = b - a` and `s = (x - a) / L`, the ansatz samples `nfeatures` raw
 features `F` at the nodes `x_r` of a composite Gauss–Legendre rule of `ncells` uniform cells and
@@ -475,6 +476,19 @@ end
 
 function check_coupling(::LagrangianPDEProblem, c::FixedBoundary, ::SpatialELMAnsatz)
     return _refuse_elm_coupling(c)
+end
+
+"""
+    check_method(problem, method::SpaceTimeGalerkin{<:SpatialELMAnsatz, <:SlabCoupling, <:FitTo})
+
+A spatial ELM ansatz starts each step from `Continuation()`: a `FitTo` guess of any target is
+refused when the integrator is built.
+"""
+function check_method(::LagrangianPDEProblem,
+        method::SpaceTimeGalerkin{A, C, G}) where {
+        A <: SpatialELMAnsatz, C <: SlabCoupling,
+        G <: FitTo}
+    throw(ArgumentError("SpatialELMAnsatz takes the initial guess Continuation(), got FitTo"))
 end
 
 function _refuse_elm_coupling(c::SlabCoupling)
