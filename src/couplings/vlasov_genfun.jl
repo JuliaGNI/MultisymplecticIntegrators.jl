@@ -16,8 +16,11 @@ result are those of `φ`.
 One step from `(X_n, V_n)` with `h = timestep(problem)` solves the slab coefficients
 `θ_n = P(X_m(θ_n))`, with `X_m` the particles' midpoints below, by GeometricSolvers' `Newton`
 with `LUFactorization` and `Backtracking`, a ForwardDiff Jacobian, the guess `P(X_n)` and the
-residual test `‖θ - P(X_m(θ))‖∞ ≤ tol`; then it moves each particle with `θ_n` and wraps its
-position as `x_a + mod(x - x_a, L)`. `tol` defaults to `100 eps(T) max(1, ‖P(X_n)‖∞)` for the
+residual test `‖θ - P(X_m(θ))‖∞ ≤ tol`; GeometricSolvers also ends a solve with success when a
+Newton step is below its default relative step tolerance `2 eps(T)`, so the `gauss_residual` of
+the result records the residual that each step reaches. Then the step moves each particle with
+`θ_n` and wraps its position as `x_a + mod(x - x_a, L)`. `tol` defaults to
+`100 eps(T) max(1, ‖P(X_n)‖∞)` for the
 element type `T` of the problem; a given `tol` is converted to `T` and must be finite and positive
 there. `max_iterations ≥ 1` caps the Newton steps of each field solve.
 """
@@ -148,17 +151,6 @@ function _mode_sincos(f::_FourierField1D, m::Int, x, dx)
     return sincos(ang)
 end
 
-# The potential `φ(x)` of the coefficients `θ`.
-function _phi(f::_FourierField1D, θ::AbstractVector, x)
-    K = f.nmodes
-    s = zero(promote_type(eltype(θ), typeof(x)))
-    for m in 1:K
-        sn, cs = _mode_sincos(f, m, x, zero(x))
-        s += θ[m] * cs + θ[K + m] * sn
-    end
-    return s
-end
-
 # The derivatives `(φ', φ'', φ''', φ'''')` of the potential of `θ` at `x`, or at `x + dx`.
 function _phi_derivatives(f::_FourierField1D, θ::AbstractVector, x)
     _phi_derivatives(f, θ, x, zero(x))
@@ -218,13 +210,8 @@ function _poisson!(θ::AbstractVector, f::_FourierField1D, X::AbstractVector, w:
     return _modes_to_coefficients!(θ, f)
 end
 
-# The order-4 modified Hamiltonian `G₄ = ½v² + φ + (h²/24)(v² φ'' + (φ')²)`.
-function _g4(f::_FourierField1D, θ::AbstractVector, x, v, h)
-    d1, d2, _, _ = _phi_derivatives(f, θ, x)
-    return v^2 / 2 + _phi(f, θ, x) + h^2 / 24 * (v^2 * d2 + d1^2)
-end
-
-# The gradient `(∂ₓG₄, ∂ᵥG₄)` of the order-4 modified Hamiltonian at `(x + dx, v)`.
+# The gradient `(∂ₓG₄, ∂ᵥG₄)` of the order-4 modified Hamiltonian
+# `G₄ = ½v² + φ + (h²/24)(v² φ'' + (φ')²)` at `(x + dx, v)`.
 function _g4_gradient(f::_FourierField1D, θ::AbstractVector, x, v, h, dx = zero(x))
     d1, d2, d3, _ = _phi_derivatives(f, θ, x, dx)
     c = h^2 / 24
@@ -424,8 +411,9 @@ Returns a named tuple:
 
 The element type `T` of the problem must be `Float32` or `Float64`; another, such as `BigFloat`, is
 refused with an `ArgumentError` before sampling. A timespan shorter than one step, a `tol` that is
-not finite and positive in `T`, and a step whose state (positions, velocities, coefficients or
-energies) is not finite are refused with an `ArgumentError`.
+not finite and positive in `T`, a sampled particle that is not finite in `T`, and a step whose
+state (positions, velocities, coefficients or energies) is not finite are refused with an
+`ArgumentError`. The run works on copies of the sampled particles.
 """
 function integrate(problem::LowVlasovProblem,
         method::SpaceTimeGalerkin{<:GeneratingFunctionVlasovAnsatz, <:_GenFunCoupling})
@@ -433,9 +421,12 @@ function integrate(problem::LowVlasovProblem,
 end
 
 # `particle_iterations` caps the Newton steps of each implicit particle solve; a test lowers it to
-# reach the unconverged branch.
+# reach the unconverged branch. `field_solve` is the solve of the slab coefficients, called as
+# `GeometricSolvers.solve` is; a test passes a wrapper of it to read the options of each solve and
+# to set the iteration count of its status.
 function _integrate_genfun(problem::LowVlasovProblem{T}, a::GeneratingFunctionVlasovAnsatz,
-        c::_GenFunCoupling, particle_iterations::Int = _PARTICLE_ITERATIONS) where {T}
+        c::_GenFunCoupling, particle_iterations::Int = _PARTICLE_ITERATIONS,
+        field_solve::F = GeometricSolvers.solve) where {T, F}
     (T === Float32 || T === Float64) || throw(ArgumentError(
         "the element type T = $T of the problem must be Float32 or Float64"))
     t0, t1 = timespan(problem)
@@ -448,10 +439,15 @@ function _integrate_genfun(problem::LowVlasovProblem{T}, a::GeneratingFunctionVl
         throw(ArgumentError(
             "tol must be finite and positive in $T, got $(c.tol)"))
 
+    # The particles are the working state of the run: copied into `Vector{T}`s, so that the
+    # sampler's own arrays are not changed and the state keeps the element type of the problem.
     particles = sample_particles(a.sampler, problem)
-    X = particles.positions
-    V = particles.velocities
-    w = particles.weights
+    X = Vector{T}(particles.positions)
+    V = Vector{T}(particles.velocities)
+    w = Vector{T}(particles.weights)
+    (all(isfinite, X) && all(isfinite, V) && all(isfinite, w)) || throw(ArgumentError(
+        "sample_particles of $(nameof(typeof(a.sampler))) returns a particle that is not " *
+        "finite in $T"))
     x_a, x_b = xspan(problem)
     L = x_b - x_a
     field = _FourierField1D{T}(x_a, L, a.nmodes)
@@ -488,7 +484,7 @@ function _integrate_genfun(problem::LowVlasovProblem{T}, a::GeneratingFunctionVl
         tol = tol_T === nothing ? T(100) * eps(T) * max(one(T), maximum(abs, guess)) : tol_T
         options = GeometricSolvers.Options(T; f_abstol = tol, f_reltol = zero(T),
             max_iterations = c.max_iterations, norm = GeometricSolvers.MaxNorm())
-        θ, status = GeometricSolvers.solve(residual, guess, newton, nothing; options)
+        θ, status = field_solve(residual, guess, newton, nothing; options)
         max_it_used = max(max_it_used, Int(status.iterations))
         all_converged &= status.code === GeometricSolvers.SUCCESS
         copyto!(view(coefficients, :, step), θ)

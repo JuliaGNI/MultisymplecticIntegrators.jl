@@ -1095,3 +1095,17 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   iteration, can converge on the slab's rank-deficient Jacobian (K52) is open.
 - kind: not verified
 - found: 2026-12-14
+
+### K143 · The order-4 particle stop of `PoincareGeneratingVlasov` is not met on a large Fourier field, so the run reports `converged = false`.
+
+- location: `src/couplings/vlasov_genfun.jl` `function _particle_stop(`
+- evidence: `landau_damping(; k = 0.02, alpha = 0.5, vmax = 6, timespan = (0, 1),
+  timestep = 0.1)` with `HaltonSampler(npairs = 200, sigma = 1.6)` and `nmodes = 6` has
+  `‖θ‖∞ ≈ 1317`. `PoincareGeneratingVlasov(order = 4)` returns `converged = false`, also with 60
+  in place of 30 particle iterations, while every field solve returns `SUCCESS`; order 2,
+  Type-2 and the composed map converge on the same problem, and order 4 converges at `k = 0.05`
+  (`‖θ‖∞ ≈ 211`) and `k = 0.1`. Why the order-4 iteration does not reach the stop
+  `4 eps(T) max(1, ‖displacement‖∞)` there is not measured (Julia 1.13.5, GeometricSolvers 0.1.9).
+- kind: found late
+- found: 2026-12-15, outside every clause of the 1D1V generating-function part, whose runs have
+  `‖θ‖∞ < 1`; the stop is the form that its spec prescribes

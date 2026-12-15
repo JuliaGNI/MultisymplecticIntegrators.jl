@@ -12,7 +12,8 @@ deviation `σ = sigma`, and each node's weight is `f₀(x, v) / g(v)` at its own
 node's measure `L / (2 npairs)`; the weights are then scaled so that they sum to `L`.
 
 `npairs` is an integer `≥ 1`, not a `Bool`; `sigma` is a real number, not a `Bool`, finite and
-positive in `Float64`. Each is refused with an `ArgumentError` otherwise.
+positive in `Float64`. Each is refused with an `ArgumentError` otherwise, and `sample_particles`
+refuses a `sigma` that is not a finite normal number in the element type of the problem.
 """
 struct HaltonSampler
     npairs::Int
@@ -33,7 +34,9 @@ that order. The proposal is the normal density `g` of mean `v_c` and standard de
 `L / (nx nv)`; the weights are then scaled so that they sum to `L`.
 
 `nx` and `nv` are integers `≥ 1`, not `Bool`s, and `nv` is even; `sigma` is a real number, not a
-`Bool`, finite and positive in `Float64`. Each is refused with an `ArgumentError` otherwise.
+`Bool`, finite and positive in `Float64`. Each is refused with an `ArgumentError` otherwise, and
+`sample_particles` refuses a `sigma` that is not a finite normal number in the element type of
+the problem.
 """
 struct QuietStartSampler
     nx::Int
@@ -41,10 +44,11 @@ struct QuietStartSampler
     sigma::Float64
 end
 
-# A count keyword as an `Int`: an integer `≥ 1` that is not a `Bool`.
+# A count keyword as an `Int`: an integer `≥ 1` that is not a `Bool` and fits in an `Int`.
 function _positive_count(n::Integer, name::Symbol)
     n isa Bool && throw(ArgumentError("$name must be an integer, not a Bool, got $n"))
     n ≥ 1 || throw(ArgumentError("$name must be ≥ 1, got $n"))
+    n ≤ typemax(Int) || throw(ArgumentError("$name must be ≤ typemax(Int), got $n"))
     return Int(n)
 end
 
@@ -82,8 +86,9 @@ On `xspan = (x_a, x_b)`, `L = x_b - x_a`, the potential is
 `k_m = 2πm / L`. The particles are the nodes and weights that
 [`sample_particles`](@ref)`(sampler, problem)` returns: `sampler` is a [`HaltonSampler`](@ref), a
 [`QuietStartSampler`](@ref), or any object with a `sample_particles` method that returns
-`(; positions, velocities, weights)` of `Vector{T}`. `sampler` has no default, and `nmodes` is an
-integer `≥ 1`, not a `Bool`.
+`(; positions, velocities, weights)`, three vectors of real numbers of one length; `integrate`
+copies them into `Vector{T}`s, so that the sampler's own arrays are not changed. `sampler` has no
+default, and `nmodes` is an integer `≥ 1`, not a `Bool`.
 
 The ansatz holds no element type and no spans: `integrate` takes them from the problem. It is not
 a method: integrate with `SpaceTimeGalerkin(ansatz, coupling)`.
@@ -146,6 +151,16 @@ function _proposal_ratio(problem::LowVlasovProblem{T}, x::T, v::T, v_c::T, σ::T
     return _node_density(problem, x, v) / g
 end
 
+# The standard deviation of a sampler's proposal in the element type `T`: a finite normal number,
+# so that the proposal density `1 / (√(2π) σ)` is finite.
+function _sampler_sigma(sampler, ::Type{T}) where {T}
+    σ = convert(T, sampler.sigma)
+    (isfinite(σ) && σ ≥ floatmin(T)) || throw(ArgumentError(
+        "sigma = $(sampler.sigma) of $(nameof(typeof(sampler))) is not a finite normal " *
+        "number in $T"))
+    return σ
+end
+
 # A node of a sampler must lie in `vspan`, on which `f₀` is defined; nodes are never clipped.
 function _check_node_velocity(sampler, problem::LowVlasovProblem, v)
     v_a, v_b = vspan(problem)
@@ -173,7 +188,8 @@ The particle nodes and weights of `sampler` for `problem`, each a `Vector{T}` fo
 `T` of the problem, the weights non-negative and summing to the length `L` of `xspan`. The
 inverse normal CDF is evaluated in `Float64`, strictly inside `(0, 1)`, and rounded to `T`.
 
-Throws an `ArgumentError` when a node lies outside `vspan`; when `initial_distribution` returns a
+Throws an `ArgumentError` when `sigma` is not a finite normal number in `T`; when a node lies
+outside `vspan`; when `initial_distribution` returns a
 `Bool`, a value that is not a real number, or a value that is not finite or negative at a node;
 when the weights sum to zero; and when their sum before the scaling is not finite.
 """
@@ -182,7 +198,7 @@ function sample_particles(sampler::HaltonSampler, problem::LowVlasovProblem{T}) 
     v_a, v_b = vspan(problem)
     L = x_b - x_a
     v_c = (v_a + v_b) / 2
-    σ = convert(T, sampler.sigma)
+    σ = _sampler_sigma(sampler, T)
     n = sampler.npairs
     X = Vector{T}(undef, 2n)
     V = Vector{T}(undef, 2n)
@@ -210,7 +226,7 @@ function sample_particles(sampler::QuietStartSampler, problem::LowVlasovProblem{
     v_a, v_b = vspan(problem)
     L = x_b - x_a
     v_c = (v_a + v_b) / 2
-    σ = convert(T, sampler.sigma)
+    σ = _sampler_sigma(sampler, T)
     nx = sampler.nx
     nh = sampler.nv ÷ 2
     N = nx * sampler.nv
