@@ -154,8 +154,10 @@ Base.signbit(x::RunningError) = signbit(x.value)
     roundoff_bound(x, sol, params, int)
 
 The round-off bound of the residual of one step at the iterate `x` of element type `T`:
-`eps(T) ‖m‖₂`, with `m` the componentwise bound of [`RunningError`](@ref) from one evaluation of
-the step's `residual!` at `x`, whose entries carry their own rounding, `abs(x)`.
+`eps(T) ‖m‖ₚ`, with `m` the componentwise bound of [`RunningError`](@ref) from one evaluation of
+the step's `residual!` at `x`, whose entries carry their own rounding, `abs(x)`, and `p` the norm
+of the solver's residual test, `∞` under `GeometricSolvers.MaxNorm` and `2` under any other
+(see [`running_bound`](@ref)).
 
 `m` thus bounds, to first order and in units of `u = eps(T) / 2`, the error of the computed
 residual from every rounding that forms it: of the iterate, of the data the step starts from, and
@@ -169,7 +171,7 @@ A Newton iteration cannot bring the computed residual below this error, the limi
 Tisseur (*Newton's method in floating point arithmetic and iterative refinement of generalized
 eigenvalue problems*, SIAM J. Matrix Anal. Appl. 22(4), 1038–1057, 2001,
 doi:10.1137/S0895479899359837): it ends where the residual is at most `u m` at the returned
-iterate, and `u m` again from the error of the last correction. So the bound is `2u ‖m‖₂`. It
+iterate, and `u m` again from the error of the last correction. So the bound is `2u ‖m‖ₚ`. It
 scales with the state and with the mesh as the residual's terms do, and needs no factor fitted to
 a measurement.
 

@@ -400,12 +400,12 @@ keeping.
   step as `bounds`; the cache holds `bounds`, `roundoff_x` and `roundoff_b`. On the Airy layer
   scaled by `s = 1e4`, every step passes the residual test in 2–3 iterations, where all 20 steps
   stalled at the former `64 eps(T)` and `step_status` accepted them, in 3–7 iterations.
-  GeometricSolvers reports a solve that stalls at the round-off of `θ`, its last step within the step test or of norm zero and its residual above
-  `f_abstol`, as `STALLED`. Where that residual is at most the Frobenius norm of the step
-  equation's Jacobian times the bound of the step test, the step returns the status with the code
-  `SUCCESS`, so that the run accepts it under `on_failure = :error`; a stall farther from the root,
-  as a line search that ends on a step of norm zero, and every other status go to the run as the
-  solver returned them. With `gauge_check`, the cache throws an `ArgumentError` for a chain whose
+  GeometricSolvers reports a solve that stalls at the round-off of `θ`, its last step within the
+  step test or of norm zero and its residual above `f_abstol`, as `STALLED`. Where that residual
+  is at most the Frobenius norm of the step equation's Jacobian times the bound of the step test,
+  the step returns the status with the code `SUCCESS`, so that the run accepts it under
+  `on_failure = :error`; a stall farther from the root, as a line search that ends on a step of
+  norm zero, and every other status go to the run as the solver returned them. With `gauge_check`, the cache throws an `ArgumentError` for a chain whose
   tangent map `∂u/∂θ` at the nodes of the rule and `θ⁰` has a nullity above zero. The check
   evaluates the map in `Float64`, scales each nonzero column to unit norm, and counts the singular
   values at most `1e-11` times the largest; a column scaling keeps the rank, so the verdict does
@@ -438,9 +438,9 @@ keeping.
   arithmetic; a step converges where its residual is at most `8 eps(T) + β`, whatever the solver's
   return code, and `converged` is `false` where any step does not converge. This closes the known
   issue K132. The collision on the box `[0, 30]²` converges in `Float64` and `Float32`; at the
-  former stop `512 eps(T)` it had 10 and 13 failed solves. A start with a degenerate mass matrix is refused; the keyword
-  `inertia` regularises the widths and centres of a rank whose amplitude is zero, and not its
-  amplitude, so two ranks of equal centres and widths stay degenerate.
+  former stop `512 eps(T)` it had 10 and 13 failed solves. A start with a degenerate mass matrix
+  is refused; the keyword `inertia` regularises the widths and centres of a rank whose amplitude
+  is zero, and not its amplitude, so two ranks of equal centres and widths stay degenerate.
   `energy_error` has a method for the result.
 
 - **The classical Koopman–van Hove wavefunction of a 1D1V Vlasov–Poisson problem

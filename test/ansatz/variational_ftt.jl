@@ -266,8 +266,8 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         @test result.q[:, 2] != result.q[:, 1]
         # The solve of each step stops at `step_stop`, `8 eps(T)` plus the step's round-off bound,
         # from `256 eps(T)` to `662 eps(T)` here; a step that ends on GeometricSolvers' step test
-        # above it fails here. The residuals also stay below the earlier absolute stop
-        # `512 eps(T)`, which this test keeps so that no step's bound is looser than before.
+        # above it fails here. The residuals also stay below the absolute stop `512 eps(T)`,
+        # which this test asserts beside `step_stop`, as `step_stop` lies above it on some steps.
         @test all(result.residual .≤ step_stop(problem, ansatz, result))
         @test maximum(result.residual) ≤ 512 * eps(T)
         # The residual against an independent gradient of the discrete action, to the rounding of
@@ -497,8 +497,8 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         @test isapprox(
             result.residual[1], step_residual(unstable, unstable_ansatz, result, 1);
             rtol = 1e-10)
-        # The single step from the same start, whose solve does not succeed, throws.
-        @test_throws r"^vftt_step: the solve did not succeed" vftt_step(
+        # The single step from the same start, which does not converge, throws.
+        @test_throws r"^vftt_step: the step did not converge" vftt_step(
             unstable, unstable_ansatz, result.q[:, 1], result.p[:, 1])
         # The status of a step, set through the step of the run: a step that does not succeed
         # clears converged, and leaves the stored states as they are.
@@ -532,7 +532,7 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         @test result.times ≈ [0.3, 0.315, 0.33, 0.345] rtol=8 * eps(Float64)
         @test result.q[:, end] != result.q[:, 1]
         # The solve of each step stops at `step_stop`, up to `623 eps` here, and the residuals
-        # stay below the earlier absolute stop `512 eps`, which this test keeps.
+        # stay below the absolute stop `512 eps`, which this test asserts beside `step_stop`.
         @test all(result.residual .≤ step_stop(one_rank, one_rank_ansatz, result))
         @test maximum(result.residual) ≤ 512 * eps()
     end
