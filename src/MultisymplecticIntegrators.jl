@@ -10,7 +10,8 @@ using LinearAlgebra: Diagonal, I, Symmetric, UpperTriangular, axpy!,
 using SimpleSplines
 import GeometricSolvers
 import DiffRules: diffrule, diffrules
-import ForwardDiff: Dual, Tag, gradient, jacobian, partials as dual_partials, value
+import ForwardDiff: Chunk, Dual, GradientConfig, HessianConfig, Tag, gradient, gradient!,
+                    hessian!, jacobian, partials as dual_partials, value
 using SparseArrays
 using Random: AbstractRNG, Xoshiro
 using Symbolics
@@ -76,6 +77,9 @@ export LowVlasovProblem, LowVlasov2DProblem, LowVlasov3DProblem, NonlinearVlasov
 
 include("problems/vlasov_maxwell_1d2v.jl")
 export VlasovMaxwell1D2VProblem
+
+include("problems/separable_problem.jl")
+export SeparableLagrangianPDEProblem
 
 # the weak form of a slab on its tensor quadrature
 include("core/weak_form.jl")
@@ -161,6 +165,14 @@ include("couplings/low_variational_3d.jl")
 # the exact Hamiltonian splitting of 1D2V Vlasov–Maxwell with Fourier fields
 include("couplings/vlasov_maxwell_splitting.jl")
 export VlasovMaxwellSplitting
+
+# the gauge-fixed variational functional tensor train of a separable problem, with its own integrate
+include("ansatz/variational_ftt.jl")
+export VariationalFTTAnsatz
+
+# the 1D1V classical Koopman–van Hove wavefunction on a rational-Chebyshev basis
+include("ansatz/rational_chebyshev_kvh.jl")
+export RationalChebyshevKvHAnsatz
 
 export Continuation, FitTo, Projection, InitialCondition, PreviousSlab
 export ExactSolution, TargetFunction
