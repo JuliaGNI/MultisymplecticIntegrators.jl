@@ -238,7 +238,7 @@ function _orthonormal_basis(raw::ELMFeatures{T}, boundary::BoundaryCondition, si
     σ = sv.S
     r = count(j -> σ[j] > rtol * σ[1], eachindex(σ))
     transform = sv.V[:, 1:r] * Diagonal(inv.(σ[1:r]))
-    return F * transform, Fx * transform, Matrix{T}(transform), σ
+    return F * transform, Fx * transform, transform, σ
 end
 
 # The raw features and their derivatives at the points, a row per point and a column per feature.

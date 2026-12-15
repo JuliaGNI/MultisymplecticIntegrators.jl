@@ -85,7 +85,7 @@ end
 
 charge(q, p) = sum(q[j, 1] * p[j, 2] - q[j, 2] * p[j, 1] for j in axes(q, 1))
 
-# The prototype's vector wave on `(0, 1)` with zero side data; `m = β = 0` is the linear wave.
+# A nonlinear vector wave on `(0, 1)` with zero side data; `m = β = 0` is the linear wave.
 function vector_wave(::Type{T}; m = 0.5, β = 1) where {T}
     ics = (x, p) -> (u = hcat(T(0.8) .* sinpi.(x), T(0.6) .* sinpi.(2 .* x)),
         v = hcat(T(0.3) .* sinpi.(2 .* x), -T(0.5) .* sinpi.(x)),

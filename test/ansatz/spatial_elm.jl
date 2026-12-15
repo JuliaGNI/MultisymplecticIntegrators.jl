@@ -20,10 +20,11 @@ elm_span(xspan) = SpatialELMAnsatz(; xspan, nfeatures = 6, features = :tanh)
 # A boundary kind that is none of the four the ansatz takes.
 struct ForeignBoundary <: M.BoundaryCondition end
 
-# The raw features of `ELM_FEATURES` in closed form, in `BigFloat`, from the change proposal's
-# definitions: the activation at the ramp weight `w_j` and the bias `b_j` drawn from `Xoshiro(seed)`,
-# under the envelope `4s(1 - s)` on `Dirichlet()`; on `Periodic()` the activation of `cos` of the
-# shifted angle, column 1 identically 1, and `cos kθ`, `sin kθ` for `:chebykan`.
+# The raw features of `ELM_FEATURES` in closed form, in `BigFloat`, from the definitions of the
+# docstring of `SpatialELMAnsatz`: the activation at the ramp weight `w_j` and the bias `b_j` drawn
+# from `Xoshiro(seed)`, under the envelope `4s(1 - s)` on `Dirichlet()`; on `Periodic()` the
+# activation of `cos` of the shifted angle, column 1 identically 1, and `cos kθ`, `sin kθ` for
+# `:chebykan`.
 function closed_feature(family, kind, nf, j, s, seed)
     s = big(s)
     m = max(nf - 1, 1)
