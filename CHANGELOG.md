@@ -410,6 +410,20 @@ keeping.
   of `PeriodicVectorWave` at second order, and it joins `QUALITY_METHODS` of the inference and JET
   checks.
 
+- **The separable φ⁴ Klein–Gordon problem on a periodic box of any dimension
+  (`SeparableLagrangianPDEProblem`) and the variational functional tensor train ansatz
+  (`VariationalFTTAnsatz`).**
+  The ansatz is a canonical sum of rank-one products of periodic Gaussian factors with one
+  amplitude per rank. Its Lagrangian is contracted exactly, one axis at a time, so no grid of the
+  whole box is formed. `integrate(problem, VariationalFTTAnsatz(q₀, q̇₀))` steps the
+  midpoint discrete action with GeometricSolvers' `StationarityProblem` and `Newton`, and returns
+  the times, the states, the momenta, the energy, the condition number of the mass matrix, the
+  step residuals and `converged`, which is `false` where the solve of any step did not succeed,
+  in `Float32` and `Float64`. A start with a degenerate mass matrix is refused; the keyword
+  `inertia` regularises the widths and centres of a rank whose amplitude is zero, and not its
+  amplitude, so two ranks of equal centres and widths stay degenerate.
+  `energy_error` has a method for the result.
+
 - **The classical Koopman–van Hove wavefunction of a 1D1V Vlasov–Poisson problem
   (`RationalChebyshevKvHAnsatz`).** `integrate(problem::LowVlasovProblem,
   RationalChebyshevKvHAnsatz(; Nx, Nv, Lv, Vc = Inf, vanhove = true))` steps the wavefunction
@@ -714,9 +728,10 @@ keeping.
 - **A documentation build.** `docs/` holds `make.jl`, `Project.toml` and a manual, so
   `Documenter` has something to build and the doctest job has an environment. The page
   `docs/src/seam.md`, *The slab seam*, states the seam of the slab integrator and the action form
-  that it admits. The library is split over seven pages, the core, the round-off bound, the ansatz
-  families, the Koopman–van Hove wavefunction, the method of lines, the couplings and the problems,
-  so that each stays below Documenter's 200 KiB `size_threshold`.
+  that it admits. The library is split over eight pages, the core, the round-off bound, the ansatz
+  families, the variational functional tensor train, the Koopman–van Hove wavefunction, the method
+  of lines, the couplings and the problems, so that each stays below Documenter's 200 KiB
+  `size_threshold`.
 - **`test/runtests.jl` runs the test files in worker processes.** It has the parallel form of the
   Harness test layout: one table `TESTS`, group → label → path, which ParallelTestRunner runs
   with each file in a worker process, in a module of its own, with no retry;
@@ -1514,17 +1529,18 @@ keeping.
 - **The manual's library page is split by source layer.** One `@autodocs` block documented every
   name of the package on `library.md`, and the generated page reached `224.65 KiB` against
   Documenter's `200 KiB` size threshold once the network family's docstrings landed there, so the
-  Documentation workflow failed. The names now sit on seven pages — *Library* for the abstract
-  types and the slab core, *The round-off bound*, *The ansatz families*, *The Koopman–van Hove
-  wavefunction*, *The method of lines*, *Couplings and initial guesses*, and *Example problems
-  and diagnostics* for the problem layer, the diagnostics and the submodules — and every block of
-  those pages that documents the top-level module names the source files of its layer, which
-  `@autodocs` matches by the end of a file's path. A file that no block names leaves its
-  docstrings out of the manual, and the build reports it through `checkdocs = :all`.
+  Documentation workflow failed. The names now sit on eight pages — *Library* for the abstract
+  types and the slab core, *The round-off bound*, *The ansatz families*, *The variational
+  functional tensor train*, *The Koopman–van Hove wavefunction*, *The method of lines*, *Couplings
+  and initial guesses*, and *Example problems and diagnostics* for the problem layer, the
+  diagnostics, the separable problem and the submodules — and every block of those pages that
+  documents the top-level module names the source files of its layer, which `@autodocs` matches
+  by the end of a file's path. A file that no block names leaves its docstrings out of the manual,
+  and the build reports it through `checkdocs = :all`.
   `src/diagnostics.jl` sits on the problems page because the *Library* page rendered to
-  `201.16 KiB` with it, above the threshold, before the KvH ansatz added a method of
-  `energy_error`; a local build with the KvH ansatz renders *Library* at `165.28 KiB` and *Example
-  problems and diagnostics* at `163.22 KiB`.
+  `201.16 KiB` with it, above the threshold, before the KvH and the variational functional tensor
+  train ansätze added their methods of `energy_error`; a local build with both renders *Library* at
+  `165.48 KiB` and *Example problems and diagnostics* at `167.92 KiB`.
 - **Every `NetworkAnsatz` of one architecture shares one pair of kernels.** The constructor built
   the `field` and `gradient` functions afresh through `Symbolics.build_function` each time, and two
   builds of one network could generate pre-activation sums whose terms stand in a different order,

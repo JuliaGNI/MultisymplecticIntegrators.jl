@@ -28,3 +28,14 @@ Modules = [MultisymplecticIntegrators.Wave, MultisymplecticIntegrators.VectorWav
     MultisymplecticIntegrators.NonlinearVlasovPoisson,
     MultisymplecticIntegrators.Diagnostics]
 ```
+
+## The separable φ⁴ Klein–Gordon problem
+
+The φ⁴ Klein–Gordon equation on a periodic box of any dimension, for the variational functional
+tensor train ansatz. The problem holds the box, the time grid and the three parameters `c`, `m`
+and `β`; the ansatz evaluates the Lagrangian itself.
+
+```@autodocs
+Modules = [MultisymplecticIntegrators]
+Pages = ["src/problems/separable_problem.jl"]
+```
