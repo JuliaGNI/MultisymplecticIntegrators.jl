@@ -19,7 +19,6 @@ Pages = [
     "src/ansatz/low_flowmap_2d.jl",
     "src/ansatz/low_flowmap_3d.jl",
     "src/ansatz/network.jl",
-    "src/ansatz/spatial_elm.jl",
     "src/ansatz/symbolic.jl",
     "src/ansatz/tensor_bspline.jl"
 ]

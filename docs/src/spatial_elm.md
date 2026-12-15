@@ -42,4 +42,7 @@ result = integrate(problem, SpaceTimeGalerkin(ansatz, CoefficientRestriction()))
 (all(result.stats.converged), length(result.traces))
 ```
 
-The docstrings are on the page *The ansatz families*.
+```@autodocs
+Modules = [MultisymplecticIntegrators]
+Pages = ["src/ansatz/spatial_elm.jl"]
+```
