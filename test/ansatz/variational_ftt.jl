@@ -238,6 +238,8 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
             problem, bare)
         @test_throws r"^ArgumentError: integrate: the mass matrix at the start is degenerate" integrate(
             problem, VariationalFTTAnsatz(q_same, q̇; nq = 32, inertia = 1e-4))
+        @test_throws r"^ArgumentError: integrate: the mass matrix at the start is degenerate" integrate(
+            problem, VariationalFTTAnsatz(q_same, q̇; nq = 32, inertia = 1))
         result = integrate(problem, held)
         @test result.converged
         @test all(isfinite, result.q)

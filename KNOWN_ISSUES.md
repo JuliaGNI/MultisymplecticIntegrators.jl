@@ -1247,3 +1247,24 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `vftt_stepper`.
 - kind: defect
 - found: 2026-12-14, the decision "Stop of a step" of the G1 spec
+
+### K143 · The step count of a time span takes a step that does not fit when the time origin is large, because its endpoint allowance scales with the time and not with the duration.
+
+- location: `src/problems/separable_problem.jl` `ntimesteps(tspan..., h) ≥ 1 ||`
+- evidence: GeometricEquations 0.21.9's `ntimesteps((t₀, t₁), h)`, which GeometricSolutions 0.7.4's
+  `ntimesteps(t₀, t₁, h)` calls, rounds `(t₁ - t₀)/h` to the nearest count `n` where
+  `|t₀ + n h - t₁| ≤ 8 eps(T) max(|t₀|, |t₁|)`. At `t₀ = 1e12` that allowance is about `1.8e-3`
+  in `Float64`, so a step of `1.001` counts as filling a span of `1` (Julia 1.13.5):
+
+  ```
+  ntimesteps(1e12, 1e12 + 1, 1.001) = 1
+  ntimesteps(0.0, 1.0, 1.001)       = 0
+  ```
+
+  `SeparableLagrangianPDEProblem(; xspan = ((0, 1),), timespan = (1e12, 1e12 + 1),
+  timestep = 1.001)` is accepted, and `vftt_run` takes that step past `t₁`; the span that starts
+  at `0` is refused. Every problem of the package and the time grid of its solutions count steps
+  by the same rule. The fix is an allowance in `eps(T)` times the duration `|t₁ - t₀|`, in
+  GeometricEquations.
+- kind: upstream
+- found: #123

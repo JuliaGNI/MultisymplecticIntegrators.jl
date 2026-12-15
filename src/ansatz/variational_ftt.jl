@@ -17,7 +17,9 @@ knows `d`.
 The Lagrangian of the state is the action of the problem's density on the tensor rule of `nq`
 uniform nodes per axis, `x_{μ,i} = a_μ + (i - 1) L_μ / nq`, each of weight `L_μ / nq`, plus the
 inertia `½ inertia Σ_r Σ_{j ≥ 2} q̇_{r,j}²` on the centres and the widths. The inertia keeps the mass
-matrix `∂²L/∂q̇²` nonsingular where an amplitude vanishes. The rule is evaluated exactly through
+matrix `∂²L/∂q̇²` nonsingular in the centres and the widths of a rank whose amplitude vanishes. It
+adds nothing to the amplitudes, so two ranks of equal centres and widths leave `∂²L/∂q̇²` singular
+whatever the inertia. The rule is evaluated exactly through
 one-dimensional contractions — per axis the `R × R` integrals of `φ_r φ_s`, `φ'_r φ'_s`,
 `φ̇_r φ_s` and `φ̇_r φ̇_s` and the `R⁴` integrals of `φ_{r1} φ_{r2} φ_{r3} φ_{r4}` — in
 `O(d R² nq + d³ R² + d R⁴ nq)` work, with no array of `nq^d` entries.
@@ -420,7 +422,8 @@ function vftt_run(step!::F, problem::SeparableLagrangianPDEProblem{d, T},
     audit = legendre_nondegeneracy(M₀)
     audit.nondegenerate || throw(ArgumentError(
         "integrate: the mass matrix at the start is degenerate (smallest singular value " *
-        "$(audit.smin), largest $(audit.smax)); a positive inertia covers a vanishing amplitude"))
+        "$(audit.smin), largest $(audit.smax)); a positive inertia covers the centres and " *
+        "the widths of a vanishing amplitude, not two ranks of equal centres and widths"))
     h = timestep(problem)
     t₀, t₁ = timespan(problem)
     N = ntimesteps(t₀, t₁, h)
