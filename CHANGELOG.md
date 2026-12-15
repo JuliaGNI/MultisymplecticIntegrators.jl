@@ -100,8 +100,17 @@ keeping.
     that is a fixed multiple of `eps(T)` failed on scaled data from `s = 26` and on the box scheme
     at `xstep = 0.0025`, and lay less than ten times above the floor of the weak couplings; K124,
     K127 and K128 are removed from `KNOWN_ISSUES.md`. `solve_stats` and the `stats` of
-    `integrate` carry the bound of each step as `bounds`. The fixed-boundary network keeps the
-    options of its family, with 300 iterations: at `Float64` `f_abstol = 0` and its measured
+    `integrate` carry the bound of each step as `bounds`. `running_bound(residual!, b, z, x, p = 2)`
+    gives the bound of any residual closure, in the 2-norm or the max norm (`p = Inf`);
+    `roundoff_bound` calls it with the norm of the solver's residual test (the max norm under
+    `GeometricSolvers.MaxNorm`), and `bounded_options(options, bound)`, factored out of
+    `solve_bounded!`, raises the `f_abstol` of a solve by a bound. The Koopman–van Hove step, the
+    variational functional tensor train step and the method of lines adopt it, which closes the
+    known issues K141 and K132 and narrows K149 to the measured tolerances of
+    `test/ansatz/nested_symbolic.jl` that remain; the residual checks of the step equation there
+    now derive from the step's bound, and the `max_iterations = 1` test runs on the Airy layer,
+    because the steps of the kink now converge in one iteration. The fixed-boundary network keeps
+    the options of its family, with 300 iterations: at `Float64` `f_abstol = 0` and its measured
     `f_reltol = 1e-8`, where its floor, which the cut of its truncated SVD sets, lies far above
     the bound; and at `Float32` `f_abstol = 0` and `f_reltol = 0`, so that a step converges at its
     bound, in place of the measured `f_reltol = 3e-2`, which stopped each step after one iteration
@@ -383,10 +392,15 @@ keeping.
   gauge_check = true)` steps `θ` by the midpoint discrete action of the averaged Lagrangian, with
   the forcing and a kinetic or positional anchor of weight `μ` on the chain's nonlinear parameters,
   from the momentum of the least-squares initial velocity. Its default solver is GeometricSolvers'
-  `Newton` with an LU solve and backtracking, at options of its own, `f_abstol = 64 eps(T)`,
-  `f_reltol = 0` and `x_reltol = 4 eps(T)`, in place of the default options of a
-  `SpaceTimeMethod` without a measured floor. GeometricSolvers reports a solve that stalls at the
-  round-off of `θ`, its last step within the step test or of norm zero and its residual above
+  `Newton` with an LU solve and backtracking, at options of its own, `f_abstol = 8 eps(T)` in the
+  max norm, `f_reltol = 0` and `x_reltol = 4 eps(T)`, in place of the default options of a
+  `SpaceTimeMethod` without a round-off bound. The method has one (`has_roundoff_bound` is true):
+  each step solves through `solve_bounded!` at its `step_bound`, so that the stop scales with the
+  state, and the record of `solve_stats` and the `stats` of `integrate` carry that bound of each
+  step as `bounds`; the cache holds `bounds`, `roundoff_x` and `roundoff_b`. On the Airy layer
+  scaled by `s = 1e4`, every step passes the residual test in 2–3 iterations, where all 20 steps
+  stalled at the former `64 eps(T)` and `step_status` accepted them, in 3–7 iterations.
+  GeometricSolvers reports a solve that stalls at the round-off of `θ`, its last step within the step test or of norm zero and its residual above
   `f_abstol`, as `STALLED`. Where that residual is at most the Frobenius norm of the step
   equation's Jacobian times the bound of the step test, the step returns the status with the code
   `SUCCESS`, so that the run accepts it under `on_failure = :error`; a stall farther from the root,
@@ -418,8 +432,13 @@ keeping.
   whole box is formed. `integrate(problem, VariationalFTTAnsatz(q₀, q̇₀))` steps the
   midpoint discrete action with GeometricSolvers' `StationarityProblem` and `Newton`, and returns
   the times, the states, the momenta, the energy, the condition number of the mass matrix, the
-  step residuals and `converged`, which is `false` where the solve of any step did not succeed,
-  in `Float32` and `Float64`. A start with a degenerate mass matrix is refused; the keyword
+  step residuals, the round-off `bound` of each step and `converged`, in `Float32` and `Float64`.
+  Each solve stops on the max norm of `∂S/∂q_n + p_n` at `f_abstol = 8 eps(T)` raised by
+  `β = eps(T) ‖m‖∞` at its guess, with the gradient of the action by ForwardDiff in `RunningError`
+  arithmetic; a step converges where its residual is at most `8 eps(T) + β`, whatever the solver's
+  return code, and `converged` is `false` where any step does not converge. This closes the known
+  issue K132. The collision on the box `[0, 30]²` converges in `Float64` and `Float32`; at the
+  former stop `512 eps(T)` it had 10 and 13 failed solves. A start with a degenerate mass matrix is refused; the keyword
   `inertia` regularises the widths and centres of a rank whose amplitude is zero, and not its
   amplitude, so two ranks of equal centres and widths stay degenerate.
   `energy_error` has a method for the result.
@@ -448,10 +467,15 @@ keeping.
   deviation of the total energy, not bounds it: it is `9.03e-4` in `Float64` and `8.97e-4` in
   `Float32` at `Nx = 8`, `Nv = 64`, `Lv = 3.6`, `Vc = 7`, `h = 0.05` and `t ≤ 6`, and the test
   asserts it finite, because the deviation is not monotone in `Nv` or `Nx` (K142). Each step stops
-  at the absolute `f_abstol = 8 eps(T)`. On a state above order one the solver's step test
-  `x_reltol = 2 eps(T)` returns success before the residual reaches that stop, so a step reports
-  `converged` with a residual above `8 eps(T)` (K141); the tests that assert the stop run on
-  `max|z| < 1`. The rounding and truncation tolerances are derived from their error sources. The
+  at the absolute `f_abstol = 8 eps(T)` in the max norm. A step converges where its max-norm
+  residual is at most `8 eps(T) + β`, whatever the solver's return code, with the round-off bound
+  `β = eps(T) ‖m‖∞` of the residual at the guess (`running_bound`), which `kvh_step` returns as
+  `bound`; on a state above order one the solver's step test `x_reltol = 2 eps(T)` returns success
+  above the stop (52 eps at `f₀` scaled by 1000), and the rule judges that residual by its bound.
+  This closes the known issue K141. The bound judges and does not raise the stop: stopping at it
+  moved the norm of the `Float32` Landau run (`Nx = 8`, `Nv = 64`, `t ≤ 6`) by `5.6e-3` against
+  `3.3e-6`, and its energy deviation to `1.42e-2` against `8.97e-4`. The rounding and truncation
+  tolerances are derived from their error sources. The
   comparisons with the Strang reference and between runs (relative error below 0.01 to `t = 4.5`
   and below 0.05 to `t = 6`, the ratio 0.35 against `Nv = 14`, the factor 6 against the KvN
   control) keep their bounds and record their measured values, because the run does not converge

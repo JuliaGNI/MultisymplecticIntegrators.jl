@@ -314,7 +314,7 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
             assert_no_upcast(z, T)
             assert_no_upcast(residual, T)
             # The solver's stop `f_abstol = 8 eps(T)`; its step test stops above it only on a
-            # state above order one (K141), and `max|z| < 1` here.
+            # state above order one (the testset below), and `max|z| < 1` here.
             @test maximum(abs, z) < 1
             @test residual ≤ 8 * eps(T)
             push!(residuals, residual)
@@ -336,6 +336,32 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
             @test audit.defect < 2 * length(z0) * (1.5 * 8 * eps(T) / δ) * scale
             symp_defect[] = audit.defect
         end
+    end
+
+    # On a state above order one the step test ends the solve above the stop `8 eps(T)`, at the
+    # floor of the residual, which scales with the state. The step converges where its residual
+    # is at most `8 eps(T)` plus the round-off bound of its residual at the guess, and the solve
+    # keeps the stop `8 eps(T)`. The Landau preset with `f₀` scaled by `s = 1000` and the time
+    # step `0.05/√s`, so that the dynamics in units of `√s` do not change, has `max|z| ≈ 14`.
+    @testset "A step above order one converges at its round-off bound, T = $T" for T in (
+        Float64, Float32)
+        s = 1000
+        problem = landau(T)
+        f0 = problem.initial_distribution
+        scaled = LowVlasovProblem(; initial_distribution = (x, v, p) -> s * f0(x, v, p),
+            params = problem.params, timespan = (zero(T), T(1)),
+            timestep = T(0.05 / sqrt(s)), xspan = problem.xspan, vspan = problem.vspan)
+        ansatz = RationalChebyshevKvHAnsatz(; Nx = 6, Nv = 8, Lv = T(2), Vc = T(7))
+        basis = M.kvh_basis(scaled, ansatz)
+        z = M.kvh_initial_state(basis, scaled)
+        @test maximum(abs, z) > 10
+        z1, residual, converged, bound = M.kvh_step(basis, z, zero(T))
+        assert_no_upcast(bound, T)
+        @test z1 != z
+        # the residual lies above the solver's stop, and the step converges at its bound
+        @test residual > 8 * eps(T)
+        @test converged
+        @test residual ≤ 8 * eps(T) + bound
     end
 
     @testset "The frame time is the time since the start of the run, T = $T" for T in (
@@ -384,7 +410,7 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
         @test length(result.residual) == 120
         @test result.times[end] ≈ 6
         @test result.total_energy == result.kinetic_energy .+ result.electric_energy
-        # The solver's stop `f_abstol = 8 eps(T)`, which holds on a state below order one (K141).
+        # The solver's stop `f_abstol = 8 eps(T)`, which holds on a state below order one.
         @test maximum(abs, result.state) < 1
         @test maximum(result.residual) ≤ 8 * eps(T)
         basis = M.kvh_basis(problem, ansatz)
@@ -561,7 +587,7 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
         z0 = M.kvh_initial_state(basis, problem)
         @test (@inferred M.kvh_hamiltonian(basis, z0, T(1.5))) isa T
         @test (@inferred M.kvh_gradient!(similar(z0), basis, z0, T(1.5))) isa Vector{T}
-        @test (@inferred M.kvh_step(basis, z0, zero(T))) isa Tuple{Vector{T}, T, Bool}
+        @test (@inferred M.kvh_step(basis, z0, zero(T))) isa Tuple{Vector{T}, T, Bool, T}
         result = @inferred integrate(problem, ansatz)
         assert_no_upcast(Base.structdiff(result, NamedTuple{(:converged,)}), T)
         if JET.JET_AVAILABLE

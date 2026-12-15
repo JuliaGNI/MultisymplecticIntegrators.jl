@@ -133,10 +133,12 @@ function step_residual(problem, ansatz, result, k)
     return maximum(abs, ForwardDiff.gradient(S, result.q[:, k]) .+ result.p[:, k])
 end
 
-# The stop of the solve of a step: `f_abstol` of the options that `vftt_stepper` sets.
-function step_stop(problem, ansatz)
+# The stop of the solve of each step of a result: `f_abstol` of the options that `vftt_stepper`
+# sets, raised by the round-off bound of the step.
+function step_stop(problem, ansatz, result)
     model = vftt_model(problem, ansatz)
-    return vftt_stepper(model, timestep(problem), length(ansatz.q₀)).options.f_abstol
+    f_abstol = vftt_stepper(model, timestep(problem), length(ansatz.q₀)).options.f_abstol
+    return f_abstol .+ result.bound
 end
 
 # The step of `vftt_run` that reports the solve of call `j` as failed and returns the values of
@@ -145,8 +147,8 @@ function fail_at(j)
     calls = Ref(0)
     return function (stepper, q_n, p_n, guess)
         calls[] += 1
-        q_next, p_next, residual, success = vftt_step!(stepper, q_n, p_n, guess)
-        return q_next, p_next, residual, success && calls[] != j
+        q_next, p_next, residual, success, bound = vftt_step!(stepper, q_n, p_n, guess)
+        return q_next, p_next, residual, success && calls[] != j, bound
     end
 end
 
@@ -262,9 +264,12 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         @test result.times[end] ≈ T(0.9)
         @test result.q[:, 1] == T.(COLLISION_Q0)
         @test result.q[:, 2] != result.q[:, 1]
-        # The solve of each step stops at `step_stop`; a step that ends on GeometricSolvers' step
-        # test above it (K132) fails here.
-        @test maximum(result.residual) ≤ step_stop(problem, ansatz)
+        # The solve of each step stops at `step_stop`, `8 eps(T)` plus the step's round-off bound,
+        # from `256 eps(T)` to `662 eps(T)` here; a step that ends on GeometricSolvers' step test
+        # above it fails here. The residuals also stay below the earlier absolute stop
+        # `512 eps(T)`, which this test keeps so that no step's bound is looser than before.
+        @test all(result.residual .≤ step_stop(problem, ansatz, result))
+        @test maximum(result.residual) ≤ 512 * eps(T)
         # The residual against an independent gradient of the discrete action, to the rounding of
         # a sum of the size of the momentum.
         for k in (1, 60)
@@ -301,6 +306,31 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         end
     end
 
+    # The collision on the box `[0, s]²`, with the centres, the centre velocities and `c`
+    # multiplied by `s`, so that every term of the density scales as `s²` and the dynamics in box
+    # units do not change. The floor of the step's residual scales with the action, and so does
+    # its round-off bound; an absolute stop fails steps at `s = 30`.
+    @testset "the stop scales with the action, s = 30, $T" for T in (Float64, Float32)
+        s = 30
+        q₀, q̇₀ = copy(COLLISION_Q0), copy(COLLISION_V0)
+        for r in 0:1, j in 2:3
+
+            q₀[5r + j] *= s
+            q̇₀[5r + j] *= s
+        end
+        problem = SeparableLagrangianPDEProblem(;
+            xspan = ((zero(T), T(s)), (zero(T), T(s))),
+            timespan = (zero(T), T(0.9)), timestep = T(0.015), c = 0.5 * s, m = 0.5, β = 1)
+        ansatz = VariationalFTTAnsatz(q₀, q̇₀; nq = 48, inertia = 0)
+        result = integrate(problem, ansatz)
+        @test result.converged
+        @test all(result.residual .≤ step_stop(problem, ansatz, result))
+        # the stop lies above `8 eps(T)` by the bound, which scales as `s²`
+        @test minimum(result.bound) > 512 * eps(T)
+        # the bound of the collision on the unit box, at which its energy test holds too
+        @test maximum(energy_error(problem, ansatz, result)) < 1e-2
+    end
+
     scaling = Dict((T, d) => integrate(scaling_problem(T, d),
                        VariationalFTTAnsatz(scaling_state(d)...; nq = 32, inertia = 1e-4))
     for T in (Float64, Float32), d in (2, 4, 6))
@@ -312,8 +342,8 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         result = scaling[(T, d)]
         @test size(result.q) == (2 * (1 + 2d), 16)
         @test result.converged
-        # The solve of each step stops at `step_stop` (K132).
-        @test maximum(result.residual) ≤ step_stop(problem, ansatz)
+        # The solve of each step stops at `step_stop`.
+        @test all(result.residual .≤ step_stop(problem, ansatz, result))
         @test maximum(energy_error(problem, ansatz, result)) < 5e-3
         @test trace_deviation(result.energy, scaling[(Float64, d)].energy) < 1e-4
         assert_no_upcast(typed_fields(result), T)
@@ -480,7 +510,7 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
             seam = vftt_run(vftt_step!, short, short_ansatz)
             @test length(seam.residual) == 3
             @test seam.converged === reference.converged === true
-            for field in (:q, :p, :residual, :energy, :cond_M)
+            for field in (:q, :p, :residual, :bound, :energy, :cond_M)
                 @test getfield(seam, field) == getfield(reference, field)
             end
             failed_first = vftt_run(fail_at(1), short, short_ansatz)
@@ -501,8 +531,10 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         @test size(result.q) == (5, 4)
         @test result.times ≈ [0.3, 0.315, 0.33, 0.345] rtol=8 * eps(Float64)
         @test result.q[:, end] != result.q[:, 1]
-        # The solve of each step stops at `step_stop` (K132).
-        @test maximum(result.residual) ≤ step_stop(one_rank, one_rank_ansatz)
+        # The solve of each step stops at `step_stop`, up to `623 eps` here, and the residuals
+        # stay below the earlier absolute stop `512 eps`, which this test keeps.
+        @test all(result.residual .≤ step_stop(one_rank, one_rank_ansatz, result))
+        @test maximum(result.residual) ≤ 512 * eps()
     end
 
     @testset "inference, JET and the type, $T" for T in (Float64, Float32)

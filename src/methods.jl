@@ -99,9 +99,9 @@ end
 
 Whether a step of `method` converges at the [`roundoff_bound`](@ref) of its residual, beside its
 solver's tolerances: a slab of a [`TensorBSplineAnsatz`](@ref), with its direct linear solve, a
-slab of a [`SymbolicAnsatz`](@ref) or of a [`FixedBoundaryNetwork`](@ref), and the
-[`BoxScheme`](@ref), whose steps end at a floor of the residual that scales with its terms. Every
-other method answers `false`. A step of such a method converges at the bound only at the default
+slab of a [`SymbolicAnsatz`](@ref) or of a [`FixedBoundaryNetwork`](@ref), the
+[`BoxScheme`](@ref) and a [`MethodOfLines`](@ref), whose steps end at a floor of the residual that
+scales with its terms. Every other method answers `false`. A step of such a method converges at the bound only at the default
 tolerances, by [`roundoff_bounded`](@ref).
 """
 function has_roundoff_bound(method::SpaceTimeMethod)

@@ -259,14 +259,19 @@ end
     kvh_step(basis, zn, tn) -> (z₁, residual, converged, bound)
 
 One implicit midpoint step of the length `basis.h` from the state `zn` at the time `tn` since the
-start, solved by a GeometricSolvers `Newton` with a `GMRES` from the guess `zn`. The solve stops
-on the max norm of the residual at `f_abstol = 8 eps(T)` raised by `bound`, the round-off bound of
+start, solved by a GeometricSolvers `Newton` with a `GMRES` from the guess `zn`, with the stop
+`f_abstol = 8 eps(T)` on the max norm of the residual; the solver's step and rate tests can also
+stop it. `residual` is the max norm of the midpoint residual `r` at `z₁`, the measure of the
+solve, and `converged` whether it is at most `8 eps(T) + bound`, the rule of
+[`step_converged`](@ref), whatever the solver's return code. `bound` is the round-off bound of
 the residual at the guess in the max norm, `eps(T) ‖m‖∞` of [`running_bound`](@ref), which scales
-with the state as the residual's terms do; the solver's step and rate tests can also stop it.
-`residual` is the max norm of the midpoint residual `r` at `z₁`, the measure of the solve, and
-`converged` whether it is at most `8 eps(T) + bound`, the rule of [`step_converged`](@ref),
-whatever the solver's return code. The Hamiltonian is invariant under a phase of `χ`, so the
-step changes the norm `w_tot ∑ z²` by exactly `2 w_tot z_m ⋅ r`, `z_m = (zₙ + z₁)/2`.
+with the state as the residual's terms do, so a step on a state above order one, which the step
+test ends above `8 eps(T)`, converges at its floor. The bound judges the step and does not raise
+the stop: it lies 10 to 1000 times above the floor of this residual, and a solve that stops at it
+moves the norm by `5.6e-3` over the `Float32` Landau run of `integrate` at `Nx = 8`, `Nv = 64`,
+where the stop `8 eps(T)` moves it by `3.3e-6`. The Hamiltonian is invariant under a phase of
+`χ`, so the step changes the norm `w_tot ∑ z²` by exactly `2 w_tot z_m ⋅ r`,
+`z_m = (zₙ + z₁)/2`.
 """
 function kvh_step(basis::KvHBasis{T}, zn::AbstractVector{T}, tn::Real) where {T}
     p = (; basis, zn, tm = convert(T, tn) + basis.h / 2)
@@ -277,8 +282,7 @@ function kvh_step(basis::KvHBasis{T}, zn::AbstractVector{T}, tn::Real) where {T}
     x = copy(zn)
     bound = running_bound((b, z) -> _kvh_residual!(b, z, p), similar(x, RunningError{T}),
         similar(x, RunningError{T}), x, Inf)
-    z1, status = GeometricSolvers.solve(problem, x, method, p;
-        options = bounded_options(options, bound))
+    z1, _ = GeometricSolvers.solve(problem, x, method, p; options)
     residual = maximum(abs, _kvh_residual!(similar(z1), z1, p))
     return z1, residual, step_converged(residual, zero(T), bound, options), bound
 end
@@ -424,8 +428,9 @@ Integrate a 1D1V [`LowVlasovProblem`](@ref) with the Koopman–van Hove wavefunc
 - `norm`: `w_x w_χ ∑ z²` at each step, which the step conserves.
 - `residual`: the max norm of the midpoint residual of each step.
 - `state`: the final state `z = (vec Re χ, vec Im χ)`.
-- `converged`: `true` if every Newton solve returned `SUCCESS`; a failed step keeps its iterate,
-  and the run goes on.
+- `converged`: `true` if the residual of every step is at most `8 eps(T)` plus its round-off
+  bound, as [`kvh_step`](@ref) judges it; a step that does not converge keeps its iterate, and the
+  run goes on.
 
 Throws `ArgumentError` if the element types of the problem and the ansatz differ, if the timespan
 holds fewer than 1 step, and for a value of the initial distribution that is negative or not
@@ -439,8 +444,8 @@ function integrate(problem::LowVlasovProblem{TP},
     return _integrate_kvh(problem, ansatz)
 end
 
-# `step(basis, zₙ, tₙ) -> (zₙ₊₁, residual, converged)` is `kvh_step`; the tests pass another
-# step to set the status of a step.
+# `step(basis, zₙ, tₙ)`, whose first three values are `(zₙ₊₁, residual, converged)`, is
+# `kvh_step`; the tests pass another step to set the status of a step.
 function _integrate_kvh(problem::LowVlasovProblem{T},
         ansatz::RationalChebyshevKvHAnsatz{T}; step::S = kvh_step) where {T, S}
     t0, t1 = timespan(problem)

@@ -35,14 +35,15 @@ first. Every derivative is ForwardDiff's.
 # The solve
 
 The default solver is GeometricSolvers' `Newton` with an LU linear solve, `Backtracking` and the
-Jacobian of the step equation by ForwardDiff, at the [`default_options`](@ref) of the method. A step
-has converged where its solve passes the residual test, status `SUCCESS`, or stalls at the
+Jacobian of the step equation by ForwardDiff, at the [`default_options`](@ref) of the method, whose
+`f_abstol` the solve of a step raises by the [`roundoff_bound`](@ref) of its step equation at the
+guess. A step has converged where its solve passes the residual test, status `SUCCESS`, or stalls at the
 round-off of `θ` with its last step within the step test and the residual test failing, which
 GeometricSolvers reports as `STALLED`, and its residual at most the Frobenius norm of the step
 equation's Jacobian times the bound of the step test. The step returns such a status with the
 code `SUCCESS`, as [`step_status`](@ref) does, so that GeometricIntegratorsBase's run accepts the
 step, and every other status as the solver returned it; [`solve_stats`](@ref) records whether the
-returned code is `SUCCESS`, and the solve's residual norm beside it.
+returned code is `SUCCESS`, and the solve's residual norm and the bound beside it.
 
 # The output
 
@@ -568,8 +569,9 @@ end
 One step of a method of lines: the integrator's nonlinear solver determines `θₙ₊₁`, the cache
 records the solve, and [`update!`](@ref) writes the step into the solution and the cache.
 
-The step returns the `GeometricSolvers.SolverStatus` of `solve_step!` as [`step_status`](@ref)
-reads it, with the Frobenius norm of the ForwardDiff Jacobian of [`residual!`](@ref) at the
+The [`step_bound`](@ref) at the guess is the step's round-off bound, which [`solve_bounded!`](@ref)
+adds to `f_abstol`. The step returns the `GeometricSolvers.SolverStatus` of that solve as
+[`step_status`](@ref) reads it, with the Frobenius norm of the ForwardDiff Jacobian of [`residual!`](@ref) at the
 returned parameters, which it evaluates only for a `STALLED` status whose last step lies within
 the step test; GeometricIntegratorsBase's run acts on that status. A step whose status is
 `NONFINITE` or `SINGULAR` records nothing and updates nothing. The record of a step is converged
@@ -606,7 +608,8 @@ that the function `jacobian_norm()` returns, and both bounds are finite. `jacobi
 only for a `STALLED` status whose last step passes the step test. Every other status comes back as
 it is, a residual that is not finite included.
 
-A solve whose residual floor lies above `f_abstol` stalls at the round-off of `x`, with a last step
+A solve whose residual floor lies above its stop, as at tolerances that a caller names, which the
+round-off bound does not raise, stalls at the round-off of `x`, with a last step
 below the step test or of norm zero, where `x + Δx` rounds to `x`; GeometricSolvers' own step test
 needs a step of nonzero norm, and reports such a solve as `STALLED`. A line search that ends on a
 step of norm zero far from a root also stalls, with a residual above the reach of a step at the
