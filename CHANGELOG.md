@@ -388,6 +388,20 @@ keeping.
   Gaussian for both signs of `c`, and record an equal-DOF comparison with a B-spline ansatz on the
   quadratic time basis.
 
+- **The separable φ⁴ Klein–Gordon problem on a periodic box of any dimension
+  (`SeparableLagrangianPDEProblem`) and the variational functional tensor train ansatz
+  (`VariationalFTTAnsatz`).**
+  The ansatz is a canonical sum of rank-one products of periodic Gaussian factors with one
+  amplitude per rank. Its Lagrangian is contracted exactly, one axis at a time, so no grid of the
+  whole box is formed. `integrate(problem, VariationalFTTAnsatz(q₀, q̇₀))` steps the
+  midpoint discrete action with GeometricSolvers' `StationarityProblem` and `Newton`, and returns
+  the times, the states, the momenta, the energy, the condition number of the mass matrix, the
+  step residuals and `converged`, which is `false` where the solve of any step did not succeed,
+  in `Float32` and `Float64`. A start with a degenerate mass matrix is refused; the keyword
+  `inertia` regularises the widths and centres of a rank whose amplitude is zero, and not its
+  amplitude, so two ranks of equal centres and widths stay degenerate.
+  `energy_error` has a method for the result.
+
 - **The classical Koopman–van Hove wavefunction of a 1D1V Vlasov–Poisson problem
   (`RationalChebyshevKvHAnsatz`).** `integrate(problem::LowVlasovProblem,
   RationalChebyshevKvHAnsatz(; Nx, Nv, Lv, Vc = Inf, vanhove = true))` steps the wavefunction

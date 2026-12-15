@@ -139,6 +139,19 @@ function energy_error(problem::LagrangianPDEProblem, method::BoxScheme, traces)
 end
 
 """
+    energy_error(problem::SeparableLagrangianPDEProblem, ansatz::VariationalFTTAnsatz, result)
+
+The deviation of the energies of a [`VariationalFTTAnsatz`](@ref) run, the `energy` of the result
+of `integrate`, from the energy `E(q₀, q̇₀)` at the start, relative to it, one value per entry of
+`result.energy`, the first of which is zero. The energy is that of the Lagrangian of the ansatz,
+its inertia included. A start whose energy vanishes has no relative scale, and the deviation is the
+absolute one.
+"""
+function energy_error(::SeparableLagrangianPDEProblem, ::VariationalFTTAnsatz, result)
+    return relative_deviation(result.energy)
+end
+
+"""
     solution_error(problem, result) -> Union{Vector, Nothing}
 
 The error of every stored step of a run against the problem's exact solution, as the largest

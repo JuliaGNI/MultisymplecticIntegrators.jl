@@ -1168,3 +1168,103 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   velocity derivative, and that the two trade differently at each `Nx` and `Nv`.
 - kind: defect
 - found: #122
+
+### K130 · `_interval` takes a `Bool` bound of a span as `1.0`, and the problem constructors other than `SeparableLagrangianPDEProblem` take a `Bool` time step as `1.0` and refuse a non-real one with a `MethodError`.
+
+- location: `src/problems/lagrangian_problem.jl` `function _interval(`
+- evidence: `_interval(Float64, (true, 2), :xspan)` gives `(1.0, 2.0)`, so
+  `SeparableLagrangianPDEProblem(; xspan = ((true, 2),), timespan = (0.0, 2.0), timestep = 0.1)`
+  holds the side `(1.0, 2.0)`. Every constructor that calls `_interval` takes a `Bool` bound the
+  same way. `LagrangianPDEProblem`, `FibredLagrangianProblem` and the problems of
+  `src/problems/low_vlasov_problem.jl` convert their time step with `convert(T, timestep)`, which
+  gives `1.0` for `true` and throws a `MethodError` for `"0.1"`. `SeparableLagrangianPDEProblem`
+  refuses a `Bool` and a non-real time step with an `ArgumentError`. The fix refuses a `Bool` and
+  a non-real bound in `_interval` and a `Bool` and a non-real time step in each constructor, with a
+  test for each.
+- kind: found late
+- found: 2026-12-14
+
+### K131 · The start check of `VariationalFTTAnsatz` refuses a state by a relative singular-value test that depends on the scale of the box.
+
+- location: `src/ansatz/variational_ftt.jl` `audit = legendre_nondegeneracy(M₀)`
+- evidence: the rows of the mass matrix carry different units (amplitude, centre, width), so its
+  smallest singular value relative to its largest changes with the side of the box. The collision
+  state of `test/ansatz/variational_ftt.jl` (`COLLISION_Q0`, `COLLISION_V0`, `nq = 48`,
+  `inertia = 0`) on the box `[0, s]²`, scaled as in K132, audited at the start by
+  `legendre_nondegeneracy(vftt_mass_matrix(problem, ansatz, q₀))` (Julia 1.13.5, GeometricSolvers
+  0.1.9, the package at `cd1ff88`):
+
+  ```
+  T        s      nondegenerate  smin       smax
+  Float64  1e-4   true           1.94e-11   0.562
+  Float64  1      true           1.94e-3    0.562
+  Float64  1e6    true           0.344      6.06e10
+  Float64  1e8    false          0.344      6.06e14
+  Float32  1e-4   false          6.49e-12   0.562
+  Float32  1e-2   false          1.95e-7    0.562
+  Float32  1      true           1.94e-3    0.562
+  Float32  100    true           0.344      606
+  Float32  3e3    false          0.344      5.45e5
+  ```
+
+  `integrate` refuses each state of a `false` row with "the mass matrix at the start is
+  degenerate". The check is `legendre_nondegeneracy` at its default `rtol`; a test independent of
+  the scale needs a scaling of the mass matrix by its diagonal before the audit, and a decision on
+  that form.
+- kind: found late
+- found: 2026-12-14, the clause "Value guards of the ansatz and the start" of the G1 spec
+
+### K132 · The step of `VariationalFTTAnsatz` stops at the absolute `f_abstol = 512 eps(T)`, so on a box of side a few tens its solves fail, or report success with a residual above that stop.
+
+- location: `src/ansatz/variational_ftt.jl` `options = GeometricSolvers.Options(T; f_abstol = 512 * eps(T),`
+- evidence: the stop has `f_reltol = 0` and does not scale with the action, whose terms grow as
+  `s^d` on a box of side `s`. The collision case of `test/ansatz/variational_ftt.jl`
+  (`collision_problem`, `COLLISION_Q0`, `COLLISION_V0`, `nq = 48`, `inertia = 0`, 60 steps of
+  `0.015`) on the box `[0, s]²`, with the centres, the centre velocities and `c` multiplied by
+  `s` and the amplitudes, the widths, `m`, `β` and the time step unchanged, so that every term of
+  the density scales as `s²` and the dynamics in box units do not change (Julia 1.13.5,
+  GeometricSolvers 0.1.9, 12 BLAS threads, the package at `cd1ff88`). "failed" counts the solves
+  that do not return `SUCCESS`, "above" the steps whose residual lies above the stop:
+
+  ```
+  T        s       converged  failed  above  max residual / stop  max energy_error
+  Float64  1       true        0       0          0.22           0.005654387042627
+  Float64  10      true        0       0          0.61           0.005654387042620
+  Float64  30      false      10      23          4.16           0.005654387042623
+  Float64  1.3e4   false      25      60     573440              0.005654387042623
+  Float32  1       true        0       0          0.048          0.0056657
+  Float32  10      true        0       0          0.82           0.0056544
+  Float32  30      false      13      22          2.63           0.0056593
+  ```
+
+  At `s = 30` in `Float64` the run is correct: its largest `energy_error` agrees with `s = 1` to
+  `4e-15`, and `q[1, end]` to `3e-14`. Its failed solves are steps 27, 33, 39, 40, 42, 48 and four
+  more, and 13 further steps end on GeometricSolvers' step test with `SUCCESS` and a residual above
+  the stop. `kvh_step` shows the same pattern (K141). #121 has merged and replaces the absolute
+  stop of the space-time families by its componentwise round-off bound, `roundoff_bound`, through
+  `default_options`; that does not reach `vftt_stepper`, which sets its own options. The fix is a
+  follow-up pull request that applies the componentwise round-off bound of #121 in
+  `vftt_stepper`.
+- kind: defect
+- found: 2026-12-14, the decision "Stop of a step" of the G1 spec
+
+### K143 · The step count of a time span takes a step that does not fit when the time origin is large, because its endpoint allowance scales with the time and not with the duration.
+
+- location: `src/problems/separable_problem.jl` `ntimesteps(tspan..., h) ≥ 1 ||`
+- evidence: GeometricEquations 0.21.9's `ntimesteps((t₀, t₁), h)`, which GeometricSolutions 0.7.4's
+  `ntimesteps(t₀, t₁, h)` calls, rounds `(t₁ - t₀)/h` to the nearest count `n` where
+  `|t₀ + n h - t₁| ≤ 8 eps(T) max(|t₀|, |t₁|)`. At `t₀ = 1e12` that allowance is about `1.8e-3`
+  in `Float64`, so a step of `1.001` counts as filling a span of `1` (Julia 1.13.5):
+
+  ```
+  ntimesteps(1e12, 1e12 + 1, 1.001) = 1
+  ntimesteps(0.0, 1.0, 1.001)       = 0
+  ```
+
+  `SeparableLagrangianPDEProblem(; xspan = ((0, 1),), timespan = (1e12, 1e12 + 1),
+  timestep = 1.001)` is accepted, and `vftt_run` takes that step past `t₁`; the span that starts
+  at `0` is refused. Every problem of the package and the time grid of its solutions count steps
+  by the same rule. The fix is an allowance in `eps(T)` times the duration `|t₁ - t₀|`, in
+  GeometricEquations.
+- kind: upstream
+- found: #123

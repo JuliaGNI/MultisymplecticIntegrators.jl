@@ -15,6 +15,7 @@ const TESTS = [
         "Low Vlasov 3D3V" => "problems/low_vlasov_3d3v.jl",
         "Space-dependent and periodic" => "problems/space_dependent_and_periodic.jl",
         "Vector wave" => "problems/vector_wave.jl",
+        "Separable Lagrangian problem" => "problems/separable_problem.jl",
         "Tensor B-spline ansatz" => "ansatz/tensor_bspline.jl",
         "Coefficient restriction" => "couplings/coefficient_restriction.jl",
         "Round-off bound" => "core/roundoff.jl",
@@ -47,6 +48,7 @@ const TESTS = [
         "Network ansatz" => "ansatz/network.jl",
         "Network ansatz: cases" => "ansatz/network_cases.jl",
         "Spatial ELM ansatz" => "ansatz/spatial_elm.jl",
+        "Variational functional tensor train" => "ansatz/variational_ftt.jl",
         "Rational-Chebyshev KvH ansatz" => "ansatz/rational_chebyshev_kvh.jl"
     ],
     "couplings" => [
