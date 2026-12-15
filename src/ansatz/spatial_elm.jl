@@ -153,31 +153,8 @@ function SpatialELMAnsatz(; xspan, nfeatures, features, x_boundary = Dirichlet()
         cut, nodes, qweights, Φ, Φx, transform, σ, Φ2, Φx2, transform2, σ2)
 end
 
-# The `n`-point Gauss–Legendre rule on `[0, 1]`, by Newton's iteration on the Legendre polynomial in
-# `Float64`, rounded to `T`.
-function _gauss_rule(::Type{T}, n::Int) where {T}
-    nodes = Vector{T}(undef, n)
-    weights = Vector{T}(undef, n)
-    for i in 1:n
-        z = cos(π * (i - 0.25) / (n + 0.5))
-        dp = 1.0
-        for _ in 1:100
-            p0, p1 = 1.0, z
-            for k in 2:n
-                p0, p1 = p1, ((2k - 1) * z * p1 - (k - 1) * p0) / k
-            end
-            p = n == 1 ? z : p1
-            pm = n == 1 ? 1.0 : p0
-            dp = n * (z * p - pm) / (z^2 - 1)
-            step = p / dp
-            z -= step
-            abs(step) ≤ eps() && break
-        end
-        nodes[n + 1 - i] = (1 + z) / 2
-        weights[n + 1 - i] = 1 / ((1 - z^2) * dp^2)
-    end
-    return nodes, weights
-end
+# The `n`-point Gauss–Legendre rule on `[0, 1]`, computed in `Float64` and rounded to `T`.
+_gauss_rule(::Type{T}, n::Int) where {T} = map(v -> T.(v), gauss_legendre(n, Float64))
 
 # The composite Gauss–Legendre rule of `n` nodes on each of `ncells` uniform cells of `xspan`.
 function _composite_gauss(xspan::NTuple{2, T}, ncells::Int, n::Int) where {T}
