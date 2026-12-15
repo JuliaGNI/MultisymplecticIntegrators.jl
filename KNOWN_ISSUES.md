@@ -1268,3 +1268,74 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   GeometricEquations.
 - kind: upstream
 - found: #123
+
+### K144 · `chain_layout` infers a non-concrete `ParametersLayout`, so the solve of `fit_parameters` and the constructor of `MethodOfLines` dispatch at run time.
+
+- location: `src/ansatz/nested_symbolic.jl` `function chain_layout(`
+- evidence: `Base.return_types(x -> params(NeuralNetwork(x, Float64)), (typeof(kink_chain),))`
+  gives `NetworkParameters{_A,_B,<:Tuple{Vararg{NamedTuple}}} where {_A,_B}` (AbstractNeuralNetworks
+  0.11.0), so the layout that `flatten` returns is not concrete. `code_typed` of `fit_parameters`
+  on the kink chain at `Float64` and `Float32` shows the call of `chain_layout` returning
+  `ParametersLayout` and the `GeometricSolvers.solve` of its `VariableProjection` returning
+  `Tuple{Vector{Float64}, Any}`. The return values are concrete, `Vector{T}` through `convert`,
+  and the steps are concrete, because the layout is a type parameter of `MethodOfLines`: the cost
+  is one dynamic dispatch per fit and per construction. The fix is upstream, in
+  AbstractNeuralNetworks' `initialparameters` of a `Chain`.
+- kind: upstream
+- found: 2026-12-14; the same cause as AbstractNeuralNetworks K4 (`NeuralNetwork(chain, T)` infers
+  a non-concrete parameter type, AbstractNeuralNetworks 0.11.0 `src/chain.jl:79`)
+
+### K145 · The end-to-end test of a relabelled stall reads the residuals of steps that run after a failed step.
+
+- location: `test/ansatz/nested_symbolic.jl` `@test all(<(1e-10), result.stats.residuals[converged])`
+- evidence: the Airy layer with `anchor = :positional` and `μ = 3.0` to `t = 1` in `Float64` stalls
+  at step 18 with a residual of `0.0871`; the assertion also reads the residuals of steps 19 and 20,
+  `3.4e-16` and `3.9e-15`, whose states follow the failed solve. A state after a failed solve can
+  differ between runners, so the margin of five orders below `1e-10` is measured on one runner
+  only (Julia 1.13.5, macOS).
+- kind: not verified
+- found: 2026-12-14; a limit of the chosen form: the spec's decision on the residual of a
+  relabelled stall prescribes this assertion
+
+### K146 · `NestedSymbolicAnsatz` accepts a subnormal `quadrature_span`.
+
+- location: `src/ansatz/nested_symbolic.jl` `function nested_span(`
+- evidence: `NestedSymbolicAnsatz(chain; ncells = 4, quadrature_span = (0, nextfloat(0.0)))`
+  passes `nested_span` and `check_span_length`, which ask for two finite increasing ends and a
+  finite length, and set no lower bound on the length. The weights
+  of the rule on such a span, a fraction of its length, are subnormal or zero, and no clause names
+  a span of this size.
+- kind: found late
+- found: 2026-12-14
+
+### K147 · The residual of a method of lines allocates at every quadrature node in every gradient pass.
+
+- location: `src/core/method_of_lines.jl` `@inline function node_state(`
+- evidence: each evaluation of a node allocates the chain's input (`[x]` or the periodic
+  features), the three `u`, `v` and `w` comprehensions of `node_state` and the chain's output, and
+  the gradient of the action runs one pass per parameter. The minimum of 5 warm calls of
+  `residual!` on the kink, 2 parameters, in a fresh process with `--check-bounds=auto` (Julia
+  1.13.5): 154 880 B at 96 nodes and 615 680 B at 384 nodes, linear in the node count. No
+  `@allocated` assertion covers this path.
+- kind: found late
+- found: 2026-12-14
+
+### K149 · `MethodOfLines` stops a step on an absolute residual, `f_abstol = 64 eps(T)`, so the acceptance of a step depends on the scale of the state.
+
+- location: `src/core/method_of_lines.jl` `function default_options(::MethodOfLines`
+- evidence: the method sets `f_abstol = 64 eps(T)` in the max norm and `f_reltol = 0`, with no
+  error source for the factor 64, and `has_roundoff_bound(::MethodOfLines)` is `false`, so the
+  componentwise `roundoff_bound` of the other space-time families does not apply. A probe scales
+  the Airy layer, a linear problem, by `s`, with the kinetic anchor at `μ = 5e-2 s²`, so that the
+  discrete flow is covariant, and starts each run from the same fitted `θ⁰`, scaled, for 20 steps
+  (Julia 1.13.5, GeometricSolvers 0.1.9, GeometricIntegratorsBase 0.8.2, `--check-bounds=auto`).
+  At `s = 1` all 20 steps pass the residual test in 2–3 iterations. At `s = 1e4` and `s = 1e6`
+  none passes it: all 20 are stalls that `step_status` accepts, in 3–7 and 3–8 iterations, each
+  with one more ForwardDiff Jacobian. At `s = 1e-4` all 20 pass it after 2 iterations, and the
+  unscaled final `θ` deviates from the `s = 1` run by `1.7e-10` (relative), against `1.9e-13` and
+  `3.3e-13` at `s = 1e4` and `s = 1e6`. The follow-up pull request derives the stop of the step
+  equation from the error source of its residual, as `roundoff_bound` does for the other families.
+  Because the stop changes there, the same pull request derives the tolerances of
+  `test/ansatz/nested_symbolic.jl` from their error sources; most are set from measured values.
+- kind: defect
+- found: #124; the pattern of K141 (#122) and K132 (#123)

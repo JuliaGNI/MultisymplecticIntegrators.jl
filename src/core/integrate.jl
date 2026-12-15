@@ -12,7 +12,8 @@ top_trace(::Any) = nothing
     solve_stats(cache)
 
 The records of the nonlinear solves of the steps taken since the last `reset!` of the cache, as the
-named tuple `(; iterations, residuals, initial_residuals, bounds, converged)`, one entry per step.
+named tuple `(; iterations, residuals, initial_residuals, bounds, converged)`, one entry per step;
+the record of a [`MethodOfLines`](@ref) has no `bounds`.
 
 [`integrate`](@ref) reads it after every step. A method whose cache keeps no record returns
 `nothing`, which is the default. A method that keeps one extends this function for its cache.
@@ -41,14 +42,18 @@ the accuracy of the Gauss rule.
 `stats` is the named tuple `(; iterations, residuals, initial_residuals, bounds, converged)` of
 the nonlinear solves, with one entry per stored trace, as the method's [`solve_stats`](@ref)
 records them, or `nothing` where the method keeps no record; `on_failure` then has nothing to act
-on. A step has converged when its residual is at most `f_abstol + f_reltol · r₀ + β`, with `r₀` its
-initial residual, the tolerances of the integrator's own solver options, and `β` the
+on. The record of a [`MethodOfLines`](@ref) has no `bounds`. A step of a slab or of the box scheme
+has converged when its residual is at most `f_abstol + f_reltol · r₀ + β`, with `r₀` its initial
+residual, the tolerances of the integrator's own solver options, and `β` the
 [`roundoff_bound`](@ref) of the step's residual at its guess for a method that
 [`has_roundoff_bound`](@ref), and zero for any other; the term in `r₀` counts only for a finite
-`r₀`, so a residual that is not finite never converges. A step that has
-not converged warns with `on_failure = :warn`, the default, and throws an `ErrorException` with
-`on_failure = :error`; both name the step. Any other value of `on_failure` throws an
-`ArgumentError` before the first step.
+`r₀`, so a residual that is not finite never converges. A step of a [`MethodOfLines`](@ref) has
+converged where the status it returns has the code `SUCCESS`, as [`step_status`](@ref) decides: a
+solve that passes its residual test, or that stalls with its last step within the step test and its
+residual at most the Frobenius norm of the step equation's Jacobian times the bound of that test.
+A step that has not converged warns with `on_failure = :warn`, the default, and throws an
+`ErrorException` with `on_failure = :error`; both name the step. Any other value of `on_failure`
+throws an `ArgumentError` before the first step.
 
 The steps are GeometricIntegratorsBase's run: `integrate` builds it with
 `init(solution, integrator, 1, ntime(solution); on_failure, callback)` and takes its steps with
@@ -61,7 +66,8 @@ run: `integrate` returns the initial solution, with `ReturnCode.Default` and emp
 `stats`. The keyword arguments other than `on_failure` go to the integrator's constructor, and
 to nothing else.
 
-Each step returns the `GeometricSolvers.SolverStatus` of its solve, and the run acts on it.
+Each step returns the `GeometricSolvers.SolverStatus` of its solve, a step of a method of lines
+as [`step_status`](@ref) returns it, and the run acts on it.
 `solution.retcode` and `solution.stats` are the run's: `ReturnCode.Success` where no step failed,
 and the `IntegrationStats` of the run, whose `naccept` counts the steps copied into the solution.
 They are a record of their own beside the package's `stats` above. `on_failure` goes to the run
@@ -85,26 +91,30 @@ as well as to the rule above:
   only a step that returns no status reaches the error of the NaN under `:error`.
 
 The default solver of every method is GeometricSolvers' `Newton`: with the LU of
-`GeometricSolvers.LUFactorization` as its linear solve for a tensor B-spline ansatz and the box
-scheme, and with the truncated SVD of `GeometricSolvers.SVDFactorization` for a symbolic, a network
-and a fixed-boundary network ansatz, cut at `√eps(T)` for the first two and at
-[`fixed_boundary_qr_cut`](@ref) for the third. It globalises the Newton step by the dogleg trust
-region of `GeometricSolvers.DogLeg`. A step records the solve's `iterations`, its `fnorm` as the
+`GeometricSolvers.LUFactorization` as its linear solve for a tensor B-spline ansatz, the box
+scheme and a method of lines, and with the truncated SVD of `GeometricSolvers.SVDFactorization`
+for a symbolic, a network and a fixed-boundary network ansatz, cut at `√eps(T)` for the first two
+and at [`fixed_boundary_qr_cut`](@ref) for the third. It globalises the Newton step by the dogleg
+trust region of `GeometricSolvers.DogLeg`, and for a method of lines by the line search of
+`GeometricSolvers.Backtracking`. A step records the solve's `iterations`, its `fnorm` as the
 residual (the whole system's norm at the returned iterate for a block-eliminating solve, which
-[`step_residual`](@ref) computes), and the norm of the residual at the step's guess as `r₀`, and the rule above decides
-convergence, whatever GeometricSolvers' return code; the solve of a step raises its `f_abstol` by
-`β` (see [`solve_bounded!`](@ref)). Every method but a fixed-boundary network solves at the
-[`default_options`](@ref) of a `SpaceTimeMethod`, `min_iterations = 1` and
-`f_abstol = 8 eps(T)` (the method defines no `solversize`), and at the other defaults of
-`GeometricSolvers.Options`: a slab of a tensor B-spline or a symbolic ansatz and the box scheme
-with `f_reltol = 0`, so that their steps converge at the round-off bound `β`, and every other
-method with `f_reltol = √eps(T)`. A fixed-boundary network solves at its family's options, with a
-cap of 300 iterations and its round-off bound: `f_abstol = 0` and `f_reltol = 0` at `Float32`, and
-`f_abstol = 0` and [`fixed_boundary_f_reltol`](@ref) at `Float64`. The bound belongs to these
-defaults: a caller who names an `f_abstol` or an `f_reltol` of another value than its default is
-solved and judged by the tolerances alone, with `β = 0`, and a tolerance that the caller does not
-name keeps its default value (see [`roundoff_bounded`](@ref)). At `BigFloat` a step of the
-truncated SVD throws a `MethodError` (K104 in `KNOWN_ISSUES.md`).
+[`step_residual`](@ref) computes), and the norm of the residual at the step's guess as `r₀`. For a
+slab and the box scheme the residual rule above decides convergence, whatever GeometricSolvers'
+return code, and the solve of a step raises its `f_abstol` by `β` (see [`solve_bounded!`](@ref));
+for a method of lines the returned code does. Every method but a fixed-boundary network and a
+method of lines solves at the [`default_options`](@ref) of a `SpaceTimeMethod`,
+`min_iterations = 1` and `f_abstol = 8 eps(T)` (the method defines no `solversize`), and at the
+other defaults of `GeometricSolvers.Options`: a slab of a tensor B-spline or a symbolic ansatz and
+the box scheme with `f_reltol = 0`, so that their steps converge at the round-off bound `β`, and
+every other method with `f_reltol = √eps(T)`. A fixed-boundary network solves at its family's
+options, with a cap of 300 iterations and its round-off bound: `f_abstol = 0` and `f_reltol = 0`
+at `Float32`, and `f_abstol = 0` and [`fixed_boundary_f_reltol`](@ref) at `Float64`. The bound
+belongs to these defaults: a caller who names an `f_abstol` or an `f_reltol` of another value than
+its default is solved and judged by the tolerances alone, with `β = 0`, and a tolerance that the
+caller does not name keeps its default value (see [`roundoff_bounded`](@ref)). A method of lines
+solves at `min_iterations = 1`, `f_abstol = 64 eps(T)`, `f_reltol = 0`, `x_reltol = 4 eps(T)` and
+the max norm. At `BigFloat` a step of the truncated SVD throws a `MethodError` (K104 in
+`KNOWN_ISSUES.md`).
 
 The keyword `solver` takes another GeometricSolvers method, or the [`LevenbergMarquardt`](@ref)
 method of a fixed-boundary network. A `GeometricSolvers.Newton` that a caller names gets the same

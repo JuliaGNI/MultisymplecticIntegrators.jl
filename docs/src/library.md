@@ -8,13 +8,15 @@ The abstract types, the weak form, the slab core with its integrator shell, and 
 baseline.
 
 The manual is split by source layer, so that no generated page grows without bound: this page holds
-`methods.jl`, `core/` but for `core/roundoff.jl`, and `baselines/`; the page *The round-off bound*
-holds `core/roundoff.jl`; the page *The ansatz families* holds `ansatz/` except
-`ansatz/rational_chebyshev_kvh.jl`, which *The Koopman–van Hove wavefunction* holds, and
-`ansatz/variational_ftt.jl`, which *The variational functional tensor train* holds;
-*Couplings and initial guesses* holds `couplings/` and `initial_guess/`; and *Example problems and
-diagnostics* holds the problem layer, `diagnostics.jl`, the submodules of the five example problems
-and the figures. The page *The slab seam* says how the parts of the slab integrator fit together.
+`methods.jl`, `core/` but for `core/roundoff.jl` and `core/method_of_lines.jl`, and `baselines/`;
+the page *The round-off bound* holds `core/roundoff.jl`; the page *The ansatz families* holds
+`ansatz/` except `ansatz/rational_chebyshev_kvh.jl`, which *The Koopman–van Hove wavefunction*
+holds, `ansatz/variational_ftt.jl`, which *The variational functional tensor train* holds, and
+`ansatz/nested_symbolic.jl`; *The method of lines* holds `ansatz/nested_symbolic.jl` and
+`core/method_of_lines.jl`; *Couplings and initial guesses* holds `couplings/` and
+`initial_guess/`; and *Example problems and diagnostics* holds the problem layer,
+`diagnostics.jl`, the submodules of the five example problems and the figures. The page *The slab
+seam* says how the parts of the slab integrator fit together.
 
 Each block that documents the top-level module names the source files of its layer, and Documenter
 matches a file by the end of its path, so a source file that no block names leaves its docstrings

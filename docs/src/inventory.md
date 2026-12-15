@@ -30,7 +30,7 @@ names the pull request that removed it.
 | 18 | Exact-solution initial guesses | `test/initial_guess/guess.jl` | "A4a every option converges to the same solution" | [The initial guess](guess.md) |
 | 19 | Momentum carry between slabs; TrialNN has none, on purpose | `test/couplings/weak_multipliers.jl` | "A1c the momentum carry" | [The B-spline family](bspline.md) |
 | 26 | Vector-valued fields, `D > 1` | `test/problems/vector_wave.jl` | "each component carries its own standing wave, component-major" | [Example problems and diagnostics](problems.md) |
-| 20 | `show_status` error reports against the exact solution | `test/diagnostics.jl` | "the error of a run against the exact solution" | [Library](library.md) |
+| 20 | `show_status` error reports against the exact solution | `test/diagnostics.jl` | "the error of a run against the exact solution" | [Example problems and diagnostics](problems.md) |
 | 21 | Quadrature values per step returned by `integrate!` | `test/integration/integrator_shell.jl` | "the trace of every step, at the quadrature nodes" | [Library](library.md) |
 | 22 | The scripts' scans: energy, phase drift, regularisation, profiling, parallel sweeps | `test/integration/benchmark.jl` | "the drift and the charge a run archives" | [Verification](verification.md#The-scans-and-the-benchmark-matrix); the parallel sweeps `scripts/parallel_run.sh` and `scripts/parallel_run_sindy.sh` were a loop over registry entries and were removed by #34 |
 | 23 | `NN_PDE_LSGD_int.jl` | — | — | **no own functionality**: an older copy of row 8, removed by #25 |

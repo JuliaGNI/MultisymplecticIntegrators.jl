@@ -372,6 +372,44 @@ keeping.
 
 ### New Features
 
+- **`MethodOfLines`, the method of lines of a nested symbolic chain, with `NestedSymbolicAnsatz`
+  and `fit_parameters`.** The field is `u(t, x) = chain(embed(x); θ(t))` for an
+  AbstractNeuralNetworks chain, with the embedding of `Free()`, of `Dirichlet()` (a bubble that
+  vanishes at both ends: the cache reads the problem's side data of `u` at every time
+  `t₀ + n h`, `n = 0, …, ntime(problem)`, of the run, and throws an `ArgumentError` at the first
+  time where it exceeds `√eps(T) max(1, max|u₀|)`) or of `Periodic()` (the
+  features `cos kφ, sin kφ` of the keyword `modes`), and a composite Gauss rule of `ncells` cells
+  and `nq` nodes over `quadrature_span`. `MethodOfLines(ansatz, θ⁰; anchor = :kinetic, μ = 0,
+  gauge_check = true)` steps `θ` by the midpoint discrete action of the averaged Lagrangian, with
+  the forcing and a kinetic or positional anchor of weight `μ` on the chain's nonlinear parameters,
+  from the momentum of the least-squares initial velocity. Its default solver is GeometricSolvers'
+  `Newton` with an LU solve and backtracking, at options of its own, `f_abstol = 64 eps(T)`,
+  `f_reltol = 0` and `x_reltol = 4 eps(T)`, in place of the default options of a
+  `SpaceTimeMethod` without a measured floor. GeometricSolvers reports a solve that stalls at the
+  round-off of `θ`, its last step within the step test or of norm zero and its residual above
+  `f_abstol`, as `STALLED`. Where that residual is at most the Frobenius norm of the step
+  equation's Jacobian times the bound of the step test, the step returns the status with the code
+  `SUCCESS`, so that the run accepts it under `on_failure = :error`; a stall farther from the root,
+  as a line search that ends on a step of norm zero, and every other status go to the run as the
+  solver returned them. With `gauge_check`, the cache throws an `ArgumentError` for a chain whose
+  tangent map `∂u/∂θ` at the nodes of the rule and `θ⁰` has a nullity above zero. The check
+  evaluates the map in `Float64`, scales each nonzero column to unit norm, and counts the singular
+  values at most `1e-11` times the largest; a column scaling keeps the rank, so the verdict does
+  not depend on the amplitude of the field or on the element type. A zero column, a parameter the
+  field does not depend on, stays zero and counts as a gauge.
+  `fit_parameters(ansatz, problem, start)` fits
+  `θ⁰` to the initial data by GeometricSolvers' Gauss–Newton with Levenberg–Marquardt, on the
+  variable projection of the chain's linear block where it has one. `energy_error` takes the method
+  and its traces, with the anchor's energy, and so does `noether_charge`, which integrates its
+  charge on the nodes and weights of the ansatz's rule, on the trace, which is the midpoint state of
+  a step. On the sine-Gordon kink the relative discrete L² error of `u` at `t = 2`, against the
+  exact kink on the 101 nodes of the problem's output grid, is `2.3e-12`, measured in `Float64` on
+  Julia 1.13.5 for `SineGordon.problem(timespan = (0, 2), timestep = 0.05)`, with the chain
+  `Affine(1, 1)`, `exp`, `4 atan` and a `Free()` ansatz of 64 cells × 6 nodes on
+  `quadrature_span = (−16, 16)`, started at `[γ, 0]`. The method also reproduces the rotating wave
+  of `PeriodicVectorWave` at second order, and it joins `QUALITY_METHODS` of the inference and JET
+  checks.
+
 - **The separable φ⁴ Klein–Gordon problem on a periodic box of any dimension
   (`SeparableLagrangianPDEProblem`) and the variational functional tensor train ansatz
   (`VariationalFTTAnsatz`).**
@@ -690,8 +728,10 @@ keeping.
 - **A documentation build.** `docs/` holds `make.jl`, `Project.toml` and a manual, so
   `Documenter` has something to build and the doctest job has an environment. The page
   `docs/src/seam.md`, *The slab seam*, states the seam of the slab integrator and the action form
-  that it admits. The library is split over four pages, the core, the ansatz families, the
-  couplings and the problems, so that each stays below Documenter's 200 KiB `size_threshold`.
+  that it admits. The library is split over eight pages, the core, the round-off bound, the ansatz
+  families, the variational functional tensor train, the Koopman–van Hove wavefunction, the method
+  of lines, the couplings and the problems, so that each stays below Documenter's 200 KiB
+  `size_threshold`.
 - **`test/runtests.jl` runs the test files in worker processes.** It has the parallel form of the
   Harness test layout: one table `TESTS`, group → label → path, which ParallelTestRunner runs
   with each file in a worker process, in a module of its own, with no retry;
@@ -1238,9 +1278,10 @@ keeping.
   asserts `@inferred residual!(b, x, sol, params, int)` and `@inferred cache(int, T)`, and
   `test/quality/jet.jl` asserts that `JET.report_opt` with
   `target_modules = (MultisymplecticIntegrators,)` reports nothing on either. Both run in the `quality`
-  group over 80 entries, built in `test/helpers/quality_cases.jl`: nine of the ten pairs of an
+  group over 88 entries, built in `test/helpers/quality_cases.jl`: nine of the ten pairs of an
   ansatz and a coupling that `SpaceTimeGalerkin` accepts, with a network's two modes counted apart
-  (all but a `:last_layer` network under `HardConstraintLifting`), and `BoxScheme()`, in `Float64`
+  (all but a `:last_layer` network under `HardConstraintLifting`), `BoxScheme()` and a
+  `MethodOfLines`, in `Float64`
   and `Float32`, with `D = 1` and `D = 2`, unforced and forced. The unforced entries run on
   `Wave.problem` (`D = 1`) and `VectorWave.problem` (`D = 2`) with `sol = nothing`; the forced ones
   on the manufactured problem of `test/helpers/manufactured.jl`, whose forcing returns a real number
@@ -1252,13 +1293,14 @@ keeping.
   that no real call compiles (JuliaLang/julia#63965): on 1.14.0-beta1 it failed all 36 `cache`
   checks of the nine slab methods on the 40 unforced entries with runtime dispatches that the real
   call does not make (issue #74).
-  The box scheme's sixteen JET checks are `@test_broken`, for the findings of known issue K61, and
-  `jet.jl` records one `@test_skip` on a Julia where JET does not run. JET `0.13` is a test
-  dependency.
+  The box scheme's `residual!` check is `@test_broken` on its 8 entries (2 element types × 2
+  component counts × 2 forcings), for the findings of known issue K61, while its 8 `cache` checks
+  are plain `@test`; `jet.jl` records one `@test_skip` on a Julia where JET does not run. JET
+  `0.13` is a test dependency.
 - **Every method type of the package keeps the contract of `GeometricBase.AbstractMethod`, and a
   test checks it.** `test/quality/interface.jl`, in the `quality` group, asserts that
   `GeometricBase.interface_violations` finds no entry on one instance of each concrete method type
-  the package owns: the ten methods of the inference and JET checks at `Float64` and `D = 1`, the
+  the package owns: the eleven methods of the inference and JET checks at `Float64` and `D = 1`, the
   B-spline ansatz under the coefficient restriction with `linear_solver = true`,
   `LevenbergMarquardt(variable_projection = true)`, and `T()` of each owned type with a
   constructor of no argument, which are `BoxScheme` and `LevenbergMarquardt`. The methods are
@@ -1487,12 +1529,18 @@ keeping.
 - **The manual's library page is split by source layer.** One `@autodocs` block documented every
   name of the package on `library.md`, and the generated page reached `224.65 KiB` against
   Documenter's `200 KiB` size threshold once the network family's docstrings landed there, so the
-  Documentation workflow failed. The names now sit on four pages — *Library* for the abstract
-  types, the slab core and the diagnostics, *The ansatz families*, *Couplings and initial guesses*,
-  and *Example problems and diagnostics* for the problem layer and the submodules — and every
-  block of those pages that documents the top-level module names the source files of its layer,
-  which `@autodocs` matches by the end of a file's path. A file that no block names leaves its
-  docstrings out of the manual, and the build reports it through `checkdocs = :all`.
+  Documentation workflow failed. The names now sit on eight pages — *Library* for the abstract
+  types and the slab core, *The round-off bound*, *The ansatz families*, *The variational
+  functional tensor train*, *The Koopman–van Hove wavefunction*, *The method of lines*, *Couplings
+  and initial guesses*, and *Example problems and diagnostics* for the problem layer, the
+  diagnostics, the separable problem and the submodules — and every block of those pages that
+  documents the top-level module names the source files of its layer, which `@autodocs` matches
+  by the end of a file's path. A file that no block names leaves its docstrings out of the manual,
+  and the build reports it through `checkdocs = :all`.
+  `src/diagnostics.jl` sits on the problems page because the *Library* page rendered to
+  `201.16 KiB` with it, above the threshold, before the KvH and the variational functional tensor
+  train ansätze added their methods of `energy_error`; a local build with both renders *Library* at
+  `165.48 KiB` and *Example problems and diagnostics* at `167.92 KiB`.
 - **Every `NetworkAnsatz` of one architecture shares one pair of kernels.** The constructor built
   the `field` and `gradient` functions afresh through `Symbolics.build_function` each time, and two
   builds of one network could generate pre-activation sums whose terms stand in a different order,
