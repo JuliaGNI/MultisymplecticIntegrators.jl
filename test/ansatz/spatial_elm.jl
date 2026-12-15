@@ -1,0 +1,374 @@
+using ForwardDiff
+using LinearAlgebra: I, Diagonal, opnorm, svdvals
+using MultisymplecticIntegrators
+using Random: AbstractRNG, Xoshiro
+using SimpleSplines: Dirichlet, Free, Periodic
+using Test
+
+using GeometricBase: parameters
+using GeometricIntegratorsBase: GeometricIntegrator, solver
+using GeometricSolutions: ReturnCode
+using GeometricSolvers: DogLeg, LUFactorization, Newton
+
+const M = MultisymplecticIntegrators
+
+include("../helpers/testsetup.jl")
+
+elm(T; kwargs...) = SpatialELMAnsatz(; xspan = (zero(T), one(T)), kwargs...)
+elm_span(xspan) = SpatialELMAnsatz(; xspan, nfeatures = 6, features = :tanh)
+
+# A boundary kind that is none of the four the ansatz takes.
+struct ForeignBoundary <: M.BoundaryCondition end
+
+# The raw features of `ELM_FEATURES` in closed form, in `BigFloat`, from the change proposal's
+# definitions: the activation at the ramp weight `w_j` and the bias `b_j` drawn from `Xoshiro(seed)`,
+# under the envelope `4s(1 - s)` on `Dirichlet()`; on `Periodic()` the activation of `cos` of the
+# shifted angle, column 1 identically 1, and `cos kθ`, `sin kθ` for `:chebykan`.
+function closed_feature(family, kind, nf, j, s, seed)
+    s = big(s)
+    m = max(nf - 1, 1)
+    rng = Xoshiro(seed)
+    b = 0.0
+    for k in 1:j
+        b = -1.4 + 2.8 * (k - 1) / m + 0.15 * (2 * rand(rng) - 1)
+    end
+    w = (0.6 + 2.6 * (j - 1) / m) * (iseven(j) ? -1 : 1)
+    σ = Dict(:tanh => tanh, :sin => sin, :silu => z -> z / (1 + exp(-z)),
+        :swish => z -> z / (1 + exp(-2z)), :mish => z -> z * tanh(log1p(exp(z))),
+        :snake => z -> z + big(0.8) * sin(z)^2,
+        :rational => z -> (z + z^2 / 2 + z^3 / 4) / (1 + z^2 / 2))
+    env = kind === :dirichlet ? 4s * (1 - s) : big(1)
+    if kind === :periodic
+        j == 1 && return big(1)
+        θ = 2 * big(π) * s
+        family in keys(σ) &&
+            return σ[family](abs(w) * cos(θ - 2 * big(π) * (j - 1) / nf) + b)
+    end
+    if family in keys(σ)
+        return env * σ[family](w * (2s - 1) + b)
+    elseif family === :periodic_rbf
+        c = (j - big(1.5)) / m
+        Δθ = 2 * big(π) / m
+        κ = 1 / (big(1.8) * Δθ)^2
+        return env * exp(κ * (cos(2 * big(π) * (s - c)) - 1))
+    elseif family === :fourier
+        j == 1 && return env
+        k = j ÷ 2
+        return env * (iseven(j) ? cos(2 * big(π) * k * s) : sin(2 * big(π) * k * s))
+    elseif kind === :periodic
+        k = j ÷ 2
+        θ = 2 * big(π) * s
+        return iseven(j) ? cos(k * θ) : sin(k * θ)
+    end
+    return env * cos((j - 1) * acos(2s - 1))
+end
+
+@testset "SpatialELMAnsatz" begin
+    @testset "the Dirichlet and inflow/outflow bases vanish at their ends, $T" for T in (
+        Float64, Float32)
+        for f in M.ELM_FEATURES
+            a = elm(T; nfeatures = 12, features = f)
+            bound = 10 * eps(T) * maximum(abs, a.Φ)
+            @test maximum(abs, M.elm_basis(a, zero(T))[1]) ≤ bound
+            @test maximum(abs, M.elm_basis(a, one(T))[1]) ≤ bound
+
+            io = elm(T; nfeatures = 12, features = f, x_boundary = InflowOutflow())
+            # side 1 vanishes at `a` only, side 2 at `b` only
+            bound1 = 10 * eps(T) * maximum(abs, io.Φ)
+            bound2 = 10 * eps(T) * maximum(abs, io.Φ2)
+            @test maximum(abs, M.elm_basis(io, zero(T), 1)[1]) ≤ bound1
+            @test maximum(abs, M.elm_basis(io, one(T), 1)[1]) > 1000 * bound1
+            @test maximum(abs, M.elm_basis(io, one(T), 2)[1]) ≤ bound2
+            @test maximum(abs, M.elm_basis(io, zero(T), 2)[1]) > 1000 * bound2
+        end
+    end
+
+    @testset "orthonormality and the truncation" begin
+        bases = Dict(T => elm(T; nfeatures = 40, features = :tanh, ncells = 32, n = 4)
+        for T in (Float64, Float32))
+        for (T, a) in bases
+            @test a.rtol == max(T(1e-10), 1000 * eps(T))
+            r = M.nspace_functions(a)
+            σ = a.singular_values
+            W = Diagonal(a.qweights)
+            @test opnorm(a.Φ' * W * a.Φ - I) ≤ 10 * eps(T) * σ[1] / σ[r]
+            F = [M.raw_feature(a, j, x)[1] for x in a.nodes, j in 1:40]
+            σF = svdvals(sqrt.(a.qweights) .* F)
+            @test r == count(>(a.rtol * σF[1]), σF)
+            @test r < 40
+            # the recorded spectrum has a tail below the cut
+            @test σ[end] < a.rtol * σ[1]
+        end
+        # The Float32 basis keeps the Float64 singular values above the Float32 cut.
+        σ64 = bases[Float64].singular_values
+        @test M.nspace_functions(bases[Float32]) ==
+              count(>(1000 * eps(Float32) * σ64[1]), σ64)
+
+        half = elm(
+            Float64; nfeatures = 40, features = :tanh, ncells = 32, n = 4, rtol = 0.5)
+        σ = half.singular_values
+        @test M.nspace_functions(half) == count(>(0.5 * σ[1]), σ)
+        @test M.nspace_functions(half) < M.nspace_functions(bases[Float64])
+
+        whole = elm(Float64; nfeatures = 12, features = :tanh, rtol = 0)
+        @test M.nspace_functions(whole) == count(>(0), whole.singular_values) == 12
+    end
+
+    @testset "the scale of the span, $T" for T in (Float64, Float32)
+        unit = elm(T; nfeatures = 12, features = :tanh)
+        σ = unit.singular_values
+        r = M.nspace_functions(unit)
+        for L in (T(3e8), T(3e-8))
+            a = SpatialELMAnsatz(xspan = (zero(T), L), nfeatures = 12, features = :tanh)
+            @test M.nspace_functions(a) == r
+            @test maximum(abs.(sqrt(L) .* a.Φ .- unit.Φ)) ≤ 10 * eps(T) * σ[1] / σ[r]
+            @test all(isfinite, a.Φx)
+        end
+    end
+
+    @testset "the derivative basis and the lift, $T" for T in (Float64, Float32)
+        xspan = (T(-0.5), T(0.75))
+        for f in M.ELM_FEATURES, bc in (Dirichlet(), Periodic(), Free())
+
+            a = SpatialELMAnsatz(; xspan, nfeatures = 3, features = f, x_boundary = bc)
+            bound = 100 * eps(T) * maximum(abs, a.Φx)
+            @test all(a.nodes) do x
+                maximum(abs.(ForwardDiff.derivative(y -> M.elm_basis(a, y)[1], x) .-
+                             M.elm_basis(a, x)[2])) ≤ bound
+            end
+            # the stored derivative basis is the evaluator's at the nodes
+            @test a.Φx ≈ reduce(vcat, (M.elm_basis(a, x)[2]' for x in a.nodes))
+        end
+        for f in M.ELM_FEATURES, side in (1, 2)
+
+            a = SpatialELMAnsatz(; xspan, nfeatures = 3, features = f,
+                x_boundary = InflowOutflow())
+            bound = 100 * eps(T) * maximum(abs, side == 1 ? a.Φx : a.Φx2)
+            @test all(a.nodes) do x
+                maximum(abs.(ForwardDiff.derivative(y -> M.elm_basis(a, y, side)[1], x) .-
+                             M.elm_basis(a, x, side)[2])) ≤ bound
+            end
+        end
+        sides = (
+            left = (u = [T(0.3)], v = [T(0.7)]), right = (u = [T(-1.1)], v = [T(-0.2)]))
+        for x in (T(-0.5), T(0.1), T(0.75))
+            ℓw = M.dirichlet_lift(sides, 1, x, xspan)[3]
+            @test abs(ℓw -
+                      ForwardDiff.derivative(y -> M.dirichlet_lift(sides, 1, y, xspan)[1],
+                x)) ≤ 10 * eps(T)
+            @test ℓw isa T
+        end
+    end
+
+    @testset "the raw features of each family, $T" for T in (Float64, Float32)
+        a0, L = T(-0.5), T(1.25)
+        for f in M.ELM_FEATURES,
+            (bc, kind) in ((Dirichlet(), :dirichlet), (Periodic(), :periodic))
+
+            a = SpatialELMAnsatz(xspan = (a0, a0 + L), nfeatures = 4, features = f,
+                x_boundary = bc)
+            @test all(Iterators.product(1:4, a.nodes)) do (j, x)
+                exact = closed_feature(f, kind, 4, j, (big(x) - big(a0)) / big(L), 1234)
+                abs(M.raw_feature(a, j, x)[1] - exact) ≤ 10 * eps(T)
+            end
+            kind === :periodic &&
+                @test all(x -> M.raw_feature(a, 1, x) == (one(T), zero(T)),
+                    a.nodes)
+        end
+    end
+
+    @testset "the draws in each precision" begin
+        a64 = elm(Float64; nfeatures = 12, features = :tanh, seed = 1234)
+        a32 = elm(Float32; nfeatures = 12, features = :tanh, seed = 1234)
+        @test a32.raw.weights == Float32.(a64.raw.weights)
+        @test a32.raw.biases == Float32.(a64.raw.biases)
+        b1 = elm(Float64; nfeatures = 12, features = :tanh, seed = 7)
+        b2 = elm(Float64; nfeatures = 12, features = :tanh, seed = 7)
+        @test b1.raw.biases == b2.raw.biases && b1.Φ == b2.Φ
+        @test b1.raw.biases != a64.raw.biases
+        @test !any(T -> T <: AbstractRNG, fieldtypes(typeof(a64)))
+        @test !any(T -> T <: AbstractRNG, fieldtypes(typeof(a64.raw)))
+    end
+
+    @testset "one feature and the quadrature counts, $T" for T in (Float64, Float32)
+        for f in M.ELM_FEATURES, bc in (Dirichlet(), Periodic(), Free(), InflowOutflow())
+
+            a = elm(T; nfeatures = 1, features = f, x_boundary = bc)
+            @test M.nspace_functions(a) == 1
+            @test !any(isnan, a.Φ) && !any(isnan, a.Φx)
+            # on `Periodic()` the one function is the constant mode
+            if bc isa Periodic
+                @test maximum(a.Φ) - minimum(a.Φ) ≤ 10 * eps(T) * maximum(abs, a.Φ)
+            end
+            b = elm(T; nfeatures = 6, features = f, x_boundary = bc, ncells = 1, n = 1)
+            @test M.nspace_functions(b) ≤ 1
+            @test !any(isnan, b.Φ)
+        end
+    end
+
+    @testset "the energy diagnostic of the ansatz, $T" for T in (Float64, Float32)
+        problem = Wave.problem(
+            T = T, timespan = (zero(T), 5 * T(0.05)), timestep = T(0.05),
+            xstep = T(0.05))
+        # The trace velocity of a time basis of degree 1 is the slab's mean velocity, whose energy
+        # error is of first order in the step; the quadratic time basis of `:gauss2` stores the
+        # velocity at the top, as the B-spline ansatz of degree 2 does in `test/diagnostics.jl`.
+        a = elm(T; nfeatures = 12, features = :tanh, time_scheme = :gauss2)
+        result = integrate(problem, SpaceTimeGalerkin(a, CoefficientRestriction()))
+        err = energy_error(problem, a, result.traces)
+        @test length(err) == length(result.traces) == 5
+        @test eltype(err) === T
+        @test err[1] == 0
+        @test all(<(1e-3), err)
+        @test abs(sum(M.space_quadrature_weights(a)) - one(T)) ≤ 10 * eps(T)
+        L = SpatialELMAnsatz(xspan = (T(-0.5), T(0.75)), nfeatures = 4, features = :tanh)
+        @test abs(sum(M.space_quadrature_weights(L)) - T(1.25)) ≤ 10 * eps(T)
+        m = which(energy_error, Tuple{typeof(problem), typeof(a), typeof(result.traces)})
+        @test m.sig.parameters[3] <: SpatialELMAnsatz
+    end
+
+    @testset "the boundary kind's refusals, $T" for T in (Float64, Float32)
+        io(problem) = SpatialELMAnsatz(xspan = problem.xspan, nfeatures = 8,
+            features = :tanh, x_boundary = InflowOutflow())
+        build(problem) = GeometricIntegrator(problem,
+            SpaceTimeGalerkin(io(problem), CoefficientRestriction()))
+        span = (zero(T), T(0.1))
+        for c in (zero(T), T(NaN))
+            p = LinearTransport.problem(T = T, params = (c = c,), timespan = span,
+                timestep = T(0.05))
+            @test_throws r"^ArgumentError: InflowOutflow\(\) needs a finite, non-zero speed c" build(p)
+        end
+        @test_throws r"^ArgumentError: InflowOutflow\(\) takes the transport density of LinearTransport" build(Wave.problem(
+            T = T, timespan = span, timestep = T(0.05)))
+        @test_throws r"^ArgumentError: InflowOutflow\(\) takes the transport density of LinearTransport" build(VectorWave.problem(
+            T = T, timespan = span, timestep = T(0.05)))
+        p = Wave.problem(T = T, timespan = span, timestep = T(0.05))
+        a = elm(T; nfeatures = 8, features = :tanh)
+        @test_throws r"^ArgumentError: HardConstraintLifting cannot pair with a SpatialELMAnsatz" GeometricIntegrator(
+            p, SpaceTimeGalerkin(a, HardConstraintLifting()))
+        @test_throws r"^ArgumentError: WeakInitialCondition cannot pair with a SpatialELMAnsatz" GeometricIntegrator(
+            p, SpaceTimeGalerkin(a, WeakInitialCondition()))
+        @test_throws r"^ArgumentError: FixedBoundary cannot pair with a SpatialELMAnsatz" GeometricIntegrator(
+            p, SpaceTimeGalerkin(a, FixedBoundary()))
+    end
+
+    @testset "element types and the span" begin
+        for xs in ((0, 1), (false, true), (0 // 1, 1 // 1), (0.0, 1.0))
+            @test elm_span(xs) isa SpatialELMAnsatz{Float64}
+        end
+        @test elm_span((0.0f0, 1.0f0)) isa SpatialELMAnsatz{Float32}
+        @test_throws r"^ArgumentError: SpatialELMAnsatz takes Float32 or Float64, got BigFloat$" elm_span((
+            big(0.0), big(1.0)))
+        @test_throws r"^ArgumentError: SpatialELMAnsatz takes Float32 or Float64, got Float16$" elm_span((
+            Float16(0), Float16(1)))
+        @test_throws r"^ArgumentError: xspan must hold floating-point values" elm_span((
+            0.0 + 0im, 1.0 + 0im))
+        for xs in ((NaN, 1.0), (0.0, Inf), (-Inf, 0.0))
+            @test_throws r"^ArgumentError: xspan must be finite" elm_span(xs)
+        end
+        for xs in ((1.0, 0.0), (0.5, 0.5))
+            @test_throws r"^ArgumentError: xspan must increase" elm_span(xs)
+        end
+        @test_throws r"^ArgumentError: xspan width overflows" elm_span((-3.0f38, 3.0f38))
+        @test_throws r"^ArgumentError: xspan must hold two values" elm_span((0.0, 0.5, 1.0))
+
+        # the element type is compared before the span
+        p = Wave.problem(timespan = (0.0, 0.1), timestep = 0.05)
+        a = SpatialELMAnsatz(xspan = (0.0f0, 2.0f0), nfeatures = 8, features = :tanh)
+        @test_throws r"^ArgumentError: the ansatz element type Float32 does not match the problem's Float64" GeometricIntegrator(
+            p, SpaceTimeGalerkin(a, CoefficientRestriction()))
+        b = SpatialELMAnsatz(xspan = (0.0, 2.0), nfeatures = 8, features = :tanh)
+        @test_throws r"^ArgumentError: the ansatz xspan" GeometricIntegrator(
+            p, SpaceTimeGalerkin(b, CoefficientRestriction()))
+    end
+
+    @testset "the integer and symbol keywords" begin
+        a = elm(Float64; nfeatures = Int32(6), ncells = Int32(4), n = Int32(3),
+            seed = Int32(5), features = :tanh)
+        @test (a.raw.nfeatures, a.ncells, a.n, a.seed) === (6, 4, 3, 5)
+        @test elm(Float64; nfeatures = 6, features = :tanh, seed = -1).seed == -1
+        for key in (:nfeatures, :ncells, :n, :seed)
+            kw = merge((nfeatures = 6, features = :tanh), NamedTuple{(key,)}((true,)))
+            @test_throws Regex("^ArgumentError: $key must be an integer, not a Bool") elm(
+                Float64; kw...)
+            kw = merge((nfeatures = 6, features = :tanh), NamedTuple{(key,)}((1.0,)))
+            @test_throws Regex("^ArgumentError: $key must be an integer, got 1.0") elm(
+                Float64; kw...)
+        end
+        for key in (:nfeatures, :ncells, :n), k in (0, -1)
+
+            kw = merge((nfeatures = 6, features = :tanh), NamedTuple{(key,)}((k,)))
+            @test_throws Regex("^ArgumentError: $key must be ≥ 1, got $k\$") elm(Float64; kw...)
+        end
+        for bad in (:relu, "tanh", missing, nothing)
+            @test_throws r"^ArgumentError: features must be one of \(:tanh, :sin," elm(
+                Float64; nfeatures = 6, features = bad)
+            @test_throws r"^ArgumentError: time_scheme must be one of \(:midpoint, :gauss2, :newmark_beta16\)" elm(
+                Float64; nfeatures = 6, features = :tanh, time_scheme = bad)
+        end
+        @test_throws r"^ArgumentError: x_boundary must be Dirichlet\(\), Periodic\(\), Free\(\) or InflowOutflow\(\)" elm(
+            Float64; nfeatures = 6, features = :tanh, x_boundary = ForeignBoundary())
+        for rtol in (-1, 1, NaN, Inf)
+            @test_throws r"^ArgumentError: rtol must be finite and in \[0, 1\)" elm(
+                Float64; nfeatures = 6, features = :tanh, rtol)
+        end
+        @test_throws r"^ArgumentError: rtol must be a real number" elm(
+            Float64; nfeatures = 6, features = :tanh, rtol = "0.1")
+    end
+
+    @testset "non-finite data and the options, $T" for T in (Float64, Float32)
+        base = Wave.problem(T = T, timespan = (zero(T), T(0.25)), timestep = T(0.05))
+        with(ics, bcs) = LagrangianPDEProblem(base.density; ics_function = ics,
+            bcs_function = bcs, solutions = base.solutions, timespan = base.timespan,
+            timestep = base.timestep, xspan = base.xspan, xstep = base.xstep,
+            params = base.params)
+        nanics = (x, p) -> begin
+            d = base.ics_function(x, p)
+            u = copy(d.u)
+            u[2, 1] = T(NaN)
+            (u = u, v = d.v, w = d.w)
+        end
+        # side data `Inf` from the time nodes of step 3 on
+        infbcs = (t, p) -> begin
+            s = base.bcs_function(t, p)
+            t > T(0.1) ?
+            (left = (u = [T(Inf)], v = s.left.v, w = s.left.w), right = s.right) :
+            s
+        end
+        a = elm(T; nfeatures = 12, features = :tanh)
+        method = SpaceTimeGalerkin(a, CoefficientRestriction())
+
+        r1 = @test_logs (:warn, r"^Nonlinear solver failed at timestep n=1:") match_mode=:any integrate(
+            GeometricIntegrator(with(nanics, base.bcs_function), method))
+        @test r1.solution.retcode == ReturnCode.Unstable
+        @test r1.solution.stats.nnonfinite == 1
+        @test r1.solution.stats.naccept == 0
+        @test isempty(r1.traces)
+
+        r2 = @test_logs (:warn, r"^Nonlinear solver failed at timestep n=3:") match_mode=:any integrate(
+            GeometricIntegrator(with(base.ics_function, infbcs), method))
+        @test r2.solution.retcode == ReturnCode.Unstable
+        @test r2.solution.stats.naccept == 2
+        @test length(r2.traces) == 2
+
+        int = GeometricIntegrator(base, method)
+        s = solver(int)
+        @test s.method isa Newton
+        @test s.method.linsolve isa LUFactorization
+        @test s.method.globalization isa DogLeg
+        @test s.options.f_abstol == 8 * eps(T)
+        @test s.options.f_reltol == 0
+        @test M.has_roundoff_bound(method)
+        @test M.roundoff_bounded(int)
+        newton = integrate(int)
+        direct = integrate(GeometricIntegrator(base,
+            SpaceTimeGalerkin(a, CoefficientRestriction(); linear_solver = true)))
+        @test all(direct.stats.converged) && all(newton.stats.converged)
+        @test all(1:5) do n
+            un, ud = newton.solution.u[n], direct.solution.u[n]
+            maximum(abs.(un .- ud)) ≤ 100 * eps(T) * maximum(abs, un)
+        end
+        @test newton.solution.u[5] != newton.solution.u[0]
+        foreach(trace -> assert_no_upcast(trace, T), newton.traces)
+    end
+end

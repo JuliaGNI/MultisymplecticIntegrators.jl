@@ -1,4 +1,4 @@
-# The entry points of the inference and JET checks: ten methods — nine of the ten pairs of an
+# The entry points of the inference and JET checks: eleven methods — ten of the eleven pairs of an
 # ansatz and a coupling that the slab integrator accepts, with a network's two modes counted apart,
 # all but the `:last_layer` network under the hard-constraint lifting, and the box scheme — each
 # built as a `GeometricIntegrator` at `T ∈ (Float64, Float32)` and `D ∈ (1, 2)`, unforced and
@@ -84,6 +84,10 @@ const QUALITY_METHODS = [
     "fixed-boundary network, fixed boundary" =>
         (T, D) -> SpaceTimeGalerkin(
             quality_fixed_boundary(T, D), FixedBoundary()),
+    "spatial ELM ansatz, coefficient restriction" =>
+        (T, D) -> SpaceTimeGalerkin(
+            SpatialELMAnsatz(xspan = (zero(T), one(T)), nfeatures = 8, features = :tanh),
+            CoefficientRestriction()),
     "box scheme" => (T, D) -> BoxScheme()
 ]
 
