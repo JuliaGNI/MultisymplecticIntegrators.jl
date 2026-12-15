@@ -1273,7 +1273,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: 2026-12-14
 
-### K149 · The accuracy tolerances of the method-of-lines tests are set from measured values, not derived from their error sources.
+### K150 · The accuracy tolerances of the method-of-lines tests are set from measured values, not derived from their error sources.
 
 - location: `test/ansatz/nested_symbolic.jl` `@testset "The kink to round-off" begin`
 - evidence: the tolerances that bound the residual of the step equation derive from the step's
@@ -1290,4 +1290,21 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   derivation propagates the stop `8 eps(T) + β` of each step, and the truncation of the rule,
   through the run.
 - kind: missing test
-- found: #124
+- found: #124, #125
+
+### K151 · At its default tolerances, `MethodOfLines` throws a `MethodError` on a chain that calls a function with no `RunningError` method, such as `mod2pi`.
+
+- location: `src/core/roundoff.jl` `const PIECEWISE_RULES = (:mod, :rem, :mod2pi, :rem2pi, :ldexp)`
+- evidence: the step's round-off bound evaluates the step equation in `RunningError` arithmetic,
+  which has no method for the piecewise functions `mod`, `rem`, `mod2pi`, `rem2pi` and `ldexp`,
+  the rounding functions and the functions of other modules; ForwardDiff differentiates each of
+  them. `NestedSymbolicChain(Affine(1, 1), DictionaryLayer(1, (mod2pi,)))`, `Free()`,
+  `ncells = 16`, `nq = 4`, on `SineGordon.problem(timespan = (0, 0.1), timestep = 0.05)` from
+  `θ = [1, 1]` (Julia 1.13.5): in `Float64` and in `Float32` the first step throws
+  `MethodError: no method matching rem2pi(::RunningError{T}, ::RoundingMode{:Down})`, and with
+  `f_abstol = 16 eps(T)`, which turns the bound off, both runs converge. Before #125 the method
+  had no bound and ran this chain. `test/ansatz/nested_symbolic.jl` runs it at the named
+  tolerance only. A fix gives `RunningError` the rules of these functions away from their jumps, as ForwardDiff
+  has them; a term that is too low at a jump can only reject a step.
+- kind: defect
+- found: #125, the decision that `MethodOfLines` stops at and judges by `8 eps(T) + β`, as #121

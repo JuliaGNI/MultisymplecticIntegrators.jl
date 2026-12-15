@@ -15,7 +15,7 @@ using GeometricBase: ntime, parameters
 using GeometricEquations: problem as gproblem
 using GeometricIntegratorsBase: GeometricIntegrator, cache, current, init, nlsolution,
                                 solve!,
-                                solve_step!, solutionstep
+                                solve_step!, solutionstep, solver
 using GeometricSolutions: GeometricSolution, ReturnCode
 using LinearAlgebra: dot, norm
 using MultisymplecticIntegrators
@@ -336,29 +336,78 @@ end
     @test isapprox(deviation, (0:19) .* deviation[2]; rtol = 1e-6)
 end
 
-@testset "The stop of a step scales with the state, s = $s" for s in (1.0, 1e4)
+@testset "The stop of a step scales with the state, $T, s = $s" for T in (Float64, Float32),
+    s in (1.0, 1e4)
     # the Airy layer, a linear problem, with its data and the linear block of its fitted
     # parameters scaled by s and the kinetic anchor at μ = 5e-2 s², so that the discrete flow is
     # covariant: the floor of the step equation's residual scales with the state, and so does its
     # round-off bound, so every step passes the residual test, where an absolute stop leaves the
     # steps at s = 1e4 to stall at the round-off of θ
-    base = LinearLayer.problem(T = Float64, timespan = (0.0, 1.0), timestep = 0.05)
+    base = LinearLayer.problem(T = T, timespan = (zero(T), T(1)), timestep = T(0.05))
     problem = LagrangianPDEProblem(base.density;
-        ics_function = (x, p) -> map(a -> s .* a, base.ics_function(x, p)),
+        ics_function = (x, p) -> map(a -> T(s) .* a, base.ics_function(x, p)),
         bcs_function = base.bcs_function, timespan = base.timespan,
         timestep = base.timestep, xspan = base.xspan, xstep = base.xstep,
         params = base.params)
-    θ⁰ = fit_parameters(airy_ansatz(), base, [-1.2, 2.2, 0, 0, 0])
+    θ⁰ = fit_parameters(airy_ansatz(), base, T[-1.2, 2.2, 0, 0, 0])
     linear = setdiff(eachindex(θ⁰), MethodOfLines(airy_ansatz(), θ⁰).nonlinear)
-    θ⁰[linear] .*= s
+    θ⁰[linear] .*= T(s)
     result = integrate(problem,
-        MethodOfLines(airy_ansatz(), θ⁰; anchor = :kinetic, μ = 5e-2 * s^2))
+        MethodOfLines(airy_ansatz(), θ⁰; anchor = :kinetic, μ = T(5e-2) * T(s)^2))
     @test all(result.stats.converged)
     @test result.solution.u[end] != result.solution.u[0]
     # the solve stops on the max norm at 8 eps plus the bound, which scales as s²; the 2-norm of
     # a residual of n = 5 entries lies within √n of it
-    @test all(result.stats.residuals .≤ sqrt(5) .* (8eps() .+ result.stats.bounds))
-    s > 1 && @test minimum(result.stats.bounds) > 64eps()
+    @test all(result.stats.residuals .≤ sqrt(T(5)) .* (8eps(T) .+ result.stats.bounds))
+    s > 1 && @test minimum(result.stats.bounds) > 64eps(T)
+end
+
+@testset "The round-off bound of a method of lines, T = $T" for T in (Float64, Float32)
+    # a method of lines solves at f_abstol = 8 eps(T) and f_reltol = 0 in the max norm, and its
+    # steps converge at their round-off bound; a tolerance that the caller names other than the
+    # default, of either key, turns the bound off, and the default value named keeps it
+    problem = SineGordon.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05))
+    γ = T(SineGordon.lorentz_factor(problem.params))
+    method = MethodOfLines(kink_ansatz(), [γ, zero(T)])
+    @test MSI.has_roundoff_bound(method)
+    o = solver(GeometricIntegrator(problem, method)).options
+    @test o.f_abstol == 8 * eps(T)
+    @test o.f_reltol == 0
+    @test o.norm isa GeometricSolvers.MaxNorm
+    bounded(; kw...) = MSI.roundoff_bounded(GeometricIntegrator(problem, method; kw...))
+    @test bounded()
+    @test !bounded(f_abstol = 16 * eps(T))
+    @test !bounded(f_reltol = T(1e-6))
+    @test bounded(f_abstol = 8 * eps(T), f_reltol = zero(T))
+    @test all(>(0), integrate(problem, method).stats.bounds)
+    @test all(iszero, integrate(problem, method; f_abstol = 16 * eps(T)).stats.bounds)
+    # the bound is in the norm of the residual test: for the residual `b = z`, `m = |x|`
+    x = T[3, -4, 1, 2]
+    b, z = zeros(MSI.RunningError{T}, 4), zeros(MSI.RunningError{T}, 4)
+    @test MSI.running_bound((b, z) -> (b .= z), b, z, x, Inf) ≈ 4 * eps(T) rtol = 8 * eps(T)
+    @test MSI.running_bound((b, z) -> (b .= z), b, z, x) ≈ sqrt(T(30)) * eps(T) rtol = 8 *
+                                                                                       eps(T)
+    # a method of lines takes the max norm of `m` at its guess, whose 2-norm differs from it
+    int = GeometricIntegrator(problem, method)
+    c = cache(int)
+    sol = current(solutionstep(int, GeometricSolution(problem)[0]))
+    ps = parameters(gproblem(int))
+    x = nlsolution(int)
+    x .= c.θ0 .+ problem.timestep .* c.θ̇0
+    F = (b, z) -> MSI.residual!(b, z, sol, ps, int)
+    b, z = zeros(MSI.RunningError{T}, 2), zeros(MSI.RunningError{T}, 2)
+    β = MSI.roundoff_bound(x, sol, ps, int)
+    @test β ≈ MSI.running_bound(F, b, z, x, Inf) rtol = 8 * eps(T)
+    @test !isapprox(MSI.running_bound(F, b, z, x, 2), β; rtol = 8 * eps(T))
+    # `RunningError` has no method for `mod2pi`, so a chain that calls it runs at a tolerance
+    # that the caller names, which turns the bound off (K151)
+    wrapped = NestedSymbolicAnsatz(
+        NestedSymbolicChain(Affine(1, 1),
+            DictionaryLayer(1, (mod2pi,)));
+        x_boundary = Free(), ncells = 16, nq = 4)
+    named = integrate(problem, MethodOfLines(wrapped, T[1, 1]); f_abstol = 16 * eps(T))
+    @test all(named.stats.converged)
+    @test named.solution.u[end] != named.solution.u[0]
 end
 
 @testset "The discrete action, its anchors and its forcing" begin

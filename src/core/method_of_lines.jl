@@ -37,13 +37,17 @@ first. Every derivative is ForwardDiff's.
 The default solver is GeometricSolvers' `Newton` with an LU linear solve, `Backtracking` and the
 Jacobian of the step equation by ForwardDiff, at the [`default_options`](@ref) of the method, whose
 `f_abstol` the solve of a step raises by the [`roundoff_bound`](@ref) of its step equation at the
-guess. A step has converged where its solve passes the residual test, status `SUCCESS`, or stalls
-at the round-off of `θ` with its last step within the step test and the residual test failing,
-which GeometricSolvers reports as `STALLED`, and its residual at most the Frobenius norm of the
-step equation's Jacobian times the bound of the step test. The step returns such a status with
-the code `SUCCESS`, as [`step_status`](@ref) does, so that GeometricIntegratorsBase's run accepts
-the step, and every other status as the solver returned it; [`solve_stats`](@ref) records whether
-the returned code is `SUCCESS`, and the solve's residual norm and the bound beside it.
+guess. The bound evaluates the chain in [`RunningError`](@ref) arithmetic, which has no method for
+the piecewise and rounding functions, such as `mod2pi`, nor for the functions of other modules: a
+chain that calls one runs at a tolerance that the caller names, which turns the bound off (see
+[`roundoff_bounded`](@ref)). A step has converged where its solve passes the residual test,
+status `SUCCESS`, or stalls at the round-off of `θ` with its last step within the step test and
+the residual test failing, which GeometricSolvers reports as `STALLED`, and its residual at most
+the Frobenius norm of the step equation's Jacobian times the bound of the step test. The step
+returns such a status with the code `SUCCESS`, as [`step_status`](@ref) does, so that
+GeometricIntegratorsBase's run accepts the step, and every other status as the solver returned
+it; [`solve_stats`](@ref) records whether the returned code is `SUCCESS`, and the solve's residual
+norm and the bound beside it.
 
 # The output
 

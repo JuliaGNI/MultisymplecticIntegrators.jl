@@ -267,7 +267,8 @@ solve, and `converged` whether it is at most `8 eps(T) + bound`, the rule of
 the residual at the guess in the max norm, `eps(T) ‖m‖∞` of [`running_bound`](@ref), which scales
 with the state as the residual's terms do, so a step on a state above order one, which the step
 test ends above `8 eps(T)`, converges at its floor. The bound judges the step and does not raise
-the stop: it lies 10 to 1000 times above the floor of this residual, and a solve that stops at it
+the stop: it lies 450 to 1070 times above the floor of this residual on the first step of the
+Landau preset at `Nx = 6`, `Nv = 8`, with `f₀` scaled by 1 and 1000, and a solve that stops at it
 moves the norm by `5.6e-3` over the `Float32` Landau run of `integrate` at `Nx = 8`, `Nv = 64`,
 where the stop `8 eps(T)` moves it by `3.3e-6`. The Hamiltonian is invariant under a phase of
 `χ`, so the step changes the norm `w_tot ∑ z²` by exactly `2 w_tot z_m ⋅ r`,

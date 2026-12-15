@@ -106,8 +106,8 @@ keeping.
     `GeometricSolvers.MaxNorm`), and `bounded_options(options, bound)`, factored out of
     `solve_bounded!`, raises the `f_abstol` of a solve by a bound. The Koopman–van Hove step, the
     variational functional tensor train step and the method of lines adopt it, which closes the
-    known issues K141 and K132 and narrows K149 to the measured tolerances of
-    `test/ansatz/nested_symbolic.jl` that remain; the residual checks of the step equation there
+    known issues K141, K132 and K149 and records the measured tolerances of
+    `test/ansatz/nested_symbolic.jl` that remain as K150; the residual checks of the step equation there
     now derive from the step's bound, and the `max_iterations = 1` test runs on the Airy layer,
     because the steps of the kink now converge in one iteration. The fixed-boundary network keeps
     the options of its family, with 300 iterations: at `Float64` `f_abstol = 0` and its measured
@@ -129,6 +129,11 @@ keeping.
     before (the fixed-boundary network's default is `f_abstol = 0`). Zero tolerances end in
     `MAXITERS`, except on the `Float32` fixed-boundary network, whose defaults they are. A caller
     who names the default values gets the defaults, bound included (`roundoff_bounded`).
+    The bound evaluates the step equation in `RunningError` arithmetic, which has no method for
+    `mod`, `rem`, `mod2pi`, `rem2pi`, `ldexp`, the rounding functions or the functions of other
+    modules; at its default tolerances `MethodOfLines` throws a `MethodError` on a chain that calls
+    one of them, where it ran such a chain before, and a tolerance that the caller names turns the
+    bound off and restores the run (K151, and the `MethodOfLines` docstring).
   - `integrate_steps!`, `DirectLinearSolve` and the package's `initsolver` of a SimpleSolvers
     method are gone; `solver(integrator).options` replaces `config(solver(integrator))`. K63, K92
     and K93, which only a caller's SimpleSolvers `Newton` reached, are removed from
@@ -405,7 +410,8 @@ keeping.
   is at most the Frobenius norm of the step equation's Jacobian times the bound of the step test,
   the step returns the status with the code `SUCCESS`, so that the run accepts it under
   `on_failure = :error`; a stall farther from the root, as a line search that ends on a step of
-  norm zero, and every other status go to the run as the solver returned them. With `gauge_check`, the cache throws an `ArgumentError` for a chain whose
+  norm zero, and every other status go to the run as the solver returned them. With
+  `gauge_check`, the cache throws an `ArgumentError` for a chain whose
   tangent map `∂u/∂θ` at the nodes of the rule and `θ⁰` has a nullity above zero. The check
   evaluates the map in `Float64`, scales each nonzero column to unit norm, and counts the singular
   values at most `1e-11` times the largest; a column scaling keeps the rank, so the verdict does
