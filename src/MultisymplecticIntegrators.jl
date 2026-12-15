@@ -22,6 +22,8 @@ import SimpleSplines: SplineQuadrature, TensorProductBasis, TensorProductQuadrat
                       breakpoints, degree, mesh, nbasis, ncells, quadrature_nodes,
                       quadrature_weights, l2_projection!, nodes as spline_nodes
 import AbstractNeuralNetworks: Chain, Dense, NeuralNetwork, layers, params
+import AbstractNeuralNetworks: MishActivation, RationalActivation, SiLUActivation,
+                               SinActivation, SnakeActivation, SwishActivation
 import NeuralNetworkParameters: flatten, mapparameters, unflatten
 import SymbolicNeuralNetworks: SymbolicNeuralNetwork, Jacobian, derivative,
                                build_flat_function, flat_parameter_gradient
@@ -131,6 +133,10 @@ export HardConstraintLifting
 # the co-moving periodic spline ansatz (pairs with CoefficientRestriction)
 include("ansatz/comoving_spline.jl")
 export CoMovingSplineAnsatz
+
+# the hard-boundary spatial ELM ansatz (pairs with CoefficientRestriction)
+include("ansatz/spatial_elm.jl")
+export SpatialELMAnsatz, InflowOutflow
 
 # the 2+1D fibred space-time ansatz and base-potential Schur-complement coupling
 include("ansatz/fibred_spline.jl")
