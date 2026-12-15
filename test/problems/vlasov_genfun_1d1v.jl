@@ -276,7 +276,7 @@ end
         G₄₁(z) = z[2]^2 / 2 + φ(z[1]) + h₁^2 / 24 * (z[2]^2 * D(D(φ))(z[1]) + D(φ)(z[1])^2)
         det_at(z) = det(I - h₁ / 2 * T[0 1; -1 0] * ForwardDiff.hessian(G₄₁, z))
         x0, v0 = T(0.7), T(0.9)
-        x1, v1, dm, margin, converged = M._particle_step(
+        _, v1, dm, margin, converged = M._particle_step(
             PoincareGeneratingVlasov(order = 4), f, θ, x0, v0, h₁)
         at_midpoint = det_at([x0 + dm, (v0 + v1) / 2])
         @test converged
