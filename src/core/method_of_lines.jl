@@ -471,13 +471,17 @@ end
     reset!(cache::MethodOfLinesCache)
 
 Return the cache to the start of a run: the initial parameters and momentum as the last step's, no
-step taken and no record of a solve.
+step taken, no record of a solve, and the zero trace and anchor energy of a new cache.
 """
 function reset!(c::MethodOfLinesCache)
     c.steps = 0
     copyto!(c.θ, c.θ0)
     copyto!(c.p, c.p0)
     copyto!(c.previous, c.θ0)
+    fill!(c.trace_u, 0)
+    fill!(c.trace_v, 0)
+    fill!(c.trace_w, 0)
+    c.anchor = zero(c.anchor)
     empty!(c.iterations)
     empty!(c.residuals)
     empty!(c.initial_residuals)

@@ -396,6 +396,12 @@ end
                for n in 1:10]
     @test all(>(0), anchors)
     @test isapprox(traces, anchors; rtol = 16eps())
+    # reset! leaves no trace of the run: the trace is that of a new cache
+    @test any(!iszero, MSI.top_trace(c).u) && MSI.top_trace(c).anchor > 0
+    MSI.reset!(c)
+    fresh = cache(GeometricIntegrator(short,
+        MethodOfLines(ansatz, θfit; anchor = :positional, μ = 3.0)))
+    @test MSI.top_trace(c) == MSI.top_trace(fresh)
     # θ̇⁰ is the weighted least-squares fit of an initial velocity outside the tangent space, and
     # p₀ = ∂L̄/∂θ̇ there
     moving = LagrangianPDEProblem(problem.density;
