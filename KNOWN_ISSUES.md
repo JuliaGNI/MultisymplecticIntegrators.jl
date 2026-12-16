@@ -1326,18 +1326,3 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: #129, outside the runs of its tests, which have `‖θ‖∞ < 1`; the stop is the documented
   form of the `PoincareGeneratingVlasov` docstring
-
-### K154 · An exact caustic of the Type-2 step makes `integrate` throw "non-finite state", while a caustic is to be reported, not refused.
-
-- location: `src/couplings/vlasov_genfun.jl` `"step $step of timestep $h leaves a non-finite state; lower the timestep"`
-- evidence: on `φ = 2 cos x` (`L = 2π`, one mode, `θ = [2, 0]`) the Type-2 step of the particle
-  `(0, v₀)` at `h = 1` has the denominator `1 + (h²/2) φ''(0) = 0`. `M._particle_step(Type2GeneratingVlasov(), f, θ, 0, v₀, 1)`
-  returns `(NaN, NaN, NaN, 0.0, true)` for `v₀ = 0` and `(Inf, Inf, Inf, 0.0, true)` for `v₀ = 1`,
-  in `Float64` and `Float32` (Julia 1.13.5): the margin is `0` and the step reports its solve as
-  converged. A run that meets this step leaves a non-finite state, and the finiteness check of
-  `integrate` then throws the message above, while the `integrate` docstring reports a caustic
-  by `min_caustic` and `caustic_free` and does not refuse it. A step that crosses the caustic,
-  `det < 0`, is reported. Which of the two rules holds at `det = 0` is open.
-- kind: defect
-- found: #129; the two documented rules, a caustic is reported and a non-finite state is
-  refused, meet at `det = 0`

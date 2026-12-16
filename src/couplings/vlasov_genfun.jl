@@ -78,8 +78,7 @@ The type-2 generating-function slab coupling of a [`GeneratingFunctionVlasovAnsa
 
 with the midpoint `X_m = (x_n + x_{n+1})/2`. `min_caustic` is the determinant
 `1 + (h²/2) φ''(x_n)` of the step's 2 × 2 Newton matrix; a step where it is negative is reported
-there, not refused, and a step where it is zero leaves a non-finite state, which `integrate`
-refuses.
+there, not refused, and a step where it is zero or not finite is refused with an `ArgumentError`.
 
 $(_GENFUN_FIELD_DOC)
 """
@@ -348,9 +347,13 @@ function _particle_step(
     z = zero(promote_type(eltype(θ), typeof(x0), typeof(v0)))
     r1, r2 = _type2_residual(f, θ, x0, v0, z, z, h)
     dx, dv, detm = _solve2(_type2_matrix(f, θ, x0, h), r1, r2)
+    margin = value(detm)
+    (isfinite(margin) && !iszero(margin)) || throw(ArgumentError(
+        "the Type-2 step of timestep $(value(h)) at x = $(value(x0)) has a singular or " *
+        "non-finite Jacobian, 1 + (h²/2) φ''(x) = $margin; lower the timestep"))
     dx = -dx
     dv = -dv
-    return x0 + dx, v0 + dv, dx / 2, value(detm), true
+    return x0 + dx, v0 + dv, dx / 2, margin, true
 end
 
 # The residual `θ - P(X_m(θ))` of the slab coefficients, in place.
@@ -402,7 +405,7 @@ Returns a named tuple:
   docstring of `C` defines: `det(I - (h/2) J H_G)` at the converged midpoint for
   `PoincareGeneratingVlasov`, `1 + (h²/2) φ''(x_n)` for `Type2GeneratingVlasov` and `1` for
   `ComposedFlowMapVlasov`; and `caustic_free = min_caustic > 0`. A step across a caustic is
-  reported here, not refused.
+  reported here, not refused; a Type-2 step whose determinant is zero or not finite is refused.
 - `max_iterations`: the largest Newton count of a field solve.
 - `converged`: `true` when every field solve reports convergence and every particle solve meets
   its stop. An unconverged solve sets it to `false`, and the run goes on.

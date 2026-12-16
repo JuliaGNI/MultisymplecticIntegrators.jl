@@ -573,9 +573,10 @@ keeping.
   type-2 generating function. `integrate` returns the energy, momentum and Gauss-residual
   histories, the coefficients of every step, the final particles, and the smallest caustic margin
   of the particle steps, `det(I - (h/2) J H_G)` for the Poincaré couplings, as `min_caustic` and
-  `caustic_free`; a step across a caustic is reported, not refused. The potential `φ` of these
-  couplings is `-ϕ` of the Low problems. The methods run in `Float32` and `Float64`; a `BigFloat`
-  problem is refused.
+  `caustic_free`; a step across a caustic is reported, not refused, but `Type2GeneratingVlasov`
+  refuses a step whose Jacobian determinant `1 + (h²/2) φ''(xₙ)` is zero or not finite with an
+  `ArgumentError`. The potential `φ` of these couplings is `-ϕ` of the Low problems. The methods
+  run in `Float32` and `Float64`; a `BigFloat` problem is refused.
   On strong Landau damping (`alpha = 0.25`, 3000 Halton particles, 6 modes, `h = 0.1` to
   `t = 15`) the relative energy drift of the four couplings is between `7.3e-5` and `2.8e-4`, and
   the electric energy is within `0.019` (relative 2-norm) of a Fourier–Fourier Strang-splitting

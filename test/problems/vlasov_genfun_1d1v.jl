@@ -37,8 +37,11 @@ function test_histories(r, p0, ::Type{T}) where {T}
         scale = sum(r.weights .* abs.(V))
         @test abs(r.momentum[k] - sum(r.weights .* V)) ≤ n * eps(T) * scale
     end
-    # The reflection pairs of the preset cancel the initial momentum.
-    @test abs(r.momentum[1]) ≤ 16 * eps(T) * sum(p0.weights .* abs.(p0.velocities))
+    # The reflection pairs of the preset cancel the initial momentum: the kernel adds `w v` and then
+    # `w (-v)`, which is exact. A contracted multiply-add leaves at most `eps(T)/2 |w v|` per pair,
+    # and `n/2` such errors of either sign have a standard deviation below
+    # `eps(T) max |w v| √n / (2√6)`, so the bound `√n eps(T) max |w v|` is about 5σ.
+    @test abs(r.momentum[1]) ≤ sqrt(n) * eps(T) * maximum(abs.(p0.weights .* p0.velocities))
     @test r.velocities != p0.velocities
     @test all(abs.(r.total_energy .- (r.kinetic_energy .+ r.electric_energy)) .≤
               8 * eps(T) .* r.total_energy)
@@ -79,31 +82,71 @@ step_map(c, f, θ, h) = z -> begin
     [x1, v1]
 end
 
-# The largest `|det DΨ - 1|` of the ForwardDiff Jacobian of the step map at the probe points.
+# The round-off bound of `|det DΨ - 1|` of a step map, in units of `eps(T) (|J₁₁ J₂₂| + |J₁₂ J₂₁|)`
+# for its ForwardDiff Jacobian `J`. Each entry of `J` passes through at most 28 roundings of
+# `eps(T)/2`: the phase `k_m (x - x_a)` 6, its sine and cosine 1, a mode term and the sum over at
+# most 6 modes 12, the step's update and an implicit step's 2 × 2 Newton solve 9. The determinant
+# adds 3, and the particle stop of an implicit step leaves at most `4 eps(T)` in each entry of a
+# product: `31/2 + 8 < 24`.
+const P_DET = 24
+
+# The symplecticity defect of the step map at the probe points: the largest `|det DΨ - 1|`, and
+# the largest ratio of it to its round-off bound `P_DET eps(T) (|J₁₁ J₂₂| + |J₁₂ J₂₁|)`.
 function det_defect(c, f, θ, h, probes = PROBES)
     T = eltype(θ)
-    return maximum(probes) do (x, v)
-        abs(det(ForwardDiff.jacobian(step_map(c, f, θ, h), [T(x), T(v)])) - 1)
+    defect, ratio = zero(T), zero(T)
+    for (x, v) in probes
+        J = ForwardDiff.jacobian(step_map(c, f, θ, h), [T(x), T(v)])
+        d = abs(det(J) - 1)
+        defect = max(defect, d)
+        ratio = max(ratio, d / (P_DET * eps(T) *
+                            (abs(J[1, 1] * J[2, 2]) + abs(J[1, 2] * J[2, 1]))))
     end
+    return (; defect, ratio)
 end
 
-# The largest `|det DΨ - 1|` over every stored `θ_n` of a run.
+# The symplecticity defect over every stored `θ_n` of a run.
 function run_det_defect(c, f, r, h)
-    return maximum(det_defect(c, f, θ, h) for θ in eachcol(r.coefficients))
+    return mapreduce(θ -> det_defect(c, f, θ, h), (a, b) -> map(max, a, b),
+        eachcol(r.coefficients))
 end
 
-# The end-to-end inverse of the run `r` from the sampled particles `p0`: the largest distance, over
-# the first 20 particles, between `p0` and the final particles undone step by step with `-h` and
-# the stored `θ_n`, in reverse order, with the position difference taken modulo `L`.
+# The end-to-end inverse of the run `r` from the sampled particles `p0`: for each of the first 20
+# particles, the distance between `p0` and the final particle undone step by step with `-h` and
+# the stored `θ_n`, in reverse order, the position difference taken modulo `L`, over its round-off
+# bound; returns the largest ratio. A step rounds the position at most twice and the velocity at
+# most four times, at most `3 eps(T) s` with `s` the largest of `L`, `|x|` and `|v|` on the path;
+# the rounding of `φ'`, times `h/2`, is smaller. Over the `2n` steps forward and back these errors
+# add as a random walk of standard deviation at most `√3 eps(T) s √(2n)`, so the bound
+# `6 eps(T) s √(2n)` is about 3.5σ.
 function inverse_error(c, f, r, p0, h, L)
+    n = size(r.coefficients, 2)
     return maximum(1:20) do p
         x, v = r.positions[p], r.velocities[p]
-        for n in size(r.coefficients, 2):-1:1
-            x, v, _, _, _ = M._particle_step(c, f, r.coefficients[:, n], x, v, -h)
+        s = max(L, abs(x), abs(v))
+        for k in n:-1:1
+            x, v, _, _, _ = M._particle_step(c, f, r.coefficients[:, k], x, v, -h)
+            s = max(s, abs(x), abs(v))
         end
         dx = mod(x - p0.positions[p] + L / 2, L) - L / 2
-        hypot(dx, v - p0.velocities[p])
+        hypot(dx, v - p0.velocities[p]) / (6 * eps(typeof(x)) * s * sqrt(2n))
     end
+end
+
+# A run through the field-solve seam of the integration kernel that `integrate` calls, with its
+# defaults: `(; run, tols)`, the result and the stop tolerance `f_abstol` that each field solve
+# receives. The solve's residual test and the `gauss_residual` of a step evaluate
+# `θ - P(X_m(θ))` by the same code, so a solve that ends on its residual test leaves a
+# `gauss_residual` at most its `f_abstol`; one that ends on GeometricSolvers' relative step
+# tolerance `2 eps(T)` leaves a residual of that step through `I - ∂P/∂θ`, which is smaller.
+function run_with_tols(problem::LowVlasovProblem{T}, ansatz, c) where {T}
+    tols = T[]
+    solve = function (residual, guess, method, cache; options)
+        push!(tols, options.f_abstol)
+        return M.GeometricSolvers.solve(residual, guess, method, cache; options)
+    end
+    return (;
+        run = M._integrate_genfun(problem, ansatz, c, M._PARTICLE_ITERATIONS, solve), tols)
 end
 
 # A caller's sampler that returns a stored particle set.
@@ -142,8 +185,9 @@ end
     landau_ansatz = GeneratingFunctionVlasovAnsatz(;
         sampler = HaltonSampler(npairs = 1500, sigma = 1.6), nmodes = 6)
     landau_field = field_of(landau, 6)
-    landau_runs = Dict(name => integrate(landau, SpaceTimeGalerkin(landau_ansatz, c))
+    landau_records = Dict(name => run_with_tols(landau, landau_ansatz, c)
     for (name, c) in GENFUN_COUPLINGS)
+    landau_runs = Dict(name => record.run for (name, record) in landau_records)
     landau_ref = reference_nonlinear_vp(landau_f0(0.25), L, 6.0, 15.0, 0.05;
         Nx = 64, Nv = 128).E_pot[1:2:end]
     landau_errors = Dict(name => relative_error(r.electric_energy, landau_ref)
@@ -164,10 +208,10 @@ end
         r = landau_runs["composed"]
         @test r.converged
         @test r.min_caustic == 1
-        @test landau_defects["composed"] < 1e-14
+        @test landau_defects["composed"].ratio ≤ 1
         p0 = sample_particles(landau_ansatz.sampler, landau)
-        @test inverse_error(c, landau_field, r, p0, 0.1, L) < 1e-11
-        @test maximum(r.gauss_residual) < 1e-12
+        @test inverse_error(c, landau_field, r, p0, 0.1, L) ≤ 1
+        @test all(r.gauss_residual[2:end] .≤ landau_records["composed"].tols)
         @test relative_drift(r) < 5e-3
         @test landau_errors["composed"] < 0.08
         @test r.times ≈ collect(0:0.1:15)
@@ -178,12 +222,12 @@ end
     # order-2 run is among the self-consistent runs.
     @testset "Torture tests" begin
         c = ComposedFlowMapVlasov()
-        r = integrate(two_stream, SpaceTimeGalerkin(two_stream_ansatz, c))
+        r, tols = run_with_tols(two_stream, two_stream_ansatz, c)
         @test r.converged
-        @test run_det_defect(c, two_stream_field, r, 0.1) < 1e-14
+        @test run_det_defect(c, two_stream_field, r, 0.1).ratio ≤ 1
         p0 = sample_particles(two_stream_ansatz.sampler, two_stream)
-        @test inverse_error(c, two_stream_field, r, p0, 0.1, L) < 1e-10
-        @test maximum(r.gauss_residual) < 1e-12
+        @test inverse_error(c, two_stream_field, r, p0, 0.1, L) ≤ 1
+        @test all(r.gauss_residual[2:end] .≤ tols)
         @test relative_drift(r) < 1e-2
         @test maximum(r.electric_energy) / r.electric_energy[1] > 15
         @test abs(maximum(r.electric_energy) - maximum(two_stream_ref)) /
@@ -216,20 +260,35 @@ end
         @test 3.80 < log2(e4[2] / e4[3]) < 4.20
         @test 1.75 < log2(et[2] / et[3]) < 2.25
         @test e4[3] < 1e-3 * e2[3]
-        @test det_defect(PoincareGeneratingVlasov(order = 4), f, θ, 0.3) < 1e-13
-        @test det_defect(Type2GeneratingVlasov(), f, θ, 0.3) < 1e-14
+        @test det_defect(PoincareGeneratingVlasov(order = 4), f, θ, 0.3).ratio ≤ 1
+        @test det_defect(Type2GeneratingVlasov(), f, θ, 0.3).ratio ≤ 1
     end
 
     @testset "Hand-coded derivatives against ForwardDiff, $T" for T in (Float64, Float32)
         f = fixed_field(T)
         θ = fixed_θ(T)
         h = T(0.4)
-        bound = T(1e-13) * (T === Float32 ? 2^29 : 1)
-        agrees(a, b) = abs(a - b) ≤ bound * max(1, abs(b))
+        K = f.nmodes
+        # `φ^(j)` at `x` majorised term by term, `Σ_m k_m^j (|a_m| + |b_m|) (1 + k_m |x - x_a|)`:
+        # the terms of `_phi_derivatives`, with the rounding of the phase `k_m (x - x_a)` folded in.
+        Φ(j, x) = sum(M._wavenumber(f, m)^j * (abs(θ[m]) + abs(θ[K + m])) *
+                      (1 + M._wavenumber(f, m) * abs(x - f.x_a)) for m in 1:K)
+        # The entries of the order-4 Newton matrix at `(x̄, v̄)`, majorised by `Φ`.
+        function m4_majorant(x̄, v̄, h)
+            c = h^2 / 24
+            Gvx = 2 * c * abs(v̄) * Φ(3, x̄)
+            Gxx = Φ(2, x̄) + c * (v̄^2 * Φ(4, x̄) + 2 * Φ(2, x̄)^2 + 2 * Φ(1, x̄) * Φ(3, x̄))
+            return (1 + h / 2 * Gvx, h / 2 * (1 + 2 * c * Φ(2, x̄)),
+                h / 2 * Gxx, 1 + h / 2 * Gvx)
+        end
+        # Each side of a comparison rounds at most 24 times, each by `eps(T)/2` of the majorant of
+        # the compared value: 14 for `φ^(j)` (the phase 6, its sine and cosine 1, `k_m^j` 3, the
+        # products and the sum over 2 modes 4), and up to 10 more for a gradient of `G₄`, an entry
+        # of a Newton matrix or the caustic determinant built from them.
+        agrees(a, b, scale) = abs(a - b) ≤ 24 * eps(T) * scale
         # The potential and the order-4 modified Hamiltonian
         # `G₄ = ½v² + φ + (h²/24)(v² φ'' + (φ')²)` from their formulas, with ForwardDiff's
         # derivatives of `φ`.
-        K = f.nmodes
         φ(x) = sum(θ[m] * cos(M._wavenumber(f, m) * (x - f.x_a)) +
                    θ[K + m] * sin(M._wavenumber(f, m) * (x - f.x_a)) for m in 1:K)
         D(g) = x -> ForwardDiff.derivative(g, x)
@@ -237,15 +296,16 @@ end
         for (x, v) in PROBES
             x, v = T(x), T(v)
             d1, d2, d3, _ = M._phi_derivatives(f, θ, x)
-            @test agrees(d1, D(φ)(x))
-            @test agrees(d2, D(D(φ))(x))
-            @test agrees(d3, D(D(D(φ)))(x))
+            @test agrees(d1, D(φ)(x), Φ(1, x))
+            @test agrees(d2, D(D(φ))(x), Φ(2, x))
+            @test agrees(d3, D(D(D(φ)))(x), Φ(3, x))
             @test typeof(d1) === T
 
             g = ForwardDiff.gradient(z -> G₄(z[1], z[2]), [x, v])
             Gx, Gv = M._g4_gradient(f, θ, x, v, h)
-            @test agrees(Gx, g[1])
-            @test agrees(Gv, g[2])
+            c = h^2 / 24
+            @test agrees(Gx, g[1], Φ(1, x) + c * (v^2 * Φ(3, x) + 2 * Φ(1, x) * Φ(2, x)))
+            @test agrees(Gv, g[2], abs(v) * (1 + 2 * c * Φ(2, x)))
 
             # The Newton matrices against the Jacobian of their residuals in the displacement.
             δ = T[0.13, -0.07]
@@ -258,8 +318,11 @@ end
             Jt = ForwardDiff.jacobian(
                 z -> collect(M._type2_residual(f, θ, x, v, z[1], z[2], h)), δ)
             mt = M._type2_matrix(f, θ, x, h)
-            for (J, m) in ((J2, m2), (J4, m4), (Jt, mt))
-                @test all(agrees.(collect(m), vec(permutedims(J))))
+            for (J, m, scale) in (
+                (J2, m2, (1, h / 2, h / 2 * Φ(2, x + δ[1]), 1)),
+                (J4, m4, m4_majorant(x + δ[1] / 2, v + δ[2] / 2, h)),
+                (Jt, mt, (1, h, 0, 1 + h^2 / 2 * Φ(2, x))))
+                @test all(agrees.(collect(m), vec(permutedims(J)), collect(scale)))
             end
         end
 
@@ -273,10 +336,12 @@ end
         _, v1, dm, margin, converged = M._particle_step(
             PoincareGeneratingVlasov(order = 4), f, θ, x0, v0, h₁)
         at_midpoint = det_at([x0 + dm, (v0 + v1) / 2])
+        m11, m12, m21, m22 = m4_majorant(x0 + dm, (v0 + v1) / 2, h₁)
+        scale = m11 * m22 + m12 * m21
         @test converged
         @test margin isa T
-        @test agrees(margin, at_midpoint)
-        @test !agrees(det_at([x0, v0]), at_midpoint)
+        @test agrees(margin, at_midpoint, scale)
+        @test !agrees(det_at([x0, v0]), at_midpoint, scale)
     end
 
     @testset "The caustic margin and its threshold, $T" for T in (Float64, Float32)
@@ -296,12 +361,19 @@ end
         _, d2, _, _ = M._phi_derivatives(f, θ, zero(T))
         @test abs(margin(c2, 1.2) - caustic_margin([d2 0; 0 1], T(1.2)).det_margin) ≤
               8 * eps(T)
+        # At h = 1 the Type-2 determinant `1 + (h²/2) φ''(0) = 1 - h²` is exactly zero, `k_1 = 1`
+        # being exact in T; the step is refused, whatever the velocity.
+        for v0 in (zero(T), one(T))
+            @test throws_argument(
+                r"^the Type-2 step of timestep 1\.0 at x = 0\.0 has a singular or non-finite",
+                () -> M._particle_step(Type2GeneratingVlasov(), f, θ, zero(T), v0, one(T)))
+        end
     end
 
     @testset "Self-consistent runs: $name" for name in ("poincare2", "poincare4", "type2")
         r = landau_runs[name]
         @test r.converged
-        @test landau_defects[name] < 1e-13
+        @test landau_defects[name].ratio ≤ 1
         @test 0.9 < r.min_caustic < 1
         @test r.caustic_free
         @test relative_drift(r) < 5e-3
@@ -312,7 +384,7 @@ end
         c = PoincareGeneratingVlasov(order = 2)
         r = integrate(two_stream, SpaceTimeGalerkin(two_stream_ansatz, c))
         @test r.converged
-        @test run_det_defect(c, two_stream_field, r, 0.1) < 1e-13
+        @test run_det_defect(c, two_stream_field, r, 0.1).ratio ≤ 1
         @test relative_drift(r) < 1e-2
     end
 
@@ -332,7 +404,8 @@ end
         run_with(problem, sampler) = integrate(problem,
             SpaceTimeGalerkin(GeneratingFunctionVlasovAnsatz(; sampler, nmodes = 6), c))
         r_h = run_with(weak, halton)
-        r_q = run_with(weak, quiet)
+        r_q, tols_q = run_with_tols(weak,
+            GeneratingFunctionVlasovAnsatz(; sampler = quiet, nmodes = 6), c)
         ref = reference_nonlinear_vp(landau_f0(0.05), L, 6.0, 12.0, 0.1; Nx = 64, Nv = 128).E_pot
         late = 81:121
         floor_of(E) = maximum(abs.(E[late] .- ref[late]))
@@ -386,11 +459,13 @@ end
         @test r_h.converged && r_q.converged
         @test floor_q < 0.1 * floor_h
         @test floor_q < 5e-4
-        @test relative_drift(r_q) < 1e-5
-        @test maximum(r_q.gauss_residual) < 1e-13
-        @test run_det_defect(c, f, r_q, 0.1) < 1e-14
+        # The δf control must fail the drift bound that the quiet-start run passes.
+        drift_bound = 1e-5
+        @test relative_drift(r_q) < drift_bound
+        @test all(r_q.gauss_residual[2:end] .≤ tols_q)
+        @test run_det_defect(c, f, r_q, 0.1).ratio ≤ 1
         @test floor_of(Ep_δf) < 0.05 * floor_h
-        @test drift_δf > 100 * relative_drift(r_q)
+        @test drift_δf > drift_bound
 
         strong = NonlinearVlasovPoisson.landau_damping(;
             k = 0.5, alpha = 0.25, vmax = 6, timespan = (0, 15), timestep = 0.1)
@@ -472,8 +547,16 @@ end
             end
             ratio = [f0(x, v, nothing) / (exp(-((v - v_c) / σ)^2 / 2) / (sqrt(2π) * σ))
                      for (x, v) in zip(Float64.(p.positions), Float64.(p.velocities))]
+            # A weight rounds at most 16 times by `eps(T)/2` of itself: `z = (v - v_c)/σ` and `z²`
+            # 3, `exp` 1, the density `√(2π) σ` and the quotient 5, `f₀` in T 1, `f₀ / g` 1, the
+            # node's measure 3, the scaling 2. The exponent's rounding, `3 eps(T)/2` of `z²/2`,
+            # gives `3z²/4 eps(T)`, and the sum of the N positive weights a relative error of
+            # standard deviation below `√N eps(T)/2`. The Float64 reference rounds as often, so
+            # both sides together stay below `(16 + √N + 3z²/2) eps(T)` of the weight.
+            N = length(nodes)
+            z2 = ((Float64.(p.velocities) .- v_c) ./ σ) .^ 2
             @test all(abs.(p.weights .- ratio .* (L / sum(ratio))) .≤
-                      64 * eps(T) .* p.weights)
+                      (16 .+ sqrt(N) .+ 3 .* z2 ./ 2) .* eps(T) .* p.weights)
         end
     end
 
@@ -815,11 +898,14 @@ end
                 (x, v, p) -> NonlinearVlasovPoisson._landau_f0(x, v,
                     (k = T(0.5), alpha = T(0.25)));
                 timespan = (zero(T), floatmax(T) / 3), timestep = floatmax(T) / 3)
-            for (_, c) in GENFUN_COUPLINGS
+            # The Type-2 step refuses its non-finite determinant `1 + (h²/2) φ''` first.
+            for (name, c) in GENFUN_COUPLINGS
                 m = SpaceTimeGalerkin(
                     GeneratingFunctionVlasovAnsatz(; sampler = HaltonSampler(npairs = 10)), c)
-                @test throws_argument(r"^step 1 of timestep .* leaves a non-finite state",
-                    () -> integrate(huge, m))
+                pattern = name == "type2" ?
+                          r"^the Type-2 step of timestep .* has a singular or non-finite" :
+                          r"^step 1 of timestep .* leaves a non-finite state"
+                @test throws_argument(pattern, () -> integrate(huge, m))
             end
         end
     end
@@ -838,10 +924,12 @@ end
                 assert_no_upcast(r[key], T)
             end
             test_histories(r, sample_particles(ansatz.sampler, problem), T)
-            scale = T === Float32 ? 2^29 : 1
+            # The same run through the field-solve seam, for the stop tolerance of each solve.
+            seam, tols = run_with_tols(problem, ansatz, c)
+            @test seam == r
             f = field_of(problem, 6)
-            @test run_det_defect(c, f, r, T(0.1)) < 1e-14 * scale
-            @test maximum(r.gauss_residual) < 1e-12 * scale
+            @test run_det_defect(c, f, r, T(0.1)).ratio ≤ 1
+            @test all(r.gauss_residual[2:end] .≤ tols)
             @test relative_drift(r) < 5e-3
             if isdefined(JET, :JET_AVAILABLE) && JET.JET_AVAILABLE
                 rep = JET.report_opt(M._integrate_genfun,
@@ -883,12 +971,16 @@ end
         end
         nodes = sample_particles(landau_ansatz.sampler, landau)
         f0 = landau_f0(0.25)
-        dets = [det(ForwardDiff.jacobian(nonsymplectic, [
-                    nodes.positions[p], nodes.velocities[p]]))
-                for p in 1:100]
+        Js = [ForwardDiff.jacobian(nonsymplectic, [
+                  nodes.positions[p], nodes.velocities[p]])
+              for p in 1:100]
+        dets = det.(Js)
         w = nodes.weights[1:100]
         fw = [f0(nodes.positions[p], nodes.velocities[p]) for p in 1:100]
-        @test maximum(abs.(dets .- 1)) > 0.05
+        # The map fails the round-off bound of `|det DΨ - 1|` that the methods' step maps pass.
+        @test maximum(abs(det(J) - 1) /
+                      (P_DET * eps() * (abs(J[1, 1] * J[2, 2]) + abs(J[1, 2] * J[2, 1])))
+        for J in Js) > 1
         @test abs(sum(w .* fw ./ abs.(dets)) - sum(w .* fw)) / sum(w .* fw) > 1e-3
     end
 
@@ -897,12 +989,12 @@ end
         # drift, and the symplecticity defect.
         records = [(; label = name, dof = 12, error = landau_errors[name],
                        rel_dE = relative_drift(landau_runs[name]),
-                       symp_defect = landau_defects[name])
+                       symp_defect = landau_defects[name].defect)
                    for (name, c) in GENFUN_COUPLINGS]
         rows = pareto_frontier_summary(records).rows
         @test length(rows) == 4
         @test all(row -> row.dof == 12, rows)
-        @test all(row -> row.symp_defect < 1e-13, rows)
+        @test all(row -> row.symp_defect == landau_defects[row.label].defect, rows)
         @test sort([row.label for row in rows]) == sort(first.(collect(GENFUN_COUPLINGS)))
     end
 end
