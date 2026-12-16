@@ -8,17 +8,19 @@
 #   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag anchor_sweep
 #   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag reversibility
 #
+#   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl <stem> [<stem> …]
+#
 # Supports `--runs-dir` (default `runs/nonvlasov`), `--results-dir` (default
-# `results/nonvlasov`), `--tag`, `--problem`, `--method`, and `--figures true|false`.
+# `results/nonvlasov`), `--tag`, `--problem`, `--method`, and `--figures true|false`
+# (default `true`; the option takes the value as its next argument). Positional arguments
+# select cases by stem within the selected tag.
 #
-# Wave 1 covers all landed non-Vlasov methods (`BoxScheme`, `TensorBSplineAnsatz`,
-# `CoMovingSplineAnsatz`, `NestedSymbolicAnsatz` + `MethodOfLines`, `VariationalFTTAnsatz`)
-# plus a non-symplectic RK4 manifold control. Wave 2 methods (`SpatialELMAnsatz`, repaired
-# `FixedBoundaryNetwork`, `WarpedSplineAnsatz`, `MovingAtomAnsatz`, `ZoomComposedAnsatz`)
-# plug into `build_cases()` with zero archive schema changes.
+# The cases cover `BoxScheme`, `TensorBSplineAnsatz`, `CoMovingSplineAnsatz`,
+# `NestedSymbolicAnsatz` + `MethodOfLines`, and `VariationalFTTAnsatz`, plus a
+# non-symplectic RK4 control on the same reduced Lagrangian. A further method enters as a
+# case of `build_cases()` with the same archive schema.
 #
-# Work–precision (wall-time / allocation) benchmarking is omitted here until
-# after a dedicated package optimisation pass.
+# Wall-time and allocation measurements are not part of this benchmark.
 
 using AbstractNeuralNetworks: Affine, DictionaryLayer, Linear, NestedSymbolicChain,
                               nested_symbolic_pr
@@ -108,6 +110,83 @@ function _run_pde_method(problem::LagrangianPDEProblem, method::SpaceTimeMethod;
         0
     end
     return (; result, converged_all, max_iters, max_res, max_ratio, e_series, dofs)
+end
+
+# The quadrature energies of a `MethodOfLines` run on the nodes of its ansatz's rule, at the
+# trace of each step, which is the step's midpoint state: `E_phys` of the density alone and
+# `E_mod` with the anchor's energy, at the midpoint times `t_mid`.
+function _mol_trace_energies(problem::LagrangianPDEProblem, method::MethodOfLines, result)
+    traces = result.traces
+    nodes_q, weights_q = MultisymplecticIntegrators.nested_quadrature(method.ansatz, problem)
+    E_phys = Vector{Float64}(undef, length(traces))
+    MultisymplecticIntegrators.step_energies!(E_phys, problem.density, problem.params,
+        weights_q, traces, Val(problem.D), nodes_q)
+    E_mod = [E_phys[n] + Float64(traces[n].anchor) for n in eachindex(traces)]
+    t_mid = [Float64(timespan(problem)[1]) + (n - 0.5) * Float64(timestep(problem))
+             for n in eachindex(traces)]
+    return (; t_mid, E_phys, E_mod)
+end
+
+# The energy record of a run: for a `MethodOfLines` run the oscillation and drift of `E_mod`
+# at its midpoint traces, beside the largest relative deviations of `E_phys` and `E_mod`,
+# and the midpoint times of its energy series; otherwise `grid_energy`, the diagnostic's
+# energy on the output grid, and the end times `ts[2:end]` of the steps.
+function _energy_record(problem, method, r, grid_energy, ts)
+    method isa MethodOfLines || return (; ed = grid_energy, phys_max_rel = NaN,
+        mod_max_rel = NaN, t_series = ts[2:end])
+    me = _mol_trace_energies(problem, method, r.result)
+    ed_phys = energy_oscillation_and_drift(me.t_mid, me.E_phys)
+    ed_mod = energy_oscillation_and_drift(me.t_mid, me.E_mod)
+    return (; ed = ed_mod, phys_max_rel = ed_phys.max_rel_err,
+        mod_max_rel = ed_mod.max_rel_err, t_series = me.t_mid)
+end
+
+# The exact field `(u, v, w)` of component `comp` of `problem` at the times `ts` and the
+# nodes `xs`, in the layout of `_extract_series_1d`.
+function _exact_series_1d(problem::LagrangianPDEProblem, ts, xs; comp::Integer = 1)
+    s = problem.solutions
+    nx = length(xs)
+    pick(f, t) = Float64.(f(t, xs, problem.params)[((comp - 1) * nx + 1):(comp * nx)])
+    return ([pick(s.u, t) for t in ts], [pick(s.v, t) for t in ts],
+        [pick(s.w, t) for t in ts])
+end
+
+# Add the value of each physics metric on the exact solution, `<key>_exact`, beside the
+# run's value, so that a metric that the solution itself moves is visible as such.
+function _add_exact_baseline!(pdict::Dict{String, Any}, exact_phys)
+    for k in collect(keys(pdict))
+        hasproperty(exact_phys, Symbol(k)) &&
+            (pdict[k * "_exact"] = getproperty(exact_phys, Symbol(k)))
+    end
+    return pdict
+end
+
+# The index of the saved oracle state at each run time `ts[n]`. The tolerance is the
+# round-off of `t₀ + n h`, as in the oracles' own check of their time span.
+function _oracle_indices(oracle_t, ts)
+    return map(ts) do t
+        k = findfirst(τ -> isapprox(τ, t; atol = 1e-12 * max(1.0, abs(t))), oracle_t)
+        k === nothing && throw(ArgumentError("the oracle saved no state at t = $t"))
+        k
+    end
+end
+
+# The largest absolute difference, at each run time, between the run's components and the
+# oracle on the run's nodes, which must be the oracle's nodes.
+function _oracle_max_abs_errors(oracle, xs, components, ts)
+    (length(oracle.x) == length(xs) && isapprox(oracle.x, xs; atol = 1e-10)) ||
+        throw(ArgumentError("the run's nodes are not the oracle's nodes"))
+    return map(enumerate(_oracle_indices(oracle.t, ts))) do (n, k)
+        maximum(d -> maximum(abs, components[d][n] .- view(oracle.u[k], :, d)),
+            eachindex(components))
+    end
+end
+
+# The largest absolute difference at the final time between a 1D oracle and its refinement
+# with twice the modes and half the time step, on the oracle's nodes (every second node of
+# the refinement): the oracle's own error estimate.
+function _oracle_refinement_diff_1d(oracle, refined)
+    return maximum(abs, oracle.u[end] .- refined.u[end][1:2:end, :])
 end
 
 # Build a uniform archive dictionary for `store_run!`.
@@ -324,7 +403,7 @@ function _box_ms_residual(problem::LagrangianPDEProblem, traces)
     return Float64(maximum(abs, r))
 end
 
-# ---- Wave 1 case builders ----------------------------------------------------
+# ---- Symbolic chains of the cases --------------------------------------------
 
 function _kink_chain()
     return NestedSymbolicChain(Affine(1, 1), DictionaryLayer(1, (exp,)),
@@ -353,8 +432,9 @@ function _run_wave_case(
         vs = [v[1:(end - 1)] for v in vs]
         ws = [w[1:(end - 1)] for w in ws]
     end
-    phys = wave_physics_diagnostics(ts, xs, us, vs, ws; c = problem.params.c, boundary,
-        k_init, xspan = xspan(problem), pulse_sigma)
+    wave_diag(u_, v_, w_) = wave_physics_diagnostics(ts, xs, u_, v_, w_;
+        c = problem.params.c, boundary, k_init, xspan = xspan(problem), pulse_sigma)
+    phys = wave_diag(us, vs, ws)
     errs = Float64.(solution_error(problem, r.result))
     symp_val = NaN
     rev_val = NaN
@@ -372,11 +452,12 @@ function _run_wave_case(
         "width_drift" => phys.width_drift,
         "max_skewness" => phys.max_skewness,
         "trailing_wave_norm" => phys.trailing_wave_norm)
+    _add_exact_baseline!(pdict, wave_diag(_exact_series_1d(problem, ts, xs)...))
     return _make_record(; stem, label, problem = :wave, method = method_sym, tag,
         dofs = r.dofs, horizon = timespan(problem)[2] - timespan(problem)[1],
         dt = timestep(problem), status = r.converged_all ? :ok : :unconverged,
         converged_all = r.converged_all, max_iters = r.max_iters, max_res = r.max_res,
-        max_res_over_bound = r.max_ratio, error_kind = "exact",
+        max_res_over_bound = r.max_ratio, error_kind = "exact_max_abs",
         max_field_error = maximum(errs), final_field_error = errs[end],
         energy_max_rel = phys.energy.max_rel_err, energy_osc = phys.energy.osc_amplitude,
         energy_drift_slope = phys.energy.drift_slope,
@@ -403,23 +484,16 @@ function _run_vector_wave_case(problem, method; stem, label, problem_sym, method
     end
     phys = vector_wave_physics_diagnostics(ts, xs, u1, u2, v1, v2, w1, w2; c, m, β,
         periodic, rotating_a, rotating_k)
-    err_kind = problem.solutions !== nothing ? "exact" :
-               (oracle !== nothing ? "oracle" : "none")
+    en = _energy_record(problem, method, r, phys.energy, ts)
+    err_kind = problem.solutions !== nothing ? "exact_max_abs" :
+               (oracle !== nothing ? "oracle_max_abs" : "none")
     max_err, fin_err = if problem.solutions !== nothing
         errs = Float64.(solution_error(problem, r.result))
         maximum(errs), errs[end]
     elseif oracle !== nothing
-        # Compare final time against independent spectral Yoshida-4 oracle on shared nodes.
-        u_ref = oracle.u[end]
-        # Interpolate/match grid points directly when grids match.
-        if length(oracle.x) == length(xs) && isapprox(oracle.x, xs; atol = 1e-10)
-            e1 = maximum(abs, u1[end] .- view(u_ref, :, 1))
-            e2 = maximum(abs, u2[end] .- view(u_ref, :, 2))
-            e = max(e1, e2)
-            e, e
-        else
-            NaN, NaN
-        end
+        # Compare against the independent spectral Yoshida-4 oracle on shared nodes and times.
+        errs = _oracle_max_abs_errors(oracle, xs, (u1, u2), ts)
+        maximum(errs), errs[end]
     else
         NaN, NaN
     end
@@ -432,26 +506,31 @@ function _run_vector_wave_case(problem, method; stem, label, problem_sym, method
         rev_val = time_reversibility_defect(sfn, q0, p0; nsteps = 4)
     end
     pdict = Dict{String, Any}(
+        "max_dJ_abs" => phys.max_dJ_abs,
         "max_dJ_rel" => phys.max_dJ_rel,
         "rel_freq_err" => phys.rel_freq_err,
         "modulus_err" => phys.modulus_err,
         "odd_harmonic_ratio" => phys.odd_harmonic_ratio)
+    if method isa MethodOfLines
+        pdict["energy_phys_max_rel"] = en.phys_max_rel
+        pdict["modified_energy_max_rel"] = en.mod_max_rel
+    end
     return _make_record(; stem, label, problem = problem_sym, method = method_sym, tag,
         dofs = r.dofs, horizon = timespan(problem)[2] - timespan(problem)[1],
         dt = timestep(problem), status = r.converged_all ? :ok : :unconverged,
         converged_all = r.converged_all, max_iters = r.max_iters, max_res = r.max_res,
         max_res_over_bound = r.max_ratio, error_kind = err_kind,
         max_field_error = max_err, final_field_error = fin_err,
-        energy_max_rel = phys.energy.max_rel_err, energy_osc = phys.energy.osc_amplitude,
-        energy_drift_slope = phys.energy.drift_slope,
-        energy_total_drift = phys.energy.total_drift,
+        energy_max_rel = en.ed.max_rel_err, energy_osc = en.ed.osc_amplitude,
+        energy_drift_slope = en.ed.drift_slope, energy_total_drift = en.ed.total_drift,
         symplecticity_defect_val = symp_val, reversibility_defect_val = rev_val,
-        noether_drift = phys.max_dJ_rel, physics = pdict, t = ts[2:end],
+        noether_drift = phys.max_dJ_abs, physics = pdict, t = en.t_series,
         energy_series = r.e_series)
 end
 
 function _run_sine_gordon_case(problem, method; stem, label, method_sym, tag,
-        periodic::Bool = false, v0 = nothing, γ = nothing, do_symp::Bool = false)
+        periodic::Bool = false, v0 = nothing, γ = nothing, breather_period = nothing,
+        do_symp::Bool = false)
     r = _run_pde_method(problem, method)
     ts, xs, us, vs, ws = _extract_series_1d(problem, r.result; comp = 1)
     if periodic && isapprox(xs[end] - xs[1], xspan(problem)[2] - xspan(problem)[1])
@@ -460,8 +539,10 @@ function _run_sine_gordon_case(problem, method; stem, label, method_sym, tag,
         vs = [a[1:(end - 1)] for a in vs]
         ws = [a[1:(end - 1)] for a in ws]
     end
-    phys = sine_gordon_physics_diagnostics(ts, xs, us, vs, ws; c = problem.params.c,
-        periodic, v0, γ)
+    sg_diag(u_, v_, w_) = sine_gordon_physics_diagnostics(ts, xs, u_, v_, w_;
+        c = problem.params.c, periodic, v0, γ, breather_period)
+    phys = sg_diag(us, vs, ws)
+    en = _energy_record(problem, method, r, phys.energy, ts)
     errs = problem.solutions !== nothing ? Float64.(solution_error(problem, r.result)) :
            [NaN]
     symp_val = NaN
@@ -479,17 +560,23 @@ function _run_sine_gordon_case(problem, method; stem, label, method_sym, tag,
         "width_drift" => phys.width_drift,
         "tail_radiation_fraction" => phys.tail_radiation_fraction,
         "amp_decay_ratio" => phys.amp_decay_ratio)
+    problem.solutions !== nothing &&
+        _add_exact_baseline!(pdict, sg_diag(_exact_series_1d(problem, ts, xs)...))
+    if method isa MethodOfLines
+        pdict["energy_phys_max_rel"] = en.phys_max_rel
+        pdict["modified_energy_max_rel"] = en.mod_max_rel
+    end
     return _make_record(; stem, label, problem = :sine_gordon, method = method_sym, tag,
         dofs = r.dofs, horizon = timespan(problem)[2] - timespan(problem)[1],
         dt = timestep(problem), status = r.converged_all ? :ok : :unconverged,
         converged_all = r.converged_all, max_iters = r.max_iters, max_res = r.max_res,
-        max_res_over_bound = r.max_ratio, error_kind = "exact",
+        max_res_over_bound = r.max_ratio,
+        error_kind = problem.solutions !== nothing ? "exact_max_abs" : "none",
         max_field_error = maximum(errs), final_field_error = errs[end],
-        energy_max_rel = phys.energy.max_rel_err, energy_osc = phys.energy.osc_amplitude,
-        energy_drift_slope = phys.energy.drift_slope,
-        energy_total_drift = phys.energy.total_drift,
+        energy_max_rel = en.ed.max_rel_err, energy_osc = en.ed.osc_amplitude,
+        energy_drift_slope = en.ed.drift_slope, energy_total_drift = en.ed.total_drift,
         symplecticity_defect_val = symp_val, reversibility_defect_val = rev_val,
-        noether_drift = phys.max_dP, physics = pdict, t = ts[2:end],
+        noether_drift = phys.max_dP, physics = pdict, t = en.t_series,
         energy_series = r.e_series)
 end
 
@@ -503,8 +590,9 @@ function _run_transport_case(problem, method; stem, label, method_sym, tag,
         u1 = [a[1:(end - 1)] for a in u1]
         ψ = [a[1:(end - 1)] for a in ψ]
     end
-    phys = linear_transport_physics_diagnostics(ts, xs, u1, ψ; c = problem.params.c,
-        periodic, u_exact)
+    tr_diag(u_, ψ_) = linear_transport_physics_diagnostics(ts, xs, u_, ψ_;
+        c = problem.params.c, periodic, u_exact)
+    phys = tr_diag(u1, ψ)
     errs = Float64.(solution_error(problem, r.result))
     pdict = Dict{String, Any}(
         "mass_rel_drift" => phys.mass_rel_drift,
@@ -517,12 +605,15 @@ function _run_transport_case(problem, method; stem, label, method_sym, tag,
         "max_adjoint_norm" => phys.max_adjoint_norm,
         "inflow_err" => phys.inflow_err,
         "interior_err" => phys.interior_err)
+    u_ex1 = first(_exact_series_1d(problem, ts, xs; comp = 1))
+    ψ_ex = first(_exact_series_1d(problem, ts, xs; comp = 2))
+    _add_exact_baseline!(pdict, tr_diag(u_ex1, ψ_ex))
     return _make_record(;
         stem, label, problem = :linear_transport, method = method_sym, tag,
         dofs = r.dofs, horizon = timespan(problem)[2] - timespan(problem)[1],
         dt = timestep(problem), status = r.converged_all ? :ok : :unconverged,
         converged_all = r.converged_all, max_iters = r.max_iters, max_res = r.max_res,
-        max_res_over_bound = r.max_ratio, error_kind = "exact",
+        max_res_over_bound = r.max_ratio, error_kind = "exact_max_abs",
         max_field_error = maximum(errs), final_field_error = errs[end],
         energy_max_rel = isempty(r.e_series) ? NaN : maximum(abs, r.e_series),
         energy_osc = NaN, energy_drift_slope = NaN, energy_total_drift = NaN,
@@ -542,36 +633,20 @@ function _run_linear_layer_case(problem, method; stem, label, method_sym, tag, V
     end
     phys = linear_layer_physics_diagnostics(ts, xs, us, vs, ws; V_fn, dV_fn, z_fn, ω_exact,
         periodic, u_exact)
-    err_kind = problem.solutions !== nothing ? "exact" :
-               (oracle !== nothing ? "oracle" : "none")
+    err_kind = problem.solutions !== nothing ? "exact_max_abs" :
+               (oracle !== nothing ? "oracle_max_abs" : "none")
     max_err, fin_err = if problem.solutions !== nothing
         errs = Float64.(solution_error(problem, r.result))
         maximum(errs), errs[end]
-    elseif oracle !== nothing && length(oracle.x) == length(xs) &&
-           isapprox(oracle.x, xs; atol = 1e-10)
-        e = maximum(abs, us[end] .- vec(oracle.u[end]))
-        e, e
+    elseif oracle !== nothing
+        errs = _oracle_max_abs_errors(oracle, xs, (us,), ts)
+        maximum(errs), errs[end]
     else
         NaN, NaN
     end
-    # Evaluate exact signed quadrature energies on traces for `MethodOfLines` so midpoint
-    # velocities are not penalized by O(h) endpoint shift, separating physical and modified energy.
-    ed_q, mol_phys_max_rel, mol_mod_max_rel = if method isa MethodOfLines
-        nodes_q, weights_q = MultisymplecticIntegrators.nested_quadrature(
-            method.ansatz, problem)
-        E_phys = Vector{Float64}(undef, length(r.result.traces))
-        MultisymplecticIntegrators.step_energies!(E_phys, problem.density, problem.params,
-            weights_q, r.result.traces, Val(problem.D), nodes_q)
-        E_mod = [E_phys[n] + Float64(r.result.traces[n].anchor)
-                 for n in eachindex(r.result.traces)]
-        t_mid = [Float64(timespan(problem)[1]) + (n - 0.5) * Float64(timestep(problem))
-                 for n in eachindex(r.result.traces)]
-        ed_phys = energy_oscillation_and_drift(t_mid, E_phys)
-        ed_mod = energy_oscillation_and_drift(t_mid, E_mod)
-        ed_mod, ed_phys.max_rel_err, ed_mod.max_rel_err
-    else
-        phys.energy, NaN, NaN
-    end
+    # For `MethodOfLines`, the quadrature energies at the midpoint traces, so that the
+    # endpoint velocity's O(h) shift does not enter, with physical and modified energy apart.
+    en = _energy_record(problem, method, r, phys.energy, ts)
     symp_val = NaN
     rev_val = NaN
     if do_symp
@@ -589,8 +664,8 @@ function _run_linear_layer_case(problem, method; stem, label, method_sym, tag, V
         "oscillatory_err" => phys.oscillatory_err,
         "evanescent_err" => phys.evanescent_err)
     if method isa MethodOfLines
-        pdict["energy_phys_max_rel"] = mol_phys_max_rel
-        pdict["modified_energy_max_rel"] = mol_mod_max_rel
+        pdict["energy_phys_max_rel"] = en.phys_max_rel
+        pdict["modified_energy_max_rel"] = en.mod_max_rel
     end
     return _make_record(; stem, label, problem = :linear_layer, method = method_sym, tag,
         dofs = r.dofs, horizon = timespan(problem)[2] - timespan(problem)[1],
@@ -598,10 +673,10 @@ function _run_linear_layer_case(problem, method; stem, label, method_sym, tag, V
         converged_all = r.converged_all, max_iters = r.max_iters, max_res = r.max_res,
         max_res_over_bound = r.max_ratio, error_kind = err_kind,
         max_field_error = max_err, final_field_error = fin_err,
-        energy_max_rel = ed_q.max_rel_err, energy_osc = ed_q.osc_amplitude,
-        energy_drift_slope = ed_q.drift_slope, energy_total_drift = ed_q.total_drift,
+        energy_max_rel = en.ed.max_rel_err, energy_osc = en.ed.osc_amplitude,
+        energy_drift_slope = en.ed.drift_slope, energy_total_drift = en.ed.total_drift,
         symplecticity_defect_val = symp_val, reversibility_defect_val = rev_val,
-        multisymplectic_res = ms_val, physics = pdict, t = ts[2:end],
+        multisymplectic_res = ms_val, physics = pdict, t = en.t_series,
         energy_series = r.e_series)
 end
 
@@ -617,14 +692,17 @@ function _run_vftt_case(problem::SeparableLagrangianPDEProblem{d, Float64},
     fin_err = NaN
     err_kind = "none"
     if d == 2 && oracle_2d !== nothing
-        err_kind = "oracle"
-        q_end = view(res.q, :, size(res.q, 2))
-        U_num = [Float64(MultisymplecticIntegrators.vftt_field(problem, ansatz, q_end,
-                     (xi, yj))) for xi in oracle_2d.x, yj in oracle_2d.y]
-        u_ref = oracle_2d.u[end]
-        rel = norm(U_num .- u_ref) / max(norm(u_ref), eps(Float64))
-        max_err = rel
-        fin_err = rel
+        # Relative L² error against the 2D oracle on its nodes, at every stored time.
+        err_kind = "oracle_rel_l2"
+        rels = map(enumerate(_oracle_indices(oracle_2d.t, Float64.(res.times)))) do (n, k)
+            q_n = view(res.q, :, n)
+            U_num = [Float64(MultisymplecticIntegrators.vftt_field(problem, ansatz, q_n,
+                         (xi, yj))) for xi in oracle_2d.x, yj in oracle_2d.y]
+            u_ref = oracle_2d.u[k]
+            norm(U_num .- u_ref) / max(norm(u_ref), eps(Float64))
+        end
+        max_err = maximum(rels)
+        fin_err = rels[end]
     end
     symp_val = NaN
     rev_val = NaN
@@ -633,7 +711,10 @@ function _run_vftt_case(problem::SeparableLagrangianPDEProblem{d, Float64},
         symp_val = symplecticity_defect(vstep, vq0, vp0; eps_fd = 1e-4).defect
         rev_val = time_reversibility_defect(vstep, vq0, vp0; nsteps = 4)
     end
+    # After its first entry at `t₀`, the energy series holds the energy of each step's
+    # midpoint state, so it is archived at the midpoint times.
     ts = Float64.(res.times)
+    t_mid = [0.5 * (ts[n] + ts[n + 1]) for n in 1:(length(ts) - 1)]
     pdict = Dict{String, Any}(
         "max_dP" => phys.max_dP,
         "max_inertia_fraction" => phys.max_inertia_fraction,
@@ -658,17 +739,17 @@ function _run_vftt_case(problem::SeparableLagrangianPDEProblem{d, Float64},
         symplecticity_defect_val = symp_val, reversibility_defect_val = rev_val,
         noether_drift = phys.max_dP, cond_M_raw = phys.max_cond_raw,
         cond_M_equilibrated = phys.max_cond_equilibrated, physics = pdict,
-        t = ts[2:end], energy_series = e_series, notes)
+        t = t_mid, energy_series = e_series, notes)
 end
 
-# ---- Registry of all Wave 1 cases (Wave 2 drops in here) ---------------------
+# ---- Registry of all cases ---------------------------------------------------
 
 function build_cases()
     cases = NamedTuple[]
     add!(stem, label, problem, method, tag, fn) = push!(cases,
         (; stem, label, problem, method, tag, run = fn))
 
-    # ==== TAG: SMOKE (all 6 non-Vlasov problem families, all Wave 1 methods) ====
+    # ==== TAG: SMOKE (all 6 non-Vlasov problem families, all methods) ====
 
     add!("wave-dir-box-smoke",
         "Wave Dir · BoxScheme",
@@ -733,9 +814,6 @@ function build_cases()
                 timespan = (0.0, 1.0), timestep = 0.05,
                 xstep = 2π / 32)
             # Independent Fourier Yoshida-4 oracle
-            x_or, _, _ = periodic_fourier_grid(32, (0.0, 2π))
-            u0 = hcat(0.6 .* cos.(x_or), 0.5 .* sin.(x_or))
-            v0 = hcat(0.4 .* sin.(x_or), 0.5 .* cos.(x_or))
             c, m, β = p.params.c, p.params.m, p.params.β
             accel!(out, U, D2, _) = begin
                 mul!(out, D2, U)
@@ -743,16 +821,25 @@ function build_cases()
                 @. out = c^2 * out - (m^2 + β * r2) * U
                 return nothing
             end
-            or = yoshida4_periodic_1d(u0, v0, (0.0, 2π), (0.0, 1.0), 0.005, accel!)
+            function oracle(N, dt)
+                x_or, _, _ = periodic_fourier_grid(N, (0.0, 2π))
+                u0 = hcat(0.6 .* cos.(x_or), 0.5 .* sin.(x_or))
+                v0 = hcat(0.4 .* sin.(x_or), 0.5 .* cos.(x_or))
+                return yoshida4_periodic_1d(u0, v0, (0.0, 2π), (0.0, 1.0), dt, accel!)
+            end
+            or = oracle(32, 0.005)
             ans = NestedSymbolicAnsatz(_periodic_vw_chain(); x_boundary = Periodic(),
                 modes = (1, 3), ncells = 16, nq = 4)
             # Linear(4, 2) maps `[cos x, sin x, cos 3x, sin 3x]` -> `(0.6 cos x, 0.5 sin x)`
             θ0 = [0.6, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0]
             meth = MethodOfLines(ans, θ0)
-            _run_vector_wave_case(p, meth; stem = "vecwave-proto-nested-smoke",
+            rec = _run_vector_wave_case(p, meth; stem = "vecwave-proto-nested-smoke",
                 label = "PeriodicVectorWave Proto · NestedSymbolic",
                 problem_sym = :periodic_vector_wave, method_sym = :nested_symbolic,
                 tag = :smoke, c, m, β, periodic = true, oracle = or, do_symp = true)
+            rec["physics"]["oracle_refinement_diff"] = _oracle_refinement_diff_1d(or,
+                oracle(64, 0.0025))
+            rec
         end)
 
     add!("sg-kink-nested-smoke", "SineGordon Kink · NestedSymbolic (2 DOF)", :sine_gordon,
@@ -849,18 +936,26 @@ function build_cases()
             q0 = [0.6, 0.25, 0.45, 0.16, 0.16, 0.5, 0.75, 0.55, 0.17, 0.15]
             q̇0 = [0.0, 0.70, 0.15, 0.0, 0.0, 0.0, -0.70, -0.15, 0.0, 0.0]
             ans = VariationalFTTAnsatz(q0, q̇0; nq = 24, inertia = 1e-4)
-            x2, _, _ = periodic_fourier_grid(24, (0.0, 1.0))
-            y2, _, _ = periodic_fourier_grid(24, (0.0, 1.0))
-            u0_2d = [Float64(MultisymplecticIntegrators.vftt_field(p, ans, q0, (xi, yj)))
-                     for xi in x2, yj in y2]
-            v0_2d = [ForwardDiff.derivative(
-                         τ -> MultisymplecticIntegrators.vftt_field(p, ans, q0 .+ τ .* q̇0,
-                             (xi, yj)), 0.0) for xi in x2, yj in y2]
-            or2 = yoshida4_periodic_2d(u0_2d, v0_2d, (0.0, 1.0), (0.0, 1.0), (0.0, 0.3),
-                0.005; c = 0.5, m = 0.5, β = 1.0)
-            _run_vftt_case(p, ans; stem = "sep-2d-vftt-smoke",
+            function oracle(N, dt)
+                x2, _, _ = periodic_fourier_grid(N, (0.0, 1.0))
+                u0_2d = [Float64(MultisymplecticIntegrators.vftt_field(p, ans, q0, (
+                             xi, yj)))
+                         for xi in x2, yj in x2]
+                v0_2d = [ForwardDiff.derivative(
+                             τ -> MultisymplecticIntegrators.vftt_field(p, ans,
+                                 q0 .+ τ .* q̇0, (xi, yj)), 0.0) for xi in x2, yj in x2]
+                return yoshida4_periodic_2d(u0_2d, v0_2d, (0.0, 1.0), (0.0, 1.0),
+                    (0.0, 0.3), dt; c = p.c, m = p.m, β = p.β)
+            end
+            or2 = oracle(24, 0.005)
+            or2_f = oracle(48, 0.0025)
+            rec = _run_vftt_case(p, ans; stem = "sep-2d-vftt-smoke",
                 label = "Separable 2D φ⁴ Collision · VariationalFTT", tag = :smoke,
                 do_symp = true, oracle_2d = or2)
+            # The oracle's own relative L² error estimate, in the norm of the field error.
+            u_f = or2_f.u[end][1:2:end, 1:2:end]
+            rec["physics"]["oracle_refinement_diff"] = norm(or2.u[end] .- u_f) / norm(u_f)
+            rec
         end)
 
     # ==== TAG: WAVE1 (multi-period physics horizons, out-of-manifold & high-D) ====
@@ -881,9 +976,11 @@ function build_cases()
     add!("wave-k62-gauss2-w1", "Wave Dir Large-CFL · Gauss-2 B-Spline (K62)", :wave,
         :bspline, :wave1,
         () -> begin
-            # c = 0.5, Δx = 1/16, h = 0.25 => CFL = c h / Δx = 2.0 > 1 (K62 check:
-            # degree-1 Newmark β=1/6 is unstable at CFL = 2, while degree-2 with n = 3
-            # remains stable at CFL = 2 before losing stability at larger CFL).
+            # c = 0.5, Δx = 1/16, h = 0.25 => CFL = c h / Δx = 2.0 > 1. KNOWN_ISSUES.md K62
+            # measures a one-step spectral radius ρ ≈ 1.13 at CFL = 2 for degree 2 (ρ ≈ 3
+            # for degree 1), so this degree-2 run is unstable; its 20 steps amplify the
+            # round-off in the high modes by about 1.13^20 ≈ 12, which stays far below the
+            # discretisation error.
             p = Wave.problem(timespan = (0.0, 5.0), timestep = 0.25, xstep = 0.05)
             a = TensorBSplineAnsatz(degree = (2, 2), ncells = (1, 16), xspan = (0.0, 1.0),
                 x_boundary = Dirichlet(), n = (3, 3))
@@ -897,24 +994,32 @@ function build_cases()
         :vector_wave, :bspline,
         :wave1,
         () -> begin
-            p = _nonlinear_dirichlet_vector_wave_problem(timespan = (0.0, 4.0),
+            c, m, β = 0.5, 0.5, 1.0
+            p = _nonlinear_dirichlet_vector_wave_problem(; c, m, β, timespan = (0.0, 4.0),
                 timestep = 0.05, xstep = 1.0 / 32)
-            x_int, _, _ = dirichlet_sine_grid(31, (0.0, 1.0))
-            ics = p.ics_function(x_int, p.params)
             accel!(out, U, D2, _) = begin
                 mul!(out, D2, U)
                 r2 = @. U[:, 1]^2 + U[:, 2]^2
-                @. out = 0.25 * out - (0.25 + 1.0 * r2) * U
+                @. out = c^2 * out - (m^2 + β * r2) * U
                 return nothing
             end
-            or = yoshida4_dirichlet_1d(ics.u, ics.v, (0.0, 1.0), (0.0, 4.0), 0.005, accel!)
+            function oracle(N, dt)
+                x_int, _, _ = dirichlet_sine_grid(N, (0.0, 1.0))
+                ics = p.ics_function(x_int, p.params)
+                return yoshida4_dirichlet_1d(ics.u, ics.v, (0.0, 1.0), (0.0, 4.0), dt,
+                    accel!)
+            end
+            or = oracle(31, 0.005)
             a = TensorBSplineAnsatz(degree = 2, ncells = (1, 16), xspan = (0.0, 1.0),
                 x_boundary = Dirichlet(), n = 3)
-            _run_vector_wave_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
+            rec = _run_vector_wave_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
                 stem = "vecwave-nl-dir-bspline-w1",
                 label = "VectorWave NL Dir (β=1) · TensorBSpline",
                 problem_sym = :vector_wave, method_sym = :bspline, tag = :wave1,
-                c = 0.5, m = 0.5, β = 1.0, periodic = false, oracle = or, do_symp = true)
+                c, m, β, periodic = false, oracle = or, do_symp = true)
+            rec["physics"]["oracle_refinement_diff"] = _oracle_refinement_diff_1d(or,
+                oracle(63, 0.0025))
+            rec
         end)
 
     add!("vecwave-strong-beta5-bspline-w1", "PeriodicVectorWave (β=5) · TensorBSpline",
@@ -924,23 +1029,30 @@ function build_cases()
             params = (c = 0.5, m = 0.5, β = 5.0, a = 0.5, k = 1)
             p = PeriodicVectorWave.prototype_problem(; params, timespan = (0.0, 4.0),
                 timestep = 0.025, xstep = 2π / 32)
-            x_or, _, _ = periodic_fourier_grid(32, (0.0, 2π))
-            u0 = hcat(0.6 .* cos.(x_or), 0.5 .* sin.(x_or))
-            v0 = hcat(0.4 .* sin.(x_or), 0.5 .* cos.(x_or))
+            (; c, m, β) = params
             accel!(out, U, D2, _) = begin
                 mul!(out, D2, U)
                 r2 = @. U[:, 1]^2 + U[:, 2]^2
-                @. out = 0.25 * out - (0.25 + 5.0 * r2) * U
+                @. out = c^2 * out - (m^2 + β * r2) * U
                 return nothing
             end
-            or = yoshida4_periodic_1d(u0, v0, (0.0, 2π), (0.0, 4.0), 0.0025, accel!)
+            function oracle(N, dt)
+                x_or, _, _ = periodic_fourier_grid(N, (0.0, 2π))
+                u0 = hcat(0.6 .* cos.(x_or), 0.5 .* sin.(x_or))
+                v0 = hcat(0.4 .* sin.(x_or), 0.5 .* cos.(x_or))
+                return yoshida4_periodic_1d(u0, v0, (0.0, 2π), (0.0, 4.0), dt, accel!)
+            end
+            or = oracle(32, 0.0025)
             a = TensorBSplineAnsatz(degree = 2, ncells = (1, 24), xspan = (0.0, 2π),
                 x_boundary = Periodic(), n = 3)
-            _run_vector_wave_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
+            rec = _run_vector_wave_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
                 stem = "vecwave-strong-beta5-bspline-w1",
                 label = "PeriodicVectorWave (β=5) · TensorBSpline",
                 problem_sym = :periodic_vector_wave, method_sym = :bspline, tag = :wave1,
-                c = 0.5, m = 0.5, β = 5.0, periodic = true, oracle = or)
+                c, m, β, periodic = true, oracle = or)
+            rec["physics"]["oracle_refinement_diff"] = _oracle_refinement_diff_1d(or,
+                oracle(64, 0.00125))
+            rec
         end)
 
     add!("sg-breather-bspline-w1", "SineGordon Breather · TensorBSpline",
@@ -958,7 +1070,7 @@ function build_cases()
             _run_sine_gordon_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
                 stem = "sg-breather-bspline-w1",
                 label = "SineGordon Breather · TensorBSpline", method_sym = :bspline,
-                tag = :wave1, periodic = true)
+                tag = :wave1, periodic = true, breather_period = period)
         end)
 
     add!("transport-inflow-bspline-w1", "LinearTransport Inflow · TensorBSpline (WeakBC)",
@@ -985,23 +1097,29 @@ function build_cases()
                 xstep = 1.0 / 32)
             V_fn(x) = 1.0 + 0.49 * cos(2π * x)
             dV_fn(x) = -0.49 * 2π * sin(2π * x)
-            x_or, _, _ = periodic_fourier_grid(32, (0.0, 1.0))
-            u0 = reshape(cos.(2π .* x_or) .+ 0.3 .* sin.(4π .* x_or), :, 1)
-            v0 = zeros(32, 1)
-            Vx = V_fn.(x_or)
-            accel!(out, U, D2, _) = begin
-                mul!(out, D2, U)
-                @. out = out - Vx * U
-                return nothing
+            function oracle(N, dt)
+                x_or, _, _ = periodic_fourier_grid(N, (0.0, 1.0))
+                u0 = reshape(cos.(2π .* x_or) .+ 0.3 .* sin.(4π .* x_or), :, 1)
+                Vx = V_fn.(x_or)
+                accel!(out, U, D2, _) = begin
+                    mul!(out, D2, U)
+                    @. out = out - Vx * U
+                    return nothing
+                end
+                return yoshida4_periodic_1d(u0, zeros(N, 1), (0.0, 1.0), (0.0, 4.0), dt,
+                    accel!)
             end
-            or = yoshida4_periodic_1d(u0, v0, (0.0, 1.0), (0.0, 4.0), 0.005, accel!)
+            or = oracle(32, 0.005)
             a = TensorBSplineAnsatz(degree = 2, ncells = (1, 20), xspan = (0.0, 1.0),
                 x_boundary = Periodic(), n = 3)
-            _run_linear_layer_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
+            rec = _run_linear_layer_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
                 stem = "layer-per-bspline-w1",
                 label = "LinearLayer Periodic Inhom · TensorBSpline",
                 method_sym = :bspline, tag = :wave1, V_fn, dV_fn, periodic = true,
                 oracle = or, do_symp = true)
+            rec["physics"]["oracle_refinement_diff"] = _oracle_refinement_diff_1d(or,
+                oracle(64, 0.0025))
+            rec
         end)
 
     for d_dim in (2, 4, 6)
@@ -1267,12 +1385,18 @@ function write_nonvlasov_report(records::Vector{Dict{String, Any}}, tag::String)
         open(tmp, "w") do io
             println(io, "# Non-Vlasov Physics & Structure Benchmark — `$(tag)`\n")
             println(io,
-                "Work–precision (wall-time) metrics are omitted by design until after " *
-                "package optimisation.\n")
+                "Wall-time and allocation measurements are not part of this benchmark. " *
+                "`field err` is the error at the final time, in the norm that `error kind` " *
+                "names: `max_abs` is the largest absolute nodal error, `rel_l2` the " *
+                "relative L² error on the oracle's nodes. A physics key `<key>_exact` is " *
+                "the value of `<key>` on the exact solution, and `oracle_refinement_diff` " *
+                "is the difference between the oracle and its refinement with twice the " *
+                "modes and half the time step, in the norm of `field err`.\n")
             println(io,
-                "| stem | problem | method | DOFs | status | field err | " *
-                "E osc | E drift slope | symp defect | rev defect | key physics |")
-            println(io, "|:--|:--|:--|--:|:--|--:|--:|--:|--:|--:|:--|")
+                "| stem | problem | method | DOFs | status | error kind | field err | " *
+                "E osc | E drift slope | symp defect | rev defect | ms residual | " *
+                "key physics |")
+            println(io, "|:--|:--|:--|--:|:--|:--|--:|--:|--:|--:|--:|--:|:--|")
             for r in sort(records; by = d -> d["stem"])
                 pkeys = sort(collect(keys(r["physics"])))
                 pstr = join(
@@ -1282,11 +1406,12 @@ function write_nonvlasov_report(records::Vector{Dict{String, Any}}, tag::String)
                     ", ")
                 isempty(pstr) && (pstr = "—")
                 println(io, "| `", r["stem"], "` | ", r["problem"], " | ", r["method"],
-                    " | ", r["dofs"], " | ", r["status"], " | ",
+                    " | ", r["dofs"], " | ", r["status"], " | ", r["error_kind"], " | ",
                     _fmt(r["final_field_error"]), " | ", _fmt(r["energy_osc"]), " | ",
                     _fmt(r["energy_drift_slope"]), " | ",
                     _fmt(r["symplecticity_defect"]), " | ",
-                    _fmt(r["reversibility_defect"]), " | ", pstr, " |")
+                    _fmt(r["reversibility_defect"]), " | ",
+                    _fmt(r["multisymplectic_residual"]), " | ", pstr, " |")
             end
         end
     end
@@ -1295,6 +1420,13 @@ end
 
 function render_nonvlasov_figures(records::Vector{Dict{String, Any}}, tag::String)
     paths = String[]
+    # The figures draw only the runs whose every step converged; the summary table lists
+    # the status of every run.
+    is_ok(r) = string(r["status"]) == "ok"
+    skipped = [r["stem"] for r in records if !is_ok(r)]
+    isempty(skipped) ||
+        println("figures leave out the runs that did not converge: ", join(skipped, ", "))
+    records = filter(is_ok, records)
     # 1. Energy error traces for runs that recorded non-empty energy series.
     with_e = filter(r -> !isempty(r["energy_series"]) && !isempty(r["t"]), records)
     if !isempty(with_e)

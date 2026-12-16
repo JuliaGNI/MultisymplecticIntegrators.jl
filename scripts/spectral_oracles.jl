@@ -1,15 +1,24 @@
 # Independent spectral Yoshida-4 reference oracles for non-Vlasov PDE benchmarks.
 #
-# Pure `LinearAlgebra` + `Test` — no extra package dependencies. Provides converged
-# fourth-order symplectic reference solutions for nonlinear and non-exact 1+1D and 2+1D
-# problems (`VectorWave` β > 0, `PeriodicVectorWave.prototype_problem`, `SineGordon`
-# breather and collisions, `LinearLayer` periodic/turning-point, and 1+1D / 2+1D
-# `SeparableLagrangianPDEProblem`) so benchmark accuracy never relies on self-refinement.
+# Pure `LinearAlgebra` + `Test` — no extra package dependencies. Provides fourth-order
+# symplectic reference solutions for nonlinear and non-exact 1+1D and 2+1D problems
+# (`VectorWave` β > 0, `PeriodicVectorWave.prototype_problem`, `SineGordon` breather and
+# collisions, `LinearLayer` periodic/turning-point, and 1+1D / 2+1D
+# `SeparableLagrangianPDEProblem`), computed by a dense spectral discretisation that shares
+# no code with the methods they are compared against.
+#
+# A reference has two error sources: the spatial truncation of its `N` modes and the
+# fourth-order time-step error of its Yoshida-4 step. The self-checks below measure both on
+# closed-form solutions. The benchmark driver measures the accuracy of each reference it
+# builds against a second reference with twice the modes and half the time step, and archives
+# that difference as `oracle_refinement_diff`.
 
 using LinearAlgebra
 using Test
 
-# Yoshida (1990) fourth-order symmetric triple-jump coefficients for Störmer–Verlet.
+# Fourth-order symmetric triple-jump coefficients for Störmer–Verlet: H. Yoshida,
+# "Construction of higher order symplectic integrators", Phys. Lett. A 150, 262–268 (1990),
+# doi:10.1016/0375-9601(90)90092-3.
 const _YOSHIDA4_CBRT2 = cbrt(2.0)
 const _YOSHIDA4_W1 = 1.0 / (2.0 - _YOSHIDA4_CBRT2)
 const _YOSHIDA4_W0 = -_YOSHIDA4_CBRT2 / (2.0 - _YOSHIDA4_CBRT2)
@@ -116,6 +125,8 @@ function yoshida4_periodic_1d(u0::AbstractMatrix{<:Real}, v0::AbstractMatrix{<:R
     t0, t1 = Float64(timespan[1]), Float64(timespan[2])
     h = Float64(dt)
     nsteps = round(Int, (t1 - t0) / h)
+    nsteps ≥ 0 ||
+        throw(ArgumentError("dt = $dt points away from the end of timespan $timespan"))
     isapprox(t0 + nsteps * h, t1; atol = 1e-12 * max(1.0, abs(t1 - t0))) ||
         throw(ArgumentError("timespan $timespan is not an integer multiple of dt = $dt"))
     save_every ≥ 1 || throw(ArgumentError("save_every must be ≥ 1"))
@@ -170,6 +181,8 @@ function yoshida4_dirichlet_1d(u0_int::AbstractMatrix{<:Real},
     t0, t1 = Float64(timespan[1]), Float64(timespan[2])
     h = Float64(dt)
     nsteps = round(Int, (t1 - t0) / h)
+    nsteps ≥ 0 ||
+        throw(ArgumentError("dt = $dt points away from the end of timespan $timespan"))
     isapprox(t0 + nsteps * h, t1; atol = 1e-12 * max(1.0, abs(t1 - t0))) ||
         throw(ArgumentError("timespan $timespan is not an integer multiple of dt = $dt"))
     save_every ≥ 1 || throw(ArgumentError("save_every must be ≥ 1"))
@@ -226,6 +239,8 @@ function yoshida4_periodic_2d(u0::AbstractMatrix{<:Real}, v0::AbstractMatrix{<:R
     t0, t1 = Float64(timespan[1]), Float64(timespan[2])
     h = Float64(dt)
     nsteps = round(Int, (t1 - t0) / h)
+    nsteps ≥ 0 ||
+        throw(ArgumentError("dt = $dt points away from the end of timespan $timespan"))
     isapprox(t0 + nsteps * h, t1; atol = 1e-12 * max(1.0, abs(t1 - t0))) ||
         throw(ArgumentError("timespan $timespan is not an integer multiple of dt = $dt"))
     save_every ≥ 1 || throw(ArgumentError("save_every must be ≥ 1"))
@@ -276,6 +291,12 @@ end
 
 Verify the 1D periodic, 1D Dirichlet, and 2D periodic Yoshida-4 spectral oracles against
 closed-form solutions and a failing wrong-sign negative control.
+
+Each closed-form solution is a single mode that the grid resolves exactly, so the spatial
+error is at round-off and the error checked is the time-step error `C h⁴` of Yoshida-4. Its
+bound sits above the error measured at `h` (Julia 1.13.5): `5.6e-10` periodic, `1.0e-8`
+Dirichlet, `7.4e-8` 2D. Halving `h` divides a fourth-order error by `2⁴ = 16`; the band
+`16 ± 0.5` admits the higher-order terms, which moved the measured ratio by at most `1.1e-3`.
 """
 function selfcheck_spectral_oracles()
     @testset "Spectral Yoshida-4 oracles" begin
@@ -300,7 +321,8 @@ function selfcheck_spectral_oracles()
         @test err_c < 1e-9
         @test 15.5 < err_c / err_f < 16.5
 
-        # Negative control: flipping sign of quartic coupling must fail badly
+        # Negative control: flipping sign of quartic coupling must fail badly (an O(1)
+        # change of the solution, measured 0.52, against the 0.1 bound)
         accel_bad!(out, U, D2, _) = begin
             mul!(out, D2, U)
             r2 = @. U[:, 1]^2 + U[:, 2]^2

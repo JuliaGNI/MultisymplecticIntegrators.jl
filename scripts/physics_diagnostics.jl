@@ -105,7 +105,7 @@ end
 
 """
     wave_physics_diagnostics(t, x, u, v, w; c, boundary = :dirichlet, k_init = 1,
-                             xspan = (first(x), last(x)), pulse_sigma = nothing)
+                             xspan = nothing, pulse_sigma = nothing)
 
 Problem-specific physics diagnostics for scalar 1+1D `Wave`:
 
@@ -115,16 +115,27 @@ Problem-specific physics diagnostics for scalar 1+1D `Wave`:
 - `boundary === :periodic`: Fourier modal dispersion error, pulse width drift
   `width_drift`, pulse skewness `max_skewness`, and trailing dispersive wave-train norm
   `trailing_wave_norm` outside `|d_per(x, x_c)| > 4 * pulse_sigma`.
+
+Both dispersion errors fit the temporal phase of one mode from its displacement and
+velocity projections, so a standing and a travelling mode give the same frequency.
+`xspan = nothing` takes `(first(x), last(x))` on a Dirichlet grid and the period
+`last(x) - first(x) + Δx` on the half-open periodic grid.
 """
 function wave_physics_diagnostics(t::AbstractVector{<:Real}, x::AbstractVector{<:Real},
         u::AbstractVector{<:AbstractVector{<:Real}},
         v::AbstractVector{<:AbstractVector{<:Real}},
         w::AbstractVector{<:AbstractVector{<:Real}};
         c::Real, boundary::Symbol = :dirichlet, k_init::Integer = 1,
-        xspan::Tuple{Real, Real} = (first(x), last(x)), pulse_sigma = nothing)
+        xspan = nothing, pulse_sigma = nothing)
     nt = length(t)
     nx = length(x)
-    a, b = Float64(xspan[1]), Float64(xspan[2])
+    a, b = if xspan !== nothing
+        Float64(xspan[1]), Float64(xspan[2])
+    elseif boundary === :periodic
+        Float64(first(x)), Float64(last(x) + (x[2] - x[1]))
+    else
+        Float64(first(x)), Float64(last(x))
+    end
     L = b - a
     cf = Float64(c)
 
@@ -147,7 +158,10 @@ function wave_physics_diagnostics(t::AbstractVector{<:Real}, x::AbstractVector{<
     end
 
     if boundary === :dirichlet
-        kmax = min(8, max(k_init + 2, nx ÷ 4))
+        # The sine modes resolved by `nx` nodes with fixed ends are `1, …, nx - 2`.
+        kmax = max(k_init + 2, min(8, nx ÷ 4))
+        kmax ≤ nx - 2 || throw(ArgumentError(
+            "mode k_init + 2 = $(k_init + 2) is not resolved by $nx Dirichlet nodes"))
         ω_k(k) = k * π * cf / L
         ak = zeros(Float64, nt, kmax)
         vk = zeros(Float64, nt, kmax)
@@ -203,14 +217,18 @@ function wave_physics_diagnostics(t::AbstractVector{<:Real}, x::AbstractVector{<
                 sqrt(_quad_integral(x, tail_ρ; periodic = true)) /
                 max(u0_norm, eps(Float64)))
         end
-        # Fundamental Fourier mode dispersion check.
+        # Fundamental Fourier mode dispersion check. Each of the cosine and sine projections
+        # of mode 1 is a harmonic oscillator of frequency `ω_per`; fit the temporal phase of
+        # the one with the larger amplitude from its displacement and velocity projections.
         ω_per = 2π * cf / L
-        c1 = [_quad_integral(x, Float64.(u[n]) .* cos.(θ); periodic = true) for n in 1:nt]
-        s1 = [_quad_integral(x, Float64.(u[n]) .* sin.(θ); periodic = true) for n in 1:nt]
-        amp1 = hypot.(c1, s1)
-        rel_disp = if maximum(amp1) > 1e-10
-            ϕ = _unwrap_phase([atan(s1[n], c1[n]) for n in 1:nt])
-            abs(abs(_linear_fit(t, ϕ).slope) - ω_per) / ω_per
+        proj(f, g) = [_quad_integral(x, Float64.(f[n]) .* g; periodic = true) for n in 1:nt]
+        cu, cv = proj(u, cos.(θ)), proj(v, cos.(θ))
+        su, sv = proj(u, sin.(θ)), proj(v, sin.(θ))
+        amp(a_, v_) = maximum(n -> hypot(a_[n], v_[n] / ω_per), 1:nt)
+        au, av = amp(cu, cv) ≥ amp(su, sv) ? (cu, cv) : (su, sv)
+        rel_disp = if amp(au, av) > 1e-10
+            ϕ = _unwrap_phase([atan(-av[n] / ω_per, au[n]) for n in 1:nt])
+            abs(_linear_fit(t, ϕ).slope - ω_per) / ω_per
         else
             NaN
         end
@@ -234,12 +252,13 @@ end
 Problem-specific physics diagnostics for coupled 2-component SO(2)-symmetric wave models
 (`VectorWave` and `PeriodicVectorWave`):
 
-- Global SO(2) Noether angular momentum `J(t)` and max relative drift `max_dJ_rel`.
+- Global SO(2) Noether angular momentum `J(t)`, its max absolute drift `max_dJ_abs`, and
+  its max drift relative to `|J(t₀)|`, `max_dJ_rel` (`NaN` where `J(t₀) = 0`).
 - Energy partition `(kinetic, gradient, mass, quartic)` and total-energy oscillation/drift.
 - On the exact rotating wave (`rotating_a !== nothing`), amplitude-dependent nonlinear
   frequency error `rel_freq_error` and circular-polarisation modulus error `modulus_err`.
-- On periodic grids, odd-harmonic cascade ratio `odd_harmonic_ratio` (energy in `k ≥ 3`
-  relative to `k = 1`).
+- On periodic grids, odd-harmonic cascade ratio `odd_harmonic_ratio`: the displacement
+  power of the final state in the odd modes `3 ≤ k < N/2` relative to that in `k = 1`.
 """
 function vector_wave_physics_diagnostics(
         t::AbstractVector{<:Real}, x::AbstractVector{<:Real},
@@ -274,8 +293,8 @@ function vector_wave_physics_diagnostics(
         E_tot[n] = T_kin[n] + V_grad[n] + V_mass[n] + V_quart[n]
     end
     ed = energy_oscillation_and_drift(t, E_tot)
-    J_scale = max(abs(J[1]), 1.0)
-    max_dJ_rel = maximum(abs, J .- J[1]) / J_scale
+    max_dJ_abs = maximum(abs, J .- J[1])
+    max_dJ_rel = iszero(J[1]) ? NaN : max_dJ_abs / abs(J[1])
 
     # Rotating wave frequency shift and polarisation modulus stability.
     rel_freq_err = NaN
@@ -307,21 +326,22 @@ function vector_wave_physics_diagnostics(
     odd_ratio = NaN
     if periodic
         L = Float64(x[end] - x[1] + (x[2] - x[1]))
-        harm_e = zeros(Float64, 5)
-        for (idx, k) in enumerate((1, 2, 3, 4, 5))
+        function harm_power(k)
             θ = [2π * k * Float64(xj - x[1]) / L for xj in x]
             c1 = _quad_integral(x, Float64.(u1[end]) .* cos.(θ); periodic = true)
             s1 = _quad_integral(x, Float64.(u1[end]) .* sin.(θ); periodic = true)
             c2 = _quad_integral(x, Float64.(u2[end]) .* cos.(θ); periodic = true)
             s2 = _quad_integral(x, Float64.(u2[end]) .* sin.(θ); periodic = true)
-            harm_e[idx] = c1^2 + s1^2 + c2^2 + s2^2
+            return c1^2 + s1^2 + c2^2 + s2^2
         end
-        odd_ratio = (harm_e[3] + harm_e[5]) / max(harm_e[1], eps(Float64))
+        odd_power = sum(harm_power, 3:2:((nx - 1) ÷ 2); init = 0.0)
+        odd_ratio = odd_power / max(harm_power(1), eps(Float64))
     end
 
     return (;
         energy = ed,
         J,
+        max_dJ_abs,
         max_dJ_rel,
         partition = (; T_kin, V_grad, V_mass, V_quart),
         ω_num,
@@ -348,6 +368,7 @@ function hirota_kink_antikink(t::Real, x::Real; c::Real = 1.0, velocity::Real = 
     cf, vf = T(c), T(velocity)
     sc = sqrt(cf)
     v_tilde = sc * vf
+    iszero(vf) && throw(ArgumentError("need a nonzero velocity, got $velocity"))
     abs(v_tilde) < one(T) ||
         throw(ArgumentError("need c * velocity² < 1, got $(v_tilde^2)"))
     γ = one(T) / sqrt(one(T) - v_tilde^2)
@@ -388,7 +409,7 @@ end
 
 """
     sine_gordon_physics_diagnostics(t, x, u, v, w; c, periodic = false, v0 = nothing,
-                                    γ = nothing)
+                                    γ = nothing, breather_period = nothing)
 
 Problem-specific physics diagnostics for `SineGordon` (`L = ½(c v² − w²) − (1 − cos u)`):
 
@@ -398,13 +419,18 @@ Problem-specific physics diagnostics for `SineGordon` (`L = ½(c v² − w²) �
   `x_c(t)`, fitted velocity `v_num` (and `velocity_drift` when `v0 !== nothing`), Lorentz
   energy-density width `lorentz_width`, and Peierls–Nabarro tail radiation fraction
   `tail_radiation_fraction` outside `|x − x_c| > 6 / γ`.
-- Breather peak amplitude trajectory `peak_amp` and `amp_decay_ratio`.
+- Breather peak amplitude trajectory `peak_amp`, and `amp_decay_ratio`, the last peak
+  amplitude over the first. The two samples are at the same breather phase only when the
+  horizon is a whole number of periods, so the ratio is computed only when
+  `breather_period` is given and the horizon is a whole multiple of it, and is `NaN`
+  otherwise.
 """
 function sine_gordon_physics_diagnostics(t::AbstractVector{<:Real},
         x::AbstractVector{<:Real}, u::AbstractVector{<:AbstractVector{<:Real}},
         v::AbstractVector{<:AbstractVector{<:Real}},
         w::AbstractVector{<:AbstractVector{<:Real}};
-        c::Real, periodic::Bool = false, v0 = nothing, γ = nothing)
+        c::Real, periodic::Bool = false, v0 = nothing, γ = nothing,
+        breather_period = nothing)
     nt = length(t)
     nx = length(x)
     cf = Float64(c)
@@ -435,6 +461,10 @@ function sine_gordon_physics_diagnostics(t::AbstractVector{<:Real},
     ed = energy_oscillation_and_drift(t, E)
     v_num = _linear_fit(t, xc).slope
     v_drift = v0 === nothing ? NaN : abs(v_num - Float64(v0))
+    periods = breather_period === nothing ? NaN :
+              (Float64(t[end]) - Float64(t[1])) / Float64(breather_period)
+    amp_ratio = isfinite(periods) && periods ≥ 1 && isapprox(periods, round(periods)) ?
+                peak_amp[end] / max(peak_amp[1], eps(Float64)) : NaN
     return (;
         energy = ed,
         Q,
@@ -448,7 +478,7 @@ function sine_gordon_physics_diagnostics(t::AbstractVector{<:Real},
         width_drift = maximum(abs, widths .- widths[1]) / max(widths[1], eps(Float64)),
         tail_radiation_fraction = tail_frac,
         peak_amp,
-        amp_decay_ratio = peak_amp[end] / max(peak_amp[1], eps(Float64)))
+        amp_decay_ratio = amp_ratio)
 end
 
 # ---- 4. LinearTransport physics diagnostics ----------------------------------
@@ -461,10 +491,14 @@ Problem-specific physics diagnostics for doubled-field `LinearTransport` (`L = �
 - Linear Casimir conservation: mass `∫ u dx` and `L²` norm drift.
 - Positivity violation `min_u`, overshoot `max_overshoot`, and total variation ratio
   `tv_ratio = max_t TV(u(t)) / TV(u(0))`.
-- Centroid speed error `speed_error` and variance broadening `broadening`.
+- Centroid speed error `speed_error` and variance broadening `broadening`. On a periodic
+  grid the fitted centroid speed is compared with `c`. On an open grid the pulse need not
+  stay inside the window, so the fitted speed is compared with the speed that the same fit
+  gives on `u_exact` sampled at the same nodes, and `speed_error` is `NaN` without
+  `u_exact`.
 - Adjoint field leakage `max_adjoint_norm = max_{t,x} |ψ(t,x)|`.
-- Inflow domain-of-dependence split (`inflow_err` on `x < a + c t`, `interior_err` on
-  `x ≥ a + c t`) when `!periodic && u_exact !== nothing`.
+- Inflow domain-of-dependence split (`inflow_err` on `x < a + c (t − t₀)`, `interior_err`
+  on `x ≥ a + c (t − t₀)`) when `!periodic && u_exact !== nothing`.
 """
 function linear_transport_physics_diagnostics(t::AbstractVector{<:Real},
         x::AbstractVector{<:Real}, u::AbstractVector{<:AbstractVector{<:Real}},
@@ -486,6 +520,23 @@ function linear_transport_physics_diagnostics(t::AbstractVector{<:Real},
     max_ψ = 0.0
     θ = periodic ? [2π * (Float64(xj) - a) / L for xj in x] : Float64[]
 
+    # Squared-amplitude centroid and variance of one snapshot.
+    function centroid_and_variance(U)
+        ρ = U .^ 2
+        m2 = max(_quad_integral(x, ρ; periodic), eps(Float64))
+        if periodic
+            cs = _quad_integral(x, ρ .* cos.(θ); periodic = true) / m2
+            sn = _quad_integral(x, ρ .* sin.(θ); periodic = true) / m2
+            xc_n = a + mod(atan(sn, cs), 2π) * L / (2π)
+            dper = [mod(Float64(xj) - xc_n + 0.5 * L, L) - 0.5 * L for xj in x]
+            return xc_n, _quad_integral(x, ρ .* (dper .^ 2); periodic = true) / m2
+        else
+            xc_n = _quad_integral(x, Float64.(x) .* ρ; periodic = false) / m2
+            return xc_n,
+            _quad_integral(x, ρ .* ((Float64.(x) .- xc_n) .^ 2); periodic = false) / m2
+        end
+    end
+
     for n in 1:nt
         U = Float64.(u[n])
         Ψ = Float64.(ψ[n])
@@ -497,20 +548,7 @@ function linear_transport_physics_diagnostics(t::AbstractVector{<:Real},
         min_u = min(min_u, minimum(U))
         max_u = max(max_u, maximum(U))
         max_ψ = max(max_ψ, maximum(abs, Ψ))
-
-        ρ = U .^ 2
-        m2 = max(_quad_integral(x, ρ; periodic), eps(Float64))
-        if periodic
-            cs = _quad_integral(x, ρ .* cos.(θ); periodic = true) / m2
-            sn = _quad_integral(x, ρ .* sin.(θ); periodic = true) / m2
-            xc[n] = a + mod(atan(sn, cs), 2π) * L / (2π)
-            dper = [mod(Float64(xj) - xc[n] + 0.5 * L, L) - 0.5 * L for xj in x]
-            var[n] = _quad_integral(x, ρ .* (dper .^ 2); periodic = true) / m2
-        else
-            xc[n] = _quad_integral(x, Float64.(x) .* ρ; periodic = false) / m2
-            var[n] = _quad_integral(x, ρ .* ((Float64.(x) .- xc[n]) .^ 2); periodic = false) /
-                     m2
-        end
+        xc[n], var[n] = centroid_and_variance(U)
     end
 
     # Unwrap periodic centroid for speed fit.
@@ -521,6 +559,15 @@ function linear_transport_physics_diagnostics(t::AbstractVector{<:Real},
         xc
     end
     c_num = _linear_fit(t, xc_unwrapped).slope
+    c_ref = if periodic
+        cf
+    elseif u_exact !== nothing
+        xc_exact = [first(centroid_and_variance([Float64(u_exact(Float64(t[n]), Float64(xj)))
+                                                 for xj in x])) for n in 1:nt]
+        _linear_fit(t, xc_exact).slope
+    else
+        NaN
+    end
 
     inflow_err = NaN
     interior_err = NaN
@@ -529,7 +576,7 @@ function linear_transport_physics_diagnostics(t::AbstractVector{<:Real},
         interior_err = 0.0
         for n in 1:nt
             tn = Float64(t[n])
-            x_char = a + cf * tn
+            x_char = a + cf * (tn - Float64(t[1]))
             for j in 1:nx
                 xj = Float64(x[j])
                 err = abs(Float64(u[n][j]) - Float64(u_exact(tn, xj)))
@@ -549,7 +596,7 @@ function linear_transport_physics_diagnostics(t::AbstractVector{<:Real},
         max_overshoot = max_u - maximum(Float64, u[1]),
         tv_ratio = maximum(tv) / max(tv[1], eps(Float64)),
         c_num,
-        speed_error = abs(c_num - cf),
+        speed_error = abs(c_num - c_ref),
         broadening = maximum(abs, var .- var[1]),
         max_adjoint_norm = max_ψ,
         inflow_err,
@@ -661,111 +708,38 @@ end
 """
     vftt_momentum_and_energies(problem, ansatz, q, q̇)
 
-Evaluate the exact `d`-dimensional spatial translation momentum `P ∈ ℝᵈ` (`P_ν = −∫ u_t ∂_ν u dx`)
-and the exact energy split `(T_phys, T_inertia, V_grad, V_mass, V_quart, E_phys, E_mod)` of
-a `VariationalFTTAnsatz` state `(q, q̇)` using exact 1D separable contractions (zero `N^d`
-grid, valid for arbitrary `d ≥ 1`).
+Evaluate the `d`-dimensional spatial translation momentum `P ∈ ℝᵈ` (`P_ν = −∫ u_t ∂_ν u dx`),
+the variational parameter inertia `T_inertia`, the energy `E_mod` of the package's
+`vftt_lagrangian` (inertia included), and the physical PDE energy `E_phys = E_mod − T_inertia`
+of a `VariationalFTTAnsatz` state `(q, q̇)` on the ansatz's tensor rule, through the package's
+1D separable contractions (zero `N^d` grid, valid for arbitrary `d ≥ 1`).
 """
 function vftt_momentum_and_energies(problem::SeparableLagrangianPDEProblem{d, T},
         ansatz::VariationalFTTAnsatz, q::AbstractVector{<:Real},
         q̇::AbstractVector{<:Real}) where {d, T}
-    model = MultisymplecticIntegrators.vftt_model(problem, ansatz)
+    MSI = MultisymplecticIntegrators
+    model = MSI.vftt_model(problem, ansatz)
     bs = 1 + 2d
     R = length(q) ÷ bs
-    nq = model.nq
     qf = Float64.(q)
     q̇f = Float64.(q̇)
 
-    Φ = Array{Float64}(undef, nq, R, d)
-    Dx = Array{Float64}(undef, nq, R, d)
-    Dt = Array{Float64}(undef, nq, R, d)
-    for μ in 1:d
-        L = Float64(model.lengths[μ])
-        a = Float64(model.lower[μ])
-        for r in 1:R
-            off = (r - 1) * bs
-            xr = qf[off + 1 + μ]
-            wr = qf[off + 1 + d + μ]
-            dx_r = q̇f[off + 1 + μ]
-            dw_r = q̇f[off + 1 + d + μ]
-            for i in 1:nq
-                xi = a + (i - 1) * L / nq
-                θ = π * (xi - xr) / L
-                s, cs = sincos(θ)
-                e = exp(-s * s / (wr * wr))
-                dφ_dx = -2.0 * e * s * cs * (π / L) / (wr * wr)
-                dφ_dw = 2.0 * e * s * s / (wr * wr * wr)
-                Φ[i, r, μ] = e
-                Dx[i, r, μ] = dφ_dx
-                Dt[i, r, μ] = -dφ_dx * dx_r + dφ_dw * dw_r
-            end
-        end
-    end
-
-    # 1D axis overlap matrices.
-    M = zeros(Float64, R, R, d)
-    Gx = zeros(Float64, R, R, d)   # ∫ φ_r φ'_s
-    Gt = zeros(Float64, R, R, d)   # ∫ φ̇_r φ_s
-    Gtx = zeros(Float64, R, R, d)  # ∫ φ̇_r φ'_s
-    K = zeros(Float64, R, R, d)    # ∫ φ'_r φ'_s
-    Htt = zeros(Float64, R, R, d)  # ∫ φ̇_r φ̇_s
-    for μ in 1:d
-        wt = Float64(model.lengths[μ]) / nq
-        for s in 1:R, r in 1:R
-
-            m_acc = gx_acc = gt_acc = gtx_acc = k_acc = htt_acc = 0.0
-            for i in 1:nq
-                m_acc += Φ[i, r, μ] * Φ[i, s, μ]
-                gx_acc += Φ[i, r, μ] * Dx[i, s, μ]
-                gt_acc += Dt[i, r, μ] * Φ[i, s, μ]
-                gtx_acc += Dt[i, r, μ] * Dx[i, s, μ]
-                k_acc += Dx[i, r, μ] * Dx[i, s, μ]
-                htt_acc += Dt[i, r, μ] * Dt[i, s, μ]
-            end
-            M[r, s, μ] = wt * m_acc
-            Gx[r, s, μ] = wt * gx_acc
-            Gt[r, s, μ] = wt * gt_acc
-            Gtx[r, s, μ] = wt * gtx_acc
-            K[r, s, μ] = wt * k_acc
-            Htt[r, s, μ] = wt * htt_acc
-        end
-    end
-
-    axis_prod(r, s, skip1, skip2) = begin
-        p = 1.0
-        for μ in 1:d
-            (μ == skip1 || μ == skip2) && continue
-            p *= M[r, s, μ]
-        end
-        p
-    end
+    # Factors at the nodes, their `x` derivatives, and their time derivatives along `q̇`.
+    Φ, Φx = MSI._vftt_nodes(model, qf, nothing)
+    _, Φt = MSI._vftt_nodes(model, qf, q̇f)
+    M = MSI._vftt_integrals(model, Φ, Φ)      # ∫ φ_r φ_s
+    Gx = MSI._vftt_integrals(model, Φ, Φx)    # ∫ φ_r φ'_s
+    Gt = MSI._vftt_integrals(model, Φt, Φ)    # ∫ φ̇_r φ_s
+    Gtx = MSI._vftt_integrals(model, Φt, Φx)  # ∫ φ̇_r φ'_s
+    axis_prod(r, s, skip1, skip2) = MSI._axis_product(M, r, s, skip1, skip2)
 
     # Spatial momentum P_ν = -∫ u_t ∂_ν u dx.
     P = zeros(Float64, d)
-    T_phys = 0.0
-    V_grad = 0.0
-    V_mass = 0.0
     for s in 1:R, r in 1:R
 
         cr, dc_r = qf[(r - 1) * bs + 1], q̇f[(r - 1) * bs + 1]
-        cs, dc_s = qf[(s - 1) * bs + 1], q̇f[(s - 1) * bs + 1]
-        # Physical kinetic energy ½ ∫ u_t^2 dx
-        T_phys += 0.5 * dc_r * dc_s * axis_prod(r, s, 0, 0)
-        for α in 1:d
-            T_phys += 0.5 * (dc_r * cs * Gt[s, r, α] + cr * dc_s * Gt[r, s, α]) *
-                      axis_prod(r, s, α, 0)
-            T_phys += 0.5 * cr * cs * Htt[r, s, α] * axis_prod(r, s, α, 0)
-            for β_ax in 1:d
-                α == β_ax && continue
-                T_phys += 0.5 * cr * cs * Gt[r, s, α] * Gt[s, r, β_ax] *
-                          axis_prod(r, s, α, β_ax)
-            end
-        end
-        # Gradient & mass potential energies
-        V_mass += 0.5 * Float64(model.m)^2 * cr * cs * axis_prod(r, s, 0, 0)
+        cs = qf[(s - 1) * bs + 1]
         for ν in 1:d
-            V_grad += 0.5 * Float64(model.c)^2 * cr * cs * K[r, s, ν] *
-                      axis_prod(r, s, ν, 0)
             # Momentum P_ν = -∫ (dc_r Π φ + c_r Σ_α φ̇_α Π_{μ≠α} φ) (c_s φ'_ν Π_{μ≠ν} φ)
             term = dc_r * cs * Gx[r, s, ν] * axis_prod(r, s, ν, 0)
             term += cr * cs * Gtx[r, s, ν] * axis_prod(r, s, ν, 0)
@@ -777,37 +751,15 @@ function vftt_momentum_and_energies(problem::SeparableLagrangianPDEProblem{d, T}
         end
     end
 
-    # Quartic potential energy ¼ β ∫ u^4 dx
-    V_quart = 0.0
-    if model.β != 0
-        for r4 in 1:R, r3 in 1:R, r2 in 1:R, r1 in 1:R
-            p4 = 1.0
-            for μ in 1:d
-                wt = Float64(model.lengths[μ]) / nq
-                acc = 0.0
-                for i in 1:nq
-                    acc += Φ[i, r1, μ] * Φ[i, r2, μ] * Φ[i, r3, μ] * Φ[i, r4, μ]
-                end
-                p4 *= wt * acc
-            end
-            V_quart += 0.25 * Float64(model.β) * qf[(r1 - 1) * bs + 1] *
-                       qf[(r2 - 1) * bs + 1] * qf[(r3 - 1) * bs + 1] *
-                       qf[(r4 - 1) * bs + 1] * p4
-        end
-    end
-
-    # Variational parameter inertia ½ ε Σ_{r, j ≥ 2} q̇_{r,j}^2
+    # Variational parameter inertia ½ ε Σ_{r, j ≥ 2} q̇_{r,j}^2, as `vftt_lagrangian` adds it.
     T_inertia = 0.0
-    for r in 1:R
-        off = (r - 1) * bs
-        for j in 2:bs
-            T_inertia += 0.5 * Float64(model.inertia) * q̇f[off + j]^2
-        end
+    for r in 1:R, j in 2:bs
+
+        T_inertia += 0.5 * Float64(model.inertia) * q̇f[(r - 1) * bs + j]^2
     end
 
-    E_phys = T_phys + V_grad + V_mass + V_quart
-    E_mod = E_phys + T_inertia
-    return (; P, T_phys, T_inertia, V_grad, V_mass, V_quart, E_phys, E_mod)
+    E_mod = Float64(last(MSI.vftt_lagrangian(problem, ansatz, qf, q̇f)))
+    return (; P, T_inertia, E_phys = E_mod - T_inertia, E_mod)
 end
 
 """
@@ -906,7 +858,12 @@ end
 Extract the canonical one-step map `(q_n, p_n) -> (q_{n+1}, p_{n+1})` and initial canonical
 state `(q0, p0)` for a `SpaceTimeGalerkin` method with `CoefficientRestriction()` on
 `TensorBSplineAnsatz` or `CoMovingSplineAnsatz`, ready for `symplecticity_defect` and
-`time_reversibility_defect`.
+`time_reversibility_defect`. A step is accepted where the solver returns `SUCCESS` and the
+cache records the step as converged by the package's residual rule.
+
+Every call of the map takes its step from the first time step of the problem, so the map is
+the one-step map of an autonomous problem; for a time-dependent forcing it repeats the first
+step's forcing. All registered cases are unforced. The same holds for `mol_step_map`.
 """
 function slab_step_map(problem::LagrangianPDEProblem{T},
         method::SpaceTimeGalerkin{<:Union{TensorBSplineAnsatz, CoMovingSplineAnsatz},
@@ -932,7 +889,7 @@ function slab_step_map(problem::LagrangianPDEProblem{T},
             c.coupling.flux .= reshape(p, sz)
             reset!(solstep, timesteps(sol)[1])
             status = integrate!(solstep, int)
-            status.code == GeometricSolvers.SUCCESS ||
+            status.code == GeometricSolvers.SUCCESS && last(c.converged) ||
                 error("slab_step_map did not converge: $(status.code) (fnorm=$(status.fnorm))")
             return Float64.(vec(copy(c.ansatz.top))), Float64.(vec(copy(c.coupling.flux)))
         end
@@ -954,7 +911,7 @@ function slab_step_map(problem::LagrangianPDEProblem{T},
             c.coupling.flux_s[1] = p[nc + 1]
             reset!(solstep, timesteps(sol)[1])
             status = integrate!(solstep, int)
-            status.code == GeometricSolvers.SUCCESS ||
+            status.code == GeometricSolvers.SUCCESS && last(c.converged) ||
                 error("slab_step_map did not converge: $(status.code) (fnorm=$(status.fnorm))")
             q1 = Float64.(vcat(vec(copy(c.ansatz.top_c)), c.ansatz.top_s[1]))
             p1 = Float64.(vcat(vec(copy(c.coupling.flux_c)), c.coupling.flux_s[1]))
@@ -969,7 +926,8 @@ end
                  solver_keywords = (f_abstol = 1e-13, f_reltol = 0.0))
 
 Extract the canonical one-step map `(θ_n, p_n) -> (θ_{n+1}, p_{n+1})` and initial state
-`(θ0, p0)` for a `MethodOfLines` integrator.
+`(θ0, p0)` for a `MethodOfLines` integrator. Like `slab_step_map`, the map is the one-step
+map of an autonomous problem.
 """
 function mol_step_map(problem::LagrangianPDEProblem{T}, method::MethodOfLines;
         solver_keywords = (f_abstol = 1e-13, f_reltol = 0.0)) where {T}
@@ -1075,8 +1033,11 @@ using classical non-symplectic 4th-order Runge–Kutta:
 
     M(q) q̈ = ∂L/∂q − (∂²L / ∂q ∂q̇) q̇,
 
-where all derivatives are evaluated with `ForwardDiff`. Serves as an apples-to-apples
-non-symplectic control on the identical nonlinear ansatz manifold.
+where all derivatives are evaluated with `ForwardDiff`. Serves as a non-symplectic control
+on the same reduced Lagrangian as a variational run: the energy `E = p q̇ − L` it returns is
+that Lagrangian's energy at the state `(q, q̇)` of each step, which a comparison sets against
+the variational run's energy of the same Lagrangian at its midpoint states. `tspan` must be
+a whole number of steps `dt`.
 """
 function rk4_manifold_integrate(lagrangian, q0::AbstractVector{<:Real},
         q̇0::AbstractVector{<:Real}, tspan::Tuple{Real, Real}, dt::Real)
@@ -1085,6 +1046,8 @@ function rk4_manifold_integrate(lagrangian, q0::AbstractVector{<:Real},
     t0, t1 = Float64(tspan[1]), Float64(tspan[2])
     h = Float64(dt)
     nsteps = round(Int, (t1 - t0) / h)
+    nsteps ≥ 0 && isapprox(t0 + nsteps * h, t1; atol = 1e-12 * max(1.0, abs(t1 - t0))) ||
+        throw(ArgumentError("tspan $tspan is not a whole number of steps dt = $dt"))
 
     function rhs(q::Vector{Float64}, q̇::Vector{Float64})
         ∂L_∂q = ForwardDiff.gradient(x -> lagrangian(x, q̇), q)
@@ -1128,9 +1091,38 @@ end
 """
     selfcheck_physics_diagnostics()
 
-Verify every physics diagnostic, exact soliton/breather formula, canonical slab step-map
-extractor, time-reversibility audit, and non-symplectic RK4 control against exact solutions
-and explicit negative controls that must fail.
+Check, against exact solutions and negative controls that must fail:
+
+1. the exact Hirota kink–antikink and breather formulas, as solutions of the PDE;
+2. `energy_oscillation_and_drift` on a series with and without a linear drift;
+3. `linear_layer_physics_diagnostics` (frequency error and momentum balance) on the exact
+   Airy standing wave;
+4. `slab_step_map` with `symplecticity_defect` and `time_reversibility_defect`;
+5. `rk4_manifold_integrate`, whose energy drifts on an anharmonic oscillator at a large step;
+6. `vftt_momentum_and_energies` against 2D grid quadrature, and `vftt_step_map`.
+
+The bounds and their sources (measured values on Julia 1.13.5):
+
+- `1e-13` and `rtol = 1e-13` on the closed-form solutions: ForwardDiff derivatives are exact,
+  so only the round-off of `O(1)` terms remains (measured ≤ `1.6e-15`).
+- `abs(drift_slope) < 1e-5` and `> 9e-3`: the fit of a `1e-4` oscillation on `[0, 10]`
+  leaks a slope of order `1e-4 / 10` at most (measured `2.6e-6`); the drifting series has
+  the slope `1e-2` (measured `9.997e-3`).
+- `rel_freq_err < 1e-12`: the projection onto the exact standing wave recovers its phase to
+  round-off (measured `0`). `momentum_balance_residual < 1e-4`: the trapezoidal rules in `x`
+  and `t` at `Δx = 0.01`, `Δt = 0.02` (measured `1.3e-6`); dropping `V'` gives `4.7e-3`.
+- `symplecticity_defect < 1e-10`, `time_reversibility_defect < 1e-11`: round-off of the
+  solve at `f_abstol = 1e-13` and of the finite differences (measured `6.8e-13`, `4.7e-16`);
+  the damped map gives `5.0e-2` and `4.3e-2`, above the `1e-2` bound.
+- `abs(drift_slope) > 1e-4` for RK4: the measured slope is `1.6e-3`.
+- `rtol = 1e-12` for VFTT `P` and `E_phys`: one tensor rule in two contraction orders.
+  The VFTT step map's `symplecticity_defect < 1e-9` is the finite-difference error at
+  `eps_fd = 1e-4` (measured `6.8e-11`); its reversibility `< 1e-11` is round-off (measured
+  `8.2e-16`).
+
+The Wave, VectorWave, SineGordon and LinearTransport diagnostics are not checked here; the
+benchmark archives their values on each case's exact solution as `<key>_exact` beside the
+values of the run.
 """
 function selfcheck_physics_diagnostics()
     @testset "Physics diagnostics & negative controls" begin
@@ -1217,7 +1209,7 @@ function selfcheck_physics_diagnostics()
 
         # 5. Non-symplectic RK4 control on a nonlinear harmonic oscillator loses energy at large h
         L_anh(q, q̇) = 0.5 * q̇[1]^2 - 0.5 * q[1]^2 - 0.25 * q[1]^4
-        rk_res = rk4_manifold_integrate(L_anh, [1.2], [0.0], (0.0, 40.0), 0.35)
+        rk_res = rk4_manifold_integrate(L_anh, [1.2], [0.0], (0.0, 42.0), 0.35)
         rk_ed = energy_oscillation_and_drift(rk_res.t, rk_res.E)
         @test abs(rk_ed.drift_slope) > 1e-4
 
@@ -1228,16 +1220,19 @@ function selfcheck_physics_diagnostics()
         q̇2 = [0.15, 0.3, -0.2, 0.05, -0.04, -0.1, -0.25, 0.18, -0.03, 0.06]
         vftt2 = VariationalFTTAnsatz(q2, q̇2; nq = 20, inertia = 1e-3)
         st2 = vftt_momentum_and_energies(sp2, vftt2, q2, q̇2)
-        _, E_pkg = MultisymplecticIntegrators.vftt_lagrangian(sp2, vftt2, q2, q̇2)
-        @test isapprox(st2.E_mod, E_pkg; rtol = 1e-13)
-        # Direct 2D tensor grid cross-check of P = -∫ u_t ∇u dx dy
+        # Direct 2D tensor grid cross-check of P = -∫ u_t ∇u dx dy and of the physical energy
+        # E = ∫ ½u_t² + ½c²|∇u|² + ½m²u² + ¼βu⁴ on the same 20 × 20 rectangle rule as the
+        # ansatz: the two sides differ only in the order of the contractions, so they agree
+        # to round-off, and the tolerances below are round-off of O(1) sums of 400 terms.
         nq2 = 20
         xs2 = [(i - 1) / nq2 for i in 1:nq2]
         wt2 = (1.0 / nq2)^2
         Px_grid = 0.0
         Py_grid = 0.0
+        E_grid = 0.0
         for xi in xs2, yj in xs2
 
+            u = MultisymplecticIntegrators.vftt_field(sp2, vftt2, q2, (xi, yj))
             ut = ForwardDiff.derivative(
                 τ -> MultisymplecticIntegrators.vftt_field(sp2, vftt2, q2 .+ τ .* q̇2,
                     (xi, yj)), 0.0)
@@ -1247,9 +1242,14 @@ function selfcheck_physics_diagnostics()
                 y -> MultisymplecticIntegrators.vftt_field(sp2, vftt2, q2, (xi, y)), yj)
             Px_grid -= wt2 * ut * ux
             Py_grid -= wt2 * ut * uy
+            E_grid += wt2 * (ut^2 / 2 + sp2.c^2 * (ux^2 + uy^2) / 2 + sp2.m^2 * u^2 / 2 +
+                       sp2.β * u^4 / 4)
         end
         @test isapprox(st2.P[1], Px_grid; rtol = 1e-12, atol = 1e-13)
         @test isapprox(st2.P[2], Py_grid; rtol = 1e-12, atol = 1e-13)
+        @test isapprox(st2.E_phys, E_grid; rtol = 1e-12)
+        # Negative control: an energy without the inertia removed misses by `T_inertia`.
+        @test !isapprox(st2.E_mod, E_grid; rtol = 1e-12)
         # VFTT step-map symplecticity (at eps_fd = 1e-4, below inertia scale) & reversibility
         vstep, vq0, vp0 = vftt_step_map(sp2, vftt2)
         @test symplecticity_defect(vstep, vq0, vp0; eps_fd = 1e-4).defect < 1e-9

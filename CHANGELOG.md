@@ -390,13 +390,14 @@ keeping.
   `scripts/physics_diagnostics.jl`, `scripts/spectral_oracles.jl`).** Adds an independent
   physics and geometric-structure benchmark harness for the six non-Vlasov problem families (`Wave`,
   `VectorWave`/`PeriodicVectorWave`, `SineGordon`, `LinearTransport`, `LinearLayer`, and
-  `SeparableLagrangianPDEProblem`), kept separate from the existing benchmark matrix and omitting
-  wall-time and allocation measurements until after package optimisation; no package source or
-  test file changes:
+  `SeparableLagrangianPDEProblem`), kept separate from the existing benchmark matrix; wall-time
+  and allocation measurements are not part of the suite; no package source or test file changes:
   - `scripts/spectral_oracles.jl` provides pure-`LinearAlgebra` fourth-order symplectic Yoshida-4
     spectral reference integrators (`yoshida4_periodic_1d`, `yoshida4_dirichlet_1d` via DST-I, and
     separable `yoshida4_periodic_2d`) for nonlinear and non-exact PDEs, with
     `selfcheck_spectral_oracles()` verifying closed-form solutions and a wrong-sign negative control.
+    The driver measures each reference against a second one with twice the modes and half the time
+    step, and archives the difference as `oracle_refinement_diff`.
   - `scripts/physics_diagnostics.jl` provides `energy_oscillation_and_drift`, problem-specific
     diagnostics for all six families (including exact `hirota_kink_antikink` and
     `sine_gordon_breather` solutions, Poynting and inhomogeneous momentum-balance checks, and
@@ -405,13 +406,22 @@ keeping.
     canonical step-map extractors (`slab_step_map`, `mol_step_map`, `vftt_step_map`) with
     `time_reversibility_defect`, a non-symplectic `rk4_manifold_integrate` control on the identical
     reduced manifold, and `selfcheck_physics_diagnostics()` with failing negative controls.
-  - `scripts/nonvlasov_benchmark.jl` drives the Wave 1 landed methods (`BoxScheme`,
-    `TensorBSplineAnsatz`, `CoMovingSplineAnsatz`, `NestedSymbolicAnsatz` with `MethodOfLines`, and
-    `VariationalFTTAnsatz`) plus the RK4 manifold control across
+  - `scripts/nonvlasov_benchmark.jl` drives `BoxScheme`, `TensorBSplineAnsatz`,
+    `CoMovingSplineAnsatz`, `NestedSymbolicAnsatz` with `MethodOfLines`, and `VariationalFTTAnsatz`,
+    plus the RK4 manifold control, across
     `--tag selfcheck|smoke|wave1|longtime|anchor_sweep|reversibility|all` (with `--problem`,
     `--method`, `--figures`, `--runs-dir`, and `--results-dir`), archiving into `runs/nonvlasov/`
     and writing Markdown summary tables (`summary_<tag>.md`) and `CairoMakie` figures
-    (`energy_<tag>.pdf`, `anchor_bias_<tag>.pdf`) into `results/nonvlasov/`. `scripts/Project.toml`
+    (`energy_<tag>.pdf`, `anchor_bias_<tag>.pdf`) into `results/nonvlasov/`. Field errors against
+    an exact solution or an oracle are taken at every stored time (maximum and final), and the
+    table names their norm in the column `error kind` (`exact_max_abs`, `oracle_max_abs`,
+    `oracle_rel_l2`) beside a column `ms residual`. For each `Wave`, `SineGordon` and
+    `LinearTransport` case with an exact solution, each physics metric is archived on the exact
+    solution as `<key>_exact`, so that a metric the solution itself moves is visible as such.
+    `MethodOfLines` runs archive the energy of their midpoint traces at the midpoint times, as the
+    `VariationalFTTAnsatz` runs do, and the RK4 control's energy is that of the same reduced
+    Lagrangian. A run that does not converge exits 0 with status `unconverged` and is left out of
+    the figures; a case that throws exits 1. `scripts/Project.toml`
     adds `AbstractNeuralNetworks = "0.11"` for the benchmark's symbolic chains, and
     `scripts/README.md` documents all three files.
 
