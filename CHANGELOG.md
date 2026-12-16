@@ -1497,6 +1497,43 @@ keeping.
 
 ### Changed
 
+- **Per-residual allocations and redundant inner-loop work are removed across
+  `HardConstraintLifting`, `SpatialELMAnsatz`, the weak-multiplier couplings,
+  `CoMovingSplineAnsatz`, `LagrangianDensity`, `field_exact`, `Wave`, and `VectorWave`.**
+  All `0 B` figures below were measured cold in `Float64` and `Float32` on Julia 1.13.5 with
+  `--check-bounds=auto` and one BLAS thread.
+  - `HardConstraintLifting` stores its six coefficient-slab reduction buffers (`a`, `b`, `ca_u`,
+    `cb_u`, `cu`, `cw`) and pre-tabulated slab boundary values at `[0; tnodes; 1]` in
+    `HardConstraintLiftingData`, refreshed in `slab_bottom!` and copied across caches in
+    `copy_coupling_data!`, with an `O(1)` direct-index fast path on quadrature nodes and
+    `searchsortedlast` in `lifting_datum` off nodes; `lifting_end_value` is hoisted out of the
+    spatial loop. Warm `residual!` allocates `0 B` on both `TensorBSplineAnsatz` and
+    `NetworkAnsatz(mode = :all)`.
+  - `SpatialELMAnsatz` pre-tabulates slab boundary values at `[0; tnodes; 1]` in `slab_bottom!`,
+    copies them in `copy_ansatz_data!`, uses column-major loop order in `_lift!`, and reuses
+    `a.Φ`/`a.Φx` (and `a.Φ2`/`a.Φx2`) for trace evaluation; warm `residual!` allocates `0 B` under
+    both `Dirichlet()` and `InflowOutflow()`.
+  - `WeakInitialCondition` and `WeakInitialAndBoundaryConditions` split `end_coefficients!` so
+    `coupling_term!` computes edge values without unused edge slopes (`end_slopes!` runs in
+    `coupling_guess!` alone), precompute `lambda_bottom` in `slab_bottom!` for `SymbolicAnsatz`
+    and `NetworkAnsatz` (copied in `copy_coupling_data!` while keeping
+    `fieldcount(MultiplierData) == 12`), remove unused `bottom_load` work for `NetworkAnsatz`,
+    and use column-major loops; warm `residual!` allocates `0 B` for `TensorBSplineAnsatz`,
+    `SymbolicAnsatz`, and `NetworkAnsatz`.
+  - `CoMovingSplineAnsatz` uses column-major loop order with hoisted time factors in
+    `slab_weak_form!`, and hoists top time derivatives out of the output-point loop while
+    evaluating only active periodic basis functions via `evaluate_all!` and `basis_index` in
+    `top_values!`; both `residual!` and `top_values!` allocate `0 B`.
+  - `LagrangianDensity` encodes parameter names in its `Names` type parameter so `parameter_values`
+    infers a concrete tuple type with no runtime fallback on heterogeneous, reordered, or struct
+    parameter containers, and `point_derivatives` hoists `parameter_values` once per point.
+  - `field_exact` evaluates its closed form once per spatial point instead of `D` times;
+    `Wave.side_data`, `Wave.problem` `bcs`, and `VectorWave.problem` `bcs`/`solutions` evaluate
+    `Wave.solution_u/v/w` directly without rebuilding `Wave.solutions` closures or chaining
+    `vcat`; `VectorDensity` skips the quartic term when `β == 0` and uses `sum(abs2, u)`.
+    `KNOWN_ISSUES.md` entry `K163` is updated to reflect the remaining array allocations in
+    `bcs_function` and their removal from `residual!`.
+
 - **The network ansatz runs on AbstractNeuralNetworks 0.11 and SymbolicNeuralNetworks 0.11.** The
   bounds rise from `AbstractNeuralNetworks = "0.10"` and `SymbolicNeuralNetworks = "0.10"` to
   `"0.11"` each. The two move together, because SymbolicNeuralNetworks 0.10 requires
@@ -1885,6 +1922,11 @@ keeping.
   that resolves with it.
 
 ### Bug Fixes
+
+- **`Wave.density` preserves `Float32` element types when `m` or `β` is passed as `Float64`.**
+  `Wave.density` converts `m` and `β` to `typeof(params.c)` before building the symbolic
+  Lagrangian, so `Wave.density(; params = (c = 0.5f0,), m = 1.0, β = 0.5)` returns `Float32` from
+  the density and all three partial derivatives instead of promoting to `Float64`.
 
 - **`SimpleSplines` 0.4 is the floor, from 0.3.5, and the known issue K114 is closed.** The Low
   Vlasov slabs evaluate a spline in place with `evaluate!`, which the package imports from

@@ -6,8 +6,9 @@ using SimpleSplines: Dirichlet, Free, Periodic
 using Test
 
 using GeometricBase: parameters
-using GeometricIntegratorsBase: GeometricIntegrator, solver
-using GeometricSolutions: ReturnCode
+using GeometricIntegratorsBase: GeometricIntegrator, cache, current, nlsolution,
+                                residual!, reset!, solutionstep, solver
+using GeometricSolutions: GeometricSolution, ReturnCode, timesteps
 using GeometricSolvers: DogLeg, LUFactorization, Newton
 
 const M = MultisymplecticIntegrators
@@ -493,10 +494,127 @@ end
         for x in (block, block.output, first(block.tabulations))
             @test all(isconcretetype, fieldtypes(typeof(x)))
         end
-        # the start time of the slab is the one datum that a copy of the block carries over
+        # the start time and pre-tabulated BCs of the slab are carried over on copy
         other = M.ansatz_data(a, transport, T)
         block.start[1] = T(0.7)
+        fill!(block.bc_left_u, T(1.25))
+        fill!(block.bc_left_v, T(-0.5))
+        fill!(block.bc_right_u, T(2.5))
+        fill!(block.bc_right_v, T(-1.75))
         @test M.copy_ansatz_data!(other, block) === nothing
         @test other.start[1] === T(0.7)
+        @test other.bc_left_u == block.bc_left_u
+        @test other.bc_left_v == block.bc_left_v
+        @test other.bc_right_u == block.bc_right_u
+        @test other.bc_right_v == block.bc_right_v
+    end
+
+    @testset "pre-tabulated BCs and zero-allocation residual!, $T" for T in (Float64, Float32)
+        allocations(f::F, a...) where {F} = (f(a...); @allocated f(a...))
+        xa, xb = zero(T), one(T)
+        h = T(0.05)
+        # Non-zero time-dependent boundary values that change markedly across steps
+        ga(t) = T(0.4) + T(2.5) * t + T(1.5) * t^2
+        ga_t(t) = T(2.5) + T(3) * t
+        gb(t) = T(-0.2) + T(1.8) * t - T(0.7) * t^2
+        gb_t(t) = T(1.8) - T(1.4) * t
+        u_ex(t, x) = (one(T) - x) * ga(t) + x * gb(t)
+        v_ex(t, x) = (one(T) - x) * ga_t(t) + x * gb_t(t)
+        w_ex(t, x) = gb(t) - ga(t)
+        bc_calls = Ref(0)
+        td_ics(x, p) = (
+            u = reshape(T[u_ex(zero(T), xi) for xi in x], :, 1),
+            v = reshape(T[v_ex(zero(T), xi) for xi in x], :, 1),
+            w = reshape(T[w_ex(zero(T), xi) for xi in x], :, 1))
+        td_bcs(t, p) = begin
+            bc_calls[] += 1
+            (left = (u = T[ga(t)], v = T[ga_t(t)], w = T[w_ex(t, xa)]),
+                right = (u = T[gb(t)], v = T[gb_t(t)], w = T[w_ex(t, xb)]))
+        end
+        td_prob = LagrangianPDEProblem(Wave.density(; params = (c = T(0.5),));
+            D = 1, ics_function = td_ics, bcs_function = td_bcs,
+            timespan = (zero(T), T(0.15)), timestep = h, xspan = (xa, xb), xstep = T(0.1),
+            params = (c = T(0.5),))
+
+        for scheme in (:midpoint, :gauss2)
+            a = elm(T; nfeatures = 10, features = :tanh, time_scheme = scheme)
+            int = GeometricIntegrator(td_prob, SpaceTimeGalerkin(a, CoefficientRestriction()))
+            c = cache(int)
+            sol = GeometricSolution(td_prob)
+            ss = solutionstep(int, sol[0])
+            reset!(ss, timesteps(sol)[1])
+            M.slab_bottom!(c, c.coupling, td_prob, a, current(ss))
+            x = copy(nlsolution(c))
+            b = similar(x)
+            bc_calls[] = 0
+            residual!(b, x, nothing, parameters(td_prob), int)
+            @test bc_calls[] == 0
+            M.trace!(c, td_prob)
+            @test bc_calls[] == 0
+            if Base.JLOptions().check_bounds != 1
+                # skipped where a run forces --check-bounds=yes
+                @test allocations(collect, x) > 0
+                @test allocations(residual!, b, x, nothing, parameters(td_prob), int) == 0
+            end
+            # Multi-step integration: step 2 and step 3 must match the time-dependent BCs at both ends
+            res = integrate(td_prob, SpaceTimeGalerkin(a, CoefficientRestriction()))
+            @test all(res.stats.converged)
+            @test length(res.traces) == 3
+            for n in 1:3
+                tn = n * h
+                @test abs(res.solution.u[n][1] - ga(tn)) ≤
+                      32 * eps(T) * max(one(T), abs(ga(tn)))
+                @test abs(res.solution.u[n][end] - gb(tn)) ≤
+                      32 * eps(T) * max(one(T), abs(gb(tn)))
+            end
+        end
+
+        # InflowOutflow: zero allocations, zero BC calls in residual!, and multi-step inflow refresh
+        io_calls = Ref(0)
+        gin(t) = T(0.5) + T(3) * t
+        gin_t(t) = T(3)
+        c_spd = T(0.4)
+        io_ics(x, p) = (
+            u = hcat(T[gin(-xi / c_spd) for xi in x], zeros(T, length(x))),
+            v = hcat(T[gin_t(-xi / c_spd) for xi in x], zeros(T, length(x))),
+            w = hcat(T[-gin_t(-xi / c_spd) / c_spd for xi in x], zeros(T, length(x))))
+        io_bcs(t, p) = begin
+            io_calls[] += 1
+            (
+                left = (u = T[gin(t), zero(T)], v = T[gin_t(t), zero(T)],
+                    w = T[-gin_t(t) / c_spd, zero(T)]),
+                right = (u = T[gin(t - one(T) / c_spd), zero(T)],
+                    v = T[gin_t(t - one(T) / c_spd), zero(T)],
+                    w = T[-gin_t(t - one(T) / c_spd) / c_spd, zero(T)]))
+        end
+        io_prob = LagrangianPDEProblem(LinearTransport.density(; params = (c = c_spd,));
+            D = 2, ics_function = io_ics, bcs_function = io_bcs,
+            timespan = (zero(T), T(0.15)), timestep = h, xspan = (xa, xb), xstep = T(0.1),
+            params = (c = c_spd,))
+        a_io = SpatialELMAnsatz(xspan = (xa, xb), nfeatures = 8, features = :tanh,
+            x_boundary = InflowOutflow())
+        int_io = GeometricIntegrator(io_prob, SpaceTimeGalerkin(a_io, CoefficientRestriction()))
+        c_io = cache(int_io)
+        sol_io = GeometricSolution(io_prob)
+        ss_io = solutionstep(int_io, sol_io[0])
+        reset!(ss_io, timesteps(sol_io)[1])
+        M.slab_bottom!(c_io, c_io.coupling, io_prob, a_io, current(ss_io))
+        x_io = copy(nlsolution(c_io))
+        b_io = similar(x_io)
+        io_calls[] = 0
+        residual!(b_io, x_io, nothing, parameters(io_prob), int_io)
+        @test io_calls[] == 0
+        if Base.JLOptions().check_bounds != 1
+            # skipped where a run forces --check-bounds=yes
+            @test allocations(
+                residual!, b_io, x_io, nothing, parameters(io_prob), int_io) == 0
+        end
+        res_io = integrate(io_prob, SpaceTimeGalerkin(a_io, CoefficientRestriction()))
+        @test length(res_io.traces) == 3
+        for n in 1:3
+            tn = n * h
+            @test abs(res_io.solution.u[n][1] - gin(tn)) ≤
+                  32 * eps(T) * max(one(T), abs(gin(tn)))
+        end
     end
 end
