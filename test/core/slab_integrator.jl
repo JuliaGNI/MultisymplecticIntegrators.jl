@@ -339,7 +339,7 @@ _core_allocations(f::F, args...) where {F} = (f(args...); @allocated f(args...))
         @test view(Jm_pad, 1:3, :) ≈ exact_jacobian(x5, 3) rtol = 8 * eps(T)
         @test all(iszero, view(Jm_pad, 4:5, :))
 
-        # Legacy 2-arg lm_functions(f!, n) signature remains supported
+        # Prototype-free lm_functions(f!, n, N = n) matches the preallocated overload
         _, J_old! = M.lm_functions(sample_residual!, 3, 5)
         Jm_old = fill(T(55), 5, 5)
         J_old!(Jm_old, x5, nothing)
