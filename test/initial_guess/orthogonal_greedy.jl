@@ -404,4 +404,41 @@ end
         @test all(a -> a == (zero(T), zero(T), zero(T)), atoms[5:end])
         @test all(iszero, M.output_weights(w, ansatz, 1)[5:end])
     end
+
+    @testset "G7 rank-1 correlation updates agree with direct projection and handle rejected atoms" for T in (
+        Float64, Float32)
+        # D = 2 with two distinct nonzero components agrees with direct table' * residual
+        ansatz, c, problem = greedy_slab(T; S = 6, D = 2)
+        sample1, _ = greedy_sample(T, c, problem, (t, x) -> sin(2 * π * x) * cos(π * t))
+        sample2, _ = greedy_sample(T, c, problem, (t, x) -> cos(π * x) * (1 + t))
+        sample = similar(sample1)
+        sample[:, :, 1] .= sample1[:, :, 1]
+        sample[:, :, 2] .= sample2[:, :, 2]
+        w = zeros(T, ansatz.np)
+        M.fit!(w, OrthogonalGreedy(Nw = 10, Nb = 10), ansatz, sample, c)
+        f = c.ansatz.fit
+        qt, qx = M.nquadrature(c.ansatz.tabulation.time),
+        M.nquadrature(c.ansatz.tabulation.space)
+        N, m = qt * qx, 11 * 11
+        @test size(f.table) == (N, m)
+        direct_corr = transpose(f.table) * f.residual
+        @test maximum(abs, f.correlations - direct_corr) ≤
+              8 * eps(T) * max(one(T), maximum(abs, direct_corr))
+        @test eltype(w) === T
+        # rejected linearly-dependent atoms (identity activation spans only {t, x, 1}, rank 3)
+        f_lin = M.NetworkFit(T)
+        n_lin = M.fit_network!(f_lin, OrthogonalGreedy(Nw = 4, Nb = 4), sample,
+            c.ansatz.tabulation, 6, 2, identity)
+        @test n_lin == 3
+        @test all(isfinite, view(f_lin.coefficients, 1:3, :))
+        direct_lin = transpose(f_lin.table) * f_lin.residual
+        @test maximum(abs, f_lin.correlations - direct_lin) ≤
+              8 * eps(T) * max(one(T), maximum(abs, direct_lin))
+        # zero allocations on warm repeat fit (with positive control)
+        if Base.JLOptions().check_bounds != 1
+            alloc_ctrl(x) = (collect(x); @allocated collect(x))
+            @test alloc_ctrl(w) > 0
+            @test fit_allocations(w, ansatz, sample, c) == 0
+        end
+    end
 end

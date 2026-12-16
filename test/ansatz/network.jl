@@ -501,3 +501,103 @@ end
         end
     end
 end
+
+@testset "side_derivative and FixedBoundaryNetwork residual! allocations and edge cases" begin
+    alloc_barrier(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
+    for T in (Float64, Float32)
+        # side_derivative accuracy, element type, hostile inputs, and zero heap allocation
+        sin2(τ) = sin(T(2) * τ)
+        exp3(τ) = exp(T(-3) * τ)
+        zero_fn(τ) = zero(T)
+        for t in (zero(T), -zero(T), T(0.3), T(3e-8), T(3e8))
+            ds = M.side_derivative(sin2, t)
+            @test typeof(ds) === T
+            @test isapprox(ds, T(2) * cos(T(2) * t); rtol = 8 * eps(T), atol = 8 * eps(T))
+            dz = M.side_derivative(zero_fn, t)
+            @test typeof(dz) === T
+            @test iszero(dz)
+        end
+        de = M.side_derivative(exp3, T(0.4))
+        @test typeof(de) === T
+        @test isapprox(de, T(-3) * exp(T(-3) * T(0.4)); rtol = 8 * eps(T))
+        @test isnan(M.side_derivative(sin2, T(NaN)))
+        if Base.JLOptions().check_bounds != 1
+            @test alloc_barrier(collect, (T[one(T)],)) > 0
+            @test alloc_barrier(M.side_derivative, (sin2, T(0.3))) == 0
+            @test alloc_barrier(M.side_derivative, (zero_fn, T(0.3))) == 0
+        end
+
+        # FixedBoundaryNetwork residual! in both forms: 0 B warm allocation, NaN propagation,
+        # 3e±8 scales, element-type preservation, and full top_values! (u, v, w) agreement
+        problem = Wave.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xstep = T(0.05), xspan = (zero(T), one(T)))
+        p = parameters(problem)
+        h = timestep(problem)
+        for form in (:abg, :tsr)
+            a = fixed_boundary_ansatz(T; form = form)
+            method = SpaceTimeGalerkin(a, FixedBoundary())
+            int = GeometricIntegrator(problem, method)
+            c = cache(int)
+            solution = GeometricSolution(problem)
+            solstep = solutionstep(int, solution[0])
+            reset!(solstep, timesteps(solution)[1])
+            M.slab_bottom!(c, c.coupling, problem, a, current(solstep))
+            M.initial_guess!(current(solstep), nothing, p, int)
+            x0 = copy(c.x)
+            b = zeros(T, length(x0))
+            M.residual!(b, x0, nothing, p, int)
+            @test eltype(b) === T
+            @test all(isfinite, b)
+            if Base.JLOptions().check_bounds != 1
+                @test alloc_barrier(M.residual!, (b, x0, nothing, p, int)) == 0
+            end
+
+            # NaN and Inf propagate into residual!
+            x_nan = copy(x0)
+            x_nan[end] = T(NaN)
+            b_nan = zeros(T, length(x0))
+            M.residual!(b_nan, x_nan, nothing, p, int)
+            @test any(isnan, b_nan)
+            x_inf = copy(x0)
+            x_inf[end] = T(Inf)
+            b_inf = zeros(T, length(x0))
+            M.residual!(b_inf, x_inf, nothing, p, int)
+            @test any(!isfinite, b_inf)
+
+            # 3e-8 and 3e8 scaled output weights remain finite and match ForwardDiff action oracle
+            oracle = ActionOracle(problem, method; block = c.ansatz)
+            datum = (; phi = copy(c.coupling.phi), momentum = copy(c.coupling.momentum),
+                start = c.coupling.start)
+            for scale_val in (T(3e-8), T(3e8))
+                x_s = copy(x0)
+                x_s[(end - a.St + 1):end] .= scale_val .* T[1, -0.7, 0.5, -0.3]
+                b_s = zeros(T, length(x0))
+                M.residual!(b_s, x_s, nothing, p, int)
+                ∇S = oracle_residual(oracle, datum, x_s)
+                @test eltype(b_s) === T
+                @test all(isfinite, b_s)
+                @test maximum(abs, b_s - ∇S) ≤ 8 * eps(T) * maximum(abs, ∇S)
+            end
+
+            # top_values! agrees on all three outputs (u, v, w) including -bump * ψ in v
+            x_nonzero = copy(x0)
+            x_nonzero[(2 * a.Sx + 1):(3 * a.Sx)] .+= T(0.2)
+            x_nonzero[(end - a.St + 1):end] .= T[0.3, -0.2, 0.4, -0.1]
+            M.residual!(b, x_nonzero, nothing, p, int)
+            ev = M.output_evaluation(c.ansatz)
+            utop, vtop, wtop = (zeros(T, length(ev.points), 1) for _ in 1:3)
+            M.top_values!(utop, vtop, wtop, c.ansatz, ev, h)
+            φ0 = copy(c.coupling.phi)
+            φ1 = copy(c.ansatz.params[1:M.nspatial(a)])
+            Θ = copy(M.bubble_parameters(c.ansatz))
+            vscale = max(one(T), maximum(abs, utop) / h)
+            for (i, xi) in enumerate(ev.points)
+                eu, ev_ref, ew = fixed_boundary_field(problem, a, φ0, φ1, Θ, one(T), xi, h)
+                @test isapprox(utop[i, 1], eu; rtol = 8 * eps(T), atol = 8 * eps(T))
+                @test abs(vtop[i, 1] - ev_ref) ≤ 8 * eps(T) * max(vscale, abs(ev_ref))
+                @test isapprox(wtop[i, 1], ew; rtol = 8 * eps(T), atol = 8 * eps(T))
+            end
+            @test eltype(utop) === T && eltype(vtop) === T && eltype(wtop) === T
+        end
+    end
+end

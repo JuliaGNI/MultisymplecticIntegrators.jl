@@ -250,4 +250,53 @@ end
                   tolerance(T)
         end
     end
+
+    @testset "A4f PreviousSlab extrapolation agrees with direct Taylor expansion" for T in (
+            Float64, Float32),
+        deg in (1, 2, 3), D in (1, 2)
+        ansatz = TensorBSplineAnsatz(degree = deg, ncells = (2, 8),
+            xspan = (zero(T), one(T)), n = deg + 1)
+        make = D == 1 ? Wave.problem : VectorWave.problem
+        problem = make(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xstep = T(0.05))
+        c = cache(GeometricIntegrator(problem,
+            SpaceTimeGalerkin(ansatz, CoefficientRestriction();
+                initial_guess = FitTo(PreviousSlab()))))
+        c.ansatz.coeffs .= reshape(
+            T.(range(-1, 1; length = length(c.ansatz.coeffs))),
+            size(c.ansatz.coeffs))
+        c.steps = 1
+        t = c.ansatz.tabulation.time
+        x = c.ansatz.tabulation.space
+        qt, qx = M.nquadrature(t), M.nquadrature(x)
+        sample = Array{T, 3}(undef, qt, qx, D)
+        M.evaluate!(sample, PreviousSlab(), c, ansatz, problem, nothing)
+        @test eltype(sample) === T
+        # independent direct Taylor expansion
+        top = c.ansatz.top_derivatives
+        nt = M.ntime_functions(ansatz)
+        expected = zeros(T, qt, qx, D)
+        for q in 1:qt, r in 1:qx, d in 1:D
+            δ = t.node[q]
+            val = zero(T)
+            for l in axes(x.index, 2)
+                j = x.index[r, l]
+                j == 0 && continue
+                poly = zero(T)
+                for k in 0:deg
+                    dk = sum(c.ansatz.coeffs[a, j, d] * top[a, k + 1] for a in 1:nt)
+                    poly += dk * δ^k / T(factorial(k))
+                end
+                val += poly * x.value[r, l]
+            end
+            expected[q, r, d] = val
+        end
+        scale = max(one(T), maximum(abs, expected))
+        @test maximum(abs, sample - expected) ≤ 8 * eps(T) * scale
+        if Base.JLOptions().check_bounds != 1
+            alloc_ctrl(a) = (collect(a); @allocated collect(a))
+            @test alloc_ctrl(sample) > 0
+            @test extrapolation_allocations(sample, c, ansatz, problem) == 0
+        end
+    end
 end

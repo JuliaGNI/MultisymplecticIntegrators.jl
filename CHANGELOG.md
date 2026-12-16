@@ -1497,6 +1497,35 @@ keeping.
 
 ### Changed
 
+- **Fixed-boundary networks, symbolic slabs, and initial-guess fits eliminate redundant
+  transcendentals, reversed array strides, and per-step cache rebuilds; K90 is closed.**
+  - `FixedBoundarySlab` preallocates `ST`-typed scratch vectors and matrices for bubble unit
+    coordinates `(α, β, γ, r)` (computed with `sincos`) and for spatial and bubble `tanh`
+    activations so `slab_field!` evaluates each `exp`/`sincos` once per bubble unit and each
+    `tanh` once per node-unit pair, keeping `residual!` at 0 B allocation and 0 JET reports in
+    `Float32` and `Float64`. `top_values!` and `top_velocity!` at `t̂ = 1` reuse the same unit
+    coordinates and skip `ψt` and `ψŝ` (which multiply `b(1) = 0`) while keeping `-bump * ψ` in
+    `ut`. `side_derivative` uses a one-partial `ForwardDiff.Dual` and allocates 0 B (down from
+    256 B in `Float64` and 240 B in `Float32` at `74e7e83`).
+  - `slab_weak_form!` for `FixedBoundarySlab`, `NetworkSlab`, and `SymbolicSlab` iterates the
+    unknown index outermost and the contiguous time-quadrature index innermost, and `slab_field!`
+    and `top_values!` hoist `inv(hh)`. In `SymbolicAnsatz`, `edge!` invokes only `(a.u, a.Ju)` and
+    `top_values!` invokes only `(a.u, a.ut, a.ux)` instead of all six symbolic kernels.
+  - `fit_bubble!` checks all seven `BubbleGreedy` fields and workspace dimensions before calling
+    `bubble_atoms`, closing K90 (removed from `KNOWN_ISSUES.md`), and hoists `spatial_network` out
+    of the time-node loop. `FixedBoundaryData` lazily caches `predictor_mass` (cleared on
+    `reset!`) and the eight predictor scratch arrays across steps; `predictor_force!` dispatches
+    statically on `D ∈ (1, 2, 3)` with a `Val(D)` barrier for `D > 3` and evaluates coupled
+    `derivatives` once per grid point; `side_row!` iterates `axes(data.ga, 2)` without slicing.
+  - `OrthogonalGreedy` stores `f.table` column-major (`N × m`), caches `sqrt_weights`, computes
+    `f.correlations` once before selection, skips recomputation on rejected atoms, and maintains
+    `f.correlations` via rank-1 updates using the orthonormalised unit vector. `TrainedHiddenLayer`
+    caches `sqrt_measure` and preallocated column-pivoted QR scratch buffers in `TrainedFit`,
+    fixes column-major stride in `hidden_features!`, fuses `misfit` into `misfit_gradient!`, and
+    computes post-fit `f.misfit` and unweighted `f.values` from `f.features * f.weights` without a
+    trailing `misfit_gradient!` pass. `PreviousSlab` evaluates the B-spline top-cell Taylor
+    extrapolation in Horner form with hoisted spatial contractions and `0 B` allocation, and
+    `apply_guess!` reuses `cache.u` as the sample buffer.
 - **The network ansatz runs on AbstractNeuralNetworks 0.11 and SymbolicNeuralNetworks 0.11.** The
   bounds rise from `AbstractNeuralNetworks = "0.10"` and `SymbolicNeuralNetworks = "0.10"` to
   `"0.11"` each. The two move together, because SymbolicNeuralNetworks 0.10 requires

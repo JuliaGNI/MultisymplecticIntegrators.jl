@@ -986,6 +986,53 @@ end
             @test last(errors) ≤ T(1000) * eps(T)
         end
     end
+
+    @testset "A1g edge! and top_values! invoke only required kernels" begin
+        for T in (Float64, Float32), (problem, ansatz, field) in symbolic_fixtures(T)
+
+            slab = M.ansatz_data(ansatz, problem, T)
+            _, xnodes = M.quadrature_points(slab)
+            h = timestep(problem)
+            qx, D = length(xnodes), length(ansatz.expr)
+            params = random_parameters(T, ansatz.num_params; offset = 7)
+            copyto!(slab.params, params)
+            # top_values! must not invoke Ju, Jut, or Jux
+            fill!(slab.Jubuf, T(NaN))
+            fill!(slab.Jutbuf, T(NaN))
+            fill!(slab.Juxbuf, T(NaN))
+            utop, vtop, wtop = (zeros(T, qx, D) for _ in 1:3)
+            M.top_values!(utop, vtop, wtop, slab, M.trace_evaluation(slab), h)
+            @test all(isnan, slab.Jubuf)
+            @test all(isnan, slab.Jutbuf)
+            @test all(isnan, slab.Juxbuf)
+            for r in 1:qx, d in 1:D
+
+                vals = field(one(T), xnodes[r], params)
+                @test isapprox(utop[r, d], vals.u[d]; rtol = 8 * eps(T), atol = 8 * eps(T))
+                @test isapprox(vtop[r, d], vals.ut[d] / h; rtol = 8 * eps(T), atol = 8 *
+                                                                                     eps(T))
+                @test isapprox(wtop[r, d], vals.ux[d]; rtol = 8 * eps(T), atol = 8 * eps(T))
+            end
+            # edge! must not invoke ut, ux, Jut, or Jux
+            fill!(slab.utbuf, T(NaN))
+            fill!(slab.uxbuf, T(NaN))
+            fill!(slab.Jutbuf, T(NaN))
+            fill!(slab.Juxbuf, T(NaN))
+            M.edge!(slab.bottom_u, slab.bottom_J, slab,
+                zip(Iterators.repeated(zero(T)), xnodes))
+            @test all(isnan, slab.utbuf)
+            @test all(isnan, slab.uxbuf)
+            @test all(isnan, slab.Jutbuf)
+            @test all(isnan, slab.Juxbuf)
+            for r in 1:qx, d in 1:D
+
+                vals = field(zero(T), xnodes[r], params)
+                @test isapprox(slab.bottom_u[r, d], vals.u[d];
+                    rtol = 8 * eps(T), atol = 8 * eps(T))
+            end
+            @test eltype(utop) === T && eltype(slab.bottom_u) === T
+        end
+    end
 end
 
 # The round-off bound of a symbolic slab evaluates in buffers of the cache, so after its first

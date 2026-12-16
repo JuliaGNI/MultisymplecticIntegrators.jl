@@ -893,4 +893,46 @@ same_states(x, y) = axes(x) == axes(y) && all(n -> x[n] == y[n], eachindex(x))
         @info("the affine control of VectorWave", T, c.iterations, c.converged, c.residuals,
             c.initial_residuals)
     end
+
+    @testset "E1i post-fit misfit, unweighted values, and rank-deficient features" for T in (
+            Float64, Float32),
+        D in (1, 2)
+
+        scalar(t, x, p) = sin(2 * T(π) * x) * cos(T(π) * t)
+        target = D === 1 ? scalar : (t, x, p) -> (scalar(t, x, p), cos(T(π) * x) / 2)
+        problem = D === 1 ? wave_problem(T) :
+                  vector_wave_problem(T; β = zero(T), timespan = (zero(T), T(0.25)))
+        for epochs in (0, 2)
+            method = trained_method(T; S = FIT_S, D = D,
+                guess = FitTo(TargetFunction(target);
+                    method = TrainedHiddenLayer(epochs = epochs, learning_rate = T(1e-2))))
+            block = cache(trained_slab(problem, method)).ansatz
+            f = block.train
+            direct = fitted_misfit(block, copy(block.params))
+            w_scale = max(one(T), maximum(abs, f.weights))
+            @test typeof(f.misfit) === T
+            @test isapprox(f.misfit, direct; rtol = 8 * eps(T) * w_scale)
+            # f.values holds the unweighted field values matching evaluate_at!
+            scale = max(one(T), maximum(abs, f.values), w_scale)
+            for k in axes(f.points, 2)
+                M.evaluate_at!(block, f.points[1, k], f.points[2, k])
+                for d in 1:D
+                    @test abs(f.values[k, d] - block.values[d]) ≤ 8 * eps(T) * scale
+                end
+            end
+        end
+        # rank-deficient hidden features (duplicate hidden units) do not throw SingularException
+        method0 = trained_method(T; S = FIT_S, D = D,
+            guess = FitTo(TargetFunction(target); method = TrainedHiddenLayer(epochs = 0)))
+        block0 = cache(trained_slab(problem, method0)).ansatz
+        f0 = block0.train
+        w_dup = copy(block0.params)
+        S = FIT_S
+        w_dup[2], w_dup[S + 2], w_dup[2S + 2] = w_dup[1], w_dup[S + 1], w_dup[2S + 1]
+        M.solve_output_layer!(f0, w_dup, block0.ansatz, block0)
+        @test all(isfinite, w_dup)
+        W_got = [w_dup[3S + (u - 1) * D + d] for u in 1:S, d in 1:D]
+        W_ref = f0.features \ f0.rhs
+        @test isapprox(f0.features * W_got, f0.features * W_ref; rtol = 16 * eps(T))
+    end
 end
