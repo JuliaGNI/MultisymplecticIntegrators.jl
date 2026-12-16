@@ -130,6 +130,28 @@ end
         end
     end
 
+    @testset "a cut at zero keeps no round-off direction, $T" for T in (Float64, Float32)
+        # On a rule of few nodes, features repeat each other at the nodes, and the weighted SVD
+        # has singular values at round-off; the floor `min(q, nfeatures) eps(T)` of the cut drops
+        # them, so the basis stays finite and orthonormal at `rtol = 0`. The Gram entries round in
+        # their `q`-term sums, and the QR factorisation and the triangular solve of the second pass
+        # each round by about `r eps(T)`, which the few nodes here do not make negligible.
+        for f in M.ELM_FEATURES, bc in (Dirichlet(), Periodic(), Free(), InflowOutflow()),
+            nf in (2, 6), n in 1:3
+            a = elm(
+                T; nfeatures = nf, features = f, x_boundary = bc, ncells = 1, n, rtol = 0)
+            W = Diagonal(a.qweights)
+            bound = (length(a.nodes) + 2 * M.nspace_functions(a)) * eps(T)
+            @test all(isfinite, a.Φ) && all(isfinite, a.Φ2)
+            @test opnorm(a.Φ' * W * a.Φ - I) ≤ bound
+            @test opnorm(a.Φ2' * W * a.Φ2 - I) ≤ bound
+            if !(bc isa InflowOutflow)
+                σ = a.singular_values
+                @test M.nspace_functions(a) == count(>(min(n, nf) * eps(T) * σ[1]), σ)
+            end
+        end
+    end
+
     @testset "the cut of the inflow/outflow bases to their common rank" begin
         # The two envelopes of `:tanh` with 8 features in `Float32` have ranks that differ.
         a = elm(Float32; nfeatures = 8, features = :tanh, x_boundary = InflowOutflow())

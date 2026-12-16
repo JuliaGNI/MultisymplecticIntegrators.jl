@@ -18,8 +18,9 @@ constructed:
   with a constant first column. `Free()` keeps them bare. [`InflowOutflow`](@ref) builds two bases:
   one with the envelope `s`, which vanishes at `a`, and one with `1 − s`, which vanishes at `b`.
 - A weighted singular value decomposition on a composite Gauss rule of `ncells` cells of `n` nodes
-  makes the basis orthonormal, `Φᵀ W Φ = I`, and cuts it at `σ_j > rtol σ₁`. The default `rtol` is
-  `max(1e-10, 1000 eps(T))`, so the basis keeps `r ≤ nfeatures` functions.
+  makes the basis orthonormal, `Φᵀ W Φ = I`, and cuts it at `σ_j > max(rtol, min(q, nfeatures)
+  eps(T)) σ₁`, with `q` the number of nodes; the floor is the cut of `LinearAlgebra.rank`. The
+  default `rtol` is `max(1e-10, 1000 eps(T))`, so the basis keeps `r ≤ nfeatures` functions.
 
 The lift `ℓ` imposes the side data. Under `Dirichlet()` it interpolates the side values linearly
 in `x`, and the first slab projects the initial data less the lift, `Φᵀ W (u₀ − ℓ₀)`. Under

@@ -45,9 +45,10 @@ features, which pairs with [`CoefficientRestriction`](@ref). It takes the initia
 On `xspan = (a, b)`, with `L = b - a` and `s = (x - a) / L`, the ansatz samples `nfeatures` raw
 features `F` at the nodes `x_r` of a composite Gauss–Legendre rule of `ncells` uniform cells and
 `n` nodes per cell, with weights `w_r`. The weighted SVD `diag(√w) F = U Σ Vᵀ` keeps the `r`
-singular values `σ_j > rtol σ₁`, and the basis is `Φ = F V_r Σ_r⁻¹ R⁻¹`, with `R` the
-triangular factor of the weighted QR factorisation of `F V_r Σ_r⁻¹`, so that `Φᵀ W Φ = I_r` to
-round-off. The default `rtol` is `max(T(1e-10), 1000 eps(T))`; a given `rtol` is finite and in
+singular values `σ_j > max(rtol, min(q, nfeatures) eps(T)) σ₁`, with `q = ncells n` the number of
+nodes; the floor is the cut of `LinearAlgebra.rank`, below which a singular value is round-off.
+The basis is `Φ = F V_r Σ_r⁻¹ R⁻¹`, with `R` the triangular factor of the weighted QR
+factorisation of `F V_r Σ_r⁻¹`, so that `Φᵀ W Φ = I_r` to round-off. The default `rtol` is `max(T(1e-10), 1000 eps(T))`; a given `rtol` is finite and in
 `[0, 1)`. The field is
 
 ```math
@@ -213,7 +214,8 @@ function _feature_draws(::Type{T}, nf::Int, seed::Int) where {T}
     return weights, biases
 end
 
-# The weighted SVD of the raw features of envelope `side` at the nodes, cut at `rtol σ₁`: the basis,
+# The weighted SVD of the raw features of envelope `side` at the nodes, cut at `max(rtol, min(q,
+# nfeatures) eps(T)) σ₁` with `q` the number of nodes: the basis,
 # its derivative, the transform from the raw features to the basis, and the singular values.
 # `F V_r Σ_r⁻¹` is orthonormal only to about `eps σ₁ / σ_r`, so a second pass, the weighted QR
 # factorisation `diag(√w) F V_r Σ_r⁻¹ = Q R` with a positive diagonal of `R`, divides the basis by
@@ -224,7 +226,9 @@ function _orthonormal_basis(raw::ELMFeatures{T}, boundary::BoundaryCondition, si
     F, Fx = _feature_matrices(raw, boundary, side, nodes)
     sv = svd!(sw .* F)
     σ = sv.S
-    r = count(j -> σ[j] > rtol * σ[1], eachindex(σ))
+    # the floor of the cut is `LinearAlgebra.rank`'s, below which a singular value is round-off
+    cut = max(rtol, minimum(size(F)) * eps(T))
+    r = count(j -> σ[j] > cut * σ[1], eachindex(σ))
     transform = sv.V[:, 1:r] * Diagonal(inv.(σ[1:r]))
     Φ = F * transform
     R = qr(sw .* Φ).R

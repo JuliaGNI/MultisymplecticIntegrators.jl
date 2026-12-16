@@ -392,7 +392,9 @@ keeping.
   slab in a time basis of `:midpoint`, `:gauss2` or `:newmark_beta16` times a fixed spatial basis:
   raw features of one of ten families (seven AbstractNeuralNetworks activations, `:periodic_rbf`,
   `:fourier`, `:chebykan`), shaped by the envelope of the boundary kind and orthonormalised by a
-  weighted SVD that cuts at `rtol σ₁`, followed by a weighted QR pass that makes `ΦᵀWΦ = I` hold
+  weighted SVD that cuts at `max(rtol, min(q, nfeatures) eps(T)) σ₁`, with `q` the number of nodes
+  and a floor that is the default cut of `LinearAlgebra.rank`, so `rtol = 0` keeps no round-off
+  direction, followed by a weighted QR pass that makes `ΦᵀWΦ = I` hold
   to round-off, which the projection of the first slab's data relies on. A basis without a function
   (rank 0), as on a `Float32` span whose nodes coincide or a span whose weights underflow, throws an
   `ArgumentError` at construction. It pairs with `CoefficientRestriction` alone, refuses a
