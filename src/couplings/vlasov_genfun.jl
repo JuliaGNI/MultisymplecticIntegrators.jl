@@ -77,8 +77,9 @@ The type-2 generating-function slab coupling of a [`GeneratingFunctionVlasovAnsa
 `v_{n+1} = (v_n - h φ'(x_n)) / (1 + (h²/2) φ''(x_n))`, `x_{n+1} = x_n + h v_{n+1} + (h²/2) φ'(x_n)`,
 
 with the midpoint `X_m = (x_n + x_{n+1})/2`. `min_caustic` is the determinant
-`1 + (h²/2) φ''(x_n)` of the step's 2 × 2 Newton matrix; a step where it is not positive is reported
-there, not refused.
+`1 + (h²/2) φ''(x_n)` of the step's 2 × 2 Newton matrix; a step where it is negative is reported
+there, not refused, and a step where it is zero leaves a non-finite state, which `integrate`
+refuses.
 
 $(_GENFUN_FIELD_DOC)
 """
@@ -403,8 +404,8 @@ Returns a named tuple:
 - `min_caustic`: the minimum over the steps and the particles of the caustic determinant that the
   docstring of `C` defines: `det(I - (h/2) J H_G)` at the converged midpoint for
   `PoincareGeneratingVlasov`, `1 + (h²/2) φ''(x_n)` for `Type2GeneratingVlasov` and `1` for
-  `ComposedFlowMapVlasov`; and `caustic_free = min_caustic > 0`. A caustic is reported here, not
-  refused.
+  `ComposedFlowMapVlasov`; and `caustic_free = min_caustic > 0`. A step across a caustic is
+  reported here, not refused.
 - `max_iterations`: the largest Newton count of a field solve.
 - `converged`: `true` when every field solve reports convergence and every particle solve meets
   its stop. An unconverged solve sets it to `false`, and the run goes on.

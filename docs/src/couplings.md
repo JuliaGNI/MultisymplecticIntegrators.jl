@@ -53,8 +53,8 @@ the Fourier coefficients of the slab's potential for the midpoint Gauss law by G
 by the Poincaré generating function of order 2 or 4, or by the type-2 generating function. The
 result reports the smallest caustic margin of the particle steps as `min_caustic`, the margin that
 each coupling's docstring defines, `det(I - (h/2) J H_G)` for the Poincaré generating function; a
-caustic is reported, not refused. The potential `φ` of these couplings is `-ϕ` of the Low
-problems.
+step across a caustic is reported, not refused. The potential `φ` of these couplings is `-ϕ` of
+the Low problems.
 
 ```@autodocs
 Modules = [MultisymplecticIntegrators]
