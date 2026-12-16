@@ -123,7 +123,7 @@ include("../helpers/testsetup.jl")
 
     @testset "Float32 Wave.density type preservation and direct BCs" begin
         # Float64 m and β are converted to typeof(params.c) so Float32 inputs stay Float32
-        for (m, β) in ((1.0, 0.5), (1.0, 0.0), (0.0, 0.5))
+        for (m, β) in ((1.0, 0.5), (1.0, 0.0), (0.0, 0.5), (1.7, 0.0), (1.7, 0.5))
             d32 = Wave.density(; params = (c = 0.5f0,), m = m, β = β)
             u, v, w = 0.3f0, 0.7f0, -0.2f0
             val = d32(u, v, w)

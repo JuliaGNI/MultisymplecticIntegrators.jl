@@ -799,12 +799,13 @@ end
         end
         @test bc_calls[] == 0
 
-        # 3. Off-node lifting_datum interpolation (empty, below, on-node, midpoint, above)
+        # 3. Off-node lifting_datum interpolation (empty, below, on-node, midpoint, above, NaN)
         nodes_d = T[0.1, 0.35, 0.65, 0.9]
         col_d = T[1.2, -0.4, 2.5, 0.8]
         @test M.lifting_datum(col_d, T[], T(0.5), T(7), T(9)) === T(7)
         @test M.lifting_datum(col_d, nodes_d, T(0.05), T(7), T(9)) === T(7)
         @test M.lifting_datum(col_d, nodes_d, T(0.95), T(7), T(9)) === T(9)
+        @test M.lifting_datum(col_d, nodes_d, T(NaN), T(7), T(9)) === col_d[end]
         for i in eachindex(nodes_d)
             @test M.lifting_datum(col_d, nodes_d, nodes_d[i], T(7), T(9)) === col_d[i]
         end

@@ -616,5 +616,31 @@ end
             @test abs(res_io.solution.u[n][1] - gin(tn)) ≤
                   32 * eps(T) * max(one(T), abs(gin(tn)))
         end
+        # Negative-speed InflowOutflow exercises side-2 trace evaluation (a.Φ2, a.Φx2) on component 1
+        neg_prob = LinearTransport.problem(
+            T = T, params = (c = -T(0.5),), timespan = (zero(T), T(0.1)), timestep = h)
+        a_neg = SpatialELMAnsatz(
+            xspan = neg_prob.xspan, nfeatures = 8, features = :tanh,
+            x_boundary = InflowOutflow())
+        int_neg = GeometricIntegrator(
+            neg_prob, SpaceTimeGalerkin(a_neg, CoefficientRestriction()))
+        c_neg = cache(int_neg)
+        te_neg = M.trace_evaluation(c_neg.ansatz)
+        @test te_neg.value[1] === a_neg.Φ2 && te_neg.value[2] === a_neg.Φ
+        @test te_neg.slope[1] === a_neg.Φx2 && te_neg.slope[2] === a_neg.Φx
+        res_neg = integrate(int_neg)
+        @test all(res_neg.stats.converged)
+        nn_neg = length(a_neg.nodes)
+        tr_neg = res_neg.traces[end]
+        @test eltype(tr_neg.u) === T && eltype(tr_neg.w) === T
+        e_ref = M._elm_evaluation(a_neg, a_neg.nodes, [2, 1])
+        u_ref = zeros(T, nn_neg, 2)
+        v_ref = zeros(T, nn_neg, 2)
+        w_ref = zeros(T, nn_neg, 2)
+        M.top_field!(u_ref, v_ref, w_ref, c_neg, e_ref, neg_prob)
+        @test isapprox(tr_neg.u[1:nn_neg], u_ref[:, 1]; rtol = 8 * eps(T))
+        @test isapprox(tr_neg.w[1:nn_neg], w_ref[:, 1]; rtol = 8 * eps(T))
+        u_ex_neg = neg_prob.solutions.u(T(0.1), a_neg.nodes, neg_prob.params)[1:nn_neg]
+        @test maximum(abs, tr_neg.u[1:nn_neg] .- u_ex_neg) < T(1e-3)
     end
 end
