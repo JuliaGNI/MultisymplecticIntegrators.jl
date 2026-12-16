@@ -10,6 +10,7 @@ using GeometricSolutions: GeometricSolution, ntime, timesteps
 const M = MultisymplecticIntegrators
 
 include("../helpers/testsetup.jl")
+include("../helpers/spatial_elm_bounds.jl")
 
 method(a) = SpaceTimeGalerkin(a, CoefficientRestriction())
 
@@ -124,9 +125,7 @@ function step_map(problem, a)
     end
 end
 
-function defect(problem, a, q, p)
-    M.symplecticity_defect(step_map(problem, a), vec(q), vec(p)).defect
-end
+audit(problem, a, q, p) = M.symplecticity_defect(step_map(problem, a), vec(q), vec(p))
 
 charge(q, p) = sum(q[j, 1] * p[j, 2] - q[j, 2] * p[j, 1] for j in axes(q, 1))
 
@@ -151,7 +150,11 @@ end
         converged, err, result = wave_error(problem, a)
         @test converged
         @test length(result.traces) == 40
-        @test err < 1e-4
+        # the Lax estimate of the midpoint scheme on the basis, to first order in the error
+        u, v = exact_fields(problem)
+        @test err ≤
+              galerkin_error_bound(a, sine_gordon_model(parameters(problem).c), problem,
+            40; u, v)
         # the lift is evaluated in the element type of the span
         sides = problem.bcs_function(T(0.3), parameters(problem))
         @test M.dirichlet_lift(sides, 1, T(0.4), problem.xspan) isa NTuple{3, T}
@@ -159,12 +162,14 @@ end
 
     @testset "every family on the Dirichlet wave, $T" for T in (Float64, Float32)
         problem = Wave.problem(T = T, timespan = (zero(T), T(2)), timestep = T(0.05))
+        u, v = exact_fields(problem)
+        model = wave_model(parameters(problem).c)
         for f in M.ELM_FEATURES
             a = SpatialELMAnsatz(xspan = problem.xspan, nfeatures = 20, features = f,
                 ncells = 16, n = 4)
             converged, err, _ = wave_error(problem, a)
             @test converged
-            @test err < 5e-3
+            @test err ≤ galerkin_error_bound(a, model, problem, 40; u, v)
         end
     end
 
@@ -174,20 +179,29 @@ end
             time_scheme = :gauss2)
         converged, err, _ = wave_error(problem, a)
         @test converged
-        @test err < 1e-4
+        u, v = exact_fields(problem)
+        @test err ≤
+              galerkin_error_bound(a, wave_model(parameters(problem).c), problem, 20; u, v)
     end
 
-    @testset "the K62 control" begin
-        problem = Wave.problem(timespan = (0.0, 10.0), timestep = 0.5)
-        energy = map((:midpoint, :newmark_beta16)) do scheme
+    @testset "the K62 control, $T" for T in (Float64, Float32)
+        problem = Wave.problem(T = T, timespan = (zero(T), T(10)), timestep = T(0.5))
+        model = wave_model(parameters(problem).c)
+        # The midpoint rule conserves the quadratic energy, so its drift is the round-off of the
+        # run, and the Newmark scheme above its CFL limit must exceed the same bound.
+        runs = map((:midpoint, :newmark_beta16)) do scheme
             a = SpatialELMAnsatz(xspan = problem.xspan, nfeatures = 16,
                 features = :periodic_rbf, time_scheme = scheme)
             qs, ps, converged = canonical_pairs(problem, a)
             @test all(converged)
-            drift([canonical_energy(problem, a, q, p) for (q, p) in zip(qs, ps)])
+            (; a, qs, ps,
+                E = [canonical_energy(problem, a, q, p) for (q, p) in zip(qs, ps)])
         end
-        @test energy[1] < 1e-10
-        @test energy[2] > 1
+        (; a, qs, ps, E) = runs[1]
+        bound = invariant_drift_bound(a, model, problem, qs, ps, energy_gradient(a, model),
+            energy_rounding(a, model, T)) / abs(E[1])
+        @test drift(runs[1].E) ≤ bound
+        @test drift(runs[2].E) > bound
     end
 
     @testset "ChebyKAN on the linear layer, $T" for T in (Float64, Float32)
@@ -196,12 +210,20 @@ end
             ncells = 24)
         converged, err, _ = wave_error(problem, a)
         @test converged
-        @test err < 2e-3
+        pr = parameters(problem)
+        model = linear_layer_model(pr.ω, pr.a, pr.z2)
+        u, v = exact_fields(problem)
+        @test err ≤ galerkin_error_bound(a, model, problem, 50; u, v)
+        qs, ps, _ = canonical_pairs(problem, a)
+        E = [canonical_energy(problem, a, q, p) for (q, p) in zip(qs, ps)]
+        @test drift(E) ≤
+              invariant_drift_bound(a, model, problem, qs, ps, energy_gradient(a, model),
+            energy_rounding(a, model, T)) / abs(E[1])
+        # in Float32 the floor of the audit lies above 1e-3, where it checks nothing
         if T === Float64
-            qs, ps, _ = canonical_pairs(problem, a)
-            @test drift([canonical_energy(problem, a, q, p) for (q, p) in zip(qs, ps)]) <
-                  1e-12
-            @test defect(problem, a, qs[1], ps[1]) < 1e-9
+            res = audit(problem, a, qs[1], ps[1])
+            @test res.defect ≤ defect_bound(a, model, problem, qs[1], ps[1], qs[2], ps[2],
+                res.DPhi)
         end
     end
 
@@ -210,19 +232,24 @@ end
         a = SpatialELMAnsatz(xspan = problem.xspan, nfeatures = 10, features = :tanh)
         qs, ps, converged = canonical_pairs(problem, a)
         @test all(converged) && length(converged) == 80
+        model = vector_wave_model(0.5, 0.5, 1)
         J = [charge(q, p) for (q, p) in zip(qs, ps)]
-        d = defect(problem, a, qs[1], ps[1])
+        @test maximum(abs.(J .- J[1])) ≤
+              invariant_drift_bound(a, model, problem, qs, ps, charge_gradient,
+            charge_rounding(T))
+        E = [canonical_energy(problem, a, q, p) for (q, p) in zip(qs, ps)]
+        @test drift(E) ≤ energy_drift_bound(a, model, problem, qs, ps, E[1])
+        res = audit(problem, a, qs[1], ps[1])
         if T === Float64
-            @test d < 1e-8
-            @test maximum(abs.(J .- J[1])) < 1e-12
-            @test drift([canonical_energy(problem, a, q, p) for (q, p) in zip(qs, ps)]) <
-                  2e-2
+            @test res.defect ≤
+                  defect_bound(
+                a, model, problem, qs[1], ps[1], qs[2], ps[2], res.DPhi; β = 1)
         else
-            @test maximum(abs.(J .- J[1])) < 1e-12 * 2^29
-            # the linear wave's step map is exactly symplectic: its defect is the audit's floor
+            # The derived floor lies above 1e-2 in Float32, where it checks nothing; the linear
+            # wave's step map is exactly symplectic, and its defect is the audit's floor.
             linear = vector_wave(T; m = 0, β = 0)
             lq, lp, _ = canonical_pairs(linear, a)
-            @test d < 10 * defect(linear, a, lq[1], lp[1])
+            @test res.defect < 10 * audit(linear, a, lq[1], lp[1]).defect
         end
     end
 
@@ -234,24 +261,35 @@ end
             x_boundary = Periodic())
         qs, ps, converged = canonical_pairs(problem, a)
         @test all(converged) && length(converged) == 80
+        pr = parameters(problem)
+        model = vector_wave_model(pr.c, pr.m, pr.β)
+        J = [charge(q, p) for (q, p) in zip(qs, ps)]
+        @test maximum(abs.(J .- J[1])) ≤
+              invariant_drift_bound(a, model, problem, qs, ps, charge_gradient,
+            charge_rounding(T))
+        E = [canonical_energy(problem, a, q, p) for (q, p) in zip(qs, ps)]
+        @test drift(E) ≤ energy_drift_bound(a, model, problem, qs, ps, E[1])
+        # in Float32 the floor of the audit lies above 1e-2, where it checks nothing
         if T === Float64
-            J = [charge(q, p) for (q, p) in zip(qs, ps)]
-            @test defect(problem, a, qs[1], ps[1]) < 1e-8
-            @test maximum(abs.(J .- J[1])) < 1e-12
-            @test drift([canonical_energy(problem, a, q, p) for (q, p) in zip(qs, ps)]) <
-                  5e-3
+            res = audit(problem, a, qs[1], ps[1])
+            @test res.defect ≤
+                  defect_bound(
+                a, model, problem, qs[1], ps[1], qs[2], ps[2], res.DPhi; β = pr.β)
         end
 
         rotating = PeriodicVectorWave.problem(T = T, timespan = (zero(T), T(2)),
             timestep = T(0.05))
-        bound = T === Float64 ? 1e-12 : 1e-12 * 2^29
+        pr = parameters(rotating)
+        model = vector_wave_model(pr.c, pr.m, pr.β)
         for f in M.ELM_FEATURES
             b = SpatialELMAnsatz(xspan = rotating.xspan, nfeatures = 12, features = f,
                 x_boundary = Periodic())
             qs, ps, converged = canonical_pairs(rotating, b)
             @test all(converged)
             J = [charge(q, p) for (q, p) in zip(qs, ps)]
-            @test maximum(abs.(J .- J[1])) < bound
+            @test maximum(abs.(J .- J[1])) ≤
+                  invariant_drift_bound(b, model, rotating, qs, ps, charge_gradient,
+                charge_rounding(T))
         end
     end
 
@@ -272,8 +310,14 @@ end
             a.Φx[:, 2] .= Φx0
             return out
         end
-        @test M.symplecticity_defect(moving, vec(qs[1]), vec(ps[1])).defect > 1e-4
-        @test M.symplecticity_defect(static, vec(qs[1]), vec(ps[1])).defect < 1e-8
+        # The static map is symplectic, so its defect is the audit's floor, which the moving basis
+        # must exceed; in Float32 the floor lies above the moving map's defect.
+        res = M.symplecticity_defect(static, vec(qs[1]), vec(ps[1]))
+        bound = defect_bound(
+            a, wave_model(parameters(problem).c), problem, qs[1], ps[1], qs[2],
+            ps[2], res.DPhi)
+        @test res.defect ≤ bound
+        @test M.symplecticity_defect(moving, vec(qs[1]), vec(ps[1])).defect > bound
     end
 
     @testset "the transported Gaussian, $T, c = $c" for T in (Float64, Float32),
@@ -327,7 +371,9 @@ end
             (label = label, dof = M.total_free_coefficients(method(ansatz), problem),
                 error = sqrt(sum(w .* (u .- e) .^ 2) / sum(w .* e .^ 2)))
         end
-        @test records[1].error < 5e-3
+        u, v = exact_fields(problem)
+        @test records[1].error ≤
+              galerkin_error_bound(a, wave_model(parameters(problem).c), problem, 40; u, v)
         summary = pareto_frontier_summary(collect(records))
         @info "equal-DOF baseline on the Dirichlet wave, h = 0.05, t = 2, quadratic time basis" records summary.rows
     end
