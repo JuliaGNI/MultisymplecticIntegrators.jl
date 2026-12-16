@@ -62,6 +62,7 @@ Pages = ["src/couplings/coefficient_restriction.jl", "src/couplings/fibred_schur
     "src/couplings/low_variational.jl",
     "src/couplings/low_variational_2d.jl",
     "src/couplings/low_variational_3d.jl",
+    "src/couplings/vlasov_maxwell_splitting.jl",
     "src/couplings/vlasov_genfun.jl",
     "src/couplings/weak_multipliers.jl",
     "src/couplings/fixed_boundary.jl",

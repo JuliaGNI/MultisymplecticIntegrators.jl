@@ -77,6 +77,9 @@ export FibredLagrangianProblem, LinearisedParityVlasov, vspan
 include("problems/low_vlasov_problem.jl")
 export LowVlasovProblem, LowVlasov2DProblem, LowVlasov3DProblem, NonlinearVlasovPoisson
 
+include("problems/vlasov_maxwell_1d2v.jl")
+export VlasovMaxwell1D2VProblem
+
 include("problems/separable_problem.jl")
 export SeparableLagrangianPDEProblem
 
@@ -160,6 +163,10 @@ export LowVariationalCoupling
 
 include("couplings/low_variational_2d.jl")
 include("couplings/low_variational_3d.jl")
+
+# the exact Hamiltonian splitting of 1D2V Vlasov–Maxwell with Fourier fields
+include("couplings/vlasov_maxwell_splitting.jl")
+export VlasovMaxwellSplitting
 
 # the 1D1V Fourier-field particle ansatz, its samplers and its generating-function couplings
 include("ansatz/vlasov_genfun.jl")

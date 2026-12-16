@@ -13,6 +13,7 @@ const TESTS = [
         "Low Vlasov 1D1V" => "problems/low_vlasov_1d1v.jl",
         "Low Vlasov 2D2V" => "problems/low_vlasov_2d2v.jl",
         "Low Vlasov 3D3V" => "problems/low_vlasov_3d3v.jl",
+        "Vlasov–Maxwell 1D2V" => "problems/vlasov_maxwell_1d2v.jl",
         "Space-dependent and periodic" => "problems/space_dependent_and_periodic.jl",
         "Vector wave" => "problems/vector_wave.jl",
         "Separable Lagrangian problem" => "problems/separable_problem.jl",
