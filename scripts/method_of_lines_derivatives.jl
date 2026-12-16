@@ -22,23 +22,23 @@ using SimpleSplines: Dirichlet, Free, Periodic
 import ForwardDiff, SymbolicNeuralNetworks, Symbolics
 using LinearAlgebra: BLAS
 
-# Each case: the module of its problem, the problem, the ansatz of a selection and the initial
-# parameters of an ansatz on the problem.
+# Each case: the problem, the ansatz of a selection, the initial parameters of an ansatz on the
+# problem and the keywords of the method.
 const CASES = (
-    (SineGordon, () -> SineGordon.problem(timespan = (0.0, 2.0), timestep = 0.05),
+    (() -> SineGordon.problem(timespan = (0.0, 2.0), timestep = 0.05),
         d -> NestedSymbolicAnsatz(
             NestedSymbolicChain(Affine(1, 1), DictionaryLayer(1, (exp,)),
                 DictionaryLayer(1, (x -> 4atan(x),)));
             x_boundary = Free(), ncells = 64, nq = 6, quadrature_span = (-16, 16),
             derivatives = d),
         (ansatz, problem) -> [SineGordon.lorentz_factor(problem.params), 0.0], (;)),
-    (PeriodicVectorWave, () -> PeriodicVectorWave.problem(timestep = 0.05),
+    (() -> PeriodicVectorWave.problem(timestep = 0.05),
         d -> NestedSymbolicAnsatz(
             NestedSymbolicChain(Linear(4, 2)); x_boundary = Periodic(),
             modes = (1, 3), ncells = 16, nq = 4, derivatives = d),
         (ansatz, problem) -> (a = PeriodicVectorWave.default_parameters().a;
             [a, 0, 0, a, 0, 0, 0, 0]), (;)),
-    (LinearLayer, () -> LinearLayer.problem(timespan = (0.0, 1.0), timestep = 0.05),
+    (() -> LinearLayer.problem(timespan = (0.0, 1.0), timestep = 0.05),
         d -> NestedSymbolicAnsatz(
             nested_symbolic_pr(1, (exp, cos, sin); use_bias = false, channels = (1, 2, 2));
             x_boundary = Dirichlet(), ncells = 16, nq = 4, derivatives = d),
@@ -48,9 +48,11 @@ const CASES = (
 const SELECTIONS = (:forwarddiff, :symbolic)
 
 # One run in this process: the label of the case and of the ansatz's selection, the number of
-# steps, whether every step of both integrations converged, and the three times in seconds.
+# steps, whether every step of both integrations converged, and the three times in seconds. The
+# case's label is the module that defines the initial condition of the problem that the run
+# integrates.
 function run_case(case::Integer, selection::Symbol)
-    mod, problem_of, ansatz_of, start, kwargs = CASES[case]
+    problem_of, ansatz_of, start, kwargs = CASES[case]
     problem = problem_of()
     build = @elapsed ansatz = ansatz_of(selection)
     method = MethodOfLines(ansatz, start(ansatz, problem); kwargs...)
@@ -58,7 +60,8 @@ function run_case(case::Integer, selection::Symbol)
     second = @elapsed result = integrate(problem, method)
     steps = ntime(problem)
     converged = all(first_result.stats.converged) && all(result.stats.converged)
-    return (case = string(nameof(mod)), derivatives = string(ansatz.derivatives),
+    return (case = string(nameof(parentmodule(problem.ics_function))),
+        derivatives = string(ansatz.derivatives),
         steps = steps, converged = converged, build = build, first_call = first_call,
         warm = second / steps)
 end

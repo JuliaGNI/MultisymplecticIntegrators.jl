@@ -185,10 +185,17 @@ end
     cx = ansatz.kernels.slope(input, θ)
     cθ = ansatz.kernels.gradient(input, θ)
     u = [B * c[d] for d in eachindex(c)]
-    w = [B′ * c[d] + B * row_dot(cx, d, slope) for d in eachindex(c)]
+    w = [embedded_slope(ansatz.x_boundary, B, B′, c[d], row_dot(cx, d, slope))
+         for d in eachindex(c)]
     v = [B * row_dot(cθ, d, θ̇) for d in eachindex(c)]
     return u, v, w
 end
+
+# The slope `w` of one component from the chain's value `c` and its derivative `cx` in `x`:
+# `B′ c + B cx` under `Dirichlet()`, and `cx` alone where `B = 1` and `B′ = 0`, so that a value
+# that overflows leaves the slope finite, as under ForwardDiff.
+embedded_slope(::Dirichlet, B, B′, c, cx) = B′ * c + B * cx
+embedded_slope(::Union{Free, Periodic}, B, B′, c, cx) = cx
 
 # The parameters `θ` with the direction `θ̇` in the form that `node_state` reads: with ForwardDiff's
 # derivatives, `θ` seeded with `θ̇` in the second partial and unflattened into the chain's layout;

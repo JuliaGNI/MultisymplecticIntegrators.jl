@@ -49,6 +49,20 @@ struct NestedSymbolicAnsatz{C <: Chain, B, M <: Tuple, S, K}
     quadrature_span::S
     derivatives::Symbol
     kernels::K
+
+    # the selection and the kernels agree, so that dispatch on the kernels' type and a read of
+    # `derivatives` give one answer
+    function NestedSymbolicAnsatz(chain::C, x_boundary::B, modes::M, ncells, nq,
+            quadrature_span::S, derivatives, kernels::K) where {
+            C <: Chain, B, M <: Tuple, S, K}
+        (derivatives === :forwarddiff && kernels === nothing ||
+         derivatives === :symbolic && kernels isa ChainKernels) ||
+            throw(ArgumentError("derivatives = $(repr(derivatives)) does not match kernels " *
+                                "of type $(K): :forwarddiff takes nothing, :symbolic the " *
+                                "ChainKernels of the chain"))
+        return new{C, B, M, S, K}(chain, x_boundary, modes, ncells, nq, quadrature_span,
+            derivatives, kernels)
+    end
 end
 
 """
@@ -212,21 +226,13 @@ function nested_field(::Free, ansatz::NestedSymbolicAnsatz, ps, x, span)
     return ansatz.chain([x], ps)
 end
 
-function nested_field(::Dirichlet, ansatz::NestedSymbolicAnsatz, ps, x, span)
-    a, b = span
-    len = b - a
-    bubble = 4 * (x - a) * (b - x) / len^2
-    ξ = 2 * (x - a) / len - 1
-    return bubble .* ansatz.chain([ξ], ps)
+function nested_field(boundary::Dirichlet, ansatz::NestedSymbolicAnsatz, ps, x, span)
+    input, _, bubble, _ = nested_embedding(boundary, ansatz, x, span)
+    return bubble .* ansatz.chain(input, ps)
 end
 
-function nested_field(::Periodic, ansatz::NestedSymbolicAnsatz, ps, x, span)
-    a, b = span
-    φ = 2 * oftype(x, π) * (x - a) / (b - a)
-    K = length(ansatz.modes)
-    features = [isodd(i) ? cos(ansatz.modes[(i + 1) ÷ 2] * φ) :
-                sin(ansatz.modes[i ÷ 2] * φ)
-                for i in 1:(2K)]
+function nested_field(boundary::Periodic, ansatz::NestedSymbolicAnsatz, ps, x, span)
+    features, _, _, _ = nested_embedding(boundary, ansatz, x, span)
     return ansatz.chain(features, ps)
 end
 

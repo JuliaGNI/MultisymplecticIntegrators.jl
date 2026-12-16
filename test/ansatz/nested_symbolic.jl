@@ -892,6 +892,19 @@ end
             () -> NestedSymbolicAnsatz(kink_chain(); ncells = 4, derivatives = d),
             ArgumentError, r"^derivatives must be :forwarddiff or :symbolic, got ")
     end
+    # the positional constructor takes only a selection with its own kernels
+    fd = NestedSymbolicAnsatz(kink_chain(); ncells = 4)
+    sym = NestedSymbolicAnsatz(kink_chain(); ncells = 4, derivatives = :symbolic)
+    fields(a) = (a.chain, a.x_boundary, a.modes, a.ncells, a.nq, a.quadrature_span)
+    @testset "$(repr(d)) with $(typeof(k))" for (d, k) in (
+        (:symbolic, nothing), (:forwarddiff, sym.kernels), (:zygote, nothing))
+        @test refuses(() -> NestedSymbolicAnsatz(fields(fd)..., d, k), ArgumentError,
+            r"^derivatives = :\w+ does not match kernels of type ")
+    end
+    @test NestedSymbolicAnsatz(fields(fd)..., :forwarddiff, nothing).derivatives ===
+          :forwarddiff
+    @test NestedSymbolicAnsatz(fields(sym)..., :symbolic, sym.kernels).derivatives ===
+          :symbolic
 end
 
 @testset "The parameters of a symbolic ansatz, $(eltype(θ⁰))" for θ⁰ in (
@@ -981,7 +994,26 @@ end
     @testset "$k" for k in (:u, :v, :w, :J)
         @test isfinite.(sym[k]) == isfinite.(fd[k])
         @test all(isfinite, k === :J ? sym[k][finite, :] : sym[k][finite])
+        assert_no_upcast(sym[k], T)
+        assert_no_upcast(fd[k], T)
     end
+end
+
+@testset "The symbolic slope where the value of a linear chain overflows, T = $T" for T in (
+    Float64, Float32)
+    # u = 2x overflows at x = floatmax / 1.5, and its slope w = 2 stays finite
+    problem = SineGordon.problem(T = T)
+    θ, θ̇ = T[2], T[0.5]
+    xs = T[floatmax(T) / 3, floatmax(T) / 1.5]
+    fd, sym = map((:forwarddiff, :symbolic)) do derivatives
+        ansatz = NestedSymbolicAnsatz(NestedSymbolicChain(Linear(1, 1)); ncells = 4,
+            derivatives)
+        node_states(MethodOfLines(ansatz, θ), problem, xs, θ, θ̇)
+    end
+    @test isinf(sym.u[2]) && isinf(fd.u[2])
+    @test sym.w == fd.w == T[2, 2]
+    assert_no_upcast(sym.w, T)
+    assert_no_upcast(sym.u, T)
 end
 
 @testset "The symbolic step equation against ForwardDiff, T = $T" for T in (Float64, Float32)
@@ -1062,7 +1094,10 @@ end
     @test maximum(abs, J .- J[1]) ≤ (T === Float64 ? 1e-12 : 1e-4) * abs(J[1])
     assert_no_upcast(J, T)
     assert_no_upcast(result.solution.u[end], T)
+    assert_no_upcast(result.solution.v[end], T)
+    assert_no_upcast(result.solution.w[end], T)
     assert_no_upcast(result.traces[end], T)
+    assert_no_upcast(result.stats.residuals, T)
     assert_no_upcast(energy_error(problem, method, result.traces), T)
 end
 

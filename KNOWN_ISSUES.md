@@ -1263,7 +1263,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K147 · The residual of a method of lines allocates at every quadrature node in every gradient pass.
 
-- location: `src/core/method_of_lines.jl` `@inline function node_state(ansatz::ForwardDiffNestedAnsatz,`
+- location: `src/core/method_of_lines.jl` `@inline function node_state(`
 - evidence: each evaluation of a node allocates the chain's input (`[x]` or the periodic
   features), the three `u`, `v` and `w` comprehensions of `node_state` and the chain's output, and
   the gradient of the action runs one pass per parameter. The minimum of 5 warm calls of
@@ -1323,3 +1323,15 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   parameters in the constructor of `MethodOfLines`, or gives the bound of an empty residual as zero.
 - kind: defect
 - found: 2026-12-16, the edges of the symbolic derivatives of `NestedSymbolicAnsatz`
+
+### K170 · Under `Dirichlet()`, the field of a `NestedSymbolicAnsatz` is `NaN` on a finite span whose squared length overflows.
+
+- location: `src/ansatz/nested_symbolic.jl` `bubble = 4 * (x - a) * (b - x) / len^2`
+- evidence: the bubble `4(x − a)(b − x)/L²` and its slope square the length `L` before they divide
+  by it, so `L²` is `Inf` for `xspan = (0, 1e160)` in Float64 and `(0, 1f20)` in Float32. At
+  `x = b/3`, `field_state!` of `NestedSymbolicChain(Linear(1, 1))` with `θ = [0.5]` and
+  `xstep = b/100` gives `u = NaN` and `w = NaN`, with `derivatives = :forwarddiff` and with
+  `derivatives = :symbolic` (Julia 1.13.5). A fix divides each factor by `L` before the product,
+  `4 ((x − a)/L) ((b − x)/L)`.
+- kind: found late
+- found: 2026-12-16, the review of the symbolic derivatives of `NestedSymbolicAnsatz`
