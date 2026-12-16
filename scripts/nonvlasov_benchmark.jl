@@ -15,6 +15,11 @@
 # (default `true`; the option takes the value as its next argument). Positional arguments
 # select cases by stem within the selected tag.
 #
+# The driver exits 1 when any run's status is not `ok` — `unconverged`, or `failed` for a case
+# that throws — and names those runs on stderr. A case whose registry entry expects a status
+# other than `ok`, with its reason, does not count; the driver lists it with that reason, and
+# the report marks its status `(expected)`.
+#
 # The cases cover `BoxScheme`, `TensorBSplineAnsatz`, `CoMovingSplineAnsatz`,
 # `NestedSymbolicAnsatz` + `MethodOfLines`, and `VariationalFTTAnsatz`, plus a
 # non-symplectic RK4 control on the same reduced Lagrangian. A further method enters as a
@@ -746,8 +751,10 @@ end
 
 function build_cases()
     cases = NamedTuple[]
-    add!(stem, label, problem, method, tag, fn) = push!(cases,
-        (; stem, label, problem, method, tag, run = fn))
+    # `expected` is the status other than `:ok` that a case is known to end with, and `reason`
+    # says why; such a run does not make the driver exit non-zero.
+    add!(stem, label, problem, method, tag, fn; expected = :ok, reason = "") = push!(cases,
+        (; stem, label, problem, method, tag, run = fn, expected, reason))
 
     # ==== TAG: SMOKE (all 6 non-Vlasov problem families, all methods) ====
 
@@ -935,7 +942,12 @@ function build_cases()
                 timespan = (0.0, 0.3), timestep = 0.015, c = 0.5, m = 0.5, β = 1.0)
             q0 = [0.6, 0.25, 0.45, 0.16, 0.16, 0.5, 0.75, 0.55, 0.17, 0.15]
             q̇0 = [0.0, 0.70, 0.15, 0.0, 0.0, 0.0, -0.70, -0.15, 0.0, 0.0]
-            ans = VariationalFTTAnsatz(q0, q̇0; nq = 24, inertia = 1e-4)
+            # The factors are Gaussians of standard deviation ≈ 0.036 in `x`. At `nq = 48`
+            # the tensor rule gives the energy of the field to six digits; at `nq = 24` it
+            # is 1.3 % off. The field error that remains at `nq = 48`, 1.73 at `t = 0.3`, is
+            # the reduced model's: a second integrator of the same reduced Lagrangian gives
+            # the same error, as `scripts/vftt_2d_resolution.jl` prints.
+            ans = VariationalFTTAnsatz(q0, q̇0; nq = 48, inertia = 1e-4)
             function oracle(N, dt)
                 x2, _, _ = periodic_fourier_grid(N, (0.0, 1.0))
                 u0_2d = [Float64(MultisymplecticIntegrators.vftt_field(p, ans, q0, (
@@ -1271,7 +1283,11 @@ function build_cases()
                     ω_exact = pp.ω)
                 rec["physics"]["mu"] = μ_val
                 rec
-            end)
+            end;
+            expected = μ_val ≤ 1e-6 ? :unconverged : :ok,
+            reason = μ_val ≤ 1e-6 ?
+                     "the sweep runs μ below the range where the step solve converges: " *
+                     "at μ ≤ 1e-6 its line search fails from the first step" : "")
 
         add!("anchor-vftt-inertia-$(tag_str)",
             "Separable 2D φ⁴ · VariationalFTT ε=$(tag_str)", :separable, :vftt,
@@ -1391,7 +1407,9 @@ function write_nonvlasov_report(records::Vector{Dict{String, Any}}, tag::String)
                 "relative L² error on the oracle's nodes. A physics key `<key>_exact` is " *
                 "the value of `<key>` on the exact solution, and `oracle_refinement_diff` " *
                 "is the difference between the oracle and its refinement with twice the " *
-                "modes and half the time step, in the norm of `field err`.\n")
+                "modes and half the time step, in the norm of `field err`. A status marked " *
+                "`(expected)` is one that the case's registry entry expects, with the " *
+                "reason that its archive holds as `expected_reason`.\n")
             println(io,
                 "| stem | problem | method | DOFs | status | error kind | field err | " *
                 "E osc | E drift slope | symp defect | rev defect | ms residual | " *
@@ -1405,8 +1423,10 @@ function write_nonvlasov_report(records::Vector{Dict{String, Any}}, tag::String)
                      if r["physics"][k] isa Real && isfinite(r["physics"][k])],
                     ", ")
                 isempty(pstr) && (pstr = "—")
+                st = string(r["status"])
+                st != "ok" && st == r["expected_status"] && (st *= " (expected)")
                 println(io, "| `", r["stem"], "` | ", r["problem"], " | ", r["method"],
-                    " | ", r["dofs"], " | ", r["status"], " | ", r["error_kind"], " | ",
+                    " | ", r["dofs"], " | ", st, " | ", r["error_kind"], " | ",
                     _fmt(r["final_field_error"]), " | ", _fmt(r["energy_osc"]), " | ",
                     _fmt(r["energy_drift_slope"]), " | ",
                     _fmt(r["symplecticity_defect"]), " | ",
@@ -1507,12 +1527,10 @@ function main(args)
 
     banner("nonvlasov benchmark: $(length(selected)) case(s) into $(RUNS_DIR[])")
     records = Dict{String, Any}[]
-    nfail = 0
     for c in selected
         rec = try
             c.run()
         catch err
-            nfail += 1
             println(stderr, "FAILED $(c.stem): ", sprint(showerror, err))
             _make_record(; stem = c.stem, label = c.label, problem = c.problem,
                 method = c.method, tag = c.tag, dofs = 0, horizon = NaN, dt = NaN,
@@ -1522,6 +1540,8 @@ function main(args)
                 energy_drift_slope = NaN, energy_total_drift = NaN,
                 notes = first(split(sprint(showerror, err), '\n')))
         end
+        rec["expected_status"] = string(c.expected)
+        rec["expected_reason"] = c.reason
         path = store_run!(c.stem, rec)
         report_path(string(rec["status"]), path)
         push!(records, rec)
@@ -1533,7 +1553,18 @@ function main(args)
             report_path("figure", fig_path)
         end
     end
-    return nfail == 0 ? 0 : 1
+    # A run whose status is not `ok` makes the driver exit non-zero, unless its case expects
+    # that status.
+    status(r) = string(r["status"])
+    for r in records
+        status(r) != "ok" && status(r) == r["expected_status"] &&
+            println(stderr, "expected $(status(r)): $(r["stem"]) — $(r["expected_reason"])")
+    end
+    unexpected = filter(r -> status(r) ∉ ("ok", r["expected_status"]), records)
+    for r in unexpected
+        println(stderr, "NOT OK $(status(r)): $(r["stem"])")
+    end
+    return isempty(unexpected) ? 0 : 1
 end
 
 abspath(PROGRAM_FILE) == abspath(@__FILE__) && exit(main(ARGS))

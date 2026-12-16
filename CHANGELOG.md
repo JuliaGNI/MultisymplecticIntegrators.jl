@@ -387,7 +387,8 @@ keeping.
 ### New Features
 
 - **Non-Vlasov physics and structure-preservation benchmark suite (`scripts/nonvlasov_benchmark.jl`,
-  `scripts/physics_diagnostics.jl`, `scripts/spectral_oracles.jl`).** Adds an independent
+  `scripts/physics_diagnostics.jl`, `scripts/spectral_oracles.jl`,
+  `scripts/vftt_2d_resolution.jl`).** Adds an independent
   physics and geometric-structure benchmark harness for the six non-Vlasov problem families (`Wave`,
   `VectorWave`/`PeriodicVectorWave`, `SineGordon`, `LinearTransport`, `LinearLayer`, and
   `SeparableLagrangianPDEProblem`), kept separate from the existing benchmark matrix; wall-time
@@ -420,10 +421,26 @@ keeping.
     solution as `<key>_exact`, so that a metric the solution itself moves is visible as such.
     `MethodOfLines` runs archive the energy of their midpoint traces at the midpoint times, as the
     `VariationalFTTAnsatz` runs do, and the RK4 control's energy is that of the same reduced
-    Lagrangian. A run that does not converge exits 0 with status `unconverged` and is left out of
-    the figures; a case that throws exits 1. `scripts/Project.toml`
-    adds `AbstractNeuralNetworks = "0.11"` for the benchmark's symbolic chains, and
-    `scripts/README.md` documents all three files.
+    Lagrangian. The driver exits 1 when any run's status is not `ok` (`unconverged`, or `failed`
+    for a case that throws) and names those runs on stderr. A case whose registry entry expects
+    another status (the keywords `expected` and `reason`) does not count: the driver lists it with
+    its reason on stderr, the summary table marks its status `(expected)`, and the archive holds
+    `expected_status` and `expected_reason`. The anchor sweep's three `MethodOfLines` cases at
+    `μ ≤ 1e-6` (`anchor-airy-kinetic-mu0`, `anchor-airy-kinetic-mu1e-08`,
+    `anchor-airy-kinetic-mu1e-06`) expect `unconverged`. A run whose status is not `ok` is left
+    out of the figures. `scripts/Project.toml` adds `AbstractNeuralNetworks = "0.11"` for the
+    benchmark's symbolic chains.
+  - `scripts/vftt_2d_resolution.jl` splits the field error of the case `sep-2d-vftt-smoke` into
+    three parts, at each `nq` it is given (default 24, 48, 96): the error of the tensor rule (the
+    energy of the initial state on `nq` and on 256 nodes per axis), the time error of the midpoint
+    rule (against an RK4 integration of the same reduced Lagrangian), and the error of the reduced
+    model (both integrations against the spectral reference, whose own error it prints). On this
+    tree (Julia 1.13.5), at `nq = 24` the rule's energy is 1.3 % off (0.466306 against 0.472397)
+    and the field error at `t = 0.3` is 2.68; at `nq = 48` and `96` the rule is exact to six
+    digits and the error is 1.73 for both integrators; the reference's own error is 4.1e-6. The
+    case's tensor rule is therefore set to resolve its factors: `sep-2d-vftt-smoke` uses
+    `nq = 48`.
+  - `scripts/README.md` documents all four scripts.
 
 - **`MethodOfLines`, the method of lines of a nested symbolic chain, with `NestedSymbolicAnsatz`
   and `fit_parameters`.** The field is `u(t, x) = chain(embed(x); θ(t))` for an
