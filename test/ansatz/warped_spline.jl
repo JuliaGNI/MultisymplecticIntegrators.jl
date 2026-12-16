@@ -343,9 +343,6 @@ end
             forcing = (t, x, p) -> T(0.1) * sin(x - t))
         @test_throws r"^ArgumentError: WarpedSplineAnsatz does not support forced problems \(forcing !== nothing\)$" GeometricIntegrator(
             prob_forced, SpaceTimeGalerkin(a))
-        prob_vw4 = vw_problem(T, 4)
-        @test_throws r"^ArgumentError: a WarpedSplineAnsatz takes a coupled density of at most 3 components, got D = 4$" GeometricIntegrator(
-            prob_vw4, SpaceTimeGalerkin(ll_ansatz(T; nwarp = 1)))
         O = T === Float64 ? Float32 : Float64
         @test_throws r"^ArgumentError: the ansatz element type .* does not match the problem's .*$" GeometricIntegrator(
             prob, SpaceTimeGalerkin(sg_ansatz(O)))
@@ -381,6 +378,11 @@ end
         @test_throws r"^ArgumentError: TangentAdjoint needs one time cell of degree 1, got degree 2 on 1 time cells$" GeometricIntegrator(
             lt, SpaceTimeGalerkin(
                 WarpedSplineAnsatz(degree = (2, 3), ncells = 1,
+                    xmesh = graded_periodic_mesh(T, 18, T(π)), nwarp = 0),
+                TangentAdjoint()))
+        @test_throws r"^ArgumentError: TangentAdjoint needs one time cell of degree 1, got degree 1 on 2 time cells$" GeometricIntegrator(
+            lt, SpaceTimeGalerkin(
+                WarpedSplineAnsatz(degree = (1, 3), ncells = 2,
                     xmesh = graded_periodic_mesh(T, 18, T(π)), nwarp = 0),
                 TangentAdjoint()))
         cm = CoMovingSplineAnsatz(degree = (1, 3), ncells = 1,
@@ -495,9 +497,9 @@ end
         cases = (
             ("SineGordon", sg_problem(T), eps -> sg_ansatz(T; nwarp = 1, eps_alpha = eps)),
             ("LinearLayer", ll_problem(T), eps -> ll_ansatz(T; nwarp = 2, eps_alpha = eps)),
-            # the coupled density of one, two and three components
+            # the coupled density of one to four components; four takes the `Val(D)` barrier
             (("VectorWave, D = $D", vw_problem(T, D), eps -> vw_ansatz(T; eps_alpha = eps))
-            for D in 1:3)...)
+            for D in 1:4)...)
         for (name, prob, make) in cases, eps_alpha in (0.0, 1e-2)
 
             a = make(eps_alpha)
@@ -648,10 +650,15 @@ end
         if T === Float64
             int1, c1 = first_slab(prob, method)
             q0, p0 = bottom_vector(c1), entering_momentum(c1)
-            # eps_fd = 1e-4, a step between the truncation of a larger one and the solves' stop
-            # divided by a smaller one
-            audit = symplecticity_defect(step_map(int1, prob, 1e-13), q0, p0; eps_fd = 1e-4)
+            # The audit's error is c·f_abstol/δ + b·δ⁴ for the step δ = eps_fd: the solves' stop
+            # divided by the step, and the truncation of the difference. At f_abstol = 1e-14 and
+            # δ = 6e-5 it is at most 5.7e-11; at δ = 1e-4 the truncation alone gives 9.2e-11.
+            flow = step_map(int1, prob, 1e-14)
+            audit = symplecticity_defect(flow, q0, p0; eps_fd = 6e-5)
             @test audit.defect < 1e-10
+            # a map that scales the momentum it hands on by 1 + 1e-9 is not symplectic
+            scaled = (q, p) -> (s = flow(q, p); (s[1], (1 + 1e-9) .* s[2]))
+            @test symplecticity_defect(scaled, q0, p0; eps_fd = 6e-5).defect > 1e-10
         end
     end
 
@@ -679,14 +686,35 @@ end
             @test MSI.warp_inverse(a, g, zero(T)) === zero(T)
             @test MSI.warp_inverse(a, g, one(T)) === one(T)
         end
+        @testset "the physical points of the trace and the energy at them" begin
+            trace = last(r.traces)
+            ξ = MSI.space_quadrature_nodes(a)
+            @test eltype(trace.x) === T && length(trace.x) == length(ξ)
+            @test maximum(i -> abs(trace.x[i] - test_phi(false, g, ξ[i], zero(T), one(T))),
+                eachindex(ξ)) ≤ 8 * eps(T)
+            ω = MSI.space_quadrature_weights(a)
+            E = map(r.traces) do tr
+                sum(ω[i] * tr.J[i] *
+                    energy_density(prob.density, tr.u[i], tr.v[i], tr.w[i],
+                        merge(prob.params, (; x = tr.x[i])))
+                for i in eachindex(ω)) + tr.mesh
+            end
+            eerr = energy_error(prob, a, r.traces)
+            @test eltype(eerr) === T
+            @test maximum(abs, eerr .- abs.((E .- E[1]) ./ E[1])) ≤ 64 * eps(T)
+        end
         if T === Float64
             int1, c1 = first_slab(prob, method)
             q0, p0 = bottom_vector(c1), entering_momentum(c1)
-            # eps_fd = 5e-4. At f_abstol = 1e-13 the audit's error is the solves' stop divided by
-            # the step: the defect measured 7e-11 at 4e-4 and 5e-4, 1.5e-10 at 3e-4 and at the
-            # default step eps^(1/5), 2.5e-10 at 1e-4, and 5.2e-10 at 1e-3, where truncation rules.
-            audit = symplecticity_defect(step_map(int1, prob, 1e-13), q0, p0; eps_fd = 5e-4)
+            # The audit's error is c·f_abstol/δ + b·δ⁴ for the step δ = eps_fd: the solves' stop
+            # divided by the step, and the truncation of the difference, with c ≤ 0.7 and
+            # b ≈ 510. At f_abstol = 1e-14 and δ = 4e-4 it is about 1.3e-11.
+            flow = step_map(int1, prob, 1e-14)
+            audit = symplecticity_defect(flow, q0, p0; eps_fd = 4e-4)
             @test audit.defect < 1e-10
+            # a map that scales the momentum it hands on by 1 + 1e-9 is not symplectic
+            scaled = (q, p) -> (s = flow(q, p); (s[1], (1 + 1e-9) .* s[2]))
+            @test symplecticity_defect(scaled, q0, p0; eps_fd = 4e-4).defect > 1e-10
         end
     end
 
@@ -777,7 +805,16 @@ end
             if JET.JET_AVAILABLE
                 reports = JET.get_reports(JET.report_opt(residual!, typeof.(args);
                     target_modules = (MultisymplecticIntegrators,)))
-                @test isempty(reports)
+                if prob.density isa MSI.LagrangianDensity
+                    @test isempty(reports)
+                else
+                    # a coupled density reaches the function barrier of `D > 3`, whose `Val(D)`
+                    # is built at run time, as the base's `density_derivatives!` builds it; no
+                    # other call dispatches at run time
+                    barrier = r -> r isa JET.RuntimeDispatchReport &&
+                                   occursin("warped_density_terms!", sprint(show, r))
+                    @test length(reports) == 1 && barrier(only(reports))
+                end
             end
         end
     end

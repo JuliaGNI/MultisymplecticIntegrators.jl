@@ -336,10 +336,6 @@ function check_ansatz(problem::LagrangianPDEProblem{PT}, a::WarpedSplineAnsatz{T
             "density (parameters without key :x)"))
     problem.forcing === nothing || throw(ArgumentError(
         "WarpedSplineAnsatz does not support forced problems (forcing !== nothing)"))
-    D = components(problem)
-    (problem.density isa LagrangianDensity || D ≤ WARPED_COUPLED_COMPONENTS) ||
-        throw(ArgumentError("a WarpedSplineAnsatz takes a coupled density of at most " *
-                            "$WARPED_COUPLED_COMPONENTS components, got D = $D"))
     return nothing
 end
 
@@ -778,10 +774,6 @@ function warped_density_terms!(c::SpaceTimeGalerkinCache{ST}, s::WarpedSplineSla
     return nothing
 end
 
-# The largest component count of a coupled density on a warped slab, whose node tuples are of a
-# length the compiler knows.
-const WARPED_COUPLED_COMPONENTS = 3
-
 """
     slab_residual!(cache, x, problem, nf, sol)
 
@@ -811,8 +803,9 @@ function slab_residual!(c::SpaceTimeGalerkinCache{ST, <:WarpedSplineSlab},
     elseif D == 3
         warped_density_terms!(c, s, density, params, Val(3))
     else
-        throw(ArgumentError("a WarpedSplineAnsatz takes a coupled density of at most " *
-                            "$WARPED_COUPLED_COMPONENTS components, got D = $D"))
+        # a function barrier: the component count of a larger coupled density is known only at
+        # run time
+        warped_density_terms!(c, s, density, params, Val(D))
     end
     slab_weak_form!(s, c.du, c.dv, c.dw, h)
     return nothing

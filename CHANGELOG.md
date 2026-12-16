@@ -403,7 +403,7 @@ keeping.
   `∫∫ (∂_ξ û ψ₁) ∂_t̂ û = 0` for the doubled-field density of `LinearTransport`, on a `Periodic()`
   warp with `nwarp = 0` and one time cell of degree 1: it tracks the shift `c t`, which the
   restricted coupling leaves to the inertia (it freezes the shift at `ε_α > 0`) or to the solver
-  (at `ε_α = 0`, see K152).
+  (at `ε_α = 0`, see K168).
 
 - **`MethodOfLines`, the method of lines of a nested symbolic chain, with `NestedSymbolicAnsatz`
   and `fit_parameters`.** The field is `u(t, x) = chain(embed(x); θ(t))` for an
