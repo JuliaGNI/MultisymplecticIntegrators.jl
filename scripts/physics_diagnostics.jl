@@ -857,16 +857,17 @@ end
 
 Extract the canonical one-step map `(q_n, p_n) -> (q_{n+1}, p_{n+1})` and initial canonical
 state `(q0, p0)` for a `SpaceTimeGalerkin` method with `CoefficientRestriction()` on
-`TensorBSplineAnsatz` or `CoMovingSplineAnsatz`, ready for `symplecticity_defect` and
-`time_reversibility_defect`. A step is accepted where the solver returns `SUCCESS` and the
-cache records the step as converged by the package's residual rule.
+`TensorBSplineAnsatz`, `CoMovingSplineAnsatz`, or `SpatialELMAnsatz`, ready for
+`symplecticity_defect` and `time_reversibility_defect`. A step is accepted where the solver
+returns `SUCCESS` and the cache records the step as converged by the package's residual rule.
 
 Every call of the map takes its step from the first time step of the problem, so the map is
 the one-step map of an autonomous problem; for a time-dependent forcing it repeats the first
 step's forcing. All registered cases are unforced. The same holds for `mol_step_map`.
 """
 function slab_step_map(problem::LagrangianPDEProblem{T},
-        method::SpaceTimeGalerkin{<:Union{TensorBSplineAnsatz, CoMovingSplineAnsatz},
+        method::SpaceTimeGalerkin{
+            <:Union{TensorBSplineAnsatz, CoMovingSplineAnsatz, SpatialELMAnsatz},
             CoefficientRestriction};
         solver_keywords = (f_abstol = 1e-13, f_reltol = 0.0)) where {T}
     int = GeometricIntegrator(problem, method; solver_keywords...)
@@ -877,7 +878,7 @@ function slab_step_map(problem::LagrangianPDEProblem{T},
     # Populate the canonical initial state `(q0, p0)` from step 0.
     MultisymplecticIntegrators.slab_bottom!(c, c.coupling, problem, ansatz(method), solstep)
 
-    if ansatz(method) isa TensorBSplineAnsatz
+    if ansatz(method) isa Union{TensorBSplineAnsatz, SpatialELMAnsatz}
         q0 = Float64.(vec(copy(c.coupling.bottom)))
         p0 = Float64.(vec(copy(c.coupling.flux)))
         sz = size(c.coupling.bottom)
@@ -1099,7 +1100,9 @@ Check, against exact solutions and negative controls that must fail:
    Airy standing wave;
 4. `slab_step_map` with `symplecticity_defect` and `time_reversibility_defect`;
 5. `rk4_manifold_integrate`, whose energy drifts on an anharmonic oscillator at a large step;
-6. `vftt_momentum_and_energies` against 2D grid quadrature, and `vftt_step_map`.
+6. `vftt_momentum_and_energies` against 2D grid quadrature, and `vftt_step_map`;
+7. `slab_step_map` on `SpatialELMAnsatz` with `symplecticity_defect` and
+   `time_reversibility_defect`.
 
 The bounds and their sources (measured values on Julia 1.13.5):
 
@@ -1119,6 +1122,17 @@ The bounds and their sources (measured values on Julia 1.13.5):
   The VFTT step map's `symplecticity_defect < 1e-9` is the finite-difference error at
   `eps_fd = 1e-4` (measured `6.8e-11`); its reversibility `< 1e-11` is round-off (measured
   `8.2e-16`).
+- `SpatialELMAnsatz` `slab_step_map` (`symplecticity_defect < 1e-10`,
+  `time_reversibility_defect < 1e-11`): empirical bounds. The `Wave` slab is linear, so its
+  solve ends at round-off (both defects are the same at `f_abstol` from `1e-10` to `1e-13`),
+  and the symplecticity defect is the round-off of the finite differences, which grows as
+  `1 / eps_fd`. With a unit round-off in each evaluation of the map, that round-off bounds
+  the defect by `(‖DPhi‖₁ + ‖DPhi‖∞) · 2d · (3/2) eps max|z₁| / eps_fd = 3.0e-10` at the
+  default `eps_fd = eps^(1/5)` (both norms `24.2`, `2d = 20`), looser than `1e-10`
+  (measured `8.6e-12`). The reversibility defect (measured `2.3e-14`) equals a unit round-off
+  per step carried through the 4 + 4 steps, `2.3e-14`, so a step's error is not below a unit
+  round-off, and no bound on it is derived here. The damped map gives `5.0e-2` and
+  `1.4e-1`, above the pass bounds.
 
 The Wave, VectorWave, SineGordon and LinearTransport diagnostics are not checked here; the
 benchmark archives their values on each case's exact solution as `<key>_exact` beside the
@@ -1254,6 +1268,22 @@ function selfcheck_physics_diagnostics()
         vstep, vq0, vp0 = vftt_step_map(sp2, vftt2)
         @test symplecticity_defect(vstep, vq0, vp0; eps_fd = 1e-4).defect < 1e-9
         @test time_reversibility_defect(vstep, vq0, vp0; nsteps = 2) < 1e-11
+
+        # 7. SpatialELMAnsatz slab_step_map symplecticity & time-reversibility
+        p_elm = Wave.problem(timespan = (0.0, 0.2), timestep = 0.05, xstep = 0.05)
+        a_elm = SpatialELMAnsatz(xspan = (0.0, 1.0), nfeatures = 10, features = :silu,
+            x_boundary = Dirichlet(), time_scheme = :gauss2, ncells = 16, n = 4)
+        m_elm = SpaceTimeGalerkin(a_elm, CoefficientRestriction())
+        efn, eq0, ep0 = slab_step_map(p_elm, m_elm)
+        @test symplecticity_defect(efn, eq0, ep0).defect < 1e-10
+        @test time_reversibility_defect(efn, eq0, ep0; nsteps = 4) < 1e-11
+        # Negative control: the damped map fails both pass bounds
+        bad_efn(q, p) = begin
+            q1, p1 = efn(q, p)
+            q1, 0.95 .* p1
+        end
+        @test symplecticity_defect(bad_efn, eq0, ep0).defect > 1e-10
+        @test time_reversibility_defect(bad_efn, eq0, ep0; nsteps = 4) > 1e-11
     end
     return nothing
 end
