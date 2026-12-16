@@ -1,8 +1,9 @@
+using ForwardDiff: ForwardDiff
 using GeometricBase: ntime, parameters, timestep
 using GeometricIntegratorsBase: GeometricIntegrator, cache, nlsolution, residual!
 using LinearAlgebra: cond
 using MultisymplecticIntegrators
-using MultisymplecticIntegrators: box_grid, xgrid
+using MultisymplecticIntegrators: RunningError, box_grid, xgrid
 using Random: Xoshiro
 using Test
 
@@ -249,9 +250,10 @@ end
             D = components(problem)
             h = timestep(problem)
             rows = 3 * (nx - 1)
-            new_u = similar(c.u)
-            new_v = similar(c.v)
-            new_w = similar(c.w)
+            ST = eltype(x)
+            new_u = similar(c.u, ST)
+            new_v = similar(c.v, ST)
+            new_w = similar(c.w, ST)
             for d in 1:D, j in 1:nx
 
                 i = (d - 1) * nx + j
@@ -262,7 +264,7 @@ end
                            x[MultisymplecticIntegrators.box_v_index(d, j, nx)]
                 new_w[i] = x[MultisymplecticIntegrators.box_w_index(d, j, nx)]
             end
-            b = zeros(T, 3 * D * (nx - 1))
+            b = zeros(ST, 3 * D * (nx - 1))
             for j in 1:(nx - 1)
                 dx = grid[j + 1] - grid[j]
                 x_mid = (grid[j] + grid[j + 1]) / 2
@@ -340,6 +342,54 @@ end
                 @test _box_alloc(
                     MultisymplecticIntegrators.guess_residual, x, nothing, p, int) == 0
             end
+        end
+
+        # Cross-type residual! (`c !== data`) with ForwardDiff.Dual and RunningError:
+        # nonzero slab data and boundary data must be copied into the auxiliary cache on every call.
+        sg_prob = SineGordon.problem(
+            T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xspan = (zero(T), one(T)), xstep = T(0.2))
+        for prob_ct in (sg_prob, vw_coupled)
+            int_ct = GeometricIntegrator(prob_ct, BoxScheme())
+            data = cache(int_ct)
+            p_ct = parameters(prob_ct)
+            x_ct = T.(2 .* rand(Xoshiro(91), length(nlsolution(int_ct))) .- 1)
+            v_dir = T.(2 .* rand(Xoshiro(92), length(x_ct)) .- 1)
+            x_dual = ForwardDiff.Dual.(x_ct, v_dir)
+            x_re = RunningError{T}.(x_ct)
+            b_ct = similar(x_ct)
+            b_dual = similar(x_dual)
+            b_re = similar(x_re)
+            @test cache(int_ct, eltype(x_dual)) !== data
+            @test cache(int_ct, RunningError{T}) !== data
+            for pass in 1:2
+                seed0 = 100 * pass
+                data.u .= T.(2 .* rand(Xoshiro(seed0 + 1), length(data.u)) .- 1)
+                data.v .= T.(2 .* rand(Xoshiro(seed0 + 2), length(data.v)) .- 1)
+                data.w .= T.(2 .* rand(Xoshiro(seed0 + 3), length(data.w)) .- 1)
+                data.left_u .= T.(rand(Xoshiro(seed0 + 4), length(data.left_u))) .+ T(0.25)
+                data.right_u .= T.(rand(Xoshiro(seed0 + 5), length(data.right_u))) .+
+                                T(0.25)
+                data.left_v .= T.(rand(Xoshiro(seed0 + 6), length(data.left_v))) .+ T(0.25)
+                residual!(b_ct, x_ct, nothing, p_ct, int_ct)
+                residual!(b_dual, x_dual, nothing, p_ct, int_ct)
+                residual!(b_re, x_re, nothing, p_ct, int_ct)
+                b_ref_dual = ref_box_residual(x_dual, data, prob_ct)
+                @test eltype(b_dual) === eltype(x_dual)
+                @test isapprox(ForwardDiff.value.(b_dual), b_ct; rtol = 8 * eps(T))
+                @test isapprox(
+                    ForwardDiff.partials.(b_dual, 1),
+                    ForwardDiff.partials.(b_ref_dual, 1);
+                    rtol = 8 * eps(T))
+                @test eltype(b_re) === RunningError{T}
+                @test isapprox(getfield.(b_re, :value), b_ct; rtol = 8 * eps(T))
+                @test all(e -> isfinite(e.bound) && e.bound > zero(T), b_re)
+            end
+            J_ct = ForwardDiff.jacobian(
+                (out, y) -> residual!(out, y, nothing, p_ct, int_ct), similar(x_ct), x_ct)
+            J_ref = ForwardDiff.jacobian(y -> ref_box_residual(y, data, prob_ct), x_ct)
+            @test eltype(J_ct) === T
+            @test isapprox(J_ct, J_ref; rtol = 8 * eps(T))
         end
 
         # Coupled D = 1 (exercises Val(1) on a non-LagrangianDensity)
