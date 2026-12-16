@@ -321,7 +321,7 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
 
     @testset "the gauge of the zoom and the rigid-shift control, $T" for T in (Float64, Float32)
         problem = problem_1d(T)
-        q, q̇ = T.(START_1D[1]), T.(START_1D[2])
+        q = T.(START_1D[1])
         ansatz = ansatz_1d(T)
         ξ = [(2i - 1) * T(2π) / 192 for i in 1:96]
         points = [zoom_map(problem, ansatz, q, 1, ξi)[1] for ξi in ξ]
