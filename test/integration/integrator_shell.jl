@@ -406,4 +406,45 @@ end
             @test length(tr) == 2
         end
     end
+
+    @testset "copy_trace copies arrays without aliasing across steps, $T" for T in (
+        Float64, Float32)
+        # Direct unit checks on copy_trace for nothing, 3-Vector NamedTuple, and 4-field MOL NamedTuple
+        @test (@inferred MultisymplecticIntegrators.copy_trace(nothing)) === nothing
+        t3 = (u = T[1, 2], v = T[3, 4], w = T[5, 6])
+        c3 = @inferred MultisymplecticIntegrators.copy_trace(t3)
+        @test c3 == t3
+        @test c3.u !== t3.u && c3.v !== t3.v && c3.w !== t3.w
+        t3.u[1] = T(99)
+        @test c3.u[1] == T(1)
+
+        t4 = (u = T[1, 2], v = T[3, 4], w = T[5, 6], anchor = T(0.25))
+        c4 = @inferred MultisymplecticIntegrators.copy_trace(t4)
+        @test c4 == t4
+        @test c4.u !== t4.u && c4.v !== t4.v && c4.w !== t4.w
+        @test c4.anchor === t4.anchor
+        t4.w[2] = T(-7)
+        @test c4.w[2] == T(6)
+
+        # Multi-step integration: stored traces never alias each other or the cache
+        prob = Wave.problem(T = T, timespan = (zero(T), T(0.15)), timestep = T(0.05),
+            xstep = T(0.1))
+        for m in (
+            SpaceTimeGalerkin(TensorBSplineAnsatz(degree = 2, ncells = (2, 6),
+            xspan = (zero(T), one(T)), n = 3)),
+            BoxScheme())
+            int = GeometricIntegrator(prob, m)
+            res = integrate(int)
+            @test length(res.traces) == 3
+            @test res.traces[1].u !== res.traces[2].u
+            @test res.traces[1].v !== res.traces[2].v
+            @test res.traces[1].w !== res.traces[2].w
+            @test res.traces[1].u != res.traces[2].u
+            @test res.traces[2].u != res.traces[3].u
+            live = top_trace(cache(int))
+            @test res.traces[end].u !== live.u
+            @test res.traces[end].v !== live.v
+            @test res.traces[end].w !== live.w
+        end
+    end
 end

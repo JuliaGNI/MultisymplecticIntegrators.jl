@@ -1,7 +1,9 @@
-using GeometricBase: ntime
+using GeometricBase: ntime, parameters, timestep
+using GeometricIntegratorsBase: GeometricIntegrator, cache, nlsolution, residual!
 using LinearAlgebra: cond
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: box_grid, xgrid
+using Random: Xoshiro
 using Test
 
 include("../helpers/testsetup.jl")
@@ -234,5 +236,219 @@ end
         _, solved = box_run("SineGordon"; h = T(1) / 20, dx = T(1) / 20, span = T(1) / 10)
         @test all(solved.stats.converged)
         @test length(solved.stats.iterations) == length(solved.traces)
+    end
+
+    @testset "zero-allocation residual!, guess_residual, Hessian, and edge inputs, $T" for T in (
+        Float64, Float32)
+        _box_alloc(f::F, args...) where {F} = (f(args...); @allocated f(args...))
+
+        # Independent reference box residual formula for scalar/coupled densities
+        function ref_box_residual(x, c, problem)
+            grid = collect(xgrid(problem))
+            nx = length(grid)
+            D = components(problem)
+            h = timestep(problem)
+            rows = 3 * (nx - 1)
+            new_u = similar(c.u)
+            new_v = similar(c.v)
+            new_w = similar(c.w)
+            for d in 1:D, j in 1:nx
+
+                i = (d - 1) * nx + j
+                new_u[i] = j == 1 ? c.left_u[d] :
+                           j == nx ? c.right_u[d] :
+                           x[MultisymplecticIntegrators.box_u_index(d, j, nx)]
+                new_v[i] = j == 1 ? c.left_v[d] :
+                           x[MultisymplecticIntegrators.box_v_index(d, j, nx)]
+                new_w[i] = x[MultisymplecticIntegrators.box_w_index(d, j, nx)]
+            end
+            b = zeros(T, 3 * D * (nx - 1))
+            for j in 1:(nx - 1)
+                dx = grid[j + 1] - grid[j]
+                x_mid = (grid[j] + grid[j + 1]) / 2
+                bp = point_parameters(problem.params, x_mid)
+                u_bar = ntuple(
+                    e -> (c.u[(e - 1) * nx + j] + new_u[(e - 1) * nx + j] +
+                          c.u[(e - 1) * nx + j + 1] + new_u[(e - 1) * nx + j + 1]) / 4,
+                    D)
+                v_bar = ntuple(
+                    e -> (c.v[(e - 1) * nx + j] + new_v[(e - 1) * nx + j] +
+                          c.v[(e - 1) * nx + j + 1] + new_v[(e - 1) * nx + j + 1]) / 4,
+                    D)
+                w_bar = ntuple(
+                    e -> (c.w[(e - 1) * nx + j] + new_w[(e - 1) * nx + j] +
+                          c.w[(e - 1) * nx + j + 1] + new_w[(e - 1) * nx + j + 1]) / 4,
+                    D)
+                pots = problem.density isa LagrangianDensity ?
+                       ntuple(
+                    d -> derivative_u(problem.density, u_bar[d], v_bar[d],
+                        w_bar[d], bp), D) :
+                       derivatives(problem.density, u_bar, v_bar, w_bar, bp).u
+                for d in 1:D
+                    offset = (d - 1) * rows
+                    i0 = (d - 1) * nx + j
+                    i1 = i0 + 1
+                    b[offset + 3 * (j - 1) + 1] = ((new_v[i0] + new_v[i1]) -
+                                                   (c.v[i0] + c.v[i1])) / (2h) -
+                                                  c.c² * ((c.w[i1] + new_w[i1]) -
+                                                   (c.w[i0] + new_w[i0])) / (2dx) -
+                                                  pots[d] / c.λ
+                    b[offset + 3 * (j - 1) + 2] = ((new_u[i0] + new_u[i1]) -
+                                                   (c.u[i0] + c.u[i1])) / (2h) -
+                                                  (c.v[i0] + new_v[i0] + c.v[i1] +
+                                                   new_v[i1]) / 4
+                    b[offset + 3 * (j - 1) + 3] = ((c.u[i1] + new_u[i1]) -
+                                                   (c.u[i0] + new_u[i0])) / (2dx) -
+                                                  (c.w[i0] + new_w[i0] + c.w[i1] +
+                                                   new_w[i1]) / 4
+                end
+            end
+            return b
+        end
+
+        # D = 1 (Wave), D = 2 (VectorWave uncoupled and coupled β = 0.5): 0 B residual!, 0 B guess_residual, exact formula match
+        vw_base = VectorWave.problem(
+            T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xspan = (zero(T), one(T)), xstep = T(0.1))
+        vw_coupled = LagrangianPDEProblem(
+            VectorWave.vector_density(; params = vw_base.params, D = 2, β = T(0.5));
+            D = 2, ics_function = vw_base.ics_function, bcs_function = vw_base.bcs_function,
+            timespan = vw_base.timespan, timestep = vw_base.timestep,
+            xspan = vw_base.xspan, xstep = vw_base.xstep, params = vw_base.params)
+        for prob in (
+            Wave.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xspan = (zero(T), one(T)), xstep = T(0.1)),
+            vw_base, vw_coupled)
+            int = GeometricIntegrator(prob, BoxScheme())
+            c = cache(int)
+            c.u .= T.(2 .* rand(Xoshiro(31), length(c.u)) .- 1)
+            c.v .= T.(2 .* rand(Xoshiro(32), length(c.v)) .- 1)
+            c.w .= T.(2 .* rand(Xoshiro(33), length(c.w)) .- 1)
+            c.left_u .= T.(rand(Xoshiro(34), length(c.left_u)))
+            c.right_u .= T.(rand(Xoshiro(35), length(c.right_u)))
+            c.left_v .= T.(rand(Xoshiro(36), length(c.left_v)))
+            x = T.(2 .* rand(Xoshiro(37), length(nlsolution(int))) .- 1)
+            b = similar(x)
+            p = parameters(prob)
+            residual!(b, x, nothing, p, int)
+            @test eltype(b) === T
+            @test isapprox(b, ref_box_residual(x, c, prob); rtol = 8 * eps(T))
+            # skipped where a run forces `--check-bounds=yes`
+            if Base.JLOptions().check_bounds != 1
+                @test _box_alloc(collect, x) > 0
+                @test _box_alloc(residual!, b, x, nothing, p, int) == 0
+                @test _box_alloc(
+                    MultisymplecticIntegrators.guess_residual, x, nothing, p, int) == 0
+            end
+        end
+
+        # Coupled D = 1 (exercises Val(1) on a non-LagrangianDensity)
+        pars1 = (c = T(0.7), m = T(0.4))
+        dens1 = VectorWave.vector_density(; params = pars1, D = 1, m = pars1.m, β = T(0.5))
+        ics1(xs, _) = (
+            u = [T(0.2) * sin(T(π) * x) for x in xs, _ in 1:1],
+            v = [T(0.1) * cos(T(π) * x) for x in xs, _ in 1:1],
+            w = [T(0.2) * T(π) * cos(T(π) * x) for x in xs, _ in 1:1])
+        bcs1(t, _) = (
+            left = (u = zeros(T, 1), v = T[0.1]), right = (u = zeros(T, 1), v = T[-0.1]))
+        prob1c = LagrangianPDEProblem(
+            dens1; D = 1, ics_function = ics1, bcs_function = bcs1,
+            timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xspan = (zero(T), one(T)), xstep = T(0.2), params = pars1)
+        int1c = GeometricIntegrator(prob1c, BoxScheme())
+        x1c = T.(2 .* rand(Xoshiro(38), length(nlsolution(int1c))) .- 1)
+        b1c = similar(x1c)
+        residual!(b1c, x1c, nothing, parameters(prob1c), int1c)
+        @test isapprox(b1c, ref_box_residual(x1c, cache(int1c), prob1c); rtol = 8 * eps(T))
+        if Base.JLOptions().check_bounds != 1
+            @test _box_alloc(residual!, b1c, x1c, nothing, parameters(prob1c), int1c) == 0
+        end
+
+        # Batched D-partial Dual Hessian for coupled VectorWave density (D = 2, β != 0)
+        vw_params = (c = T(0.7), m = T(1.3), β = T(0.6))
+        vw_dens = VectorWave.vector_density(; params = vw_params, D = 2, m = vw_params.m,
+            β = vw_params.β)
+        u_bar = (T(0.4), T(-0.7))
+        v_bar = (T(0.2), T(-0.3))
+        w_bar = (T(-0.5), T(0.1))
+        H = Matrix{T}(undef, 2, 2)
+        MultisymplecticIntegrators.box_potential_hessian!(
+            H, vw_dens, u_bar, v_bar, w_bar, vw_params, Val(2))
+        # L = ½(v₁² + v₂²) - ½c²(w₁² + w₂²) - ½m²(u₁² + u₂²) - ¼β(u₁² + u₂²)²
+        # ∂L/∂u_d = -(m² + β(u₁² + u₂²)) u_d
+        # ∂²L/(∂u_d ∂u_e) = -(m² + β(u₁² + u₂²)) δ_{de} - 2β u_d u_e
+        r2 = u_bar[1]^2 + u_bar[2]^2
+        H_exact = T[-(vw_params.m^2 + vw_params.β * r2) - 2 * vw_params.β * u_bar[1]^2 -2 * vw_params.β * u_bar[1] * u_bar[2];
+                    -2 * vw_params.β * u_bar[2] * u_bar[1] -(vw_params.m^2 + vw_params.β * r2) - 2 * vw_params.β * u_bar[2]^2]
+        @test eltype(H) === T
+        @test isapprox(H, H_exact; rtol = 8 * eps(T))
+
+        # D = 3 (Val(3)) and D = 4 (scalar & coupled fallback branches in box_residual!)
+        for D in (3, 4), coupled in (false, true)
+
+            pars = (c = T(0.7), m = T(0.4))
+            dens = coupled ?
+                   VectorWave.vector_density(; params = pars, D = D, m = pars.m, β = T(0.5)) :
+                   Wave.density(; params = pars, m = pars.m)
+            ics_fn(xs, _) = (
+                u = [T(0.2) * d * sin(T(π) * x) for x in xs, d in 1:D],
+                v = [T(0.1) * d * cos(T(π) * x) for x in xs, d in 1:D],
+                w = [T(0.2) * d * T(π) * cos(T(π) * x) for x in xs, d in 1:D])
+            bcs_fn(t, _) = (
+                left = (u = zeros(T, D), v = [T(0.1) * d for d in 1:D]),
+                right = (u = zeros(T, D), v = [T(-0.1) * d for d in 1:D]))
+            probD = LagrangianPDEProblem(dens; D = D, ics_function = ics_fn,
+                bcs_function = bcs_fn, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+                xspan = (zero(T), one(T)), xstep = T(0.2), params = pars)
+            intD = GeometricIntegrator(probD, BoxScheme())
+            cD = cache(intD)
+            cD.u .= T.(2 .* rand(Xoshiro(40 + D), length(cD.u)) .- 1)
+            cD.v .= T.(2 .* rand(Xoshiro(50 + D), length(cD.v)) .- 1)
+            cD.w .= T.(2 .* rand(Xoshiro(60 + D), length(cD.w)) .- 1)
+            xD = T.(2 .* rand(Xoshiro(70 + D), length(nlsolution(intD))) .- 1)
+            bD = similar(xD)
+            MultisymplecticIntegrators.box_residual!(bD, xD, cD, probD, nothing)
+            @test eltype(bD) === T
+            @test isapprox(bD, ref_box_residual(xD, cD, probD); rtol = 8 * eps(T))
+            # D == 3 takes the static Val(3) fast path with zero allocations (for both scalar & coupled)
+            if D == 3 && Base.JLOptions().check_bounds != 1
+                @test _box_alloc(residual!, bD, xD, nothing, parameters(probD), intD) == 0
+            end
+            runD = integrate(intD)
+            @test all(runD.stats.converged)
+        end
+
+        # Hostile inputs: 3e±8 scaling and NaN / Inf / -Inf propagation
+        prob_edge = Wave.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xspan = (zero(T), one(T)), xstep = T(0.2))
+        int_edge = GeometricIntegrator(prob_edge, BoxScheme())
+        c_edge = cache(int_edge)
+        u0 = T.(2 .* rand(Xoshiro(81), length(c_edge.u)) .- 1)
+        v0 = T.(2 .* rand(Xoshiro(82), length(c_edge.v)) .- 1)
+        w0 = T.(2 .* rand(Xoshiro(83), length(c_edge.w)) .- 1)
+        x0 = T.(2 .* rand(Xoshiro(84), length(nlsolution(int_edge))) .- 1)
+        b_edge = similar(x0)
+        for s in (T(3e8), T(3e-8))
+            c_edge.u .= s .* u0
+            c_edge.v .= s .* v0
+            c_edge.w .= s .* w0
+            xs = s .* x0
+            MultisymplecticIntegrators.box_residual!(b_edge, xs, c_edge, prob_edge, nothing)
+            @test eltype(b_edge) === T
+            @test all(isfinite, b_edge)
+            @test isapprox(b_edge, ref_box_residual(xs, c_edge, prob_edge); rtol = 8 *
+                                                                                   eps(T))
+        end
+        c_edge.u .= u0
+        c_edge.v .= v0
+        c_edge.w .= w0
+        for bad in (T(NaN), T(Inf), -T(Inf))
+            xbad = copy(x0)
+            xbad[1] = bad
+            MultisymplecticIntegrators.box_residual!(
+                b_edge, xbad, c_edge, prob_edge, nothing)
+            @test eltype(b_edge) === T
+            @test any(!isfinite, b_edge)
+        end
     end
 end
