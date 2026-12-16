@@ -1,5 +1,5 @@
-# The count guards and the normal quantile of the particle loadings of `VlasovMaxwellSplitting`,
-# `HaltonSampler` and `QuietStartSampler`.
+# The count guards of the Vlasov constructors, and the normal quantile of the particle loadings of
+# `VlasovMaxwellSplitting`, `HaltonSampler` and `QuietStartSampler`.
 
 # A count keyword as an `Int`: an integer `≥ 1` that is not a `Bool` and fits in an `Int`.
 function _positive_count(n::Integer, name::Symbol)

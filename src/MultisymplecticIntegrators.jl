@@ -170,7 +170,7 @@ export LowVariationalCoupling
 include("couplings/low_variational_2d.jl")
 include("couplings/low_variational_3d.jl")
 
-# the count guards and the normal quantile of the 1D2V and 1D1V particle loadings
+# the count guards of the Vlasov constructors and the normal quantile of their particle loadings
 include("core/particle_loading.jl")
 
 # the exact Hamiltonian splitting of 1D2V Vlasov–Maxwell with Fourier fields
