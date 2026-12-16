@@ -1388,3 +1388,17 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   it at each time node of each residual evaluation.
 - kind: defect
 - found: #127, the branch verifier
+
+### K169 · `TensorBSplineAnsatz` accepts any `BoundaryCondition` other than `InflowOutflow()`, and a subtype that SimpleSplines cannot build fails late with a `MethodError`.
+
+- location: `src/ansatz/tensor_bspline.jl` `x_boundary isa InflowOutflow &&`
+- evidence: the guard refuses `InflowOutflow()` alone; every other subtype reaches the
+  SimpleSplines basis. With `struct Foreign <: SimpleSplines.BoundaryCondition end`,
+  `TensorBSplineAnsatz(degree = 2, ncells = (2, 10), xspan = (0.0, 1.0), x_boundary = Foreign())`
+  throws `MethodError: no method matching constraint_coefficients(::Foreign)` (Julia 1.13.5,
+  SimpleSplines 0.6.6). `SpatialELMAnsatz` and `NestedSymbolicAnsatz` check `x_boundary` against
+  an allowlist instead. A fix lists the accepted conditions, `Dirichlet()`, `Free()`,
+  `Periodic()`, `Natural()` and `Neumann()`, and throws an `ArgumentError` for any other; the
+  list decides which conditions the ansatz accepts.
+- kind: defect
+- found: #132, the review
