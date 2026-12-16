@@ -44,12 +44,26 @@ method's generator, so two fits that share one method object draw the same point
 them takes one step per batch of `batch` points, and the gradient is the parameter derivative the
 ansatz's block already carries.
 
+## The generating-function Vlasov couplings
+
+`ComposedFlowMapVlasov`, `PoincareGeneratingVlasov` and `Type2GeneratingVlasov` pair with a
+`GeneratingFunctionVlasovAnsatz` alone, as `SpaceTimeGalerkin(ansatz, coupling)`. Each step solves
+the Fourier coefficients of the slab's potential for the midpoint Gauss law by GeometricSolvers'
+`Newton`, then moves every particle on that potential: by a kick-drift-kick composition of shears,
+by the Poincaré generating function of order 2 or 4, or by the type-2 generating function. The
+result reports the smallest caustic margin of the particle steps as `min_caustic`, the margin that
+each coupling's docstring defines, `det(I - (h/2) J H_G)` for the Poincaré generating function; a
+step across a caustic is reported, not refused. The potential `φ` of these couplings is `-ϕ` of
+the Low problems.
+
 ```@autodocs
 Modules = [MultisymplecticIntegrators]
 Pages = ["src/couplings/coefficient_restriction.jl", "src/couplings/fibred_schur.jl",
     "src/couplings/low_variational.jl",
     "src/couplings/low_variational_2d.jl",
     "src/couplings/low_variational_3d.jl",
+    "src/couplings/vlasov_maxwell_splitting.jl",
+    "src/couplings/vlasov_genfun.jl",
     "src/couplings/weak_multipliers.jl",
     "src/couplings/fixed_boundary.jl",
     "src/couplings/hard_constraint_lifting.jl",

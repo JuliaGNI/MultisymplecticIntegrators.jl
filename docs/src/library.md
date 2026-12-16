@@ -12,12 +12,12 @@ The manual is split by source layer, so that no generated page grows without bou
 the page *The round-off bound* holds `core/roundoff.jl`; the page *The ansatz families* holds
 `ansatz/` except `ansatz/rational_chebyshev_kvh.jl`, which *The Koopman–van Hove wavefunction*
 holds, `ansatz/variational_ftt.jl`, which *The variational functional tensor train* holds,
-`ansatz/nested_symbolic.jl` and `ansatz/moving_atoms.jl`; *The method of lines* holds
-`ansatz/nested_symbolic.jl` and `core/method_of_lines.jl`; *The moving-atom ansatz* holds
-`ansatz/moving_atoms.jl`; *Couplings and initial guesses* holds `couplings/` and
-`initial_guess/`; and *Example problems and diagnostics* holds the problem layer,
-`diagnostics.jl`, the submodules of the five example problems and the figures. The page *The slab
-seam* says how the parts of the slab integrator fit together.
+`ansatz/spatial_elm.jl`, which *The spatial ELM ansatz* holds, `ansatz/nested_symbolic.jl` and
+`ansatz/moving_atoms.jl`; *The method of lines* holds `ansatz/nested_symbolic.jl` and
+`core/method_of_lines.jl`; *The moving-atom ansatz* holds `ansatz/moving_atoms.jl`; *Couplings
+and initial guesses* holds `couplings/` and `initial_guess/`; and *Example problems and
+diagnostics* holds the problem layer, `diagnostics.jl`, the submodules of the five example problems
+and the figures. The page *The slab seam* says how the parts of the slab integrator fit together.
 
 Each block that documents the top-level module names the source files of its layer, and Documenter
 matches a file by the end of its path, so a source file that no block names leaves its docstrings
