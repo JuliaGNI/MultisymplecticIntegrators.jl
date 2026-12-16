@@ -92,7 +92,8 @@ end
             r = M.nspace_functions(a)
             σ = a.singular_values
             W = Diagonal(a.qweights)
-            @test opnorm(a.Φ' * W * a.Φ - I) ≤ 10 * eps(T) * σ[1] / σ[r]
+            # the rounding of the `q`-term sums of `Φᵀ W Φ`, as in "orthonormality to round-off"
+            @test opnorm(a.Φ' * W * a.Φ - I) ≤ length(a.nodes) * eps(T)
             F = [M.raw_feature(a, j, x)[1] for x in a.nodes, j in 1:40]
             σF = svdvals(sqrt.(a.qweights) .* F)
             @test r == count(>(a.rtol * σF[1]), σF)
@@ -164,25 +165,32 @@ end
 
     @testset "the derivative basis and the lift, $T" for T in (Float64, Float32)
         xspan = (T(-0.5), T(0.75))
-        for f in M.ELM_FEATURES, bc in (Dirichlet(), Periodic(), Free())
+        nf = 12
+        # Each side multiplies a row of the raw derivatives `Fx` by the transform, whose columns
+        # have a 2-norm of at most `1 / σ_r` and so a 1-norm of at most `√nf / σ_r`. The ForwardDiff
+        # row and the evaluator's row round the chain rule of each feature in at most 4 operations
+        # each, so they differ by at most 8 roundings of `max|Fx|`, and each of the two products
+        # rounds by at most `nf eps(T)` of its sum: `(8 + 2nf) √nf eps(T) max|Fx| / σ_r`. The stored
+        # `Φx = (Fx V Σ⁻¹) R⁻¹` and the evaluator's `Fx (V Σ⁻¹ R⁻¹)` take two products of `nf` terms
+        # and two triangular solves of `r ≤ nf` terms: `(2nf + 2r) √nf eps(T) max|Fx| / σ_r`.
+        for f in M.ELM_FEATURES, bc in (Dirichlet(), Periodic(), Free(), InflowOutflow())
 
-            a = SpatialELMAnsatz(; xspan, nfeatures = 3, features = f, x_boundary = bc)
-            bound = 100 * eps(T) * maximum(abs, a.Φx)
-            @test all(a.nodes) do x
-                maximum(abs.(ForwardDiff.derivative(y -> M.elm_basis(a, y)[1], x) .-
-                             M.elm_basis(a, x)[2])) ≤ bound
-            end
-            # the stored derivative basis is the evaluator's at the nodes
-            @test a.Φx ≈ reduce(vcat, (M.elm_basis(a, x)[2]' for x in a.nodes))
-        end
-        for f in M.ELM_FEATURES, side in (1, 2)
-
-            a = SpatialELMAnsatz(; xspan, nfeatures = 3, features = f,
-                x_boundary = InflowOutflow())
-            bound = 100 * eps(T) * maximum(abs, side == 1 ? a.Φx : a.Φx2)
-            @test all(a.nodes) do x
-                maximum(abs.(ForwardDiff.derivative(y -> M.elm_basis(a, y, side)[1], x) .-
-                             M.elm_basis(a, x, side)[2])) ≤ bound
+            a = SpatialELMAnsatz(; xspan, nfeatures = nf, features = f, x_boundary = bc)
+            r = M.nspace_functions(a)
+            for side in (bc isa InflowOutflow ? (1, 2) : (1,))
+                σ = side == 1 ? a.singular_values : a.singular_values2
+                Fx = M._feature_matrices(a.raw, a.x_boundary, side, a.nodes)[2]
+                unit = eps(T) * maximum(abs, Fx) / σ[r]
+                Φx = side == 1 ? a.Φx : a.Φx2
+                @test all(a.nodes) do x
+                    maximum(abs.(ForwardDiff.derivative(y -> M.elm_basis(a, y, side)[1], x) .-
+                                 M.elm_basis(a, x, side)[2])) ≤ (8 + 2nf) * sqrt(nf) * unit
+                end
+                # the stored derivative basis is the evaluator's at the nodes
+                @test all(enumerate(a.nodes)) do (i, x)
+                    maximum(abs.(Φx[i, :] .- M.elm_basis(a, x, side)[2])) ≤
+                    (2nf + 2r) * sqrt(nf) * unit
+                end
             end
         end
         sides = (
@@ -198,14 +206,25 @@ end
 
     @testset "the raw features of each family, $T" for T in (Float64, Float32)
         a0, L = T(-0.5), T(1.25)
+        nf = 12
+        # `s = (x - a) / L` rounds in 2 operations, and the weight, the bias or the centre of a
+        # feature rounds once on assignment to `T`, which moves `f_j` by at most
+        # `4 eps(T) max|∂_s f_j|`; the activation or the cosine (2 roundings), the envelope (3) and
+        # the sign (1) round `f_j` by at most `6 eps(T) max|f_j|`. The sum is at most
+        # `10 eps(T) (max|f_j| + max|∂_s f_j|)`, the maxima over the nodes.
         for f in M.ELM_FEATURES,
             (bc, kind) in ((Dirichlet(), :dirichlet), (Periodic(), :periodic))
 
-            a = SpatialELMAnsatz(xspan = (a0, a0 + L), nfeatures = 4, features = f,
+            a = SpatialELMAnsatz(xspan = (a0, a0 + L), nfeatures = nf, features = f,
                 x_boundary = bc)
-            @test all(Iterators.product(1:4, a.nodes)) do (j, x)
-                exact = closed_feature(f, kind, 4, j, (big(x) - big(a0)) / big(L), 1234)
-                abs(M.raw_feature(a, j, x)[1] - exact) ≤ 10 * eps(T)
+            @test all(1:nf) do j
+                values = [M.raw_feature(a, j, x) for x in a.nodes]
+                bound = 10 * eps(T) *
+                        (maximum(abs ∘ first, values) + L * maximum(abs ∘ last, values))
+                all(zip(a.nodes, values)) do (x, (fj, _))
+                    s = (big(x) - big(a0)) / big(L)
+                    abs(fj - closed_feature(f, kind, nf, j, s, 1234)) ≤ bound
+                end
             end
             kind === :periodic &&
                 @test all(x -> M.raw_feature(a, 1, x) == (one(T), zero(T)),

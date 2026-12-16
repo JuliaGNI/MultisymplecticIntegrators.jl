@@ -1,3 +1,4 @@
+using LinearAlgebra: Diagonal, I, norm, opnorm
 using MultisymplecticIntegrators
 using SimpleSplines: Dirichlet, Periodic
 using Test
@@ -19,6 +20,45 @@ function relative_error(a, result, exact)
     u = reshape(result.traces[end].u, length(x), :)[:, 1]
     e = exact.(x)
     return sqrt(sum(w .* (u .- e) .^ 2) / sum(w .* e .^ 2))
+end
+
+# The error estimate of the transported field at `t_N = N h`, relative, in Float64 from the stored
+# bases. Component 1 takes the basis `Φ₁` that vanishes at the inflow end `x_in`, and its equation
+# is tested by the adjoint basis `Φ₂`, with `M = Φ₂ᵀ W Φ₁` and `K = Φ₂ᵀ W ∂ₓΦ₁`; the midpoint rule
+# steps `M ċ + c K c = -Φ₂ᵀ W ∂ₜu(t, x_in)` with `G = (M + chK/2)⁻¹ (M - chK/2)`. With `q = u - u(t,
+# x_in)`, its Petrov–Galerkin projection `P q = Φ₁ M⁻¹ Φ₂ᵀ W q` and `ρ = q - P q`, the Lax estimate
+# is `‖e_N‖ ≤ ‖ρ_N‖ + S (‖θ₀‖ + h Σₙ ‖(M + chK/2)⁻¹ rₙ‖)`: `S = maxₖ ‖Gᵏ‖` the stability of the
+# scheme, `θ₀` the gap between the orthogonal projection of the initial datum and `P q₀`, and `rₙ`
+# the residual of the scheme on the coefficients of `P q`. `rₙ` is the spatial consistency error
+# `-c Φ₂ᵀ W ∂ₓρ` of the fixed basis, which has no order in a mesh width, plus the truncation error of
+# the midpoint rule, of second order in `h`.
+function transport_error_bound(a, c, h, N, u, ut)
+    x, w = Float64.(a.nodes), Float64.(a.qweights)
+    inflow_left = c > 0
+    Φ1, Φ1x, Φ2 = inflow_left ? (a.Φ, a.Φx, a.Φ2) : (a.Φ2, a.Φx2, a.Φ)
+    Φ1, Φ1x, Φ2 = Float64.(Φ1), Float64.(Φ1x), Float64.(Φ2)
+    xin = Float64(inflow_left ? a.raw.xspan[1] : a.raw.xspan[2])
+    W = Diagonal(w)
+    M, K = Φ2' * W * Φ1, Φ2' * W * Φ1x
+    A, B = M + (c * h / 2) * K, M - (c * h / 2) * K
+    G = A \ B
+    q(t) = u.(t, x) .- u(t, xin)
+    P(t) = M \ (Φ2' * (W * q(t)))
+    wnorm(v) = sqrt(sum(w .* v .^ 2))
+    S, Gk = 1.0, Matrix{Float64}(I, size(G)...)
+    for _ in 1:N
+        Gk = G * Gk
+        S = max(S, opnorm(Gk))
+    end
+    consistency = sum(0:(N - 1)) do n
+        t0, t1 = n * h, (n + 1) * h
+        rn = M * (P(t1) - P(t0)) / h + c * K * (P(t0) + P(t1)) / 2 +
+             Φ2' * (w .* ut((t0 + t1) / 2, xin))
+        h * norm(A \ rn)
+    end
+    θ0 = norm(P(0.0) - Φ1' * (W * q(0.0)))
+    ρN = q(N * h) .- Φ1 * P(N * h)
+    return (wnorm(ρN) + S * (θ0 + consistency)) / wnorm(u.(N * h, x))
 end
 
 function wave_error(problem, a)
@@ -251,7 +291,11 @@ end
         sides = problem.bcs_function(T(0.3), parameters(problem))
         @test M.inflow_lift(sides, c > 0, T) isa NTuple{3, T}
         exact(t, x) = exp(-(big(x) + 2 - big(c) * big(t))^2) / (2 * sqrt(big(π)))
-        @test relative_error(a, result, x -> T(exact(1, x))) < 5e-2
+        u(t, x) = Float64(exact(t, x))
+        ut(t, x) = Float64(big(c) * (big(x) + 2 - big(c) * big(t)) *
+                           exp(-(big(x) + 2 - big(c) * big(t))^2) / sqrt(big(π)))
+        @test relative_error(a, result, x -> T(exact(1, x))) ≤
+              transport_error_bound(a, c, 0.025, 40, u, ut)
         # component 1 at the inflow end carries the inflow value at every stored step
         g = xgrid(problem)
         i = c > 0 ? firstindex(g) : lastindex(g)
