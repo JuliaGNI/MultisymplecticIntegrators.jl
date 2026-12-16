@@ -85,7 +85,7 @@ data of `u` at a time `t₀ + n h` of the run, `n = 0, …, ntime(problem)`, exc
 nullity above zero. The gauge check evaluates the tangent map in `Float64` whatever the element type
 of the problem, scales each nonzero column to unit norm, and counts the singular values at most
 `1e-11` times the largest, as [`gauge_nullity_audit`](@ref) does: a gauge is a property of the
-chain, not of the precision or of the amplitude of the field. A zero column counts as a gauge.
+ansatz, not of the precision or of the amplitude of the field. A zero column counts as a gauge.
 For moving atoms the check refuses coincident atoms, a zero amplitude, a breather of zero
 amplitude and a width far below the spacing of the nodes, and does not refuse a near overlap,
 which the trace's `θ` monitors.
@@ -209,7 +209,7 @@ tag_level(::Type{MethodOfLinesTag{L}}) where {L} = L
 end
 
 # The parameters `θ`, seeded with the direction `θ̇` in the second partial, unflattened into the
-# chain's layout.
+# chain's layout, or flat where the layout is `nothing`.
 function seeded_parameters(layout, θ::AbstractVector, θ̇::AbstractVector, ::Type{S},
         ::Type{TT}) where {S, TT}
     seeded = [Dual{TT}(S(θ[i]), zero(S), S(θ̇[i])) for i in eachindex(θ)]

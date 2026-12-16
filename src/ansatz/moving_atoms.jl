@@ -15,8 +15,9 @@ into the span. The breather is centred at `x = 0` in absolute coordinates, whate
 is not periodic. The field has one component.
 
 The rule has the `nq` nodes `x_j = a + L(j − 1)/nq` and the weights `L/nq`, `j = 1, …, nq`: the
-rectangle rule, which is the trapezoidal rule of a periodic integrand. The anchor of a [`MethodOfLines`](@ref) acts on the
-centres and the widths, `K+1:3K`, of the Gaussian atoms and on both parameters of the breather.
+rectangle rule, which is the trapezoidal rule of a periodic integrand. The anchor of a
+[`MethodOfLines`](@ref) acts on the centres and the widths, `K+1:3K`, of the Gaussian atoms and on
+both parameters of the breather.
 
 `atoms` is read and checked by `:gaussian` alone; `:breather` ignores it. The constructor throws
 an `ArgumentError` for a `kind` other than `:gaussian` and `:breather`, for `atoms` of
@@ -31,7 +32,7 @@ for the dynamics: at very small amplitudes the absolute stop `8 eps(T)` of a ste
 lower limit of the resolved motion, and amplitudes near `√floatmax(T)`, or a breather with
 `η max|x| ≥ log floatmax(T)`, are outside the domain of the field's arithmetic.
 """
-struct MovingAtomAnsatz{K}
+struct MovingAtomAnsatz{Kind}
     atoms::Int
     nq::Int
 end
@@ -169,7 +170,7 @@ function atom_mass(ansatz::MovingAtomAnsatz, problem::LagrangianPDEProblem{T},
     nodes, weights = nested_quadrature(ansatz, problem)
     span = xspan(problem)
     J = jacobian(ϑ -> [first(nested_field(ansatz, ϑ, x, span)) for x in nodes],
-        convert(Vector{T}, θ))
+        convert(Vector{T}, θ))::Matrix{T}
     J .*= sqrt.(weights)
     for j in axes(J, 2)
         c = norm(view(J, :, j))
