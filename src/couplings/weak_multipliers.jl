@@ -112,7 +112,7 @@ const MultiplierWork{ST} = @NamedTuple{
     target::Matrix{ST}, boundary_target::Matrix{ST}, guess_multiplier::Matrix{ST},
     left_coefficients::Matrix{ST}, right_coefficients::Matrix{ST}, left_slopes::Matrix{ST},
     right_slopes::Matrix{ST}, space_row::Vector{ST}, time_row::Vector{ST},
-    space_work::Vector{ST}, time_work::Vector{ST}}
+    space_work::Vector{ST}, time_work::Vector{ST}, lambda_bottom::Matrix{ST}}
 """The block of a weak-multiplier coupling `C` in the slab cache."""
 struct MultiplierData{ST, C <: MultiplierCoupling} <: CouplingData
     coupling::C
@@ -148,7 +148,7 @@ function coupling_data(c::MultiplierCoupling, a::TensorBSplineAnsatz{T},
     work = (target = zm(qx), boundary_target = zm(2 * qt), guess_multiplier = zm(nλ),
         left_coefficients = zm(nt), right_coefficients = zm(nt), left_slopes = zm(nt),
         right_slopes = zm(nt), space_row = zeros(ST, nx), time_row = zeros(ST, nt),
-        space_work = zeros(ST, qx), time_work = zeros(ST, qt))
+        space_work = zeros(ST, qx), time_work = zeros(ST, qt), lambda_bottom = zm(qx))
     return MultiplierData{ST, typeof(c)}(c, zm(nλ), zm(nλ), zm(qx), zm(2 * nμ), λb, μb,
         least_squares(λb, xw), least_squares(μb, tw), zm(nx), traces, work)
 end
@@ -212,10 +212,12 @@ function add_tensor_load!(b::AbstractVector{ST}, tvec::AbstractVector{ST},
     # No short circuit on a zero entry: for some element types `==` compares the primal part
     # only, as ForwardDiff's `Dual` before 1.0 does, and a skipped entry loses its derivative.
     # Either vector is a load of the slab, so either can carry one.
-    for a in 1:nf
-        s = sgn * tvec[a]
-        for j in 1:nx
-            b[free_index(a, j, d, nf, nx)] += s * xvec[j]
+    d_off = (d - 1) * nf * nx
+    for j in 1:nx
+        s = sgn * xvec[j]
+        base = d_off + (j - 1) * nf
+        for a in 1:nf
+            b[base + a] += s * tvec[a]
         end
     end
     return nothing
@@ -316,13 +318,33 @@ end
 function end_coefficients!(data::MultiplierData{ST}, coeffs::Array{ST, 3},
         nx::Integer, nt::Integer, D::Integer) where {ST}
     w, t = data.work, data.traces
-    for d in 1:D
-        cd = view(coeffs, :, :, d)
+    fill!(w.left_coefficients, zero(ST))
+    fill!(w.right_coefficients, zero(ST))
+    for d in 1:D, j in 1:nx
+
+        ls = t.left_space[j]
+        rs = t.right_space[j]
         for a in 1:nt
-            w.left_coefficients[a, d] = row_dot(cd, a, t.left_space)
-            w.right_coefficients[a, d] = row_dot(cd, a, t.right_space)
-            w.left_slopes[a, d] = row_dot(cd, a, t.left_slope)
-            w.right_slopes[a, d] = row_dot(cd, a, t.right_slope)
+            c_aj = coeffs[a, j, d]
+            w.left_coefficients[a, d] += c_aj * ls
+            w.right_coefficients[a, d] += c_aj * rs
+        end
+    end
+    return nothing
+end
+function end_slopes!(data::MultiplierData{ST}, coeffs::Array{ST, 3},
+        nx::Integer, nt::Integer, D::Integer) where {ST}
+    w, t = data.work, data.traces
+    fill!(w.left_slopes, zero(ST))
+    fill!(w.right_slopes, zero(ST))
+    for d in 1:D, j in 1:nx
+
+        ls = t.left_slope[j]
+        rs = t.right_slope[j]
+        for a in 1:nt
+            c_aj = coeffs[a, j, d]
+            w.left_slopes[a, d] += c_aj * ls
+            w.right_slopes[a, d] += c_aj * rs
         end
     end
     return nothing
@@ -408,6 +430,7 @@ function coupling_guess!(data::MultiplierData{ST}, c::SpaceTimeGalerkinCache{ST}
     end
     nμ == 0 && return nothing
     end_coefficients!(data, c.ansatz.coeffs, nx, nt, D)
+    end_slopes!(data, c.ansatz.coeffs, nx, nt, D)
     for (eidx, esym) in ((1, :left), (2, :right))
         edge_flux!(data, c, problem, eidx, h)
         r₀ = (eidx - 1) * nμ
@@ -465,10 +488,12 @@ function copy_internal_variables!(sol::SolutionStep, c::SpaceTimeGalerkinCache{
     (copyto!(internal(sol).top_multiplier, c.coupling.top_multiplier); nothing)
 end
 function copy_coupling_data!(c::MultiplierData, data::MultiplierData)
+    c === data && return nothing
     c.initial_multiplier .= data.initial_multiplier
     c.bottom_load .= data.bottom_load
     c.work.target .= data.work.target
     c.work.boundary_target .= data.work.boundary_target
+    c.work.lambda_bottom .= data.work.lambda_bottom
     return nothing
 end
 
@@ -535,15 +560,44 @@ end
 
 function slab_bottom!(c::SpaceTimeGalerkinCache{ST}, data::MultiplierData{ST},
         problem::LagrangianPDEProblem, ansatz::SymbolicAnsatz, sol) where {ST}
-    return slab_bottom!(c, data, problem, ansatz.trace, sol)
+    tr, w = data.traces, data.work
+    tb = ansatz.trace
+    if c.steps == 0
+        w.target .= initial_condition_sample(ST, problem, tb)
+        ics = problem.ics_function(collect(space_quadrature_nodes(tb)), parameters(problem))
+        tr.x_u .= ics.u
+        tr.x_v .= ics.v
+        tr.x_w .= ics.w
+        project_momentum!(data.initial_multiplier, data, problem,
+            c.ansatz.tabulation.space.node)
+    else
+        w.target .= c.trace_u
+        copyto!(data.initial_multiplier, data.top_multiplier)
+    end
+    multiplier_values!(w.lambda_bottom, data.initial_multiplier, data.multiplier_basis)
+    size(data.boundary_basis, 1) == 0 && return nothing
+    tq, h = c.ansatz.tabulation.time, timestep(problem)
+    qt, D, t₀ = nquadrature(tq), size(w.boundary_target, 2), slab_start(problem, sol)
+    for rt in 1:qt
+        bcs = problem.bcs_function(t₀ + h * tq.node[rt], parameters(problem))
+        for d in 1:D
+            w.boundary_target[rt, d] = ST(bcs.left.u[d])
+            w.boundary_target[qt + rt, d] = ST(bcs.right.u[d])
+        end
+    end
+    return nothing
 end
 
 # The multiplier's value at each node of a rule, from its coefficients in the coupling's basis.
 function multiplier_values!(value::AbstractMatrix{ST}, coefficients::AbstractMatrix{ST},
         basis::AbstractMatrix{ST}) where {ST}
-    fill!(value, zero(ST))
-    for d in axes(value, 2), p in axes(coefficients, 1), r in axes(value, 1)
-        value[r, d] += coefficients[p, d] * basis[p, r]
+    for d in axes(value, 2), r in axes(value, 1)
+
+        s = zero(ST)
+        for p in axes(coefficients, 1)
+            s += coefficients[p, d] * basis[p, r]
+        end
+        value[r, d] = s
     end
     return nothing
 end
@@ -558,8 +612,8 @@ function coupling_term!(
     tq, xq = s.tabulation.time, s.tabulation.space
     qt, qx = nquadrature(tq), nquadrature(xq)
     hh = convert(ST, timestep(problem))
+    lb = data.work.lambda_bottom
     coupling_unknowns!(data, x, D)
-    multiplier_values!(s.lambda_bottom, data.initial_multiplier, data.multiplier_basis)
     multiplier_values!(s.lambda_top, data.top_multiplier, data.multiplier_basis)
     multiplier_values!(s.mu_left, view(data.boundary_multiplier, 1:nμ, :),
         data.boundary_basis)
@@ -569,12 +623,12 @@ function coupling_term!(
     # the four boundary loads on the parameter rows
     for i in 1:np
         total = zero(ST)
-        for r in 1:qx, d in 1:D
+        for d in 1:D, r in 1:qx
 
-            total += xq.weight[r] * (s.lambda_bottom[r, d] * s.bottom_J[r, d, i] -
+            total += xq.weight[r] * (lb[r, d] * s.bottom_J[r, d, i] -
                       s.lambda_top[r, d] * s.top_J[r, d, i])
         end
-        for q in 1:qt, d in 1:D
+        for d in 1:D, q in 1:qt
 
             total += hh * tq.weight[q] *
                      (s.mu_left[q, d] * s.left_J[q, d, i] -
@@ -583,27 +637,36 @@ function coupling_term!(
         b[i] += total
     end
     # the bottom constraint, in the rows of the top multiplier: the coupling's carried unknown
-    for d in 1:D, p in 1:nλ
-
-        value = zero(ST)
-        for r in 1:qx
-            value += xq.weight[r] * data.multiplier_basis[p, r] *
-                     (s.bottom_u[r, d] - data.work.target[r, d])
+    for d in 1:D
+        base_top = multiplier_index(np, D, nλ, nμ, :top, d, 1) - 1
+        for p in 1:nλ
+            b[base_top + p] = zero(ST)
         end
-        b[multiplier_index(np, D, nλ, nμ, :top, d, p)] = -value
+        for r in 1:qx
+            w_diff = xq.weight[r] * (s.bottom_u[r, d] - data.work.target[r, d])
+            for p in 1:nλ
+                b[base_top + p] -= data.multiplier_basis[p, r] * w_diff
+            end
+        end
     end
     # the two side constraints
-    for d in 1:D, p in 1:nμ
-
-        left = zero(ST)
-        right = zero(ST)
-        for q in 1:qt
-            ω = hh * tq.weight[q] * data.boundary_basis[p, q]
-            left += ω * (s.left_u[q, d] - data.work.boundary_target[q, d])
-            right += ω * (s.right_u[q, d] - data.work.boundary_target[qt + q, d])
+    for d in 1:D
+        base_left = multiplier_index(np, D, nλ, nμ, :left, d, 1) - 1
+        base_right = multiplier_index(np, D, nλ, nμ, :right, d, 1) - 1
+        for p in 1:nμ
+            b[base_left + p] = zero(ST)
+            b[base_right + p] = zero(ST)
         end
-        b[multiplier_index(np, D, nλ, nμ, :left, d, p)] = -left
-        b[multiplier_index(np, D, nλ, nμ, :right, d, p)] = -right
+        for q in 1:qt
+            ω = hh * tq.weight[q]
+            wl = ω * (s.left_u[q, d] - data.work.boundary_target[q, d])
+            wr = ω * (s.right_u[q, d] - data.work.boundary_target[qt + q, d])
+            for p in 1:nμ
+                μ_pq = data.boundary_basis[p, q]
+                b[base_left + p] -= μ_pq * wl
+                b[base_right + p] -= μ_pq * wr
+            end
+        end
     end
     return nothing
 end
@@ -732,10 +795,7 @@ function slab_bottom!(c::SpaceTimeGalerkinCache{ST}, data::MultiplierData{ST},
         w.target .= c.trace_u
         copyto!(data.initial_multiplier, data.top_multiplier)
     end
-    for d in axes(data.initial_multiplier, 2)
-        basis_load!(view(data.bottom_load, :, d), data.initial_multiplier,
-            data.multiplier_basis, xt, one(ST), d)
-    end
+    multiplier_values!(w.lambda_bottom, data.initial_multiplier, data.multiplier_basis)
     size(data.boundary_basis, 1) == 0 && return nothing
     h, qt, D = timestep(problem), nquadrature(tt), components(problem)
     t₀ = slab_start(problem, sol)
@@ -759,8 +819,8 @@ function coupling_term!(
     tt, xt = s.trace_tabulation.time, s.trace_tabulation.space
     qt, qx = nquadrature(tt), nquadrature(xt)
     hh = convert(ST, timestep(problem))
+    lb = data.work.lambda_bottom
     coupling_unknowns!(data, x, D)
-    multiplier_values!(s.lambda_bottom, data.initial_multiplier, data.multiplier_basis)
     multiplier_values!(s.lambda_top, data.top_multiplier, data.multiplier_basis)
     multiplier_values!(s.mu_left, view(data.boundary_multiplier, 1:nμ, :),
         data.boundary_basis)
@@ -769,12 +829,12 @@ function coupling_term!(
     # the four surface loads on the parameter rows
     for k in 1:nf
         total = zero(ST)
-        for r in 1:qx, d in 1:D
+        for d in 1:D, r in 1:qx
 
-            total += xt.weight[r] * (s.lambda_bottom[r, d] * s.bottom_J[r, d, k] -
+            total += xt.weight[r] * (lb[r, d] * s.bottom_J[r, d, k] -
                       s.lambda_top[r, d] * s.top_J[r, d, k])
         end
-        for q in 1:qt, d in 1:D
+        for d in 1:D, q in 1:qt
 
             total += hh * tt.weight[q] *
                      (s.mu_left[q, d] * s.left_J[q, d, k] -
@@ -783,27 +843,36 @@ function coupling_term!(
         b[k] += total
     end
     # the bottom constraint, in the rows of the top multiplier: the coupling's carried unknown
-    for d in 1:D, p in 1:nλ
-
-        value = zero(ST)
-        for r in 1:qx
-            value += xt.weight[r] * data.multiplier_basis[p, r] *
-                     (s.bottom_u[r, d] - data.work.target[r, d])
+    for d in 1:D
+        base_top = multiplier_index(nf, D, nλ, nμ, :top, d, 1) - 1
+        for p in 1:nλ
+            b[base_top + p] = zero(ST)
         end
-        b[multiplier_index(nf, D, nλ, nμ, :top, d, p)] = -value
+        for r in 1:qx
+            w_diff = xt.weight[r] * (s.bottom_u[r, d] - data.work.target[r, d])
+            for p in 1:nλ
+                b[base_top + p] -= data.multiplier_basis[p, r] * w_diff
+            end
+        end
     end
     # the two side constraints
-    for d in 1:D, p in 1:nμ
-
-        left = zero(ST)
-        right = zero(ST)
-        for q in 1:qt
-            ω = hh * tt.weight[q] * data.boundary_basis[p, q]
-            left += ω * (s.left_u[q, d] - data.work.boundary_target[q, d])
-            right += ω * (s.right_u[q, d] - data.work.boundary_target[qt + q, d])
+    for d in 1:D
+        base_left = multiplier_index(nf, D, nλ, nμ, :left, d, 1) - 1
+        base_right = multiplier_index(nf, D, nλ, nμ, :right, d, 1) - 1
+        for p in 1:nμ
+            b[base_left + p] = zero(ST)
+            b[base_right + p] = zero(ST)
         end
-        b[multiplier_index(nf, D, nλ, nμ, :left, d, p)] = -left
-        b[multiplier_index(nf, D, nλ, nμ, :right, d, p)] = -right
+        for q in 1:qt
+            ω = hh * tt.weight[q]
+            wl = ω * (s.left_u[q, d] - data.work.boundary_target[q, d])
+            wr = ω * (s.right_u[q, d] - data.work.boundary_target[qt + q, d])
+            for p in 1:nμ
+                μ_pq = data.boundary_basis[p, q]
+                b[base_left + p] -= μ_pq * wl
+                b[base_right + p] -= μ_pq * wr
+            end
+        end
     end
     return nothing
 end
