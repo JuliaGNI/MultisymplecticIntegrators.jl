@@ -449,6 +449,29 @@ keeping.
   is zero, and not its amplitude, so two ranks of equal centres and widths stay degenerate.
   `energy_error` has a method for the result.
 
+- **The zoom-composed ansatz (`ZoomComposedAnsatz`), and Dirichlet sides and a harmonic trap for
+  `SeparableLagrangianPDEProblem`.** The problem takes `x_boundary = Periodic()` or
+  `Dirichlet()`, and `trap`, one frequency `ω_μ ≥ 0` per axis, which adds
+  `−½ Σ_μ (ω_μ² (x_μ − x̄_μ)² − c ω_μ) u²` to the density, centred on the box; the shift `c ω_μ`
+  puts the ground level of the trap's oscillator at zero for every `c`. `parameters` returns
+  `(c, m, β, trap)`; the defaults are the periodic box with no trap, so a problem built without the
+  new keywords has the fields and the action it had. `integrate` refuses a `VariationalFTTAnsatz` on
+  a Dirichlet box or with a nonzero trap. `ZoomComposedAnsatz(q₀, q̇₀; nq, width, zoom_max = 0.82,
+  inertia = 2e-3)` composes, on each axis of a Dirichlet box of one or two dimensions, a warp that
+  fixes both sides and refines the resolution around a moving centre with a sine series in the
+  reference coordinates; its state is the centre and the zoom parameter of each axis and the
+  `M^d` coefficients. Its Lagrangian is the pullback of the density to the `nq^d` midpoint nodes,
+  plus an inertia on the warp entries that keeps the mass matrix nonsingular where the field
+  vanishes. `integrate(problem, ZoomComposedAnsatz(…))` steps it with the midpoint variational
+  integrator of the tensor train, whose step, stop and run it shares, and returns its fields and
+  `R_perp`, the normal-manifold residual of each state at the physical nodes, with the curvature
+  of the field along the velocity. On the 1+1D packet of `M = 10`, `nq = 96` and 35 steps of
+  `h = 0.04`, measured on Julia 1.13.5 in `Float64`: every step converges, the relative energy
+  deviation stays below `1.4e-3`, the condition number of the mass matrix below `842`, and the
+  relative L² error of the final field against a spectral Yoshida-4 reference of 96 modes is
+  `0.085`, in `Float32` too; the 2+1D trapped pulse of `M = 7`, `nq = 28` and 25 steps gives `1.3e-3`,
+  `718` and `0.180`. `energy_error` has a method for the result.
+
 - **The classical Koopman–van Hove wavefunction of a 1D1V Vlasov–Poisson problem
   (`RationalChebyshevKvHAnsatz`).** `integrate(problem::LowVlasovProblem,
   RationalChebyshevKvHAnsatz(; Nx, Nv, Lv, Vc = Inf, vanhove = true))` steps the wavefunction

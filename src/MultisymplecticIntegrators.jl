@@ -10,8 +10,9 @@ using LinearAlgebra: Diagonal, I, Symmetric, UpperTriangular, axpy!,
 using SimpleSplines
 import GeometricSolvers
 import DiffRules: diffrule, diffrules
-import ForwardDiff: Chunk, Dual, GradientConfig, HessianConfig, Tag, gradient, gradient!,
-                    hessian!, jacobian, partials as dual_partials, value, ≺
+import ForwardDiff: Chunk, Dual, GradientConfig, HessianConfig, JacobianConfig, Tag,
+                    gradient, gradient!, hessian!, jacobian, partials as dual_partials,
+                    value, ≺
 using SparseArrays
 using Random: AbstractRNG, Xoshiro
 using Symbolics
@@ -163,6 +164,10 @@ include("couplings/low_variational_3d.jl")
 # the gauge-fixed variational functional tensor train of a separable problem, with its own integrate
 include("ansatz/variational_ftt.jl")
 export VariationalFTTAnsatz
+
+# the local-zoom pullback of a Dirichlet sine basis of a separable problem, on the same integrate
+include("ansatz/zoom_composed.jl")
+export ZoomComposedAnsatz
 
 # the 1D1V classical Koopman–van Hove wavefunction on a rational-Chebyshev basis
 include("ansatz/rational_chebyshev_kvh.jl")

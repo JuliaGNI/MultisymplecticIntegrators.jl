@@ -54,9 +54,14 @@ function VariationalFTTAnsatz(q₀::AbstractVector, q̇₀::AbstractVector;
     return VariationalFTTAnsatz{S, typeof(ε)}(q, q̇, Int(nq), ε)
 end
 
+# The data of the action of an ansatz of a `SeparableLagrangianPDEProblem` on a box of `d`
+# dimensions, in the problem's element type `T`. The step, the stepper and the run of `integrate`
+# take any such model, and dispatch on it for the Lagrangian, the kinetic energy and the records.
+abstract type SeparableModel{d, T} end
+
 # The data of the action in the problem's element type `T`: the lower corner and the side lengths of
 # the box, the nodes per axis, the parameters of the density and the inertia.
-struct VFTTModel{d, T}
+struct VFTTModel{d, T} <: SeparableModel{d, T}
     lower::NTuple{d, T}
     lengths::NTuple{d, T}
     nq::Int
@@ -244,13 +249,13 @@ function vftt_field(problem::SeparableLagrangianPDEProblem{d, T},
 end
 
 # The kinetic energy at the fixed state `q` as a function of the velocity, for the mass matrix.
-struct VFTTKinetic{M <: VFTTModel, Q <: AbstractVector}
+struct VFTTKinetic{M <: SeparableModel, Q <: AbstractVector}
     model::M
     q::Q
 end
 (f::VFTTKinetic)(q̇) = _vftt_kinetic(f.model, f.q, q̇)
 
-function _vftt_mass_matrix(model::VFTTModel{d, T}, q::AbstractVector) where {d, T}
+function _vftt_mass_matrix(model::SeparableModel{d, T}, q::AbstractVector) where {d, T}
     S = promote_type(T, eltype(q))
     n = length(q)
     f = VFTTKinetic(model, q)
@@ -273,7 +278,7 @@ end
 
 # The discrete action `S(q_n, q_{n+1}) = h L((q_n + q_{n+1}) / 2, (q_{n+1} - q_n) / h)` of one step,
 # as a function of `x = [q_n; q_{n+1}]`.
-struct VFTTAction{M <: VFTTModel, T}
+struct VFTTAction{M <: SeparableModel, T}
     model::M
     h::T
     n::Int
@@ -293,7 +298,7 @@ end
 # solve takes at least two Newton steps: in `Float32` the residual of the extrapolated guess, and
 # the remainder of one Newton step, can already lie below the stop, and a solve that stops there
 # leaves the energy off the `Float64` trace.
-function vftt_stepper(model::VFTTModel{d, T}, h::T, n::Int) where {d, T}
+function vftt_stepper(model::SeparableModel{d, T}, h::T, n::Int) where {d, T}
     S = VFTTAction(model, h, n)
     problem = GeometricSolvers.StationarityProblem(S; E = 1:n, U = (n + 1):(2n))
     method = GeometricSolvers.Newton(; linsolve = GeometricSolvers.LUFactorization(),
@@ -355,22 +360,33 @@ plus its round-off bound, the rule of [`step_converged`](@ref).
 function vftt_step(problem::SeparableLagrangianPDEProblem{d, T},
         ansatz::VariationalFTTAnsatz, q_n::AbstractVector, p_n::AbstractVector;
         guess = nothing) where {d, T}
-    model = vftt_model(problem, ansatz)
-    h = timestep(problem)
+    return _model_step(
+        "vftt_step", vftt_model(problem, ansatz), timestep(problem), q_n, p_n,
+        guess)
+end
+
+# One step of the model from `(q_n, p_n)` in its element type `T`, as `vftt_step` describes it;
+# `fn` names the caller in the error of a step that does not converge.
+function _model_step(fn::String, model::SeparableModel{d, T}, h::T, q_n::AbstractVector,
+        p_n::AbstractVector, guess) where {d, T}
     q = Vector{T}(q_n)
     p = Vector{T}(p_n)
     start = guess === nothing ? q .+ h .* (_vftt_mass_matrix(model, q) \ p) :
             Vector{T}(guess)
     q_next, p_next, residual, success = vftt_step!(vftt_stepper(model, h, length(q)), q, p,
         start)
-    success || error("vftt_step: the step did not converge, residual $residual")
+    success || error("$fn: the step did not converge, residual $residual")
     return q_next, p_next
 end
 
 # The start of a run in the problem's element type: the state, the velocity and the model, with the
-# checks that need `d` and `T`.
+# checks that need `d`, `T` and the boundary condition.
 function vftt_start(problem::SeparableLagrangianPDEProblem{d, T},
         ansatz::VariationalFTTAnsatz) where {d, T}
+    x_boundary(problem) isa Periodic || throw(ArgumentError(
+        "integrate: VariationalFTTAnsatz takes a Periodic() box, got $(x_boundary(problem))"))
+    all(iszero, problem.trap) || throw(ArgumentError(
+        "integrate: VariationalFTTAnsatz takes no trap, got trap = $(problem.trap)"))
     bs = 1 + 2d
     n = length(ansatz.q₀)
     n % bs == 0 || throw(DimensionMismatch(
@@ -416,10 +432,11 @@ residual of any step lies above `8 eps(T)` plus its bound, the rule of
 not end the run.
 
 Throws a `DimensionMismatch` for a state whose length is not `R(1 + 2d)`, and an `ArgumentError`
-for a width that is not positive, for an entry or an inertia that is not finite in `T`, for an
-action, an energy or a mass matrix that is not finite at the start, for a mass matrix at the start
-that `legendre_nondegeneracy` reports degenerate, and for an element type other than `Float32` and
-`Float64`, which `legendre_nondegeneracy` refuses.
+for a problem with `x_boundary = Dirichlet()` or a nonzero trap, for a width that is not positive,
+for an entry or an inertia that is not finite in `T`, for an action, an energy or a mass matrix
+that is not finite at the start, for a mass matrix at the start that `legendre_nondegeneracy`
+reports degenerate, and for an element type other than `Float32` and `Float64`, which
+`legendre_nondegeneracy` refuses.
 
 ```julia
 problem = SeparableLagrangianPDEProblem(; xspan = ((0, 1), (0, 1)), timespan = (0.0, 0.9),
@@ -433,10 +450,23 @@ function integrate(problem::SeparableLagrangianPDEProblem, ansatz::VariationalFT
     return vftt_run(vftt_step!, problem, ansatz)
 end
 
+# The records of a run beside those of every model: none for the tensor train, whose run keeps the
+# fields of its result; `_perp_trace` and `_perp_record!` of another model add `R_perp`.
+_perp_trace(::VFTTModel, ::Int) = nothing
+_perp_record!(::Nothing, ::Int, model, q, q̇) = nothing
+_perp_fields(::Nothing) = (;)
+_perp_fields(R_perp::AbstractVector) = (; R_perp)
+
+function _degeneracy_note(::VFTTModel)
+    "; a positive inertia covers the centres and the widths of a " *
+    "vanishing amplitude, not two ranks of equal centres and widths"
+end
+
 # The run of `integrate`, with the step as an argument: `step!(stepper, q_n, p_n, guess)` returns
-# what `vftt_step!` returns, so that a test can set the status of a step.
+# what `vftt_step!` returns, so that a test can set the status of a step. The ansatz is a
+# `VariationalFTTAnsatz` or a `ZoomComposedAnsatz`, through its `vftt_start`.
 function vftt_run(step!::F, problem::SeparableLagrangianPDEProblem{d, T},
-        ansatz::VariationalFTTAnsatz) where {F, d, T}
+        ansatz) where {F, d, T}
     q₀, q̇₀, model = vftt_start(problem, ansatz)
     L₀, E₀ = _vftt_lagrangian(model, q₀, q̇₀)
     M₀ = _vftt_mass_matrix(model, q₀)
@@ -445,8 +475,7 @@ function vftt_run(step!::F, problem::SeparableLagrangianPDEProblem{d, T},
     audit = legendre_nondegeneracy(M₀)
     audit.nondegenerate || throw(ArgumentError(
         "integrate: the mass matrix at the start is degenerate (smallest singular value " *
-        "$(audit.smin), largest $(audit.smax)); a positive inertia covers the centres and " *
-        "the widths of a vanishing amplitude, not two ranks of equal centres and widths"))
+        "$(audit.smin), largest $(audit.smax))" * _degeneracy_note(model)))
     h = timestep(problem)
     t₀, t₁ = timespan(problem)
     N = ntimesteps(t₀, t₁, h)
@@ -463,6 +492,8 @@ function vftt_run(step!::F, problem::SeparableLagrangianPDEProblem{d, T},
     p[:, 1] = M₀ * q̇₀
     energy[1] = E₀
     cond_M[1] = audit.cond
+    R_perp = _perp_trace(model, N)
+    _perp_record!(R_perp, 1, model, q₀, q̇₀)
     stepper = vftt_stepper(model, h, n)
     converged = true
     for k in 1:N
@@ -473,11 +504,14 @@ function vftt_run(step!::F, problem::SeparableLagrangianPDEProblem{d, T},
         times[k + 1] = t₀ + k * h
         q[:, k + 1] = q_next
         p[:, k + 1] = p_next
-        _, energy[k + 1] = _vftt_lagrangian(model, (q_n .+ q_next) ./ 2, (q_next .- q_n) ./
-                                                                         h)
+        q_mid = (q_n .+ q_next) ./ 2
+        q̇_mid = (q_next .- q_n) ./ h
+        _, energy[k + 1] = _vftt_lagrangian(model, q_mid, q̇_mid)
+        _perp_record!(R_perp, k + 1, model, q_mid, q̇_mid)
         cond_M[k + 1] = vftt_cond(_vftt_mass_matrix(model, q_next))
     end
-    return (; times, q, p, energy, cond_M, residual, bound, converged)
+    return merge((; times, q, p, energy, cond_M), _perp_fields(R_perp),
+        (; residual, bound, converged))
 end
 
 # The condition number of a mass matrix as `legendre_nondegeneracy` reports it, and `NaN` for a

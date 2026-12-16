@@ -1,0 +1,745 @@
+using ForwardDiff
+using GeometricBase: parameters, timestep
+using JET
+using LinearAlgebra: norm, svdvals
+using MultisymplecticIntegrators
+using MultisymplecticIntegrators: zoom_lagrangian, zoom_mass_matrix, zoom_step, zoom_map,
+                                  zoom_inverse, zoom_field, vftt_run, vftt_step!,
+                                  vftt_field,
+                                  vftt_step
+using SimpleSplines: Dirichlet, Periodic
+using Test
+
+include("../helpers/testsetup.jl")
+
+# The warp of one axis, written from its definition: `x(ξ) = a + L (g(ξ) - g(a)) / (g(b) - g(a))`,
+# `g(ξ) = ξ - γ σ tanh((ξ - c) / σ)`, `γ = zoom_max / (1 + exp(-β))`.
+function test_warp(ξ, (a, b), c, β, σ, zoom_max)
+    γ = zoom_max / (1 + exp(-β))
+    g(z) = z - γ * σ * tanh((z - c) / σ)
+    return a + (b - a) * (g(ξ) - g(a)) / (g(b) - g(a))
+end
+
+# The pullback sum of the density of the problem, point by point on the `nq^d` midpoint nodes, in
+# Float64: `x`, `J = ∂x/∂ξ` and `ẋ` by ForwardDiff of `test_warp`, the field from its sine series,
+# and the inertia of the warp entries. Returns `(L, E)`.
+function pullback_sum(problem, M, nq, σ, zoom_max, inertia, q, q̇)
+    sides = xspan(problem)
+    d = length(sides)
+    params = parameters(problem)
+    c, m, β, trap = Float64(params.c), Float64(params.m), Float64(params.β),
+    Float64.(params.trap)
+    q, q̇ = Float64.(q), Float64.(q̇)
+    a = [Float64(s[1]) for s in sides]
+    b = [Float64(s[2]) for s in sides]
+    L = b .- a
+    C = reshape(q[(2d + 1):end], ntuple(_ -> M, d))
+    Ċ = reshape(q̇[(2d + 1):end], ntuple(_ -> M, d))
+    warp(μ, ξ, t) = test_warp(
+        ξ, (a[μ], b[μ]), q[2μ - 1] + t * q̇[2μ - 1], q[2μ] + t * q̇[2μ],
+        Float64(σ), Float64(zoom_max))
+    φ(μ, k, ξ) = sqrt(2 / L[μ]) * sin(k * π * (ξ - a[μ]) / L[μ])
+    φ′(μ, k, ξ) = sqrt(2 / L[μ]) * (k * π / L[μ]) * cos(k * π * (ξ - a[μ]) / L[μ])
+    w = prod(L) / nq^d
+    kinetic, potential = 0.0, 0.0
+    for I in CartesianIndices(ntuple(_ -> nq, d))
+        ξ = [a[μ] + (I[μ] - 0.5) * L[μ] / nq for μ in 1:d]
+        x = [warp(μ, ξ[μ], 0.0) for μ in 1:d]
+        J = [ForwardDiff.derivative(s -> warp(μ, s, 0.0), ξ[μ]) for μ in 1:d]
+        ẋ = [ForwardDiff.derivative(t -> warp(μ, ξ[μ], t), 0.0) for μ in 1:d]
+        U, Ut = 0.0, 0.0
+        Uξ = zeros(d)
+        for K in CartesianIndices(C)
+            basis = prod(φ(μ, K[μ], ξ[μ]) for μ in 1:d)
+            U += C[K] * basis
+            Ut += Ċ[K] * basis
+            for ν in 1:d
+                Uξ[ν] += C[K] *
+                         prod(μ == ν ? φ′(μ, K[μ], ξ[μ]) : φ(μ, K[μ], ξ[μ]) for μ in 1:d)
+            end
+        end
+        ut = Ut - sum(ẋ[ν] / J[ν] * Uξ[ν] for ν in 1:d)
+        ux = Uξ ./ J
+        V = m^2 + sum(trap[μ]^2 * (x[μ] - (a[μ] + b[μ]) / 2)^2 - c * trap[μ] for μ in 1:d)
+        kinetic += w * prod(J) * ut^2 / 2
+        potential += w * prod(J) * (c^2 * sum(abs2, ux) / 2 + V * U^2 / 2 + β * U^4 / 4)
+    end
+    kinetic += Float64(inertia) * sum(abs2, q̇[1:(2d)]) / 2
+    return kinetic - potential, kinetic + potential
+end
+
+# The centre `c₀` of the warp whose image of `c₀` is `target`: eight damped fixed-point steps.
+function centre_start(target, side, β, σ)
+    c = target
+    for _ in 1:8
+        c -= (test_warp(c, side, c, β, σ, 0.82) - target) * 0.8
+    end
+    return c
+end
+
+# The 1+1D packet `u₀ = 0.85 exp(-½((x - π + 0.7)/0.2)²)`, `v₀ = -∂ₓu₀`, and the 2+1D pulse
+# `u₀ = 0.85 exp(-½(((x - π + 0.5)/0.26)² + ((y - π)/0.5)²))`, `v₀ = -∂ₓu₀`.
+packet(x) = 0.85 * exp(-((x - (π - 0.7)) / 0.2)^2 / 2)
+packet_x(x) = -(x - (π - 0.7)) / 0.2^2 * packet(x)
+pulse(x, y) = 0.85 * exp(-(((x - (π - 0.5)) / 0.26)^2 + ((y - π) / 0.5)^2) / 2)
+pulse_x(x, y) = -(x - (π - 0.5)) / 0.26^2 * pulse(x, y)
+pulse_y(x, y) = -(y - π) / 0.5^2 * pulse(x, y)
+
+# The projection of the start on the sine basis at the nodes warped by `α₀`, on `[0, 2π]^d`, with
+# `U_t = v₀(x) + Σ_μ ẋ_μ ∂u₀/∂x_μ` along `α̇₀`, in Float64: `(q₀, q̇₀)`.
+function start_state(d, M, nq; α₀, α̇₀, zoom_max = 0.82, σ = 0.9)
+    a, b = 0.0, 2π
+    L = b - a
+    ξ = [a + (i - 0.5) * L / nq for i in 1:nq]
+    Φ = [sqrt(2 / L) * sin(m * π * (ξi - a) / L) for ξi in ξ, m in 1:M]
+    warp(μ, ξi, t) = test_warp(ξi, (a, b), α₀[2μ - 1] + t * α̇₀[2μ - 1],
+        α₀[2μ] + t * α̇₀[2μ], σ, zoom_max)
+    x = [warp(μ, ξi, 0.0) for ξi in ξ, μ in 1:d]
+    ẋ = [ForwardDiff.derivative(t -> warp(μ, ξi, t), 0.0) for ξi in ξ, μ in 1:d]
+    if d == 1
+        U = packet.(x[:, 1])
+        Ut = -packet_x.(x[:, 1]) .+ ẋ[:, 1] .* packet_x.(x[:, 1])
+        C, Ċ = (L / nq) .* (Φ' * U), (L / nq) .* (Φ' * Ut)
+    else
+        U = [pulse(x[i, 1], x[j, 2]) for i in 1:nq, j in 1:nq]
+        Ut = [-pulse_x(x[i, 1], x[j, 2]) + ẋ[i, 1] * pulse_x(x[i, 1], x[j, 2]) +
+              ẋ[j, 2] * pulse_y(x[i, 1], x[j, 2]) for i in 1:nq, j in 1:nq]
+        C, Ċ = (L / nq)^2 .* (Φ' * U * Φ), (L / nq)^2 .* (Φ' * Ut * Φ)
+    end
+    return [collect(α₀); vec(C)], [collect(α̇₀); vec(Ċ)]
+end
+
+const C0_1D = centre_start(π - 0.7, (0.0, 2π), 1.8, 0.9)
+const C0_2D = centre_start(π - 0.5, (0.0, 2π), 1.8, 0.9)
+const START_1D = start_state(1, 10, 96; α₀ = (C0_1D, 1.8), α̇₀ = (1.0, 0.0))
+const START_2D = start_state(2, 7, 28; α₀ = (C0_2D, 1.8, π, 1.2), α̇₀ = (1.0, 0.0, 0.0, 0.0))
+
+# The spectral Dirichlet reference of the φ⁴ field on `[0, L]^d`, `N` sine modes per axis on the
+# midpoint nodes, by Yoshida's fourth-order composition of the leapfrog step, in Float64: the nodes
+# and the field after `nsteps` steps of `h`.
+function spectral_reference(d, L, h, nsteps; N, c, m², β, ω = 0.0)
+    xs = [(i - 0.5) * L / N for i in 1:N]
+    S = [sqrt(2 / N) * sin(k * π * (i - 0.5) / N) for i in 1:N, k in 1:N]
+    S[:, N] ./= sqrt(2)
+    k² = [(k * π / L)^2 for k in 1:N]
+    if d == 1
+        U = packet.(xs)
+        V = -packet_x.(xs)
+        potential = fill(m², N)
+        laplacian = A -> S * ((-c^2 .* k²) .* (S' * A))
+    else
+        U = [pulse(x, y) for x in xs, y in xs]
+        V = [-pulse_x(x, y) for x in xs, y in xs]
+        potential = [m² + ω^2 * (y - L / 2)^2 - c * ω for x in xs, y in xs]
+        K² = [k²[i] + k²[j] for i in 1:N, j in 1:N]
+        laplacian = A -> S * ((-c^2 .* K²) .* (S' * A * S)) * S'
+    end
+    w1 = 1 / (2 - cbrt(2))
+    w0 = -cbrt(2) * w1
+    cs = (w1 / 2, (w0 + w1) / 2, (w0 + w1) / 2, w1 / 2)
+    ds = (w1, w0, w1)
+    for _ in 1:nsteps
+        for s in 1:3
+            U .+= cs[s] * h .* V
+            V .+= ds[s] * h .* (laplacian(U) .- potential .* U .- β .* U .^ 3)
+        end
+        U .+= cs[4] * h .* V
+    end
+    return xs, U
+end
+
+const REFERENCE_1D = spectral_reference(1, 2π, 0.008, 175; N = 96, c = 1.0, m² = 0.15,
+    β = 0.75)
+const REFERENCE_2D = spectral_reference(2, 2π, 0.01, 100; N = 32, c = 1.0, m² = 0.15,
+    β = 0.75, ω = 4.0)
+
+# The relative L² error of the final field of a run against the reference on its nodes.
+function final_error(problem, ansatz, result, (xs, U))
+    q = result.q[:, end]
+    u = length(xspan(problem)) == 1 ? [zoom_field(problem, ansatz, q, (x,)) for x in xs] :
+        [zoom_field(problem, ansatz, q, (x, y)) for x in xs, y in xs]
+    return norm(u .- U) / norm(U)
+end
+
+function problem_1d(::Type{T}; steps = 35, s = 1) where {T}
+    return SeparableLagrangianPDEProblem(; xspan = ((zero(T), T(2π * s)),),
+        timespan = (zero(T), T(steps * 0.04)), timestep = T(0.04), c = s, m = sqrt(0.15),
+        β = 0.75, x_boundary = Dirichlet())
+end
+
+function problem_2d(::Type{T}; steps = 25) where {T}
+    return SeparableLagrangianPDEProblem(; xspan = ((zero(T), T(2π)), (zero(T), T(2π))),
+        timespan = (zero(T), T(steps * 0.04)), timestep = T(0.04), c = 1, m = sqrt(0.15),
+        β = 0.75, x_boundary = Dirichlet(), trap = (0, 4))
+end
+
+function ansatz_1d(T, (q, q̇) = START_1D; kw...)
+    ZoomComposedAnsatz(T.(q), T.(q̇); nq = 96,
+        width = T(0.9), inertia = T(2e-3), kw...)
+end
+function ansatz_2d(T, (q, q̇) = START_2D; kw...)
+    ZoomComposedAnsatz(T.(q), T.(q̇); nq = 28,
+        width = T(0.9), inertia = T(2e-3), kw...)
+end
+
+# The fields of a result that carry the element type: every one but `converged`.
+typed_fields(result) = Base.structdiff(result, NamedTuple{(:converged,)})
+
+# The deviation of an energy trace from the `Float64` trace, relative to its first energy.
+trace_deviation(energy, energy64) = maximum(abs, energy .- energy64) / abs(energy64[1])
+
+# The step of `vftt_run` that reports the solve of call `j` as failed and returns the values of
+# `vftt_step!` otherwise.
+function fail_at(j)
+    calls = Ref(0)
+    return function (stepper, q_n, p_n, guess)
+        calls[] += 1
+        q_next, p_next, residual, success, bound = vftt_step!(stepper, q_n, p_n, guess)
+        return q_next, p_next, residual, success && calls[] != j, bound
+    end
+end
+
+function step_defect(problem, ansatz, result, eps_fd)
+    symplecticity_defect(
+        (q, p) -> zoom_step(problem, ansatz, q, p), result.q[:, 1], result.p[:, 1]; eps_fd).defect
+end
+
+runs_1d = Dict(T => integrate(problem_1d(T), ansatz_1d(T)) for T in (Float64, Float32))
+runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Float32))
+
+@testset "Zoom-composed ansatz" begin
+    @testset "the pullback action equals the point-by-point sum, d = $d, $T" for d in (1, 2),
+        T in (Float64, Float32)
+
+        sides = d == 1 ? ((T(0.5), T(0.5 + 2π)),) : ((T(0.5), T(0.5 + 2π)), (T(-1), T(2)))
+        problem = SeparableLagrangianPDEProblem(; xspan = sides,
+            timespan = (zero(T), one(T)), timestep = T(0.1), c = 0.5, m = 0.4, β = 0.75,
+            x_boundary = Dirichlet(), trap = d == 1 ? (2.5,) : (0, 4))
+        # distinct centres and zoom parameters per axis, a non-symmetric C and nonzero rates
+        warp, warp_rate = d == 1 ? ([2.1, 0.7], [0.8, -0.4]) :
+                          ([2.1, 0.7, 0.3, -0.5], [0.8, -0.4, -0.6, 0.9])
+        C = d == 1 ? [0.5, -0.3, 0.2, 0.1] :
+            [0.5 -0.3 0.2 0.1; 0.25 0.4 -0.15 0.05; -0.2 0.1 0.3 -0.12; 0.08 -0.06 0.1 0.2]
+        Ċ = d == 1 ? [0.1, 0.3, -0.2, 0.05] : 0.7 .* C' .- 0.1
+        q = T.([warp; vec(C)])
+        q̇ = T.([warp_rate; vec(Ċ)])
+        ansatz = ZoomComposedAnsatz(q, q̇; nq = 16, width = T(0.9), inertia = T(2e-3))
+        L, E = zoom_lagrangian(problem, ansatz, q, q̇)
+        L_ref, E_ref = pullback_sum(problem, 4, 16, T(0.9), T(0.82), T(2e-3), q, q̇)
+        # The Float32 bound is the Float64 bound times eps(Float32) / eps(Float64), rounded up.
+        rtol = T === Float64 ? 1e-12 : 5e-4
+        @test L ≈ L_ref rtol=rtol
+        @test E ≈ E_ref rtol=rtol
+        assert_no_upcast(L, T)
+        assert_no_upcast(E, T)
+    end
+
+    @testset "the static closed form, d = $d, $T" for d in (1, 2), T in (Float64, Float32)
+
+        sides = d == 1 ? ((zero(T), T(2π)),) : ((zero(T), T(2π)), (zero(T), T(3)))
+        problem = SeparableLagrangianPDEProblem(; xspan = sides,
+            timespan = (zero(T), one(T)), timestep = T(0.1), c = 0.8, m = 0.4, β = 0,
+            x_boundary = Dirichlet())
+        M = 10
+        # modes of both parities, and rates of their own
+        C = [(-1)^(k[1] + 1) * 0.3 / prod(Tuple(k))
+             for k in CartesianIndices(ntuple(_ -> M, d))]
+        Ċ = [0.2 * sin(sum(Tuple(k))) for k in CartesianIndices(ntuple(_ -> M, d))]
+        α = d == 1 ? [2.0, 0.3] : [2.0, 0.3, 1.1, -0.2]
+        α̇ = d == 1 ? [0.5, -0.7] : [0.5, -0.7, 0.4, 0.6]
+        q = T.([α; vec(C)])
+        q̇ = T.([α̇; vec(Ċ)])
+        ansatz = ZoomComposedAnsatz(q, q̇; nq = 96, width = T(0.9), zoom_max = 0,
+            inertia = T(2e-3))
+        L, _ = zoom_lagrangian(problem, ansatz, q, q̇)
+        k² = [sum((K[μ] * π / Float64(sides[μ][2] - sides[μ][1]))^2 for μ in 1:d)
+              for K in CartesianIndices(C)]
+        C64, Ċ64, α̇64 = Float64.(T.(C)), Float64.(T.(Ċ)), Float64.(T.(α̇))
+        L_closed = sum(abs2, Ċ64) / 2 + 2e-3 * sum(abs2, α̇64) / 2 -
+                   0.8^2 * sum(k² .* C64 .^ 2) / 2 - 0.4^2 * sum(abs2, C64) / 2
+        @test L ≈ L_closed rtol=(T === Float64 ? 1e-12 : 5e-4)
+        assert_no_upcast(L, T)
+    end
+
+    @testset "the map fixes the sides, is monotone and inverts, $T" for T in (Float64, Float32)
+        a, b = T(0.5), T(0.5 + 2π)
+        problem = SeparableLagrangianPDEProblem(; xspan = ((a, b),),
+            timespan = (zero(T), one(T)), timestep = T(0.1), x_boundary = Dirichlet())
+        scale = max(abs(a), abs(b))
+        points = range(a, b; length = 1001)
+        # a centre next to a side and one outside the box
+        for centre in (a + T(0.05), b + T(0.5))
+            q = T[centre, 3, 0.4, -0.2]
+            ansatz = ZoomComposedAnsatz(q, zero(q); nq = 16, width = T(0.9))
+            @test abs(zoom_map(problem, ansatz, q, 1, a)[1] - a) ≤ 4 * eps(T) * scale
+            @test abs(zoom_map(problem, ansatz, q, 1, b)[1] - b) ≤ 4 * eps(T) * scale
+            nodes = [a + (2i - 1) * (b - a) / 32 for i in 1:16]
+            @test all(ξ -> zoom_map(problem, ansatz, q, 1, ξ)[2] > 0, nodes)
+            @test all(ξ -> zoom_map(problem, ansatz, q, 1, ξ)[2] > 0, points)
+            round_trip = map(points) do x
+                abs(zoom_map(
+                    problem, ansatz, q, 1, zoom_inverse(problem, ansatz, q, 1, x))[1] - x)
+            end
+            @test maximum(round_trip) ≤ 8 * eps(T) * scale
+            assert_no_upcast(zoom_map(problem, ansatz, q, 1, a)[2], T)
+            assert_no_upcast(zoom_inverse(problem, ansatz, q, 1, b), T)
+        end
+        q = T[2, 3, 0.4, -0.2]
+        ansatz = ZoomComposedAnsatz(q, zero(q); nq = 16, width = T(0.9))
+        @test_throws r"^ArgumentError: zoom_field: x must lie in the box, got" zoom_field(
+            problem, ansatz, q, (b + 1,))
+        # The first and second derivatives of the warp in β at β = +0 and -0, where the logistic
+        # switches form, against central differences of the warp in Float64, whose error is
+        # `O(δ²)` and `eps |x| / δ` (first) or `eps |x| / δ²` (second), relative to the
+        # derivative: about 1e-10 and 2e-6 here, measured 2e-11 and 3.3e-6. The Float32
+        # derivatives carry the rounding of the warp: measured 4e-8 and 3.2e-6. A derivative of
+        # the wrong sign at -0 is off by 2.
+        problem64 = SeparableLagrangianPDEProblem(; xspan = ((0.5, 0.5 + 2π),),
+            timespan = (0.0, 1.0), timestep = 0.1, x_boundary = Dirichlet())
+        x(β) = zoom_map(problem, ansatz, [T(2), β, T(0.4), T(-0.2)], 1, T(2.5))[1]
+        x64(β) = zoom_map(problem64, ansatz, [2.0, β, 0.4, -0.2], 1, Float64(T(2.5)))[1]
+        first_fd = (x64(1e-5) - x64(-1e-5)) / 2e-5
+        second_fd = (x64(1e-4) - 2x64(0.0) + x64(-1e-4)) / 1e-8
+        for β₀ in (zero(T), -zero(T))
+            @test ForwardDiff.derivative(x, β₀) ≈ first_fd rtol=1e-6
+            @test ForwardDiff.derivative(β -> ForwardDiff.derivative(x, β), β₀) ≈ second_fd rtol=3e-5
+        end
+    end
+
+    @testset "a large zoom parameter β, $T" for T in (Float64, Float32)
+        problem = problem_1d(T; steps = 1)
+        for β₁ in (T === Float64 ? (-1000, 1000) : (-100, 100))
+            q₀, q̇₀ = copy(START_1D[1]), START_1D[2]
+            q₀[2] = β₁
+            ansatz = ansatz_1d(T, (q₀, q̇₀))
+            @test all(isfinite, zoom_mass_matrix(problem, ansatz, T.(q₀)))
+            result = integrate(problem, ansatz)
+            @test result.converged
+            assert_no_upcast(typed_fields(result), T)
+        end
+    end
+
+    @testset "the gauge of the zoom and the rigid-shift control, $T" for T in (Float64, Float32)
+        problem = problem_1d(T)
+        q, q̇ = T.(START_1D[1]), T.(START_1D[2])
+        ansatz = ansatz_1d(T)
+        ξ = [(2i - 1) * T(2π) / 192 for i in 1:96]
+        points = [zoom_map(problem, ansatz, q, 1, ξi)[1] for ξi in ξ]
+        field(p) = [zoom_field(problem, ansatz, p, (x,)) for x in points]
+        J_u = zeros(T, 96, length(q))
+        for j in eachindex(q)
+            δ = cbrt(eps(T)) * max(1, abs(q[j]))
+            e = zero(q)
+            e[j] = δ
+            J_u[:, j] = (field(q .+ e) .- field(q .- e)) ./ (2δ)
+        end
+        audit = gauge_nullity_audit(J_u)
+        @test audit.nullity == 0
+        # measured 2.05e-2 in Float64 and Float32; the bound is that divided by 10
+        @test audit.normalized_spectrum[end] > 2.0e-3
+        # The periodic Fourier basis of K = 4 modes with a rigid shift: the shift's tangent
+        # `-U_ξ` lies in the span of the basis, so the tangent matrix has one null direction.
+        L, K, Nq = T(2π), 4, 64
+        nodes = [(i - 1) * L / Nq for i in 1:Nq]
+        Φ = zeros(T, Nq, 2K + 1)
+        dΦ = zeros(T, Nq, 2K + 1)
+        Φ[:, 1] .= 1 / sqrt(L)
+        for k in 1:K, i in 1:Nq
+
+            θ = 2π * k * nodes[i] / L
+            Φ[i, 2k] = sqrt(2 / L) * cos(θ)
+            dΦ[i, 2k] = -sqrt(2 / L) * (2π * k / L) * sin(θ)
+            Φ[i, 2k + 1] = sqrt(2 / L) * sin(θ)
+            dΦ[i, 2k + 1] = sqrt(2 / L) * (2π * k / L) * cos(θ)
+        end
+        coefficients = T[0.3 / k for k in 1:(2K + 1)]
+        tangent = hcat(-dΦ * coefficients, Φ)
+        @test !legendre_nondegeneracy((L / Nq) .* (tangent' * tangent)).nondegenerate
+        @test gauge_nullity_audit(tangent).nullity == 1
+    end
+
+    @testset "the inertia at zero amplitude, $T" for T in (Float64, Float32)
+        problem = problem_1d(T; steps = 3)
+        q₀ = copy(START_1D[1])
+        q₀[3:end] .= 0
+        q̇₀ = START_1D[2]
+        bare = ansatz_1d(T, (q₀, q̇₀); inertia = 0)
+        held = ansatz_1d(T, (q₀, q̇₀))
+        M_bare = zoom_mass_matrix(problem, bare, T.(q₀))
+        M_held = zoom_mass_matrix(problem, held, T.(q₀))
+        assert_no_upcast(M_held, T)
+        @test minimum(svdvals(M_bare)) < (T === Float64 ? 1e-15 : 5e-7)
+        @test minimum(svdvals(M_held)) ≥ 0.9 * 2e-3
+        @test_throws r"^ArgumentError: integrate: the mass matrix at the start is degenerate" integrate(
+            problem, bare)
+        result = integrate(problem, held)
+        @test result.converged
+        @test result.q[:, end] != result.q[:, 1]
+        # one mode in one dimension, n = 3
+        one_mode = ZoomComposedAnsatz(T[C0_1D, 1.8, 0.5], T[1, 0, 0.1]; nq = 8,
+            width = T(0.9), inertia = T(2e-3))
+        result = integrate(problem, one_mode)
+        @test result.converged
+        @test size(result.q) == (3, 4)
+        @test result.q[:, end] != result.q[:, 1]
+        assert_no_upcast(typed_fields(result), T)
+    end
+
+    @testset "the 1+1D radiating packet, $T" for T in (Float64, Float32)
+        problem = problem_1d(T)
+        ansatz = ansatz_1d(T)
+        result = runs_1d[T]
+        @test length(result.times) == 36
+        @test result.converged
+        @test result.q[:, 1] == T.(START_1D[1])
+        @test result.q[:, 2] != result.q[:, 1]
+        @test all(result.residual .≤ 8 * eps(T) .+ result.bound)
+        @test maximum(energy_error(problem, ansatz, result)) < 5e-3
+        @test all(isfinite, result.cond_M)
+        @test maximum(result.cond_M) < 2e3
+        @test final_error(problem, ansatz, result, REFERENCE_1D) < 0.12
+        # measured 7.9e-6; the bound sits an order of magnitude above it
+        @test trace_deviation(result.energy, runs_1d[Float64].energy) < 1e-4
+        @test all(isfinite, result.R_perp)
+        @test all(≥(0), result.R_perp)
+        @test length(result.R_perp) == 36
+        assert_no_upcast(typed_fields(result), T)
+        @test result.converged isa Bool
+        if T === Float64
+            # measured 1.1e-10 at eps_fd = 1e-4
+            @test step_defect(problem, ansatz, result, 1e-4) < 1e-9
+        end
+    end
+
+    @testset "the 2+1D trapped pulse, $T" for T in (Float64, Float32)
+        problem = problem_2d(T)
+        ansatz = ansatz_2d(T)
+        result = runs_2d[T]
+        @test length(result.times) == 26
+        @test result.converged
+        @test result.q[:, 2] != result.q[:, 1]
+        @test all(result.residual .≤ 8 * eps(T) .+ result.bound)
+        @test maximum(energy_error(problem, ansatz, result)) < 1e-2
+        @test all(isfinite, result.cond_M)
+        @test maximum(result.cond_M) < 2e3
+        @test final_error(problem, ansatz, result, REFERENCE_2D) < 0.25
+        # measured 3.5e-6; the bound sits an order of magnitude above it
+        @test trace_deviation(result.energy, runs_2d[Float64].energy) < 1e-4
+        @test all(isfinite, result.R_perp)
+        @test all(≥(0), result.R_perp)
+        assert_no_upcast(typed_fields(result), T)
+        if T === Float64
+            @test step_defect(problem, ansatz, result, 1e-4) < 1e-9
+        end
+    end
+
+    @testset "R_perp against finite differences of the field" begin
+        problem = problem_1d(Float64)
+        ansatz = ansatz_1d(Float64)
+        result = runs_1d[Float64]
+        h = timestep(problem)
+        q = (result.q[:, end - 1] .+ result.q[:, end]) ./ 2
+        q̇ = (result.q[:, end] .- result.q[:, end - 1]) ./ h
+        (; c, m, β) = parameters(problem)
+        ξ = [(2i - 1) * 2π / 192 for i in 1:96]
+        points = [zoom_map(problem, ansatz, q, 1, ξi)[1] for ξi in ξ]
+        weights = [2π / 96 * zoom_map(problem, ansatz, q, 1, ξi)[2] for ξi in ξ]
+        u(p, x) = zoom_field(problem, ansatz, p, (x,))
+        δx, δs = 3e-4, 3e-4
+        a_pde = map(points) do x
+            c^2 * (u(q, x + δx) - 2u(q, x) + u(q, x - δx)) / δx^2 - m^2 * u(q, x) -
+            β * u(q, x)^3
+        end
+        a_curv = [(u(q .+ δs .* q̇, x) - 2u(q, x) + u(q .- δs .* q̇, x)) / δs^2
+                  for x in points]
+        J_u = zeros(96, length(q))
+        for j in eachindex(q)
+            δ = 1e-6 * max(1, abs(q[j]))
+            e = zero(q)
+            e[j] = δ
+            J_u[:, j] = [(u(q .+ e, x) - u(q .- e, x)) / (2δ) for x in points]
+        end
+        R = normal_manifold_residual(a_pde, a_curv, J_u, weights).residual
+        # The differences are of second order in δ: the gap to `R_perp` measured 7.7e-3, 6.9e-4,
+        # 7.7e-5 and 7.0e-6 at δ = 1e-2, 3e-3, 1e-3 and 3e-4.
+        @test result.R_perp[end] ≈ R rtol=5e-5
+    end
+
+    @testset "the records with their conditions" begin
+        # A record of a 2+1D run leaves out the symplecticity defect, NaN: its audit takes 4·2n
+        # steps, 424 for the zoom, whose defect the testset of its run asserts.
+        records = NamedTuple[]
+        h = 0.04
+        for (d, problem, result, ansatz, reference) in (
+            (1, problem_1d(Float64), runs_1d[Float64], ansatz_1d(Float64), REFERENCE_1D),
+            (2, problem_2d(Float64), runs_2d[Float64], ansatz_2d(Float64), REFERENCE_2D))
+            push!(records,
+                (label = "zoom, d = $d", dof = size(result.q, 1),
+                    error = final_error(problem, ansatz, result, reference),
+                    rel_dE = maximum(energy_error(problem, ansatz, result)),
+                    cond_M = maximum(result.cond_M), R_perp = maximum(result.R_perp),
+                    symp_defect = d == 1 ? step_defect(problem, ansatz, result, 1e-4) : NaN))
+        end
+        # The static sine series: the same ansatz at zoom_max = 0 with no warp rate. Each run
+        # meets the bounds of its own measurement, rel_dE and the final error rounded up:
+        # 7.7e-3 and 0.281 at d = 1, M = 12; 9.5e-3 and 0.207 at M = 14; 3.9e-3 and 0.360 at
+        # d = 2, M = 8.
+        for (d, M, dE_bound, error_bound) in ((1, 12, 1e-2, 0.3), (1, 14, 1.2e-2, 0.22),
+            (2, 8, 5e-3, 0.4))
+            problem = d == 1 ? problem_1d(Float64) : problem_2d(Float64)
+            α₀ = d == 1 ? (C0_1D, 1.8) : (C0_2D, 1.8, π, 1.2)
+            q₀, q̇₀ = start_state(d, M, d == 1 ? 96 : 28; α₀, α̇₀ = map(_ -> 0.0, α₀),
+                zoom_max = 0)
+            ansatz = ZoomComposedAnsatz(q₀, q̇₀; nq = d == 1 ? 96 : 28, width = 0.9,
+                zoom_max = 0, inertia = 2e-3)
+            result = integrate(problem, ansatz)
+            @test result.converged
+            @test all(result.residual .≤ 8 * eps() .+ result.bound)
+            rel_dE = maximum(energy_error(problem, ansatz, result))
+            error = final_error(problem, ansatz, result, d == 1 ? REFERENCE_1D :
+                                                         REFERENCE_2D)
+            @test rel_dE < dE_bound
+            @test error < error_bound
+            @test all(isfinite, result.R_perp)
+            push!(records,
+                (label = "static sine, d = $d, M = $M", dof = M^d, error, rel_dE,
+                    cond_M = maximum(result.cond_M), R_perp = maximum(result.R_perp),
+                    symp_defect = d == 1 ? step_defect(problem, ansatz, result, 1e-4) : NaN))
+        end
+        # the 3-DOF Gaussian control on the periodic twin of the 1+1D problem
+        periodic = SeparableLagrangianPDEProblem(; xspan = ((0.0, 2π),),
+            timespan = (0.0, 35 * h), timestep = h, c = 1, m = sqrt(0.15), β = 0.75)
+        gaussian = VariationalFTTAnsatz([0.85, π - 0.7, 0.2 / sqrt(2)], [0, 1, 0]; nq = 96)
+        result = integrate(periodic, gaussian)
+        @test result.converged
+        xs, U = REFERENCE_1D
+        error = norm([vftt_field(periodic, gaussian, result.q[:, end], (x,)) for x in xs] .-
+                     U) /
+                norm(U)
+        # measured rel_dE 7.4e-6 and final error 0.308
+        @test maximum(energy_error(periodic, gaussian, result)) < 1e-5
+        @test error < 0.33
+        push!(records,
+            (label = "Gaussian, R = 1", dof = 3, error,
+                rel_dE = maximum(energy_error(periodic, gaussian, result)),
+                cond_M = maximum(result.cond_M), R_perp = NaN,
+                symp_defect = symplecticity_defect(
+                    (q, p) -> vftt_step(periodic, gaussian, q, p), result.q[:, 1],
+                    result.p[:, 1]; eps_fd = 1e-4).defect))
+        summary = pareto_frontier_summary(records)
+        @test length(summary.rows) == length(records) == 6
+        @test all(r -> isfinite(r.error) && isfinite(r.rel_dE) && isfinite(r.cond_M), records)
+    end
+
+    @testset "the four refusals of the ansatz–problem match, $T" for T in (Float64, Float32)
+        box(d) = ntuple(_ -> (zero(T), one(T)), d)
+        kw = (; timespan = (zero(T), T(0.03)), timestep = T(0.015))
+        vftt = VariationalFTTAnsatz([0.6, 0.25, 0.45, 0.16, 0.16], [0, 0.7, 0.15, 0, 0])
+        dirichlet = SeparableLagrangianPDEProblem(; xspan = box(2), kw...,
+            x_boundary = Dirichlet())
+        trapped = SeparableLagrangianPDEProblem(; xspan = box(2), kw..., trap = (0, 4))
+        @test_throws r"^ArgumentError: integrate: VariationalFTTAnsatz takes a Periodic\(\) box, got Dirichlet\(\)" integrate(
+            dirichlet, vftt)
+        @test_throws r"^ArgumentError: integrate: VariationalFTTAnsatz takes no trap, got trap = \(0\.0f?0?, 4\.0f?0?\)" integrate(
+            trapped, vftt)
+        zoom = ZoomComposedAnsatz(T[0.4, 1, 0.5, 0.2], T[0, 0, 0.1, 0]; nq = 8, width = T(0.3))
+        periodic = SeparableLagrangianPDEProblem(; xspan = box(1), kw...)
+        @test_throws r"^ArgumentError: integrate: ZoomComposedAnsatz takes a Dirichlet\(\) box, got Periodic\(\)" integrate(
+            periodic, zoom)
+        zoom_3d = ZoomComposedAnsatz(T[0.5, 1, 0.5, 1, 0.5, 1, 0.3], zeros(T, 7); nq = 2,
+            width = T(0.3))
+        cube = SeparableLagrangianPDEProblem(; xspan = box(3), kw..., x_boundary = Dirichlet())
+        @test_throws r"^ArgumentError: integrate: ZoomComposedAnsatz takes a box of one or two dimensions, got 3" integrate(
+            cube, zoom_3d)
+    end
+
+    @testset "the guards" begin
+        q, q̇ = START_1D
+        dm(pattern, f) = @test_throws pattern f()
+        # The ansatz.
+        dm(r"^ArgumentError: ZoomComposedAnsatz: the state must be non-empty",
+            () -> ZoomComposedAnsatz(Float64[], Float64[]; nq = 8, width = 0.9))
+        dm(
+            r"^DimensionMismatch: ZoomComposedAnsatz: q̇₀ has length 11 and q₀ has length 12",
+            () -> ZoomComposedAnsatz(q, q̇[1:11]; nq = 96, width = 0.9))
+        dm(r"^ArgumentError: ZoomComposedAnsatz: Bool entries are not supported",
+            () -> ZoomComposedAnsatz(Any[true; q[2:end]], q̇; nq = 96, width = 0.9))
+        dm(
+            r"^ArgumentError: ZoomComposedAnsatz: expected real numeric entries, got String",
+            () -> ZoomComposedAnsatz(Any["a"; q[2:end]], q̇; nq = 96, width = 0.9))
+        dm(
+            r"^ArgumentError: ZoomComposedAnsatz: expected real numeric entries, got element type ComplexF64",
+            () -> ZoomComposedAnsatz(complex.(q), q̇; nq = 96, width = 0.9))
+        dm(r"^ArgumentError: ZoomComposedAnsatz: q₀ must contain only finite entries",
+            () -> ZoomComposedAnsatz([NaN; q[2:end]], q̇; nq = 96, width = 0.9))
+        dm(r"^ArgumentError: ZoomComposedAnsatz: q̇₀ must contain only finite entries",
+            () -> ZoomComposedAnsatz(q, [q̇[1:11]; Inf]; nq = 96, width = 0.9))
+        dm(r"^ArgumentError: ZoomComposedAnsatz: nq must be at least 2, got 1",
+            () -> ZoomComposedAnsatz(q, q̇; nq = 1, width = 0.9))
+        for (width, pattern) in (
+            (0, r"^ArgumentError: ZoomComposedAnsatz: width must be positive, got 0\.0"),
+            (-0.5,
+            r"^ArgumentError: ZoomComposedAnsatz: width must be finite and non-negative, got -0\.5"),
+            (Inf,
+            r"^ArgumentError: ZoomComposedAnsatz: width must be finite and non-negative, got Inf"),
+            (NaN,
+            r"^ArgumentError: ZoomComposedAnsatz: width must be finite and non-negative, got NaN"),
+            (true,
+            r"^ArgumentError: ZoomComposedAnsatz: width must be a real number, not a Bool"),
+            ("1",
+            r"^ArgumentError: ZoomComposedAnsatz: width must be a real number, got String"))
+            dm(pattern, () -> ZoomComposedAnsatz(q, q̇; nq = 96, width))
+        end
+        for (zoom_max, pattern) in (
+            (1,
+            r"^ArgumentError: ZoomComposedAnsatz: zoom_max must lie in \[0, 1\), got 1\.0"),
+            (1.5,
+            r"^ArgumentError: ZoomComposedAnsatz: zoom_max must lie in \[0, 1\), got 1\.5"),
+            (-0.1,
+            r"^ArgumentError: ZoomComposedAnsatz: zoom_max must be finite and non-negative, got -0\.1"),
+            (NaN,
+            r"^ArgumentError: ZoomComposedAnsatz: zoom_max must be finite and non-negative, got NaN"),
+            (false,
+            r"^ArgumentError: ZoomComposedAnsatz: zoom_max must be a real number, not a Bool"))
+            dm(pattern, () -> ZoomComposedAnsatz(q, q̇; nq = 96, width = 0.9, zoom_max))
+        end
+        for (inertia, pattern) in (
+            (-1e-4,
+            r"^ArgumentError: ZoomComposedAnsatz: inertia must be finite and non-negative, got -0\.0001"),
+            (NaN,
+            r"^ArgumentError: ZoomComposedAnsatz: inertia must be finite and non-negative, got NaN"),
+            (Inf,
+            r"^ArgumentError: ZoomComposedAnsatz: inertia must be finite and non-negative, got Inf"),
+            (true,
+            r"^ArgumentError: ZoomComposedAnsatz: inertia must be a real number, not a Bool"))
+            dm(pattern, () -> ZoomComposedAnsatz(q, q̇; nq = 96, width = 0.9, inertia))
+        end
+        # The start, where the dimension of the box is known.
+        problem = problem_1d(Float64; steps = 1)
+        dm(
+            r"^DimensionMismatch: integrate: a state on a 1-dimensional box has 2d \+ M\^d entries for an integer M ≥ 1, got 2",
+            () -> integrate(problem, ZoomComposedAnsatz(q[1:2], q̇[1:2]; nq = 8, width = 0.9)))
+        square = problem_2d(Float64; steps = 1)
+        dm(
+            r"^DimensionMismatch: integrate: a state on a 2-dimensional box has 2d \+ M\^d entries for an integer M ≥ 1, got 9",
+            () -> integrate(square,
+                ZoomComposedAnsatz(START_2D[1][1:9], START_2D[2][1:9];
+                    nq = 8, width = 0.9)))
+        dm(
+            r"^ArgumentError: integrate: nq must exceed the number of modes per axis M = 10, got 10",
+            () -> integrate(problem, ZoomComposedAnsatz(q, q̇; nq = 10, width = 0.9)))
+        @test integrate(problem, ZoomComposedAnsatz(q, q̇; nq = 11, width = 0.9)).converged
+        @test integrate(problem, ZoomComposedAnsatz(q, q̇; nq = 96, width = 0.9,
+            zoom_max = 0.95)).converged
+        # Float32 starts that overflow: an amplitude, a trap, an entry, a width, an inertia, and a
+        # zoom_max that rounds to 1.
+        problem32 = SeparableLagrangianPDEProblem(; xspan = ((0.0f0, Float32(2π)),),
+            timespan = (0.0f0, 0.04f0), timestep = 0.04f0, β = 1, x_boundary = Dirichlet())
+        dm(
+            r"^ArgumentError: integrate: the action, the energy or the mass matrix is not finite at the start",
+            () -> integrate(problem32,
+                ZoomComposedAnsatz([q[1:2]; 1e10; q[4:end]], q̇; nq = 96, width = 0.9)))
+        trapped32 = SeparableLagrangianPDEProblem(;
+            xspan = ((0.0f0, 1.0f0), (0.0f0, 1.0f0)),
+            timespan = (0.0f0, 0.04f0), timestep = 0.04f0, x_boundary = Dirichlet(),
+            trap = (0, 1e20))
+        dm(
+            r"^ArgumentError: integrate: the action, the energy or the mass matrix is not finite at the start",
+            () -> integrate(trapped32,
+                ZoomComposedAnsatz(Float32[0.5, 1, 0.5, 1, 0.3], zeros(Float32, 5); nq = 4,
+                    width = 0.3f0)))
+        dm(r"^ArgumentError: integrate: q₀ must contain only finite entries",
+            () -> integrate(problem32,
+                ZoomComposedAnsatz([q[1:2]; 1e300; q[4:end]], q̇; nq = 96, width = 0.9)))
+        dm(r"^ArgumentError: integrate: q̇₀ must contain only finite entries",
+            () -> integrate(problem32,
+                ZoomComposedAnsatz(q, [q̇[1:2]; 1e300; q̇[4:end]]; nq = 96, width = 0.9)))
+        dm(
+            r"^ArgumentError: integrate: width must be finite and positive in Float32, got Inf",
+            () -> integrate(problem32, ZoomComposedAnsatz(q, q̇; nq = 96, width = 1e40)))
+        dm(
+            r"^ArgumentError: integrate: width must be finite and positive in Float32, got 0\.0",
+            () -> integrate(problem32, ZoomComposedAnsatz(q, q̇; nq = 96, width = 1e-50)))
+        dm(r"^ArgumentError: integrate: zoom_max must lie below 1 in Float32, got 1\.0",
+            () -> integrate(problem32,
+                ZoomComposedAnsatz(q, q̇; nq = 96, width = 0.9, zoom_max = 0.99999999)))
+        dm(r"^ArgumentError: integrate: inertia must be finite in Float32, got Inf",
+            () -> integrate(problem32,
+                ZoomComposedAnsatz(q, q̇; nq = 96, width = 0.9, inertia = 1e40)))
+        big_problem = SeparableLagrangianPDEProblem(; xspan = ((big"0.0", big"6.0"),),
+            timespan = (big"0.0", big"0.04"), timestep = big"0.04", x_boundary = Dirichlet())
+        dm(
+            r"^ArgumentError: legendre_nondegeneracy: element type BigFloat is not supported",
+            () -> integrate(big_problem, ZoomComposedAnsatz(q, q̇; nq = 96, width = 0.9)))
+        # The accepted entries: Int and Vector{Any} real entries and an Int32 nq, converted.
+        for T in (Float64, Float32)
+            problem_T = problem_1d(T; steps = 1)
+            accepted = ZoomComposedAnsatz([2, 2, 1, 0], Any[1, 0, 0.5, 0]; nq = Int32(8),
+                width = 1)
+            @test accepted.nq === 8
+            @test accepted.q₀ isa Vector{Float64}
+            result = integrate(problem_T, accepted)
+            @test result.converged
+            assert_no_upcast(typed_fields(result), T)
+        end
+    end
+
+    @testset "the status seam, $T" for T in (Float64, Float32)
+        problem = problem_1d(T; steps = 3)
+        ansatz = ZoomComposedAnsatz(
+            T.(start_state(1, 6, 32; α₀ = (C0_1D, 1.8), α̇₀ = (1.0, 0.0))[1]),
+            T.(start_state(1, 6, 32; α₀ = (C0_1D, 1.8), α̇₀ = (1.0, 0.0))[2]);
+            nq = 32, width = T(0.9), inertia = T(2e-3))
+        reference = integrate(problem, ansatz)
+        seam = vftt_run(vftt_step!, problem, ansatz)
+        @test length(seam.residual) == 3
+        @test seam.converged === reference.converged === true
+        for field in (:q, :p, :residual, :bound, :energy, :cond_M, :R_perp)
+            @test getfield(seam, field) == getfield(reference, field)
+        end
+        failed_first = vftt_run(fail_at(1), problem, ansatz)
+        @test !failed_first.converged
+        for field in (:q, :p, :residual)
+            @test getfield(failed_first, field) == getfield(reference, field)
+        end
+        @test !vftt_run(fail_at(3), problem, ansatz).converged
+    end
+
+    # The 1+1D data on the box `[0, 2π s]`, with the centre, the width, the centre velocity and `c`
+    # multiplied by `s` and `C`, `Ċ` by `√s`: the same field in box units, whose action scales as
+    # `s`. The stop of each step scales with it through the round-off bound.
+    @testset "the stop scales with the action, s = $s, $T" for s in (30, 1 / 30),
+        T in (Float64, Float32)
+
+        q₀, q̇₀ = copy(START_1D[1]), copy(START_1D[2])
+        q₀[1] *= s
+        q̇₀[1] *= s
+        q₀[3:end] .*= sqrt(s)
+        q̇₀[3:end] .*= sqrt(s)
+        problem = problem_1d(T; s)
+        ansatz = ZoomComposedAnsatz(T.(q₀), T.(q̇₀); nq = 96, width = T(0.9 * s),
+            inertia = T(2e-3))
+        result = integrate(problem, ansatz)
+        @test result.converged
+        @test all(result.residual .≤ 8 * eps(T) .+ result.bound)
+        @test maximum(energy_error(problem, ansatz, result)) < 5e-3
+    end
+
+    @testset "inference, JET and the type, $T" for T in (Float64, Float32)
+        problem = problem_1d(T; steps = 2)
+        ansatz = ansatz_1d(T)
+        q, q̇ = T.(START_1D[1]), T.(START_1D[2])
+        @inferred zoom_lagrangian(problem, ansatz, q, q̇)
+        @inferred zoom_mass_matrix(problem, ansatz, q)
+        p = zoom_mass_matrix(problem, ansatz, q) * q̇
+        @inferred zoom_step(problem, ansatz, q, p)
+        @inferred integrate(problem, ansatz)
+        if JET.JET_AVAILABLE
+            JET.@test_opt target_modules = (MultisymplecticIntegrators,) zoom_step(
+                problem, ansatz, q, p)
+        else
+            @test_skip "JET does not work on this Julia version"  # aviatesk/JET.jl#681
+        end
+        @test !(ZoomComposedAnsatz <: SpaceTimeAnsatz)
+    end
+end
