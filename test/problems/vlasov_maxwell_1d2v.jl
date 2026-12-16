@@ -102,15 +102,17 @@ relative_drift(E) = maximum(abs.(E .- E[1])) / E[1]
 # covers the second-order terms; in units of `R = (2/L) Σ w`, the largest |ρ^{c,s}_m|:
 # - the loading and the diagnostic each sum the density of N particles (N - 1 additions, a product
 #   and the scale 2/L), the loading divides by k_m, and the residual multiplies by k_m and
-#   subtracts: 2N + 6;
+#   subtracts: 2(√N + 2) + 4 = 2√N + 8;
 # - one step changes E_x by the deposit of H_{p_x}: N terms w (sin(k_m x') - sin(k_m x))/k_m of
 #   three roundings each, N - 1 additions and the scale 2/L on terms of size 2 Σ w/k_m, and the
-#   subtraction from E_x: 2N + 7. The sines telescope exactly, because the deposit and the density
-#   read the same stored positions, except for a particle that wraps: `mod(x', L)` and the two
-#   phases k_m x round by at most eps k_m 2L = 4π m eps each, 12π K per step.
-# The step terms add at most linearly in n.
+#   subtraction from E_x: 2(3 + √N + 1) + 1 = 2√N + 9. The sines telescope exactly, because the
+#   deposit and the density read the same stored positions, except for a particle that wraps:
+#   `mod(x', L)` and the two phases k_m x round by at most eps k_m 2L = 4π m eps each, 12π K per
+#   step.
+# The bound is statistical in both N and n: the roundings of the N - 1 additions of a sum, and those
+# of successive steps, are independent in sign and add like a random walk, as √N and √n.
 function gauss_bound(T, R, N, K, n)
-    return eps(T) * R * (2N + 6 + n * (2N + 7 + 12π * K))
+    return eps(T) * R * (2 * sqrt(N) + 8 + sqrt(n) * (2 * sqrt(N) + 9 + 12π * K))
 end
 function gauss_bound(r, problem, method)
     T = eltype(r.times)
