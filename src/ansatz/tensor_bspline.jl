@@ -25,8 +25,8 @@ setting the time cell count); any explicitly provided `xspan` or `ncells[2]` mus
 basis at both ends of `xspan`, so that every function vanishes there, `Free()` keeps the natural
 condition, and `Periodic()` builds a periodic B-spline basis on `xspan`. The ansatz carries a
 homogeneous `Dirichlet` value in `x` only; an inhomogeneous value is a coupling's business.
-[`InflowOutflow()`](@ref InflowOutflow) belongs to [`SpatialELMAnsatz`](@ref) and raises
-`ArgumentError`.
+The constructor raises `ArgumentError` for [`InflowOutflow()`](@ref InflowOutflow), which only
+[`SpatialELMAnsatz`](@ref) takes.
 
 `n` is the number of Gauss–Legendre nodes per cell in each direction, again a number or a
 `(time, space)` tuple; the default integrates the products of the basis functions and of their first
