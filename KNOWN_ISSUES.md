@@ -1388,14 +1388,3 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   it at each time node of each residual evaluation.
 - kind: defect
 - found: #127, the branch verifier
-
-### K164 · `InflowOutflow()` is a `BoundaryCondition` that the other ansätze accept by type, and a `TensorBSplineAnsatz` with it throws a `MethodError` from SimpleSplines.
-
-- location: `src/ansatz/spatial_elm.jl` `struct InflowOutflow <: BoundaryCondition end`
-- evidence: the constructor `TensorBSplineAnsatz(degree = 2, ncells = (2, 10),
-  xspan = (-0.5, 0.0), x_boundary = InflowOutflow())` throws
-  `MethodError: no method matching constraint_coefficients(::InflowOutflow)`, so no integrator of
-  `LinearTransport.problem()` with it is built, where a boundary kind that the ansatz does not take
-  gives an `ArgumentError`.
-- kind: found late
-- found: #127, the critic
