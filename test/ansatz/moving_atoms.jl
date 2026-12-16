@@ -240,7 +240,7 @@ end
     integers = MethodOfLines(ansatz, [1, 1, 0, 1, 1, 1]).parameters
     @test integers isa Vector{Float64}
     @test integers == Float64[1, 1, 0, 1, 1, 1]
-    # the anchor's checks are E1a's
+    # the anchor's checks are those of the nested symbolic ansatz
     @test refuses(() -> MethodOfLines(ansatz, PULSE_θ; μ = -1), ArgumentError,
         r"^μ must be finite and non-negative, got -1$")
     @test refuses(() -> MethodOfLines(ansatz, PULSE_θ; anchor = :mass), ArgumentError,

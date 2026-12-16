@@ -42,7 +42,7 @@ first. Every derivative is ForwardDiff's.
 The default solver is GeometricSolvers' `Newton` with an LU linear solve, `Backtracking` and the
 Jacobian of the step equation by ForwardDiff, at the [`default_options`](@ref) of the method, whose
 `f_abstol` the solve of a step raises by the [`roundoff_bound`](@ref) of its step equation at the
-guess. The bound evaluates the chain in [`RunningError`](@ref) arithmetic, which has no method for
+guess. The bound evaluates the field in [`RunningError`](@ref) arithmetic, which has no method for
 the piecewise and rounding functions, such as `mod2pi`, nor for the functions of other modules: a
 chain that calls one runs at a tolerance that the caller names, which turns the bound off (see
 [`roundoff_bounded`](@ref)). A step has converged where its solve passes the residual test,
