@@ -1,8 +1,9 @@
 using GeometricBase: datatype, parameters, timespan, timestep
 using JET
-using LinearAlgebra: norm
+using LinearAlgebra: Diagonal, Symmetric, bunchkaufman, norm
 using MultisymplecticIntegrators
-using SimpleSplines: GeneralMesh, UniformMesh, (..)
+using SimpleSplines: GeneralMesh, UniformMesh, basis_index, basis_integrals, basis_values,
+                     degree, evaluate_all!, nbasis, quadrature_weights, (..)
 using Test
 
 const M = MultisymplecticIntegrators
@@ -602,5 +603,76 @@ include("../helpers/low_landau_reference.jl")
         @test isapprox(sum(res_h32.weights), L_h32; rtol = 8 * eps(Float32))
         @test isapprox(2 * res_h32.kinetic_energy[1] / L_h32, m2_ref;
             rtol = log(4096)^2 / 4096)
+    end
+
+    @testset "Gated Gauss residual in 1D1V, $T" for T in (Float32, Float64)
+        prob = NonlinearVlasovPoisson.landau_damping(;
+            T, k = T(0.5), alpha = T(0.5), vmax = T(6),
+            timespan = (zero(T), T(0.4)), timestep = T(0.1))
+        ans = LowFlowMapAnsatz(; degree = 3, ncells = 8, xspan = xspan(prob),
+            vspan = vspan(prob), nparticles = (8, 8))
+        xq = ans.xquadrature
+        xbasis = ans.xbasis
+        Φx1 = Matrix{T}(basis_values(xq, 1))
+        wx = quadrature_weights(xq)
+        Kx = Matrix{T}(Symmetric(Φx1 * Diagonal(wx) * Φx1'))
+        bx_one = Vector{T}(basis_integrals(xq))
+        nx = nbasis(xbasis)
+        K_aug = [Kx bx_one; bx_one' zero(T)]
+        F_poisson = bunchkaufman(Symmetric(K_aug))
+        X, _, w = M._seed_low_particles(prob, ans)
+
+        function indep_gauss_1d(phi_vec, X_vec, w_vec)
+            rho = zeros(T, nx)
+            bv = zeros(T, degree(xbasis) + 1)
+            for p in eachindex(X_vec, w_vec)
+                j0 = evaluate_all!(bv, xbasis, X_vec[p])
+                wp = w_vec[p]
+                for k in 0:degree(xbasis)
+                    rho[basis_index(xbasis, j0 + k)] += wp * bv[k + 1]
+                end
+            end
+            rhs = bx_one .- rho
+            return maximum(abs, Kx * phi_vec .- rhs), maximum(abs, rhs)
+        end
+
+        phi_t = zeros(T, nx)
+        phi_f = zeros(T, nx)
+        rho_buf = zeros(T, nx)
+        rhs_aug = zeros(T, nx + 1)
+        kphi_buf = zeros(T, nx)
+        b_vals = zeros(T, degree(xbasis) + 1)
+
+        ep_t, g_t = M._low_deposit_and_poisson!(
+            phi_t, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one,
+            F_poisson, X, w; compute_residual = true)
+        ep_f, g_f = M._low_deposit_and_poisson!(
+            phi_f, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one,
+            F_poisson, X, w; compute_residual = false)
+        g_ind, rhs_scale = indep_gauss_1d(phi_t, X, w)
+
+        @test ep_t isa T && g_t isa T
+        @test ep_f isa T && g_f isa T
+        @test ep_t > zero(T)
+        @test ep_f == zero(T)
+        @test g_f == zero(T)
+        @test isapprox(phi_f, phi_t; rtol = 8 * eps(T), atol = 8 * eps(T))
+        @test abs(g_t - g_ind) <= 8 * eps(T) * max(rhs_scale, one(T))
+
+        for sc in (:midpoint, :energy_conserving, :gauss4)
+            res = integrate(prob, SpaceTimeGalerkin(ans, LowVariationalCoupling(;
+                scheme = sc)))
+            @test eltype(res.gauss_residual) === T
+            @test eltype(res.electric_energy) === T
+            @test res.converged
+            @test all(isfinite, res.gauss_residual)
+            g_post, scale_post = indep_gauss_1d(res.phi_coeffs, res.positions, res.weights)
+            tol_g = 8 * eps(T) * max(scale_post, one(T))
+            if sc === :energy_conserving
+                @test abs(res.gauss_residual[end] - g_post) <= tol_g
+            else
+                @test res.gauss_residual[end] >= g_post - tol_g
+            end
+        end
     end
 end
