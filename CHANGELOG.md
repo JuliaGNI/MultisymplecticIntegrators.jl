@@ -392,11 +392,15 @@ keeping.
   slab in a time basis of `:midpoint`, `:gauss2` or `:newmark_beta16` times a fixed spatial basis:
   raw features of one of ten families (seven AbstractNeuralNetworks activations, `:periodic_rbf`,
   `:fourier`, `:chebykan`), shaped by the envelope of the boundary kind and orthonormalised by a
-  weighted SVD that cuts at `rtol σ₁`. It pairs with `CoefficientRestriction` alone, refuses a
+  weighted SVD that cuts at `rtol σ₁`, followed by a weighted QR pass that makes `ΦᵀWΦ = I` hold
+  to round-off, which the projection of the first slab's data relies on. A basis without a function
+  (rank 0), as on a `Float32` span whose nodes coincide or a span whose weights underflow, throws an
+  `ArgumentError` at construction. It pairs with `CoefficientRestriction` alone, refuses a
   `FitTo` guess when the integrator is built, imposes Dirichlet side data by a linear lift, and
   converges at the round-off bound of its residual.
   `InflowOutflow()` takes the transport density of `LinearTransport`, with the inflow end chosen by
-  the sign of `c`. The tests check the basis against closed forms and ForwardDiff, the moving
+  the sign of `c`; its two bases are cut to their common rank. The tests check the orthonormality
+  of the basis, the basis against closed forms and ForwardDiff, the moving
   sine-Gordon kink, every family on the wave, the fourth-order `:gauss2` scheme, symplecticity and
   the discrete charge of the vector waves, a state-dependent negative control, the transported
   Gaussian for both signs of `c`, and record an equal-DOF comparison with a B-spline ansatz on the

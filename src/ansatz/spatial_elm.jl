@@ -45,9 +45,10 @@ features, which pairs with [`CoefficientRestriction`](@ref). It takes the initia
 On `xspan = (a, b)`, with `L = b - a` and `s = (x - a) / L`, the ansatz samples `nfeatures` raw
 features `F` at the nodes `x_r` of a composite Gauss–Legendre rule of `ncells` uniform cells and
 `n` nodes per cell, with weights `w_r`. The weighted SVD `diag(√w) F = U Σ Vᵀ` keeps the `r`
-singular values `σ_j > rtol σ₁`, and the basis is `Φ = F V_r Σ_r⁻¹`, so that `Φᵀ W Φ = I_r`. The
-default `rtol` is `max(T(1e-10), 1000 eps(T))`; a given `rtol` is finite and in `[0, 1)`. The field
-is
+singular values `σ_j > rtol σ₁`, and the basis is `Φ = F V_r Σ_r⁻¹ R⁻¹`, with `R` the
+triangular factor of the weighted QR factorisation of `F V_r Σ_r⁻¹`, so that `Φᵀ W Φ = I_r` to
+round-off. The default `rtol` is `max(T(1e-10), 1000 eps(T))`; a given `rtol` is finite and in
+`[0, 1)`. The field is
 
 ```math
 u_h(t̂, x) = \\sum_{k=1}^{N_t} \\sum_{j=1}^{r} c_{k,j} \\, \\phi_k(t̂) \\, Φ_j(x) + ℓ(t, x),
@@ -87,7 +88,8 @@ The ansatz takes `Float32` or `Float64`, from the type of `xspan`. The features 
 drawn parameters and `r` do not depend on `L`; `Φ` scales as `L^(-1/2)` and its derivative as
 `L^(-3/2)`, and a span on which either leaves the normal range of the type is outside the domain of
 the ansatz. So is a span whose ends are so large against `L` that the type does not resolve the
-nodes of the rule: the nodes then coincide, and the basis loses rank, down to no function at all.
+nodes of the rule: the nodes then coincide, and the basis loses rank. A span on which the basis
+has no function at all is refused with an `ArgumentError`.
 
 ```julia
 ansatz = SpatialELMAnsatz(xspan = (0.0, 1.0), nfeatures = 20, features = :silu,
@@ -149,6 +151,9 @@ function SpatialELMAnsatz(; xspan, nfeatures, features, x_boundary = Dirichlet()
     else
         Φ2, Φx2, transform2, σ2 = Φ, Φx, transform, σ
     end
+    size(Φ, 2) ≥ 1 || throw(ArgumentError(
+        "SpatialELMAnsatz has no basis function on xspan = $xsp: the weighted features " *
+        "have rank 0 in $T"))
     return SpatialELMAnsatz{T, typeof(x_boundary)}(
         raw, x_boundary, time_scheme, nc, nn, sd,
         cut, nodes, qweights, Φ, Φx, transform, σ, Φ2, Φx2, transform2, σ2)
@@ -209,8 +214,11 @@ function _feature_draws(::Type{T}, nf::Int, seed::Int) where {T}
 end
 
 # The weighted SVD of the raw features of envelope `side` at the nodes, cut at `rtol σ₁`: the basis,
-# its derivative, the transform `V_r Σ_r⁻¹` from the raw features to the basis, and the singular
-# values.
+# its derivative, the transform from the raw features to the basis, and the singular values.
+# `F V_r Σ_r⁻¹` is orthonormal only to about `eps σ₁ / σ_r`, so a second pass, the weighted QR
+# factorisation `diag(√w) F V_r Σ_r⁻¹ = Q R` with a positive diagonal of `R`, divides the basis by
+# `R`: the result is orthonormal to round-off, and its first `k` functions span the first `k` of
+# the SVD for each `k`.
 function _orthonormal_basis(raw::ELMFeatures{T}, boundary::BoundaryCondition, side::Int,
         nodes::Vector{T}, sw::Vector{T}, rtol::T) where {T}
     F, Fx = _feature_matrices(raw, boundary, side, nodes)
@@ -218,7 +226,10 @@ function _orthonormal_basis(raw::ELMFeatures{T}, boundary::BoundaryCondition, si
     σ = sv.S
     r = count(j -> σ[j] > rtol * σ[1], eachindex(σ))
     transform = sv.V[:, 1:r] * Diagonal(inv.(σ[1:r]))
-    return F * transform, Fx * transform, transform, σ
+    Φ = F * transform
+    R = qr(sw .* Φ).R
+    R = UpperTriangular(sign.(Diagonal(R)) * R)
+    return Φ / R, (Fx * transform) / R, transform / R, σ
 end
 
 # The raw features and their derivatives at the points, a row per point and a column per feature.

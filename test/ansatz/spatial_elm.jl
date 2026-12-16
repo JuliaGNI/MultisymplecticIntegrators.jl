@@ -115,6 +115,41 @@ end
         @test M.nspace_functions(whole) == count(>(0), whole.singular_values) == 12
     end
 
+    @testset "orthonormality to round-off, $T" for T in (Float64, Float32)
+        # Each entry of `Φᵀ W Φ` sums `q` products of a basis of unit norm, whose rounding is about
+        # `q eps(T)` at most; the first pass alone leaves an error of about `eps(T) σ₁ / σ_r`,
+        # and `σ₁ / σ_r` reaches 8e9 here in `Float64` and 8e3 in `Float32`.
+        for f in M.ELM_FEATURES, bc in (Dirichlet(), Periodic(), Free(), InflowOutflow()),
+            nf in (12, 20)
+            a = elm(T; nfeatures = nf, features = f, x_boundary = bc)
+            W = Diagonal(a.qweights)
+            bound = length(a.nodes) * eps(T)
+            @test opnorm(a.Φ' * W * a.Φ - I) ≤ bound
+            @test opnorm(a.Φ2' * W * a.Φ2 - I) ≤ bound
+        end
+    end
+
+    @testset "the cut of the inflow/outflow bases to their common rank" begin
+        # The two envelopes of `:tanh` with 8 features in `Float32` have ranks that differ.
+        a = elm(Float32; nfeatures = 8, features = :tanh, x_boundary = InflowOutflow())
+        ranks = map((1, 2)) do side
+            F = [M.raw_feature(a, j, x, side)[1] for x in a.nodes, j in 1:8]
+            σF = svdvals(sqrt.(a.qweights) .* F)
+            count(>(a.rtol * σF[1]), σF)
+        end
+        @test ranks[1] != ranks[2]
+        r = M.nspace_functions(a)
+        @test r == minimum(ranks)
+        @test size(a.Φ, 2) == size(a.Φx, 2) == size(a.transform, 2) == r
+        @test size(a.Φ2, 2) == size(a.Φx2, 2) == size(a.transform2, 2) == r
+        @test length(M.elm_basis(a, 0.5f0, 1)[1]) == length(M.elm_basis(a, 0.5f0, 2)[1]) ==
+              r
+        W = Diagonal(a.qweights)
+        bound = length(a.nodes) * eps(Float32)
+        @test opnorm(a.Φ' * W * a.Φ - I) ≤ bound
+        @test opnorm(a.Φ2' * W * a.Φ2 - I) ≤ bound
+    end
+
     @testset "the scale of the span, $T" for T in (Float64, Float32)
         unit = elm(T; nfeatures = 12, features = :tanh)
         σ = unit.singular_values
@@ -202,7 +237,7 @@ end
                 @test maximum(a.Φ) - minimum(a.Φ) ≤ 10 * eps(T) * maximum(abs, a.Φ)
             end
             b = elm(T; nfeatures = 6, features = f, x_boundary = bc, ncells = 1, n = 1)
-            @test M.nspace_functions(b) ≤ 1
+            @test M.nspace_functions(b) == 1
             @test !any(isnan, b.Φ)
         end
     end
@@ -282,6 +317,15 @@ end
             for xs in ((), (zero(T),), (zero(T), T(0.5), one(T)))
                 @test_throws r"^ArgumentError: xspan must hold two values" elm_span(xs)
             end
+        end
+        # a span whose nodes `Float32` resolves only at the ends, where the Dirichlet envelope
+        # vanishes, and a span whose weights underflow to zero
+        cases = (((1.0f7, 1.0f7 + 1), Dirichlet()),
+            (((0.0, 5e-324), bc)
+            for bc in (Dirichlet(), Periodic(), Free(), InflowOutflow()))...)
+        for (xs, bc) in cases
+            @test_throws r"^ArgumentError: SpatialELMAnsatz has no basis function on xspan" SpatialELMAnsatz(
+                xspan = xs, nfeatures = 8, features = :tanh, x_boundary = bc)
         end
 
         # the element type is compared before the span
