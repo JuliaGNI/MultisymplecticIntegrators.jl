@@ -386,6 +386,62 @@ keeping.
 
 ### New Features
 
+- **Non-Vlasov physics and structure-preservation benchmark suite (`scripts/nonvlasov_benchmark.jl`,
+  `scripts/physics_diagnostics.jl`, `scripts/spectral_oracles.jl`,
+  `scripts/vftt_2d_resolution.jl`).** Adds an independent
+  physics and geometric-structure benchmark harness for the six non-Vlasov problem families (`Wave`,
+  `VectorWave`/`PeriodicVectorWave`, `SineGordon`, `LinearTransport`, `LinearLayer`, and
+  `SeparableLagrangianPDEProblem`), kept separate from the existing benchmark matrix; wall-time
+  and allocation measurements are not part of the suite; no package source or test file changes:
+  - `scripts/spectral_oracles.jl` provides pure-`LinearAlgebra` fourth-order symplectic Yoshida-4
+    spectral reference integrators (`yoshida4_periodic_1d`, `yoshida4_dirichlet_1d` via DST-I, and
+    separable `yoshida4_periodic_2d`) for nonlinear and non-exact PDEs, with
+    `selfcheck_spectral_oracles()` verifying closed-form solutions and a wrong-sign negative control.
+    The driver measures each reference against a second one with twice the modes and half the time
+    step, and archives the difference as `oracle_refinement_diff`.
+  - `scripts/physics_diagnostics.jl` provides `energy_oscillation_and_drift`, problem-specific
+    diagnostics for all six families (including exact `hirota_kink_antikink` and
+    `sine_gordon_breather` solutions, Poynting and inhomogeneous momentum-balance checks, and
+    grid-free `d`-dimensional `VariationalFTTAnsatz` contractions), raw and symmetrically
+    diagonally equilibrated mass-matrix audits (`equilibrated_mass_audit`, supplying data for K131),
+    canonical step-map extractors (`slab_step_map`, `mol_step_map`, `vftt_step_map`) with
+    `time_reversibility_defect`, a non-symplectic `rk4_manifold_integrate` control on the identical
+    reduced manifold, and `selfcheck_physics_diagnostics()` with failing negative controls.
+  - `scripts/nonvlasov_benchmark.jl` drives `BoxScheme`, `TensorBSplineAnsatz`,
+    `CoMovingSplineAnsatz`, `NestedSymbolicAnsatz` with `MethodOfLines`, and `VariationalFTTAnsatz`,
+    plus the RK4 manifold control, across
+    `--tag selfcheck|smoke|wave1|longtime|anchor_sweep|reversibility|all` (with `--problem`,
+    `--method`, `--figures`, `--runs-dir`, and `--results-dir`), archiving into `runs/nonvlasov/`
+    and writing Markdown summary tables (`summary_<tag>.md`) and `CairoMakie` figures
+    (`energy_<tag>.pdf`, `anchor_bias_<tag>.pdf`) into `results/nonvlasov/`. Field errors against
+    an exact solution or an oracle are taken at every stored time (maximum and final), and the
+    table names their norm in the column `error kind` (`exact_max_abs`, `oracle_max_abs`,
+    `oracle_rel_l2`) beside a column `ms residual`. For each `Wave`, `SineGordon` and
+    `LinearTransport` case with an exact solution, each physics metric is archived on the exact
+    solution as `<key>_exact`, so that a metric the solution itself moves is visible as such.
+    `MethodOfLines` runs archive the energy of their midpoint traces at the midpoint times, as the
+    `VariationalFTTAnsatz` runs do, and the RK4 control's energy is that of the same reduced
+    Lagrangian. The driver exits 1 when any run's status is not `ok` (`unconverged`, or `failed`
+    for a case that throws) and names those runs on stderr. A case whose registry entry expects
+    another status (the keywords `expected` and `reason`) does not count: the driver lists it with
+    its reason on stderr, the summary table marks its status `(expected)`, and the archive holds
+    `expected_status` and `expected_reason`. The anchor sweep's three `MethodOfLines` cases at
+    `μ ≤ 1e-6` (`anchor-airy-kinetic-mu0`, `anchor-airy-kinetic-mu1e-08`,
+    `anchor-airy-kinetic-mu1e-06`) expect `unconverged`. A run whose status is not `ok` is left
+    out of the figures. `scripts/Project.toml` adds `AbstractNeuralNetworks = "0.11"` for the
+    benchmark's symbolic chains.
+  - `scripts/vftt_2d_resolution.jl` splits the field error of the case `sep-2d-vftt-smoke` into
+    three parts, at each `nq` it is given (default 24, 48, 96): the error of the tensor rule (the
+    energy of the initial state on `nq` and on 256 nodes per axis), the time error of the midpoint
+    rule (against an RK4 integration of the same reduced Lagrangian), and the error of the reduced
+    model (both integrations against the spectral reference, whose own error it prints). On this
+    tree (Julia 1.13.5), at `nq = 24` the rule's energy is 1.3 % off (0.466306 against 0.472397)
+    and the field error at `t = 0.3` is 2.68; at `nq = 48` and `96` the rule is exact to six
+    digits and the error is 1.73 for both integrators; the reference's own error is 4.1e-6. The
+    case's tensor rule is therefore set to resolve its factors: `sep-2d-vftt-smoke` uses
+    `nq = 48`.
+  - `scripts/README.md` documents all four scripts.
+
 - **1D2V Vlasov–Maxwell: `VlasovMaxwell1D2VProblem` and `VlasovMaxwellSplitting`.** The problem
   is the Weibel instability of two counter-streaming beams, Maxwellians that drift in `v_y` by
   `±v_beam`, periodic on `(0, 2π/k)`, with the keywords `k`, `v_beam`, `sigma` and `beta0` and the
