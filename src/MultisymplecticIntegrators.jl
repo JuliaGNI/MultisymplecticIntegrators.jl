@@ -184,6 +184,10 @@ export BoxScheme, box_grid, box_quadrature_weights
 include("ansatz/nested_symbolic.jl")
 export NestedSymbolicAnsatz, fit_parameters
 
+# the moving atoms of a method of lines: Gaussian wavepackets and a breather
+include("ansatz/moving_atoms.jl")
+export MovingAtomAnsatz
+
 include("core/method_of_lines.jl")
 export MethodOfLines
 
