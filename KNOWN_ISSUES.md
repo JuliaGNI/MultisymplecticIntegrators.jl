@@ -1124,21 +1124,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: 2026-12-14, the start-amplitude requirement of the ansatz's spec (uniform breaks)
 
-### K141 · `kvh_step` stops at the absolute `f_abstol = 8 eps(T)`, so on a state above order one a step reports `converged` with a residual above that stop.
-
-- location: `src/ansatz/rational_chebyshev_kvh.jl` `options = GeometricSolvers.Options(T; f_abstol = 8 * eps(T), f_reltol = zero(T),`
-- evidence: the residual floor of the midpoint step grows with `max|z|`, and the step test
-  `x_reltol = 2 eps(T)` then returns `SUCCESS` before the residual reaches the stop. The Landau
-  preset with `f₀` scaled by `s` and the timestep `0.05/√s`, `Nx = 6`, `Nv = 8`, `Lv = 2`,
-  `Vc = 7`, in `Float64`: the largest residual of 10 steps is `0.73 eps` at `s = 1`
-  (`max|z| = 0.46`) and `8.5 eps` at `s = 100`, and one step at `s = 1000` (`max|z| = 14.5`) ends
-  at `1.15e-14` (`52 eps`), all with status `SUCCESS`. #121 has merged and replaces the same
-  absolute stop of the space-time families by its round-off bound, through `default_options`;
-  that does not reach `kvh_step`, which sets its own options. The fix is a follow-up pull request
-  that applies the bound of #121 in `kvh_step`.
-- kind: defect
-- found: #122
-
 ### K142 · The total energy of a `RationalChebyshevKvHAnsatz` run deviates by an amount that is not monotone in `Nv` or `Nx`, from `3.4e-5` to `0.55` on the Landau preset.
 
 - location: `src/ansatz/rational_chebyshev_kvh.jl` `function _kvh_record(`
@@ -1190,7 +1175,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - evidence: the rows of the mass matrix carry different units (amplitude, centre, width), so its
   smallest singular value relative to its largest changes with the side of the box. The collision
   state of `test/ansatz/variational_ftt.jl` (`COLLISION_Q0`, `COLLISION_V0`, `nq = 48`,
-  `inertia = 0`) on the box `[0, s]²`, scaled as in K132, audited at the start by
+  `inertia = 0`) on the box `[0, s]²`, with the centres, the centre velocities and `c`
+  multiplied by `s` and the amplitudes, the widths, `m`, `β` and the time step unchanged, audited
+  at the start by
   `legendre_nondegeneracy(vftt_mass_matrix(problem, ansatz, q₀))` (Julia 1.13.5, GeometricSolvers
   0.1.9, the package at `cd1ff88`):
 
@@ -1213,40 +1200,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   that form.
 - kind: found late
 - found: 2026-12-14, the clause "Value guards of the ansatz and the start" of the G1 spec
-
-### K132 · The step of `VariationalFTTAnsatz` stops at the absolute `f_abstol = 512 eps(T)`, so on a box of side a few tens its solves fail, or report success with a residual above that stop.
-
-- location: `src/ansatz/variational_ftt.jl` `options = GeometricSolvers.Options(T; f_abstol = 512 * eps(T),`
-- evidence: the stop has `f_reltol = 0` and does not scale with the action, whose terms grow as
-  `s^d` on a box of side `s`. The collision case of `test/ansatz/variational_ftt.jl`
-  (`collision_problem`, `COLLISION_Q0`, `COLLISION_V0`, `nq = 48`, `inertia = 0`, 60 steps of
-  `0.015`) on the box `[0, s]²`, with the centres, the centre velocities and `c` multiplied by
-  `s` and the amplitudes, the widths, `m`, `β` and the time step unchanged, so that every term of
-  the density scales as `s²` and the dynamics in box units do not change (Julia 1.13.5,
-  GeometricSolvers 0.1.9, 12 BLAS threads, the package at `cd1ff88`). "failed" counts the solves
-  that do not return `SUCCESS`, "above" the steps whose residual lies above the stop:
-
-  ```
-  T        s       converged  failed  above  max residual / stop  max energy_error
-  Float64  1       true        0       0          0.22           0.005654387042627
-  Float64  10      true        0       0          0.61           0.005654387042620
-  Float64  30      false      10      23          4.16           0.005654387042623
-  Float64  1.3e4   false      25      60     573440              0.005654387042623
-  Float32  1       true        0       0          0.048          0.0056657
-  Float32  10      true        0       0          0.82           0.0056544
-  Float32  30      false      13      22          2.63           0.0056593
-  ```
-
-  At `s = 30` in `Float64` the run is correct: its largest `energy_error` agrees with `s = 1` to
-  `4e-15`, and `q[1, end]` to `3e-14`. Its failed solves are steps 27, 33, 39, 40, 42, 48 and four
-  more, and 13 further steps end on GeometricSolvers' step test with `SUCCESS` and a residual above
-  the stop. `kvh_step` shows the same pattern (K141). #121 has merged and replaces the absolute
-  stop of the space-time families by its componentwise round-off bound, `roundoff_bound`, through
-  `default_options`; that does not reach `vftt_stepper`, which sets its own options. The fix is a
-  follow-up pull request that applies the componentwise round-off bound of #121 in
-  `vftt_stepper`.
-- kind: defect
-- found: 2026-12-14, the decision "Stop of a step" of the G1 spec
 
 ### K143 · The step count of a time span takes a step that does not fit when the time origin is large, because its endpoint allowance scales with the time and not with the duration.
 
@@ -1320,22 +1273,38 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: 2026-12-14
 
-### K149 · `MethodOfLines` stops a step on an absolute residual, `f_abstol = 64 eps(T)`, so the acceptance of a step depends on the scale of the state.
+### K150 · The accuracy tolerances of the method-of-lines tests are set from measured values, not derived from their error sources.
 
-- location: `src/core/method_of_lines.jl` `function default_options(::MethodOfLines`
-- evidence: the method sets `f_abstol = 64 eps(T)` in the max norm and `f_reltol = 0`, with no
-  error source for the factor 64, and `has_roundoff_bound(::MethodOfLines)` is `false`, so the
-  componentwise `roundoff_bound` of the other space-time families does not apply. A probe scales
-  the Airy layer, a linear problem, by `s`, with the kinetic anchor at `μ = 5e-2 s²`, so that the
-  discrete flow is covariant, and starts each run from the same fitted `θ⁰`, scaled, for 20 steps
-  (Julia 1.13.5, GeometricSolvers 0.1.9, GeometricIntegratorsBase 0.8.2, `--check-bounds=auto`).
-  At `s = 1` all 20 steps pass the residual test in 2–3 iterations. At `s = 1e4` and `s = 1e6`
-  none passes it: all 20 are stalls that `step_status` accepts, in 3–7 and 3–8 iterations, each
-  with one more ForwardDiff Jacobian. At `s = 1e-4` all 20 pass it after 2 iterations, and the
-  unscaled final `θ` deviates from the `s = 1` run by `1.7e-10` (relative), against `1.9e-13` and
-  `3.3e-13` at `s = 1e4` and `s = 1e6`. The follow-up pull request derives the stop of the step
-  equation from the error source of its residual, as `roundoff_bound` does for the other families.
-  Because the stop changes there, the same pull request derives the tolerances of
-  `test/ansatz/nested_symbolic.jl` from their error sources; most are set from measured values.
+- location: `test/ansatz/nested_symbolic.jl` `@testset "The kink to round-off" begin`
+- evidence: the tolerances that bound the residual of the step equation derive from the step's
+  round-off bound (`solve_stats(cache).bounds`): the residual of a converged step, and the
+  residuals of the discrete action against the momenta of a forced run. The others bound a
+  quantity that the error of many steps, a truncation or a fit sets, and keep a value above a
+  measured one: the kink's relative errors of `u`, `v` and `w` and its energy error (`1e-11` in
+  `Float64`, `1e-4` in `Float32`, measured `9.8e-13` and `2.1e-12`, `5.2e-6` and `4.5e-7`); the
+  kink's residual at each guess (`1e-9`, measured `1.2e-11`), which is not round-off alone: it
+  lies up to 16 times above the step's round-off bound; the drift of the rotating wave's angular
+  momentum (`1e-12` and `1e-4` of `J[1]`) and of the prototype's (`1e-12`); the symplecticity
+  defects (`1e-8`, `1e-9`); the energy errors of the prototype and the Airy layer (`1e-3`,
+  `2e-2`) and its relative error (`5e-2`); and the fitted `θ̇⁰` and `p₀` (`rtol = 1e-10`). A
+  derivation propagates the stop `8 eps(T) + β` of each step, and the truncation of the rule,
+  through the run.
+- kind: missing test
+- found: #124, #125
+
+### K151 · At its default tolerances, `MethodOfLines` throws a `MethodError` on a chain that calls a function with no `RunningError` method, such as `mod2pi`.
+
+- location: `src/core/roundoff.jl` `const PIECEWISE_RULES = (:mod, :rem, :mod2pi, :rem2pi, :ldexp)`
+- evidence: the step's round-off bound evaluates the step equation in `RunningError` arithmetic,
+  which has no method for the piecewise functions `mod`, `rem`, `mod2pi`, `rem2pi` and `ldexp`,
+  the rounding functions and the functions of other modules; ForwardDiff differentiates each of
+  them. `NestedSymbolicChain(Affine(1, 1), DictionaryLayer(1, (mod2pi,)))`, `Free()`,
+  `ncells = 16`, `nq = 4`, on `SineGordon.problem(timespan = (0, 0.1), timestep = 0.05)` from
+  `θ = [1, 1]` (Julia 1.13.5): in `Float64` and in `Float32` the first step throws
+  `MethodError: no method matching rem2pi(::RunningError{T}, ::RoundingMode{:Down})`, and with
+  `f_abstol = 16 eps(T)`, which turns the bound off, both runs converge. Before #125 the method
+  had no bound and ran this chain. `test/ansatz/nested_symbolic.jl` runs it at the named
+  tolerance only. A fix gives `RunningError` the rules of these functions away from their jumps, as ForwardDiff
+  has them; a term that is too low at a jump can only reject a step.
 - kind: defect
-- found: #124; the pattern of K141 (#122) and K132 (#123)
+- found: #125, the decision that `MethodOfLines` stops at and judges by `8 eps(T) + β`, as #121

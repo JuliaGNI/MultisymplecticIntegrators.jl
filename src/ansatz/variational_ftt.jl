@@ -287,33 +287,49 @@ function (S::VFTTAction)(x::AbstractVector, _)
     return S.h * L
 end
 
-# The problem, the method and the options of a step, and the workspace of the momenta: a
-# `StationarityProblem` of the action in its first `n` equations and its last `n` unknowns, solved
-# with the datum `p_n`. Every solve takes at least two Newton steps: in `Float32` the residual of
-# the extrapolated guess, and the remainder of one Newton step, can already lie below `f_abstol`,
-# and a solve that stops there leaves the energy off the `Float64` trace.
+# The problem, the method and the options of a step, the workspace of the momenta, and that of the
+# round-off bound of the step equation in `RunningError` arithmetic: a `StationarityProblem` of the
+# action in its first `n` equations and its last `n` unknowns, solved with the datum `p_n`. Every
+# solve takes at least two Newton steps: in `Float32` the residual of the extrapolated guess, and
+# the remainder of one Newton step, can already lie below the stop, and a solve that stops there
+# leaves the energy off the `Float64` trace.
 function vftt_stepper(model::VFTTModel{d, T}, h::T, n::Int) where {d, T}
     S = VFTTAction(model, h, n)
     problem = GeometricSolvers.StationarityProblem(S; E = 1:n, U = (n + 1):(2n))
     method = GeometricSolvers.Newton(; linsolve = GeometricSolvers.LUFactorization(),
         globalization = GeometricSolvers.Backtracking())
-    options = GeometricSolvers.Options(T; f_abstol = 512 * eps(T), f_reltol = zero(T),
+    options = GeometricSolvers.Options(T; f_abstol = 8 * eps(T), f_reltol = zero(T),
         norm = GeometricSolvers.MaxNorm(), min_iterations = 2)
     x = zeros(T, 2n)
     action = Base.Fix2(S, nothing)
     config = GradientConfig(action, x, Chunk{1 + 2d}())
-    return (; problem, method, options, action, config, x, gradient = similar(x), n)
+    bound_x = zeros(RunningError{T}, 2n)
+    bound_gradient = similar(bound_x)
+    bound_config = GradientConfig(action, bound_x, Chunk{1 + 2d}())
+    return (; problem, method, options, action, config, x, gradient = similar(x), n,
+        bound_x, bound_gradient, bound_config, bound_b = similar(bound_x, n))
 end
 
 # One step from `(q_n, p_n)`, starting the solve at `guess`: the state and the momentum at the top,
-# the max norm of `∂S/∂q_n + p_n` at the accepted state, and whether the solve succeeded. The step
-# calls `solve`, whose result infers, and builds no solver state of its own.
+# the max norm of `∂S/∂q_n + p_n` at the accepted state, whether that residual is at most the stop,
+# and the round-off bound of the step. The solve stops on the max norm of the residual at
+# `f_abstol` raised by the bound, `eps(T) ‖m‖∞` of `running_bound` at `[q_n; guess]`, with the
+# gradient of the action by ForwardDiff in `RunningError` arithmetic; the step converges by the
+# rule of `step_converged`, whatever the solver's return code. The step calls `solve`, whose result
+# infers, and builds no solver state of its own.
 function vftt_step!(stepper, q_n::AbstractVector{T}, p_n::AbstractVector{T},
         guess::AbstractVector{T}) where {T}
     (; problem, method, options, action, config, x, gradient, n) = stepper
     copyto!(view(x, 1:n), q_n)
     copyto!(view(x, (n + 1):(2n)), guess)
-    x̂, status = GeometricSolvers.solve(problem, x, method, nothing; b = p_n, options)
+    bound = running_bound(stepper.bound_b, stepper.bound_x, x, Inf) do b, z
+        gradient!(stepper.bound_gradient, action, z, stepper.bound_config)
+        for i in 1:n
+            b[i] = stepper.bound_gradient[i] + p_n[i]
+        end
+    end
+    x̂, _ = GeometricSolvers.solve(problem, x, method, nothing; b = p_n,
+        options = bounded_options(options, bound))
     gradient!(gradient, action, x̂, config)
     q_next = x̂[(n + 1):(2n)]
     p_next = gradient[(n + 1):(2n)]
@@ -321,7 +337,8 @@ function vftt_step!(stepper, q_n::AbstractVector{T}, p_n::AbstractVector{T},
     for i in 1:n
         residual = max(residual, abs(gradient[i] + p_n[i]))
     end
-    return q_next, p_next, residual, status.code === GeometricSolvers.SUCCESS
+    return q_next, p_next, residual, step_converged(residual, zero(T), bound, options),
+    bound
 end
 
 """
@@ -332,7 +349,8 @@ the problem's element type, `Float32` or `Float64`: the solve of `∂S/∂q_n(q_
 for `q_{n+1}` and the momentum `p_{n+1} = ∂S/∂q_{n+1}`. The solve starts at `guess`, and at
 `q_n + h M(q_n)⁻¹ p_n` where `guess` is `nothing`. GeometricSolvers' `StationarityProblem` refuses
 a `ForwardDiff.Dual` iterate, so forward-mode differentiation does not pass through the step.
-Throws an `ErrorException` where the solve does not succeed.
+Throws an `ErrorException` where the step does not converge: its residual lies above `8 eps(T)`
+plus its round-off bound, the rule of [`step_converged`](@ref).
 """
 function vftt_step(problem::SeparableLagrangianPDEProblem{d, T},
         ansatz::VariationalFTTAnsatz, q_n::AbstractVector, p_n::AbstractVector;
@@ -345,7 +363,7 @@ function vftt_step(problem::SeparableLagrangianPDEProblem{d, T},
             Vector{T}(guess)
     q_next, p_next, residual, success = vftt_step!(vftt_stepper(model, h, length(q)), q, p,
         start)
-    success || error("vftt_step: the solve did not succeed, residual $residual")
+    success || error("vftt_step: the step did not converge, residual $residual")
     return q_next, p_next
 end
 
@@ -373,14 +391,17 @@ end
 
 """
     integrate(problem::SeparableLagrangianPDEProblem, ansatz::VariationalFTTAnsatz)
-        -> (; times, q, p, energy, cond_M, residual, converged)
+        -> (; times, q, p, energy, cond_M, residual, bound, converged)
 
 Integrate the φ⁴ field of `problem` in the state of `ansatz` by the midpoint variational
 integrator: for each step `[t_n, t_{n+1}]` of the problem's time step `h`, the discrete action
 `S(q_n, q_{n+1}) = h L((q_n + q_{n+1}) / 2, (q_{n+1} - q_n) / h)`, the solve of
 `∂S/∂q_n + p_n = 0` for `q_{n+1}` by GeometricSolvers' `Newton` with `LUFactorization` and
-`Backtracking`, at `f_abstol = 512 eps(T)` and `f_reltol = 0` in the max norm and with at least
-two Newton steps, and the momentum `p_{n+1} = ∂S/∂q_{n+1}`. The start is `(q₀, M(q₀) q̇₀)` of the
+`Backtracking`, at `f_abstol = 8 eps(T)` raised by the step's round-off bound and `f_reltol = 0`
+in the max norm and with at least two Newton steps, and the momentum `p_{n+1} = ∂S/∂q_{n+1}`. The
+bound is `eps(T) ‖m‖∞` of [`running_bound`](@ref), with `m` the componentwise bound of
+[`RunningError`](@ref) from one evaluation of `∂S/∂q_n + p_n` at the step's guess, so the stop
+scales with the action's terms as the residual's floor does. The start is `(q₀, M(q₀) q̇₀)` of the
 ansatz, converted to the problem's element type `T`; the solve of the first step starts at
 `q₀ + h q̇₀` and that of step `n + 1` at `2q_n - q_{n-1}`.
 
@@ -389,8 +410,10 @@ Returns `times` (`N + 1` entries for the `N` whole steps of the time span), `q` 
 the midpoint state and the difference velocity of each step), `cond_M` (the condition number of
 the mass matrix at each state, as `legendre_nondegeneracy` reports it, or `NaN` at a state that is
 not finite), `residual` (the max norm of `∂S/∂q_n + p_n` at the accepted `q_{n+1}` of each step),
-all in `T`, and `converged`, `false` where the solve of any step did not succeed. A step that does
-not succeed does not end the run.
+`bound` (the round-off bound of each step), all in `T`, and `converged`, `false` where the
+residual of any step lies above `8 eps(T)` plus its bound, the rule of
+[`step_converged`](@ref), whatever the solver's return code. A step that does not converge does
+not end the run.
 
 Throws a `DimensionMismatch` for a state whose length is not `R(1 + 2d)`, and an `ArgumentError`
 for a width that is not positive, for an entry or an inertia that is not finite in `T`, for an
@@ -434,6 +457,7 @@ function vftt_run(step!::F, problem::SeparableLagrangianPDEProblem{d, T},
     energy = Vector{T}(undef, N + 1)
     cond_M = Vector{T}(undef, N + 1)
     residual = Vector{T}(undef, N)
+    bound = Vector{T}(undef, N)
     times[1] = t₀
     q[:, 1] = q₀
     p[:, 1] = M₀ * q̇₀
@@ -444,7 +468,7 @@ function vftt_run(step!::F, problem::SeparableLagrangianPDEProblem{d, T},
     for k in 1:N
         q_n = q[:, k]
         guess = k == 1 ? q₀ .+ h .* q̇₀ : 2 .* q_n .- view(q, :, k - 1)
-        q_next, p_next, residual[k], success = step!(stepper, q_n, p[:, k], guess)
+        q_next, p_next, residual[k], success, bound[k] = step!(stepper, q_n, p[:, k], guess)
         converged &= success
         times[k + 1] = t₀ + k * h
         q[:, k + 1] = q_next
@@ -453,7 +477,7 @@ function vftt_run(step!::F, problem::SeparableLagrangianPDEProblem{d, T},
                                                                          h)
         cond_M[k + 1] = vftt_cond(_vftt_mass_matrix(model, q_next))
     end
-    return (; times, q, p, energy, cond_M, residual, converged)
+    return (; times, q, p, energy, cond_M, residual, bound, converged)
 end
 
 # The condition number of a mass matrix as `legendre_nondegeneracy` reports it, and `NaN` for a

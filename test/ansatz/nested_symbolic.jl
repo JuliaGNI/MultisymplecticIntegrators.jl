@@ -15,7 +15,7 @@ using GeometricBase: ntime, parameters
 using GeometricEquations: problem as gproblem
 using GeometricIntegratorsBase: GeometricIntegrator, cache, current, init, nlsolution,
                                 solve!,
-                                solve_step!, solutionstep
+                                solve_step!, solutionstep, solver
 using GeometricSolutions: GeometricSolution, ReturnCode
 using LinearAlgebra: dot, norm
 using MultisymplecticIntegrators
@@ -336,6 +336,80 @@ end
     @test isapprox(deviation, (0:19) .* deviation[2]; rtol = 1e-6)
 end
 
+@testset "The stop of a step scales with the state, $T, s = $s" for T in (Float64, Float32),
+    s in (1.0, 1e4)
+    # the Airy layer, a linear problem, with its data and the linear block of its fitted
+    # parameters scaled by s and the kinetic anchor at μ = 5e-2 s², so that the discrete flow is
+    # covariant: the floor of the step equation's residual scales with the state, and so does its
+    # round-off bound, so every step passes the residual test, where an absolute stop leaves the
+    # steps at s = 1e4 to stall at the round-off of θ
+    base = LinearLayer.problem(T = T, timespan = (zero(T), T(1)), timestep = T(0.05))
+    problem = LagrangianPDEProblem(base.density;
+        ics_function = (x, p) -> map(a -> T(s) .* a, base.ics_function(x, p)),
+        bcs_function = base.bcs_function, timespan = base.timespan,
+        timestep = base.timestep, xspan = base.xspan, xstep = base.xstep,
+        params = base.params)
+    θ⁰ = fit_parameters(airy_ansatz(), base, T[-1.2, 2.2, 0, 0, 0])
+    linear = setdiff(eachindex(θ⁰), MethodOfLines(airy_ansatz(), θ⁰).nonlinear)
+    θ⁰[linear] .*= T(s)
+    result = integrate(problem,
+        MethodOfLines(airy_ansatz(), θ⁰; anchor = :kinetic, μ = T(5e-2) * T(s)^2))
+    @test all(result.stats.converged)
+    @test result.solution.u[end] != result.solution.u[0]
+    # the solve stops on the max norm at 8 eps plus the bound, which scales as s²; the 2-norm of
+    # a residual of n = 5 entries lies within √n of it
+    @test all(result.stats.residuals .≤ sqrt(T(5)) .* (8eps(T) .+ result.stats.bounds))
+    s > 1 && @test minimum(result.stats.bounds) > 64eps(T)
+end
+
+@testset "The round-off bound of a method of lines, T = $T" for T in (Float64, Float32)
+    # a method of lines solves at f_abstol = 8 eps(T) and f_reltol = 0 in the max norm, and its
+    # steps converge at their round-off bound; a tolerance that the caller names other than the
+    # default, of either key, turns the bound off, and the default value named keeps it
+    problem = SineGordon.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05))
+    γ = T(SineGordon.lorentz_factor(problem.params))
+    method = MethodOfLines(kink_ansatz(), [γ, zero(T)])
+    @test MSI.has_roundoff_bound(method)
+    o = solver(GeometricIntegrator(problem, method)).options
+    @test o.f_abstol == 8 * eps(T)
+    @test o.f_reltol == 0
+    @test o.norm isa GeometricSolvers.MaxNorm
+    bounded(; kw...) = MSI.roundoff_bounded(GeometricIntegrator(problem, method; kw...))
+    @test bounded()
+    @test !bounded(f_abstol = 16 * eps(T))
+    @test !bounded(f_reltol = T(1e-6))
+    @test bounded(f_abstol = 8 * eps(T), f_reltol = zero(T))
+    @test all(>(0), integrate(problem, method).stats.bounds)
+    @test all(iszero, integrate(problem, method; f_abstol = 16 * eps(T)).stats.bounds)
+    # the bound is in the norm of the residual test: for the residual `b = z`, `m = |x|`
+    x = T[3, -4, 1, 2]
+    b, z = zeros(MSI.RunningError{T}, 4), zeros(MSI.RunningError{T}, 4)
+    @test MSI.running_bound((b, z) -> (b .= z), b, z, x, Inf) ≈ 4 * eps(T) rtol = 8 * eps(T)
+    @test MSI.running_bound((b, z) -> (b .= z), b, z, x) ≈ sqrt(T(30)) * eps(T) rtol = 8 *
+                                                                                       eps(T)
+    # a method of lines takes the max norm of `m` at its guess, whose 2-norm differs from it
+    int = GeometricIntegrator(problem, method)
+    c = cache(int)
+    sol = current(solutionstep(int, GeometricSolution(problem)[0]))
+    ps = parameters(gproblem(int))
+    x = nlsolution(int)
+    x .= c.θ0 .+ problem.timestep .* c.θ̇0
+    F = (b, z) -> MSI.residual!(b, z, sol, ps, int)
+    b, z = zeros(MSI.RunningError{T}, 2), zeros(MSI.RunningError{T}, 2)
+    β = MSI.roundoff_bound(x, sol, ps, int)
+    @test β ≈ MSI.running_bound(F, b, z, x, Inf) rtol = 8 * eps(T)
+    @test !isapprox(MSI.running_bound(F, b, z, x, 2), β; rtol = 8 * eps(T))
+    # `RunningError` has no method for `mod2pi`, so a chain that calls it runs at a tolerance
+    # that the caller names, which turns the bound off (K151)
+    wrapped = NestedSymbolicAnsatz(
+        NestedSymbolicChain(Affine(1, 1),
+            DictionaryLayer(1, (mod2pi,)));
+        x_boundary = Free(), ncells = 16, nq = 4)
+    named = integrate(problem, MethodOfLines(wrapped, T[1, 1]); f_abstol = 16 * eps(T))
+    @test all(named.stats.converged)
+    @test named.solution.u[end] != named.solution.u[0]
+end
+
 @testset "The discrete action, its anchors and its forcing" begin
     problem = LinearLayer.problem(T = Float64, timespan = (0.0, 1.0), timestep = 0.05)
     forced = LagrangianPDEProblem(problem.density; ics_function = problem.ics_function,
@@ -369,13 +443,22 @@ end
     # a forced run solves the step equation of the action at each step's own midpoint time
     method = MethodOfLines(ansatz, θ⁰; anchor = :kinetic, μ = 0.3)
     history = momentum_history(forced, method)
+    bounds = integrate(forced, method).stats.bounds
+    # the round-off bound, in the max norm, of the evaluation of `gradient(θ) + datum` at `θ`
+    function evaluation_bound(gradient, θ, datum)
+        b, z = zeros(MSI.RunningError{Float64}, 5), zeros(MSI.RunningError{Float64}, 5)
+        return MSI.running_bound((b, z) -> (b .= gradient(z) .+ datum), b, z, θ, Inf)
+    end
     @testset "step $n" for n in 1:2
         (θa, pa), (θb, pb) = history[n], history[n + 1]
         tm = first(forced.timespan) + (n - 1 / 2) * h
-        ∂a = ForwardDiff.gradient(θ -> step_action(method, forced, θ, θb, tm), θa)
-        ∂b = ForwardDiff.gradient(θ -> step_action(method, forced, θa, θ, tm), θb)
-        @test maximum(abs, ∂a .+ pa) < 1e-12
-        @test maximum(abs, ∂b .- pb) < 1e-12
+        Sa(θ) = ForwardDiff.gradient(ϑ -> step_action(method, forced, ϑ, θb, tm), θ)
+        Sb(θ) = ForwardDiff.gradient(ϑ -> step_action(method, forced, θa, ϑ, tm), θ)
+        # the solve stops at 8 eps plus the step's bound `bounds[n]`; the evaluation here and the
+        # solver's each carry the error `u m`, which the bound `2u ‖m‖∞` of this evaluation covers
+        @test maximum(abs, Sa(θa) .+ pa) ≤ 8eps() + bounds[n] + evaluation_bound(Sa, θa, pa)
+        # `pb` and this gradient are two evaluations of `∂S/∂θb`, each to `u m`
+        @test maximum(abs, Sb(θb) .- pb) ≤ evaluation_bound(Sb, θb, 0)
         @test θb != θa
     end
     # the positional anchor's energy of each trace, ½ μ Σ (θₘ,ⱼ − θ⁰ⱼ)² over the block 1:2, with θ
@@ -645,13 +728,16 @@ end
     result = integrate(problem, MethodOfLines(airy_ansatz(), θ⁰; anchor = :positional, μ = 3.0))
     converged = result.stats.converged
     @test length(converged) == 20
-    @test all(<(1e-10), result.stats.residuals[converged])
+    # the solve stops on the max norm of the residual at 8 eps plus the step's round-off bound,
+    # so the 2-norm of a residual of n = 5 entries lies within √n of it
+    stop = sqrt(5) .* (8eps() .+ result.stats.bounds)
+    @test all(result.stats.residuals[converged] .≤ stop[converged])
     stats = result.solution.stats
     @test count(!, converged) == stats.nstalled + stats.nmaxiters + stats.nlinesearchfail
 end
 
 @testset "The kink under on_failure = :error" begin
-    # the kink stalls at the round-off of θ on most steps, and each such step returns SUCCESS
+    # every step of the kink returns SUCCESS, so the run under :error ends without an error
     problem = SineGordon.problem(timespan = (0.0, 2.0), timestep = 0.05)
     γ = SineGordon.lorentz_factor(problem.params)
     result = integrate(problem, MethodOfLines(kink_ansatz(), [γ, 0.0]); on_failure = :error)
@@ -659,11 +745,17 @@ end
     @test result.solution.stats.nstalled == 0
     @test result.solution.stats.naccept == 40
     @test all(result.stats.converged)
-    # one Newton iteration a step leaves steps at MAXITERS, and the record follows the codes
-    capped = integrate(problem, MethodOfLines(kink_ansatz(), [γ, 0.0]); max_iterations = 1)
+    # one Newton iteration a step leaves steps at MAXITERS, and the record follows the codes:
+    # the kink's guess is exact, so its steps converge in one iteration, and the Airy layer, whose
+    # steps take more than one at the default stop, has the steps that do not
+    layer = LinearLayer.problem(T = Float64, timespan = (0.0, 1.0), timestep = 0.05)
+    θ⁰ = fit_parameters(airy_ansatz(), layer, [-1.2, 2.2, 0, 0, 0])
+    method = MethodOfLines(airy_ansatz(), θ⁰; anchor = :kinetic, μ = 5e-2)
+    @test minimum(integrate(layer, method).stats.iterations) > 1
+    capped = integrate(layer, method; max_iterations = 1)
     failed = capped.solution.stats.nmaxiters + capped.solution.stats.nstalled +
              capped.solution.stats.nlinesearchfail
-    @test failed > 0
+    @test capped.solution.stats.nmaxiters > 0
     @test count(!, capped.stats.converged) == failed
 end
 
