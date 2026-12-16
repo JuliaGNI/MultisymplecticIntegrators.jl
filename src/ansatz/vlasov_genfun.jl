@@ -11,9 +11,10 @@ with `r_b(i)` the radical inverse of `i` in base `b`, and places the two nodes `
 deviation `σ = sigma`, and each node's weight is `f₀(x, v) / g(v)` at its own node, times the
 node's measure `L / (2 npairs)`; the weights are then scaled so that they sum to `L`.
 
-`npairs` is an integer `≥ 1`, not a `Bool`; `sigma` is a real number, not a `Bool`, finite and
-positive in `Float64`. Each is refused with an `ArgumentError` otherwise, and `sample_particles`
-refuses a `sigma` that is not a finite normal number in the element type of the problem.
+`npairs` is an integer `≥ 1`, not a `Bool`, and `2 npairs ≤ typemax(Int)`; `sigma` is a real
+number, not a `Bool`, finite and positive in `Float64`. Each is refused with an `ArgumentError`
+otherwise, and `sample_particles` refuses a `sigma` that is not a finite normal number in the
+element type of the problem. `Φ⁻¹(p) = -√2 erfcinv(2p)`, with `erfcinv` of SpecialFunctions.
 """
 struct HaltonSampler
     npairs::Int
@@ -33,10 +34,11 @@ that order. The proposal is the normal density `g` of mean `v_c` and standard de
 `σ = sigma`, and each node's weight is `f₀(x, v) / g(v)` at its own node, times the node's measure
 `L / (nx nv)`; the weights are then scaled so that they sum to `L`.
 
-`nx` and `nv` are integers `≥ 1`, not `Bool`s, and `nv` is even; `sigma` is a real number, not a
-`Bool`, finite and positive in `Float64`. Each is refused with an `ArgumentError` otherwise, and
-`sample_particles` refuses a `sigma` that is not a finite normal number in the element type of
-the problem.
+`nx` and `nv` are integers `≥ 1`, not `Bool`s, `nv` is even and `nx nv ≤ typemax(Int)`; `sigma`
+is a real number, not a `Bool`, finite and positive in `Float64`. Each is refused with an
+`ArgumentError` otherwise, and `sample_particles` refuses a `sigma` that is not a finite normal
+number in the element type of the problem. `Φ⁻¹(p) = -√2 erfcinv(2p)`, with `erfcinv` of
+SpecialFunctions.
 """
 struct QuietStartSampler
     nx::Int
@@ -64,13 +66,18 @@ function _proposal_sigma(sigma::Real)
 end
 
 function HaltonSampler(; npairs::Integer, sigma::Real = 1)
-    return HaltonSampler(_positive_count(npairs, :npairs), _proposal_sigma(sigma))
+    n = _positive_count(npairs, :npairs)
+    n ≤ typemax(Int) ÷ 2 ||
+        throw(ArgumentError("2 npairs must be ≤ typemax(Int), got npairs = $npairs"))
+    return HaltonSampler(n, _proposal_sigma(sigma))
 end
 
 function QuietStartSampler(; nx::Integer, nv::Integer, sigma::Real = 1)
     nx_i = _positive_count(nx, :nx)
     nv_i = _positive_count(nv, :nv)
     iseven(nv_i) || throw(ArgumentError("nv must be even, got $nv"))
+    Base.mul_with_overflow(nx_i, nv_i)[2] &&
+        throw(ArgumentError("nx nv must be ≤ typemax(Int), got nx = $nx, nv = $nv"))
     return QuietStartSampler(nx_i, nv_i, _proposal_sigma(sigma))
 end
 
@@ -103,33 +110,9 @@ function GeneratingFunctionVlasovAnsatz(; sampler, nmodes::Integer = 6)
         sampler, _positive_count(nmodes, :nmodes))
 end
 
-# Acklam's rational approximation of the inverse normal CDF, in Float64 on `0 < p < 1`. The
-# samplers call it only strictly inside `(0, 1)`.
-function _norminv(p::Float64)
-    a1, a2, a3 = -3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02
-    a4, a5, a6 = 1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00
-    b1, b2, b3 = -5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02
-    b4, b5 = 6.680131188771972e+01, -1.328068155288572e+01
-    c1, c2, c3 = -7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00
-    c4, c5, c6 = -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00
-    d1, d2, d3 = 7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00
-    d4 = 3.754408661907416e+00
-    plow = 0.02425
-    if p < plow
-        q = sqrt(-2 * log(p))
-        return (((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6) /
-               ((((d1 * q + d2) * q + d3) * q + d4) * q + 1)
-    elseif p <= 1 - plow
-        q = p - 0.5
-        r = q * q
-        return (((((a1 * r + a2) * r + a3) * r + a4) * r + a5) * r + a6) * q /
-               (((((b1 * r + b2) * r + b3) * r + b4) * r + b5) * r + 1)
-    else
-        q = sqrt(-2 * log(1 - p))
-        return -(((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6) /
-               ((((d1 * q + d2) * q + d3) * q + d4) * q + 1)
-    end
-end
+# The inverse normal CDF `Φ⁻¹(p) = -√2 erfcinv(2p)` in Float64, with `erfcinv` of
+# SpecialFunctions. The samplers call it only strictly inside `(0, 1)`.
+_norminv(p::Float64) = -sqrt(2.0) * erfcinv(2p)
 
 # The value of `f₀` at a node, as `T`: a real number that is not a `Bool`, finite and
 # non-negative.

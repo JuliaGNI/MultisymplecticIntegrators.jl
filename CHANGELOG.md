@@ -560,8 +560,12 @@ keeping.
   the potential on `nmodes` Fourier modes and the distribution on a frozen particle quadrature
   from a sampler: the reflection-paired `HaltonSampler` or the stratified `QuietStartSampler`, each
   with a normal velocity proposal centred at the midpoint of `vspan` and weights `f₀ / g` read at
-  each node and scaled to sum to the length of `xspan`. A node outside `vspan` is refused, not
-  clipped. The three couplings pair with this ansatz alone, as
+  each node and scaled to sum to the length of `xspan`. The inverse normal CDF of the proposal is
+  `-√2 erfcinv(2p)`, so `SpecialFunctions = "2.2"` is a direct dependency. A node outside `vspan`
+  is refused, not clipped; so is a node count past `typemax(Int)` (`2 npairs` of the
+  `HaltonSampler`, `nx nv` of the `QuietStartSampler`), and `integrate` refuses sampled vectors
+  that are empty or of unequal length, each with an `ArgumentError`. The three couplings pair with
+  this ansatz alone, as
   `SpaceTimeGalerkin(ansatz, coupling)`; each step solves the slab's Fourier coefficients for the
   midpoint Gauss law with GeometricSolvers' `Newton` (`LUFactorization`, `Backtracking`, a
   ForwardDiff Jacobian) and moves the particles by a kick-drift-kick composition of shears, by the

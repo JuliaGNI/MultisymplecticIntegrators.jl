@@ -304,43 +304,40 @@ function _particle_step(c::PoincareGeneratingVlasov, f::_FourierField1D, θ::Abs
            _poincare4_step(f, θ, x0, v0, h, maxit)
 end
 
-function _poincare2_step(f::_FourierField1D, θ::AbstractVector, x0, v0, h, maxit::Int)
-    d1, _, _, _ = _phi_derivatives(f, θ, x0)
-    δx = h / 2 * v0 - h^2 / 4 * d1
-    δv = -h / 2 * d1
+# The Newton iteration of a particle solve on the displacement `(u1, u2)`, from the guess, with
+# the residual `residual(u1, u2)` and the Newton matrix `matrix(u1, u2)`, row by row: at most
+# `maxit` steps, until an update meets the particle stop. Returns the displacement, the caustic
+# determinant of the matrix there, and whether the stop was met.
+function _particle_newton(residual, matrix, u1, u2, maxit::Int)
     converged = false
     for _ in 1:maxit
-        r1, r2 = _order2_residual(f, θ, x0, v0, δx, δv, h)
-        s1, s2, _ = _solve2(_order2_matrix(f, θ, x0, δx, h), r1, r2)
-        δx -= s1
-        δv -= s2
-        if _particle_stop(s1, s2, δx, δv)
+        s1, s2, _ = _solve2(matrix(u1, u2), residual(u1, u2)...)
+        u1 -= s1
+        u2 -= s2
+        if _particle_stop(s1, s2, u1, u2)
             converged = true
             break
         end
     end
-    m11, m12, m21, m22 = _order2_matrix(f, θ, x0, δx, h)
-    caustic = value(m11 * m22 - m12 * m21)
+    m11, m12, m21, m22 = matrix(u1, u2)
+    return u1, u2, value(m11 * m22 - m12 * m21), converged
+end
+
+function _poincare2_step(f::_FourierField1D, θ::AbstractVector, x0, v0, h, maxit::Int)
+    d1, _, _, _ = _phi_derivatives(f, θ, x0)
+    δx, δv, caustic, converged = _particle_newton(
+        (δx, δv) -> _order2_residual(f, θ, x0, v0, δx, δv, h),
+        (δx, _) -> _order2_matrix(f, θ, x0, δx, h),
+        h / 2 * v0 - h^2 / 4 * d1, -h / 2 * d1, maxit)
     return x0 + 2 * δx, v0 + 2 * δv, δx, caustic, converged
 end
 
 function _poincare4_step(f::_FourierField1D, θ::AbstractVector, x0, v0, h, maxit::Int)
     d1, _, _, _ = _phi_derivatives(f, θ, x0)
-    dx = h * v0 - h^2 / 2 * d1
-    dv = -h * d1
-    converged = false
-    for _ in 1:maxit
-        r1, r2 = _order4_residual(f, θ, x0, v0, dx, dv, h)
-        s1, s2, _ = _solve2(_order4_matrix(f, θ, x0, dx / 2, v0 + dv / 2, h), r1, r2)
-        dx -= s1
-        dv -= s2
-        if _particle_stop(s1, s2, dx, dv)
-            converged = true
-            break
-        end
-    end
-    m11, m12, m21, m22 = _order4_matrix(f, θ, x0, dx / 2, v0 + dv / 2, h)
-    caustic = value(m11 * m22 - m12 * m21)
+    dx, dv, caustic, converged = _particle_newton(
+        (dx, dv) -> _order4_residual(f, θ, x0, v0, dx, dv, h),
+        (dx, dv) -> _order4_matrix(f, θ, x0, dx / 2, v0 + dv / 2, h),
+        h * v0 - h^2 / 2 * d1, -h * d1, maxit)
     return x0 + dx, v0 + dv, dx / 2, caustic, converged
 end
 
@@ -412,9 +409,9 @@ Returns a named tuple:
 
 The element type `T` of the problem must be `Float32` or `Float64`; another, such as `BigFloat`, is
 refused with an `ArgumentError` before sampling. A timespan shorter than one step, a `tol` that is
-not finite and positive in `T`, a sampled particle that is not finite in `T`, and a step whose
-state (positions, velocities, coefficients or energies) is not finite are refused with an
-`ArgumentError`. The run works on copies of the sampled particles.
+not finite and positive in `T`, sampled vectors that are empty or of unequal length, a sampled
+particle that is not finite in `T`, and a step whose state (positions, velocities, coefficients
+or energies) is not finite are refused with an `ArgumentError`. The run works on copies of the sampled particles.
 """
 function integrate(problem::LowVlasovProblem,
         method::SpaceTimeGalerkin{<:GeneratingFunctionVlasovAnsatz, <:_GenFunCoupling})
@@ -446,6 +443,11 @@ function _integrate_genfun(problem::LowVlasovProblem{T}, a::GeneratingFunctionVl
     X = Vector{T}(particles.positions)
     V = Vector{T}(particles.velocities)
     w = Vector{T}(particles.weights)
+    (!isempty(X) && length(V) == length(X) && length(w) == length(X)) ||
+        throw(ArgumentError(
+            "sample_particles of $(nameof(typeof(a.sampler))) returns $(length(X)) positions, " *
+            "$(length(V)) velocities and $(length(w)) weights; it must return at least one " *
+            "particle and three vectors of one length"))
     (all(isfinite, X) && all(isfinite, V) && all(isfinite, w)) || throw(ArgumentError(
         "sample_particles of $(nameof(typeof(a.sampler))) returns a particle that is not " *
         "finite in $T"))

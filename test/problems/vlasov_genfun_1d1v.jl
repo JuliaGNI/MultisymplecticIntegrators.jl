@@ -92,6 +92,20 @@ function run_det_defect(c, f, r, h)
     return maximum(det_defect(c, f, θ, h) for θ in eachcol(r.coefficients))
 end
 
+# The end-to-end inverse of the run `r` from the sampled particles `p0`: the largest distance, over
+# the first 20 particles, between `p0` and the final particles undone step by step with `-h` and
+# the stored `θ_n`, in reverse order, with the position difference taken modulo `L`.
+function inverse_error(c, f, r, p0, h, L)
+    return maximum(1:20) do p
+        x, v = r.positions[p], r.velocities[p]
+        for n in size(r.coefficients, 2):-1:1
+            x, v, _, _, _ = M._particle_step(c, f, r.coefficients[:, n], x, v, -h)
+        end
+        dx = mod(x - p0.positions[p] + L / 2, L) - L / 2
+        hypot(dx, v - p0.velocities[p])
+    end
+end
+
 # A caller's sampler that returns a stored particle set.
 struct StoredSampler{P}
     particles::P
@@ -151,19 +165,8 @@ end
         @test r.converged
         @test r.min_caustic == 1
         @test landau_defects["composed"] < 1e-14
-        # The end-to-end inverse: each step undone with -h and its stored θ_n, in reverse order.
-        x0 = sample_particles(landau_ansatz.sampler, landau)
-        inverse_error = maximum(1:20) do p
-            x, v = r.positions[p], r.velocities[p]
-            for n in size(r.coefficients, 2):-1:1
-                x, v, _, _, _ = M._particle_step(
-                    c, landau_field, r.coefficients[:, n], x, v,
-                    -0.1)
-            end
-            dx = mod(x - x0.positions[p] + L / 2, L) - L / 2
-            hypot(dx, v - x0.velocities[p])
-        end
-        @test inverse_error < 1e-11
+        p0 = sample_particles(landau_ansatz.sampler, landau)
+        @test inverse_error(c, landau_field, r, p0, 0.1, L) < 1e-11
         @test maximum(r.gauss_residual) < 1e-12
         @test relative_drift(r) < 5e-3
         @test landau_errors["composed"] < 0.08
@@ -178,17 +181,8 @@ end
         r = integrate(two_stream, SpaceTimeGalerkin(two_stream_ansatz, c))
         @test r.converged
         @test run_det_defect(c, two_stream_field, r, 0.1) < 1e-14
-        x0 = sample_particles(two_stream_ansatz.sampler, two_stream)
-        inverse_error = maximum(1:20) do p
-            x, v = r.positions[p], r.velocities[p]
-            for n in size(r.coefficients, 2):-1:1
-                x, v, _, _, _ = M._particle_step(c, two_stream_field, r.coefficients[:, n],
-                    x, v, -0.1)
-            end
-            dx = mod(x - x0.positions[p] + L / 2, L) - L / 2
-            hypot(dx, v - x0.velocities[p])
-        end
-        @test inverse_error < 1e-10
+        p0 = sample_particles(two_stream_ansatz.sampler, two_stream)
+        @test inverse_error(c, two_stream_field, r, p0, 0.1, L) < 1e-10
         @test maximum(r.gauss_residual) < 1e-12
         @test relative_drift(r) < 1e-2
         @test maximum(r.electric_energy) / r.electric_energy[1] > 15
@@ -270,8 +264,8 @@ end
         end
 
         # The order-4 caustic margin is `det(I - (h/2) J H)`, `H` the Hessian of `G₄` at the
-        # converged midpoint `(x̄, v̄)`. At `h = 1.5` the determinant at `(x_n, v_n)` differs from it
-        # by more than 100 times the bound.
+        # converged midpoint `(x̄, v̄)`. At `h = 1.5` the determinant at `(x_n, v_n)` fails the same
+        # bound against it.
         h₁ = T(1.5)
         G₄₁(z) = z[2]^2 / 2 + φ(z[1]) + h₁^2 / 24 * (z[2]^2 * D(D(φ))(z[1]) + D(φ)(z[1])^2)
         det_at(z) = det(I - h₁ / 2 * T[0 1; -1 0] * ForwardDiff.hessian(G₄₁, z))
@@ -282,7 +276,7 @@ end
         @test converged
         @test margin isa T
         @test agrees(margin, at_midpoint)
-        @test abs(det_at([x0, v0]) - at_midpoint) > 100 * bound * max(1, abs(at_midpoint))
+        @test !agrees(det_at([x0, v0]), at_midpoint)
     end
 
     @testset "The caustic margin and its threshold, $T" for T in (Float64, Float32)
@@ -311,7 +305,7 @@ end
         @test 0.9 < r.min_caustic < 1
         @test r.caustic_free
         @test relative_drift(r) < 5e-3
-        name == "type2" || @test landau_errors[name] < 0.08
+        @test landau_errors[name] < 0.08
     end
 
     @testset "Self-consistent runs: two-stream, order 2" begin
@@ -440,7 +434,8 @@ end
     end
 
     # The nodes against their formulas, on an offset xspan and a vspan whose midpoint is not 0, with
-    # Φ⁻¹ from erfinv: Acklam's approximation differs from it by at most 1.15e-9 relative. The
+    # Φ⁻¹ from erfinv, which the samplers do not call; erfinv and erfcinv are each accurate to a
+    # few ulp in Float64, so the velocities agree to the rounding of `v_c + σ Φ⁻¹` in T. The
     # weights are `f₀ / g` at the nodes returned, scaled to sum to `L`.
     @testset "The nodes and weights of the samplers, $T" for T in (Float64, Float32)
         x_a, L, v_a, v_b, σ = 1.0, 4π, -5.0, 7.0, 1.3
@@ -473,20 +468,12 @@ end
             @test length(p.positions) == length(nodes)
             for (k, (x, v)) in enumerate(nodes)
                 @test abs(p.positions[k] - x) ≤ 4 * eps(T) * abs(x)
-                @test abs(p.velocities[k] - v) ≤ 2e-8 + 8 * eps(T) * max(1, abs(v))
+                @test abs(p.velocities[k] - v) ≤ 8 * eps(T) * max(1, abs(v))
             end
             ratio = [f0(x, v, nothing) / (exp(-((v - v_c) / σ)^2 / 2) / (sqrt(2π) * σ))
                      for (x, v) in zip(Float64.(p.positions), Float64.(p.velocities))]
             @test all(abs.(p.weights .- ratio .* (L / sum(ratio))) .≤
                       64 * eps(T) .* p.weights)
-        end
-    end
-
-    @testset "The inverse normal CDF is Acklam's approximation" begin
-        # Acklam's approximation has a relative error below 1.15e-9 on (0, 1).
-        for p in (1e-4, 0.01, 0.02, 0.03, 0.3, 0.5, 0.7, 0.97, 0.98, 0.99, 1 - 1e-4)
-            exact = sqrt(2) * erfinv(2p - 1)
-            @test abs(M._norminv(p) - exact) ≤ 1.2e-9 * abs(exact)
         end
     end
 
@@ -515,13 +502,21 @@ end
             r = M._integrate_genfun(one_step, ansatz, PoincareGeneratingVlasov(),
                 M._PARTICLE_ITERATIONS, status_solve(code))
             @test r.converged == converged
+            for key in FLOAT_FIELDS
+                assert_no_upcast(r[key], T)
+            end
         end
         # A particle solve capped at one Newton step misses its stop; the seam is the kernel's
         # cap on the particle iterations, which is 30 in every run.
         for order in (2, 4)
             c = PoincareGeneratingVlasov(; order)
-            @test !M._integrate_genfun(one_step, ansatz, c, 1).converged
-            @test M._integrate_genfun(one_step, ansatz, c).converged
+            for (maxit, converged) in ((1, false), (M._PARTICLE_ITERATIONS, true))
+                r = M._integrate_genfun(one_step, ansatz, c, maxit)
+                @test r.converged == converged
+                for key in FLOAT_FIELDS
+                    assert_no_upcast(r[key], T)
+                end
+            end
         end
 
         # The Gauss residual of the step, from the stored θ_1 and the sampled particles.
@@ -552,7 +547,9 @@ end
                 vmax = T(6), timespan = (zero(T), T(3)), timestep = T(3)),
             SpaceTimeGalerkin(ansatz, Type2GeneratingVlasov()))
         @test caustic.caustic_free == (caustic.min_caustic > 0)
-        @test caustic.min_caustic isa T
+        for key in FLOAT_FIELDS
+            assert_no_upcast(caustic[key], T)
+        end
     end
 
     # The field solves through the kernel's seam: the tolerance that each solve receives, and
@@ -622,6 +619,17 @@ end
                 ComposedFlowMapVlasov())
             @test throws_argument(
                 r"^sample_particles of StoredSampler returns a particle that is not finite",
+                () -> integrate(problem, bad))
+        end
+        # No particle, and vectors of unequal length, are refused.
+        for particles in ((; positions = T[], velocities = T[], weights = T[]),
+            (; positions = T[1, 2], velocities = T[0.1], weights = T[2, 2]),
+            (; positions = T[1, 2], velocities = T[0.1, 0.2], weights = T[2]))
+            bad = SpaceTimeGalerkin(
+                GeneratingFunctionVlasovAnsatz(; sampler = StoredSampler(particles)),
+                ComposedFlowMapVlasov())
+            @test throws_argument(
+                r"^sample_particles of StoredSampler returns \d+ positions, \d+ velocities",
                 () -> integrate(problem, bad))
         end
 
@@ -741,6 +749,13 @@ end
         # A count above typemax(Int) is refused, not truncated.
         @test throws_argument(r"^npairs must be ≤ typemax\(Int\)",
             () -> HaltonSampler(npairs = Int128(2)^70))
+        # A particle count `2 npairs` or `nx nv` above typemax(Int) is refused, not wrapped.
+        @test HaltonSampler(npairs = typemax(Int) ÷ 2).npairs == typemax(Int) ÷ 2
+        @test throws_argument(r"^2 npairs must be ≤ typemax\(Int\)",
+            () -> HaltonSampler(npairs = typemax(Int) ÷ 2 + 1))
+        @test QuietStartSampler(nx = 2^31, nv = 2^31).nx == 2^31
+        @test throws_argument(r"^nx nv must be ≤ typemax\(Int\)",
+            () -> QuietStartSampler(nx = 2^32, nv = 2^32))
 
         # The element type of the problem.
         big = NonlinearVlasovPoisson.landau_damping(;

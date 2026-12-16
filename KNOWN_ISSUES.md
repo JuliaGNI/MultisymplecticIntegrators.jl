@@ -1324,20 +1324,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `k_m (x̄ - x_a)`, up to 18 rad here, not with the displacement (Julia 1.13.5,
   GeometricSolvers 0.1.9).
 - kind: found late
-- found: 2026-12-15, outside every clause of the 1D1V generating-function part, whose runs have
-  `‖θ‖∞ < 1`; the stop is the form that its spec prescribes
-
-### K153 · Some results of the generating-function step tests are not checked for their element type.
-
-- location: `test/problems/vlasov_genfun_1d1v.jl` `@testset "The status, the caustic and the Gauss residual of a step, $T"`
-- evidence: in this testset, `assert_no_upcast` runs over `FLOAT_FIELDS` of the capped run and of
-  the four Gauss runs only. The two runs through the field-solve seam (`status_solve(code)`), the
-  four runs through the particle-iteration seam (`M._integrate_genfun(one_step, ansatz, c, 1)` and
-  its uncapped twin) and the `h = 3` caustic run assert no element type of their floating fields;
-  the caustic run asserts `min_caustic isa T` alone. The fix loops `FLOAT_FIELDS` over these
-  results too.
-- kind: missing test
-- found: 2026-12-16, the critic of the 1D1V generating-function part
+- found: #129, outside the runs of its tests, which have `‖θ‖∞ < 1`; the stop is the documented
+  form of the `PoincareGeneratingVlasov` docstring
 
 ### K154 · An exact caustic of the Type-2 step makes `integrate` throw "non-finite state", while a caustic is to be reported, not refused.
 
@@ -1347,37 +1335,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   returns `(NaN, NaN, NaN, 0.0, true)` for `v₀ = 0` and `(Inf, Inf, Inf, 0.0, true)` for `v₀ = 1`,
   in `Float64` and `Float32` (Julia 1.13.5): the margin is `0` and the step reports its solve as
   converged. A run that meets this step leaves a non-finite state, and the finiteness check of
-  `integrate` then throws the message above, while the 1D1V generating-function spec decides that
-  a caustic does not throw and is reported by `min_caustic` and `caustic_free`. A step that crosses
-  the caustic, `det < 0`, is reported as decided. Which of the two rules holds at `det = 0` is
-  open.
-- kind: not verified
-- found: 2026-12-15, a critic of the 1D1V generating-function part; the two edges of its spec
-  meet at `det = 0`
-
-### K166 · A caller's sampler that returns no particle runs and reports `caustic_free = true`, and one that returns vectors of unequal length throws a Base `DimensionMismatch`.
-
-- location: `src/couplings/vlasov_genfun.jl` `function _integrate_genfun(`
-- evidence: a caller's sampler type `ListSampler` with
-  `M.sample_particles(s::ListSampler, ::LowVlasovProblem) = (; positions = s.X, velocities = s.V, weights = s.w)`,
-  on `NonlinearVlasovPoisson.landau_damping(; k = 0.5, alpha = 0.25, vmax = 6, timespan = (0, 0.2), timestep = 0.1)`
-  with `SpaceTimeGalerkin(GeneratingFunctionVlasovAnsatz(; sampler = s), Type2GeneratingVlasov())`
-  (Julia 1.13.5): `ListSampler(Float64[], Float64[], Float64[])` returns `converged = true`,
-  `min_caustic = Inf`, `caustic_free = true`; `ListSampler([1.0, 2.0], [0.1], [2π, 2π])` throws
-  `DimensionMismatch: all inputs to eachindex must have the same indices, got Base.OneTo(2) and Base.OneTo(1)`.
-  Neither result is checked at the entry with a message that names the sampler.
-- kind: found late
-- found: 2026-12-16, outside every clause of the 1D1V generating-function part
-
-### K167 · The particle counts `2n` of `HaltonSampler` and `nx * nv` of `QuietStartSampler` are not checked for overflow, so a large count throws a `BoundsError` or a Base `ArgumentError`.
-
-- location: `src/ansatz/vlasov_genfun.jl` `function sample_particles(sampler::HaltonSampler`
-- evidence: on the problem of K166 (Julia 1.13.5),
-  `sample_particles(QuietStartSampler(nx = 2^32, nv = 2^32), problem)` throws
-  `BoundsError: attempt to access 0-element Vector{Float64} at index [1]`, because `nx * nv`
-  wraps to `0`, and `sample_particles(HaltonSampler(npairs = 2^62), problem)` throws
-  `ArgumentError: invalid GenericMemory size: the number of elements is either negative or too large for system address width`.
-  The second count is in `src/ansatz/vlasov_genfun.jl`
-  `function sample_particles(sampler::QuietStartSampler`.
-- kind: found late
-- found: 2026-12-16, outside every clause of the 1D1V generating-function part
+  `integrate` then throws the message above, while the `integrate` docstring reports a caustic
+  by `min_caustic` and `caustic_free` and does not refuse it. A step that crosses the caustic,
+  `det < 0`, is reported. Which of the two rules holds at `det = 0` is open.
+- kind: defect
+- found: #129; the two documented rules, a caustic is reported and a non-finite state is
+  refused, meet at `det = 0`

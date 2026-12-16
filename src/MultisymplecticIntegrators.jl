@@ -14,6 +14,7 @@ import ForwardDiff: Chunk, Dual, GradientConfig, HessianConfig, Tag, gradient, g
                     hessian!, jacobian, partials as dual_partials, value, ≺
 using SparseArrays
 using Random: AbstractRNG, Xoshiro
+using SpecialFunctions: erfcinv
 using Symbolics
 
 import SimpleSplines: SplineQuadrature, TensorProductBasis, TensorProductQuadrature,
