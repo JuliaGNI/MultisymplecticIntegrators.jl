@@ -1349,3 +1349,35 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   and throws an `ArgumentError` that names the loading.
 - kind: found late
 - found: 2026-12-15
+
+### K162 · The equal-DOF record of `SpatialELMAnsatz` and `TensorBSplineAnsatz` carries no energy drift and no conditioning.
+
+- location: `test/verification/spatial_elm.jl` `summary = pareto_frontier_summary(collect(records))`
+- evidence: each record holds `label`, `dof` and `error` only, so `pareto_frontier_summary` prints
+  `rel_dE`, `cond_M`, `R_perp` and `symp_defect` as `NaN` for both runs. The record compares the
+  two ansätze by their degrees of freedom and their errors alone.
+- kind: missing test
+- found: #127, the critic
+
+### K163 · The `bcs_function` of the example problems allocates at every call, and the lifts of the slab couplings call it once per time node.
+
+- location: `src/problems/lagrangian_problem.jl` `function field_side_data(`
+- evidence: `field_side_data` evaluates `u`, `v` and `w` of the exact solution at both ends per
+  call, and returns them as arrays. After a warm-up,
+  `@allocated` of one call is 672 bytes for `Wave.problem()` and `SineGordon.problem()` and 768
+  bytes for `LinearTransport.problem()` (Julia 1.13.5). The lifts of the hard-constraint lifting,
+  of the weak multipliers and of `SpatialELMAnsatz` under `Dirichlet()` and `InflowOutflow()` call
+  it at each time node of each residual evaluation.
+- kind: defect
+- found: #127, the branch verifier
+
+### K164 · `InflowOutflow()` is a `BoundaryCondition` that the other ansätze accept by type, and a `TensorBSplineAnsatz` with it throws a `MethodError` from SimpleSplines.
+
+- location: `src/ansatz/spatial_elm.jl` `struct InflowOutflow <: BoundaryCondition end`
+- evidence: the constructor `TensorBSplineAnsatz(degree = 2, ncells = (2, 10),
+  xspan = (-0.5, 0.0), x_boundary = InflowOutflow())` throws
+  `MethodError: no method matching constraint_coefficients(::InflowOutflow)`, so no integrator of
+  `LinearTransport.problem()` with it is built, where a boundary kind that the ansatz does not take
+  gives an `ArgumentError`.
+- kind: found late
+- found: #127, the critic
