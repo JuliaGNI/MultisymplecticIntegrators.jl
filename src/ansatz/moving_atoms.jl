@@ -21,8 +21,9 @@ both parameters of the breather.
 
 `atoms` is read and checked by `:gaussian` alone; `:breather` ignores it. The constructor throws
 an `ArgumentError` for a `kind` other than `:gaussian` and `:breather`, for `atoms` of
-`:gaussian` that is not an integer of at least 1 or is a `Bool`, and for `nq` that is not an
-integer of at least the number of parameters or is a `Bool`.
+`:gaussian` that is not an integer of at least 1 or is a `Bool`, or is above `typemax(Int) ÷ 3`,
+and for `nq` that is not an integer of at least the number of parameters or is a `Bool`, or is
+above `typemax(Int)`. The constructor `MovingAtomAnsatz{kind}(atoms, nq)` makes the same checks.
 
 # Scale
 
@@ -30,26 +31,41 @@ The start check of [`MethodOfLines`](@ref) and the overlap monitor do not change
 amplitudes are scaled, because both equilibrate the columns of the tangent map. Two limits hold
 for the dynamics: at very small amplitudes the absolute stop `8 eps(T)` of a step's solve is the
 lower limit of the resolved motion, and amplitudes near `√floatmax(T)`, or a breather with
-`η max|x| ≥ log floatmax(T)`, are outside the domain of the field's arithmetic.
+`η max|x| ≥ log floatmax(T)`, are outside the domain of the field's arithmetic. So are widths
+below `floatmin(T)^(1/4)`, where the fourth power of the width leaves the normal range of `T` and
+the derivatives of the field lose accuracy and, further below, finiteness; widths near
+`floatmax(T)`, where the derivatives are not finite; and centres near `floatmax(T)`, where the
+sine of the field throws a `DomainError`.
 """
 struct MovingAtomAnsatz{Kind}
     atoms::Int
     nq::Int
+    function MovingAtomAnsatz{Kind}(atoms, nq) where {Kind}
+        (Kind === :gaussian || Kind === :breather) ||
+            throw(ArgumentError("kind must be :gaussian or :breather, got $(repr(Kind))"))
+        if Kind === :gaussian
+            (atoms isa Integer && !(atoms isa Bool) && atoms ≥ 1) ||
+                throw(ArgumentError("atoms must be an integer of at least 1, " *
+                                    "got $(repr(atoms))"))
+            atoms ≤ typemax(Int) ÷ 3 ||
+                throw(ArgumentError("atoms must be at most $(typemax(Int) ÷ 3), " *
+                                    "got $(repr(atoms))"))
+        end
+        K = Kind === :gaussian ? Int(atoms) : 1
+        n = Kind === :gaussian ? 3K : 2
+        (nq isa Integer && !(nq isa Bool) && nq ≥ n) ||
+            throw(ArgumentError("nq must be an integer of at least the number of parameters " *
+                                "$(n), got $(repr(nq))"))
+        nq ≤ typemax(Int) ||
+            throw(ArgumentError("nq must be at most $(typemax(Int)), got $(repr(nq))"))
+        return new{Kind}(K, Int(nq))
+    end
 end
 
 function MovingAtomAnsatz(kind; atoms = 1, nq)
     (kind === :gaussian || kind === :breather) ||
         throw(ArgumentError("kind must be :gaussian or :breather, got $(repr(kind))"))
-    if kind === :gaussian
-        (atoms isa Integer && !(atoms isa Bool) && atoms ≥ 1) ||
-            throw(ArgumentError("atoms must be an integer of at least 1, got $(repr(atoms))"))
-    end
-    K = kind === :gaussian ? Int(atoms) : 1
-    n = kind === :gaussian ? 3K : 2
-    (nq isa Integer && !(nq isa Bool) && nq ≥ n) ||
-        throw(ArgumentError("nq must be an integer of at least the number of parameters " *
-                            "$(n), got $(repr(nq))"))
-    return MovingAtomAnsatz{kind}(K, Int(nq))
+    return MovingAtomAnsatz{kind}(atoms, nq)
 end
 
 """
@@ -163,10 +179,15 @@ the problem, with `J̃ = diag(√w) ∂u/∂θ` at the nodes and weights `w` of 
 and each nonzero column of `J̃` scaled to unit norm; a zero column, of a parameter the field does
 not depend on at `θ`, stays zero. Its singular values, which
 [`legendre_nondegeneracy`](@ref) reads, monitor the overlap of the atoms: their ratio does not
-change when the amplitudes are scaled, and falls to zero where two atoms coincide.
+change when the amplitudes are scaled, and falls to zero where two atoms coincide. It throws a
+`DimensionMismatch` for `θ` of another length than the ansatz's number of parameters.
 """
 function atom_mass(ansatz::MovingAtomAnsatz, problem::LagrangianPDEProblem{T},
         θ::AbstractVector) where {T}
+    n = atom_parameters(ansatz)
+    length(θ) == n ||
+        throw(DimensionMismatch("θ has $(length(θ)) entries and the moving-atom ansatz $(n) " *
+                                "parameters"))
     nodes, weights = nested_quadrature(ansatz, problem)
     span = xspan(problem)
     J = jacobian(ϑ -> [first(nested_field(ansatz, ϑ, x, span)) for x in nodes],

@@ -35,6 +35,12 @@ function refuses(f, ::Type{E}, pattern::Regex) where {E}
     return err isa E && occursin(pattern, err.msg)
 end
 
+# The whole message of the start check of the moving-atom ansatz, at nullity n.
+function gauge(n)
+    Regex("^the tangent map ∂u/∂θ at the initial parameters has nullity $(n) at " *
+          "the nodes of the rule: a gauge of the moving-atom ansatz\$")
+end
+
 build(problem, method) = () -> cache(GeometricIntegrator(problem, method))
 
 # The field of the ansatz at one point, read through the seam that the method of lines reads.
@@ -200,6 +206,31 @@ const RUNS = Dict{Tuple{String, DataType}, NamedTuple}()
     end
     # the breather does not read atoms
     @test MSI.atom_parameters(MovingAtomAnsatz(:breather; atoms = 0, nq = 2)) == 2
+    # the upper bounds, before the conversion to Int: 3K must not wrap
+    atoms_max = typemax(Int) ÷ 3
+    @test refuses(() -> MovingAtomAnsatz(:gaussian; atoms = atoms_max + 1, nq = 8),
+        ArgumentError,
+        r"^atoms must be at most 3074457345618258602, got 3074457345618258603$")
+    @test refuses(
+        () -> MovingAtomAnsatz(:gaussian; atoms = big(2)^70, nq = 8), ArgumentError,
+        r"^atoms must be at most 3074457345618258602, got 1180591620717411303424$")
+    @test refuses(
+        () -> MovingAtomAnsatz(:gaussian; atoms = atoms_max, nq = 8), ArgumentError,
+        r"^nq must be an integer of at least the number of parameters 9223372036854775806, got 8$")
+    @test refuses(
+        () -> MovingAtomAnsatz(:gaussian; atoms = 2, nq = big(2)^70), ArgumentError,
+        r"^nq must be at most 9223372036854775807, got 1180591620717411303424$")
+    @test MovingAtomAnsatz(:gaussian; atoms = 2, nq = typemax(Int)).nq == typemax(Int)
+    wide = MovingAtomAnsatz(:gaussian; atoms = big(2), nq = big(6))
+    @test wide.atoms === 2 && wide.nq === 6
+    # the type's own constructor checks as the keyword constructor does
+    @test refuses(() -> MovingAtomAnsatz{:gaussian}(0, 6), ArgumentError,
+        r"^atoms must be an integer of at least 1, got 0$")
+    @test refuses(() -> MovingAtomAnsatz{:gaussian}(2, 5), ArgumentError,
+        r"^nq must be an integer of at least the number of parameters 6, got 5$")
+    @test refuses(() -> MovingAtomAnsatz{:other}(1, 8), ArgumentError,
+        r"^kind must be :gaussian or :breather, got :other$")
+    @test MovingAtomAnsatz{:breather}(0, 2).atoms == 1
     # the anchor's block: the centres and the widths of the Gaussian atoms, both parameters of the
     # breather
     @test MethodOfLines(pulse_ansatz(), PULSE_θ).nonlinear == 3:6
@@ -317,8 +348,6 @@ end
 
 @testset "The negative controls, T = $T" for T in (Float64, Float32)
     problem = pulse_problem(T)
-    gauge(n) = Regex("^the tangent map ∂u/∂θ at the initial parameters has nullity $(n) at " *
-                     "the nodes of the rule: a gauge of the moving-atom ansatz\$")
     coincident = T[0.5, 0.5, 0.5, 0.5, 0.14, 0.14]
     narrow = T.(PULSE_θ)
     narrow[5] *= T(3e-8)
@@ -403,6 +432,9 @@ end
     @test all(iszero, Z[[4, 6], :]) && all(iszero, Z[:, [4, 6]])
     @test maximum(abs, [Z[j, j] for j in (1, 2, 3, 5)] .- 1) ≤ 8 * eps(T)
     @test !MSI.legendre_nondegeneracy(Z).nondegenerate
+    @test refuses(
+        () -> MSI.atom_mass(ansatz, problem, T[0.5, 0.5, 0.35, 0.65, 0.14, 0.14, 1]),
+        DimensionMismatch, r"^θ has 7 entries and the moving-atom ansatz 6 parameters$")
     # measured: 0.206 at C3's start
     breather = MSI.atom_mass(breather_ansatz(), breather_problem(T), breather_start(T))
     @test isapprox(ratio(breather), 0.206; rtol = 1e-2)
@@ -425,8 +457,7 @@ end
     @test isfinite(r) && r > 0
     narrow = T.(PULSE_θ)
     narrow[5] *= T(3e-8)
-    @test refuses(build(problem, MethodOfLines(ansatz, narrow)), ArgumentError,
-        r"^the tangent map ∂u/∂θ at the initial parameters has nullity 3 ")
+    @test refuses(build(problem, MethodOfLines(ansatz, narrow)), ArgumentError, gauge(3))
 end
 
 @testset "The fit, T = $T" for T in (Float64, Float32)
@@ -436,6 +467,11 @@ end
     θ = fit_parameters(pulse_ansatz(), pulse, start)
     @test θ isa Vector{T}
     @test maximum(abs, θ .- θ⁰) ≤ 64 * eps(T) * maximum(abs, θ⁰)
+    # from zero amplitudes the projection over the amplitudes reaches θ⁰; a Gauss–Newton on all
+    # six parameters stops at an error of 0.28 (measured)
+    far = fit_parameters(pulse_ansatz(), pulse, T[0, 0, 0.3, 0.7, 0.14, 0.14])
+    @test far isa Vector{T}
+    @test maximum(abs, far .- θ⁰) ≤ 64 * eps(T) * maximum(abs, θ⁰)
     breather = breather_problem(T)
     b⁰ = breather_start(T)
     b = fit_parameters(breather_ansatz(), breather, [T(1.1) * b⁰[1], T(0.9) * b⁰[2]])
@@ -562,7 +598,7 @@ end
     h = T(0.02)
     block(J) = [T(3) / 2 * sum(((θs[n + 1] .- θs[n]) ./ h)[J] .^ 2) for n in 1:10]
     anchors = getfield.(traces, :anchor)
-    @test isapprox(anchors, block(2:3); rtol = 16 * eps(T))
+    @test all(isapprox.(anchors, block(2:3); rtol = 16 * eps(T)))
     # the amplitude starts at 0.3 per unit time, so the sum over 1:3 is larger: by 0.10 on the
     # first step, where the amplitude moves at 0.26; its velocity changes sign later in the run
     @test !isapprox(anchors, block(1:3); rtol = 1e-2)
