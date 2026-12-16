@@ -181,10 +181,9 @@ function _vm_setup(problem::VlasovMaxwell1D2VProblem{T},
         for j in 1:nh
             r2 = _radical_inverse(j, 2, Float64)
             r3 = _radical_inverse(j, 3, Float64)
-            # Φ⁻¹(p) at p = ½ + ½ r₂ and p = r₃; `v_y` forms `(σ_y √2) erfcinv(2 r₃)`, which
-            # `σ_y Φ⁻¹(r₃)` rounds in another order.
+            # Φ⁻¹(p) at p = ½ + ½ r₂ and p = r₃
             dvx = convert(T, Float64(σx) * abs(_norminv(0.5 + 0.5 * r2)))
-            dvy = convert(T, Float64(vb) - Float64(σy) * sqrt(2.0) * erfcinv(2.0 * r3))
+            dvy = convert(T, Float64(vb) + Float64(σy) * _norminv(r3))
             for sx in (-1, 1), sy in (-1, 1)
 
                 p += 1
