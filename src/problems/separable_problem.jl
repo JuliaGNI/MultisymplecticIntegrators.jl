@@ -48,7 +48,7 @@ struct SeparableLagrangianPDEProblem{d, T <: AbstractFloat, B <: Union{Periodic,
 end
 
 function SeparableLagrangianPDEProblem(; xspan, timespan, timestep, c = 1, m = 0, β = 0,
-        x_boundary = Periodic(), trap = ntuple(_ -> 0, length(xspan)))
+        x_boundary = Periodic(), trap = ntuple(_ -> 0, xspan isa Tuple ? length(xspan) : 0))
     T = eltype(timespan)
     T <: AbstractFloat ||
         throw(ArgumentError("the element type of timespan must be a float, got $T"))

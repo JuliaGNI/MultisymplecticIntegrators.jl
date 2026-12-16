@@ -145,6 +145,9 @@ include("../helpers/testsetup.jl")
         refused(
             r"^ArgumentError: x_boundary must be Periodic\(\) or Dirichlet\(\), got Free\(\)";
             x_boundary = Free())
+        # The default trap reads the length of xspan only once xspan is a tuple.
+        refused(r"^ArgumentError: xspan must be a tuple of intervals, got nothing";
+            xspan = nothing)
         refused(r"^ArgumentError: trap must be a tuple of 2 values, got \(1,\)"; trap = (1,))
         refused(r"^ArgumentError: trap must be a tuple of 2 values, got \(0, 1, 2\)";
             trap = (0, 1, 2))

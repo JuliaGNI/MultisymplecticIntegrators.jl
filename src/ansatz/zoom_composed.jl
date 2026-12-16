@@ -42,9 +42,9 @@ the node spacing and amplitudes beyond the resolvable frequency lie outside it.
 
 Throws a `DimensionMismatch` where `q̇₀` and `q₀` differ in length, and an `ArgumentError` for an
 empty state, for a `Bool`, non-real or non-finite entry, for `nq < 2`, for a `width` that is not
-finite and positive, for a `zoom_max` outside `[0, 1)`, and for an `inertia` that is a `Bool`, not
-real, negative or not finite; each of `width`, `zoom_max` and `inertia` that is a `Bool` or not
-real is refused too. `integrate` checks the rest, as its docstring says.
+finite and positive, for a `zoom_max` outside `[0, 1)`, for an `inertia` that is negative or not
+finite, and for a `width`, `zoom_max` or `inertia` that is a `Bool` or not real. `integrate` checks
+the rest, as its docstring says.
 """
 struct ZoomComposedAnsatz{S <: AbstractFloat, P <: AbstractFloat}
     q₀::Vector{S}
