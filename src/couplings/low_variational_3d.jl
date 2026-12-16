@@ -250,12 +250,22 @@ function _seed_low_3d_particles(problem::LowVlasov3DProblem{T},
     return X, Y, Z, Vx, Vy, Vz, w
 end
 
+@noinline function _kronecker_3d_dim_error(name::Symbol, got::Tuple{Int, Int, Int},
+        expected::Tuple{Int, Int, Int})
+    throw(DimensionMismatch(
+        "_apply_kronecker_3d!: $name has size $got, expected $expected"))
+end
+
 # 3-mode tensor contraction via BLAS `mul!` over reshaped/viewed buffers:
 #   Out[a, b, c] = (add ? Out[a, b, c] : 0) + ∑_{i,j,k} A[a,i] B[b,j] C[c,k] In[i,j,k]
 function _apply_kronecker_3d!(Out::Array{T, 3}, Tmp1::Array{T, 3}, Tmp2::Array{T, 3},
         A::Matrix{T}, B::Matrix{T}, C::Matrix{T}, In::Array{T, 3},
         add::Bool = false) where {T <: AbstractFloat}
-    nx, ny, nz = size(In)
+    dims = size(In)
+    size(Out) == dims || _kronecker_3d_dim_error(:Out, size(Out), dims)
+    size(Tmp1) == dims || _kronecker_3d_dim_error(:Tmp1, size(Tmp1), dims)
+    size(Tmp2) == dims || _kronecker_3d_dim_error(:Tmp2, size(Tmp2), dims)
+    nx, ny, nz = dims
     mul!(reshape(Tmp1, nx, ny * nz), A, reshape(In, nx, ny * nz))
     Bt = transpose(B)
     @inbounds for k in 1:nz

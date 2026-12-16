@@ -821,6 +821,25 @@ include("../helpers/nonlinear_vp_reference.jl")
         @test eltype(Outb) === BigFloat
         @test maximum(abs, Outb .- kronecker_3d_oracle(Ab, Bb, Cb, Inb)) <=
               64 * eps(BigFloat)
+
+        # Mismatched buffer shapes with equal total length are refused before any write
+        A_g = ones(Float64, 2, 2)
+        B_g = ones(Float64, 3, 3)
+        C_g = ones(Float64, 4, 4)
+        In_g = ones(Float64, 2, 3, 4)
+        Out_ok = fill(7.0, 2, 3, 4)
+        T1_ok = zeros(Float64, 2, 3, 4)
+        T2_ok = zeros(Float64, 2, 3, 4)
+        Out_bad = fill(9.0, 4, 3, 2)
+        @test_throws r"^DimensionMismatch: _apply_kronecker_3d!: Out has size \(4, 3, 2\), expected \(2, 3, 4\)$" M._apply_kronecker_3d!(
+            Out_bad, T1_ok, T2_ok, A_g, B_g, C_g, In_g, false)
+        @test all(==(9.0), Out_bad)
+        @test_throws r"^DimensionMismatch: _apply_kronecker_3d!: Tmp1 has size \(4, 3, 2\), expected \(2, 3, 4\)$" M._apply_kronecker_3d!(
+            Out_ok, zeros(Float64, 4, 3, 2), T2_ok, A_g, B_g, C_g, In_g, false)
+        @test all(==(7.0), Out_ok)
+        @test_throws r"^DimensionMismatch: _apply_kronecker_3d!: Tmp2 has size \(4, 3, 2\), expected \(2, 3, 4\)$" M._apply_kronecker_3d!(
+            Out_ok, T1_ok, zeros(Float64, 4, 3, 2), A_g, B_g, C_g, In_g, false)
+        @test all(==(7.0), Out_ok)
     end
 
     @testset "Gated Gauss residual in 3D3V, $T" for T in (Float32, Float64)
@@ -913,6 +932,46 @@ include("../helpers/nonlinear_vp_reference.jl")
         @test isapprox(Phi_f, Phi_t; rtol = 8 * eps(T), atol = 8 * eps(T))
         @test abs(g_t - g_ind) <= 8 * eps(T) * max(g_scale, one(T))
 
+        # Perturbed inverse eigenvalues produce an O(1) residual caught only when computed
+        inv_lam_bad = T(0.9) .* inv_lam
+        ep_bt, g_bt = M._low3d_deposit_and_poisson!(
+            Phi_t, R_b, G_b, Tmp1_b, Tmp2_b, Hat_b, bx_v, by_v, bz_v,
+            xbasis, ybasis, zbasis, Mx, Kx, My, Ky, Mz, Kz,
+            Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam_bad, X, Y, Z, w;
+            compute_residual = true)
+        ep_bf, g_bf = M._low3d_deposit_and_poisson!(
+            Phi_f, R_b, G_b, Tmp1_b, Tmp2_b, Hat_b, bx_v, by_v, bz_v,
+            xbasis, ybasis, zbasis, Mx, Kx, My, Ky, Mz, Kz,
+            Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam_bad, X, Y, Z, w;
+            compute_residual = false)
+        g_bind, _ = indep_gauss_3d(Phi_t, X, Y, Z, w)
+        @test g_bind > T(1e-3)
+        @test isapprox(g_bt, g_bind; rtol = 8 * eps(T))
+        @test g_bf == zero(T)
+        @test isapprox(ep_bf, ep_bt; rtol = 8 * eps(T))
+
+        # Edge inputs with compute_residual = false: empty, 1-particle scales, -0, NaN
+        ep_e, g_e = M._low3d_deposit_and_poisson!(
+            Phi_f, R_b, G_b, Tmp1_b, Tmp2_b, Hat_b, bx_v, by_v, bz_v,
+            xbasis, ybasis, zbasis, Mx, Kx, My, Ky, Mz, Kz,
+            Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam,
+            T[], T[], T[], T[]; compute_residual = false)
+        @test ep_e isa T && isfinite(ep_e) && g_e === zero(T) && all(isfinite, Phi_f)
+        for s in (T(3e8), T(3e-8), -zero(T))
+            ep_s, g_s = M._low3d_deposit_and_poisson!(
+                Phi_f, R_b, G_b, Tmp1_b, Tmp2_b, Hat_b, bx_v, by_v, bz_v,
+                xbasis, ybasis, zbasis, Mx, Kx, My, Ky, Mz, Kz,
+                Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam,
+                T[one(T)], T[one(T)], T[one(T)], T[s]; compute_residual = false)
+            @test ep_s isa T && isfinite(ep_s) && g_s === zero(T) && all(isfinite, Phi_f)
+        end
+        ep_n, g_n = M._low3d_deposit_and_poisson!(
+            Phi_f, R_b, G_b, Tmp1_b, Tmp2_b, Hat_b, bx_v, by_v, bz_v,
+            xbasis, ybasis, zbasis, Mx, Kx, My, Ky, Mz, Kz,
+            Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam,
+            T[one(T)], T[one(T)], T[one(T)], T[T(NaN)]; compute_residual = false)
+        @test isnan(ep_n) && g_n === zero(T) && all(isnan, Phi_f)
+
         # Midpoint-uniform / post-step-nonuniform fixture with perturbed inv_lam:
         # g_mid is at rounding level while g_post is O(1), isolating the post-step residual.
         L_m = T(2) * T(π)
@@ -958,6 +1017,141 @@ include("../helpers/nonlinear_vp_reference.jl")
         @test g_post_m > T(1e-2)
         @test isapprox(step_g_m, g_post_m; rtol = 8 * eps(T))
 
+        # Perturbed-Poisson 2-particle bunching fixtures isolating all other 3D step diagnostic calls
+        L_b = T(2) * T(π)
+        h_b = T(0.2)
+        v_b = T(12)
+        xc_b = T(π)
+        ans_b = LowFlowMap3DAnsatz(; degree = (2, 2, 2), ncells = (5, 5, 5),
+            xspan = ((zero(T), L_b), (zero(T), L_b), (zero(T), L_b)),
+            vspan = ((-T(20), T(20)), (-T(20), T(20)), (-T(20), T(20))),
+            nparticles = 8, seeding = :halton)
+        xb_b, yb_b, zb_b = ans_b.xbasis, ans_b.ybasis, ans_b.zbasis
+        Mx_b, Kx_b, b1x_b, lamx_b, Ux_b = M._periodic_1d_poisson_eigen(ans_b.xquadrature)
+        My_b, Ky_b, b1y_b, lamy_b, Uy_b = M._periodic_1d_poisson_eigen(ans_b.yquadrature)
+        Mz_b, Kz_b, b1z_b, lamz_b, Uz_b = M._periodic_1d_poisson_eigen(ans_b.zquadrature)
+        for lam in (lamx_b, lamy_b, lamz_b)
+            lam[argmin(lam)] = zero(T)
+        end
+        UxT_b = Matrix{T}(transpose(Ux_b))
+        UyT_b = Matrix{T}(transpose(Uy_b))
+        UzT_b = Matrix{T}(transpose(Uz_b))
+        nx_b, ny_b, nz_b = nbasis(xb_b), nbasis(yb_b), nbasis(zb_b)
+        b1_b = [b1x_b[i] * b1y_b[j] * b1z_b[k] for i in 1:nx_b, j in 1:ny_b, k in 1:nz_b]
+        inv_lam_b = [lamx_b[i] + lamy_b[j] + lamz_b[k] > zero(T) ?
+                     T(0.9) * inv(lamx_b[i] + lamy_b[j] + lamz_b[k]) : zero(T)
+                     for i in 1:nx_b, j in 1:ny_b, k in 1:nz_b]
+        w_b = T[L_b ^ 3 / T(2), L_b ^ 3 / T(2)]
+        breaks_xb = collect(T, range(zero(T), L_b; length = nx_b + 1))
+        breaks_yb = collect(T, range(zero(T), L_b; length = ny_b + 1))
+        breaks_zb = collect(T, range(zero(T), L_b; length = nz_b + 1))
+        s3 = sqrt(T(3))
+        c1_b = T(0.5) - s3 / T(6)
+        c2_b = T(0.5) + s3 / T(6)
+        gl_xi_b = T[c1_b, c2_b]
+        gl_w_b = T[T(0.5), T(0.5)]
+
+        # Midpoint stage (Xb, Yb, Zb)
+        let
+            tstar = T(0.5) * h_b
+            Xm_s = T[mod(xc_b - v_b * tstar, L_b), mod(xc_b + v_b * tstar, L_b)]
+            Ym_s, Zm_s = T[xc_b, xc_b], T[xc_b, xc_b]
+            Vxm_s = T[v_b, -v_b]
+            Vym_s, Vzm_s = T[zero(T), zero(T)], T[zero(T), zero(T)]
+            Xbm, Ybm, Zbm, Fxm, Fym, Fzm = [similar(Xm_s) for _ in 1:6]
+            Phi_s, R_s, G_s, T1_s, T2_s, Hat_s = [zeros(T, nx_b, ny_b, nz_b) for _ in 1:6]
+            bx_s, dbx_s, by_s, dby_s, bz_s, dbz_s = [zeros(T, 3) for _ in 1:6]
+            _, _, _, _, _, sg_s, _, cv_s = M._low3d_step_midpoint!(
+                Xm_s, Ym_s, Zm_s, Vxm_s, Vym_s, Vzm_s, Xbm, Ybm, Zbm, Fxm, Fym, Fzm,
+                Phi_s, R_s, G_s, T1_s, T2_s, Hat_s, bx_s, dbx_s, by_s, dby_s, bz_s, dbz_s,
+                xb_b, yb_b, zb_b, Mx_b, Kx_b, My_b, Ky_b, Mz_b, Kz_b,
+                Ux_b, Uy_b, Uz_b, UxT_b, UyT_b, UzT_b, lamx_b, lamy_b, lamz_b, b1_b,
+                inv_lam_b, w_b, zero(T), L_b, zero(T), L_b, zero(T), L_b, h_b,
+                T(100) * eps(T), 40)
+            Phi_mid = zeros(T, nx_b, ny_b, nz_b)
+            M._low3d_deposit_and_poisson!(
+                Phi_mid, R_s, G_s, T1_s, T2_s, Hat_s, bx_s, by_s, bz_s,
+                xb_b, yb_b, zb_b, Mx_b, Kx_b, My_b, Ky_b, Mz_b, Kz_b,
+                Ux_b, Uy_b, Uz_b, UxT_b, UyT_b, UzT_b, lamx_b, lamy_b, lamz_b, b1_b,
+                inv_lam_b, Xbm, Ybm, Zbm, w_b; compute_residual = false)
+            g_mid, _ = indep_gauss_3d(Phi_mid, Xbm, Ybm, Zbm, w_b, xb_b, yb_b, zb_b,
+                Mx_b, Kx_b, My_b, Ky_b, Mz_b, Kz_b, b1_b)
+            g_post, _ = indep_gauss_3d(Phi_s, Xm_s, Ym_s, Zm_s, w_b, xb_b, yb_b, zb_b,
+                Mx_b, Kx_b, My_b, Ky_b, Mz_b, Kz_b, b1_b)
+            @test cv_s && g_mid > T(1e-2) && g_mid > T(1.5) * g_post
+            @test isapprox(sg_s, g_mid; rtol = 8 * eps(T))
+        end
+
+        # Energy-conserving post-convergence (X1, Y1, Z1)
+        let
+            Xe = T[mod(xc_b - v_b * h_b, L_b), mod(xc_b + v_b * h_b, L_b)]
+            Ye, Ze = T[xc_b, xc_b], T[xc_b, xc_b]
+            Vxe = T[v_b, -v_b]
+            Vye, Vze = T[zero(T), zero(T)], T[zero(T), zero(T)]
+            X1e, Y1e, Z1e, Fxe, Fye, Fze = [similar(Xe) for _ in 1:6]
+            Phi0_e, Phi1_e, Phi_avg_e, R_e, G_e, T1_e, T2_e, Hat_e = [zeros(
+                                                                          T, nx_b, ny_b, nz_b)
+                                                                      for _ in 1:8]
+            bx_e, dbx_e, by_e, dby_e, bz_e, dbz_e = [zeros(T, 3) for _ in 1:6]
+            M._low3d_deposit_and_poisson!(
+                Phi0_e, R_e, G_e, T1_e, T2_e, Hat_e, bx_e, by_e, bz_e,
+                xb_b, yb_b, zb_b, Mx_b, Kx_b, My_b, Ky_b, Mz_b, Kz_b,
+                Ux_b, Uy_b, Uz_b, UxT_b, UyT_b, UzT_b, lamx_b, lamy_b, lamz_b, b1_b,
+                inv_lam_b, Xe, Ye, Ze, w_b; compute_residual = false)
+            _, _, _, _, _, sg_e, _, cv_e = M._low3d_step_energy_conserving!(
+                Xe, Ye, Ze, Vxe, Vye, Vze, X1e, Y1e, Z1e, Fxe, Fye, Fze,
+                Phi0_e, Phi1_e, Phi_avg_e, R_e, G_e, T1_e, T2_e, Hat_e,
+                bx_e, dbx_e, by_e, dby_e, bz_e, dbz_e, xb_b, yb_b, zb_b,
+                breaks_xb, breaks_yb, breaks_zb, gl_xi_b, gl_w_b,
+                Mx_b, Kx_b, My_b, Ky_b, Mz_b, Kz_b,
+                Ux_b, Uy_b, Uz_b, UxT_b, UyT_b, UzT_b, lamx_b, lamy_b, lamz_b, b1_b,
+                inv_lam_b, w_b, zero(T), L_b, L_b, zero(T), L_b, L_b, zero(T), L_b, L_b,
+                h_b, T(100) * eps(T), 40)
+            g_ec, _ = indep_gauss_3d(Phi0_e, Xe, Ye, Ze, w_b, xb_b, yb_b, zb_b,
+                Mx_b, Kx_b, My_b, Ky_b, Mz_b, Kz_b, b1_b)
+            @test cv_e && g_ec > T(1e-2)
+            @test isapprox(sg_e, g_ec; rtol = 8 * eps(T))
+        end
+
+        # Gauss-4 stage 1 (X1, Y1, Z1), stage 2 (X2, Y2, Z2), and post-step (X, Y, Z)
+        for (tag, tstar) in ((:g1, c1_b * h_b), (:g2, c2_b * h_b), (:post, h_b))
+            Xg = T[mod(xc_b - v_b * tstar, L_b), mod(xc_b + v_b * tstar, L_b)]
+            Yg, Zg = T[xc_b, xc_b], T[xc_b, xc_b]
+            Vxg = T[v_b, -v_b]
+            Vyg, Vzg = T[zero(T), zero(T)], T[zero(T), zero(T)]
+            X1g, Y1g, Z1g, X2g, Y2g, Z2g, Fx1g, Fy1g, Fz1g, Fx2g, Fy2g, Fz2g = [similar(Xg)
+                                                                                for _ in 1:12]
+            Phi_g, Phi1_g, Phi2_g, R_g, G_g, T1_g, T2_g, Hat_g = [zeros(T, nx_b, ny_b, nz_b)
+                                                                  for _ in 1:8]
+            bx_g, dbx_g, by_g, dby_g, bz_g, dbz_g = [zeros(T, 3) for _ in 1:6]
+            _, _, _, _, _, sg_g, _, cv_g = M._low3d_step_gauss4!(
+                Xg, Yg, Zg, Vxg, Vyg, Vzg,
+                X1g, Y1g, Z1g, X2g, Y2g, Z2g, Fx1g, Fy1g, Fz1g, Fx2g, Fy2g, Fz2g,
+                Phi_g, Phi1_g, Phi2_g, R_g, G_g, T1_g, T2_g, Hat_g,
+                bx_g, dbx_g, by_g, dby_g, bz_g, dbz_g, xb_b, yb_b, zb_b,
+                Mx_b, Kx_b, My_b, Ky_b, Mz_b, Kz_b,
+                Ux_b, Uy_b, Uz_b, UxT_b, UyT_b, UzT_b, lamx_b, lamy_b, lamz_b, b1_b,
+                inv_lam_b, w_b, zero(T), L_b, zero(T), L_b, zero(T), L_b, h_b,
+                T(100) * eps(T), 40)
+            g1_v, _ = indep_gauss_3d(Phi1_g, X1g, Y1g, Z1g, w_b, xb_b, yb_b, zb_b,
+                Mx_b, Kx_b, My_b, Ky_b, Mz_b, Kz_b, b1_b)
+            g2_v, _ = indep_gauss_3d(Phi2_g, X2g, Y2g, Z2g, w_b, xb_b, yb_b, zb_b,
+                Mx_b, Kx_b, My_b, Ky_b, Mz_b, Kz_b, b1_b)
+            gp_v, _ = indep_gauss_3d(Phi_g, Xg, Yg, Zg, w_b, xb_b, yb_b, zb_b,
+                Mx_b, Kx_b, My_b, Ky_b, Mz_b, Kz_b, b1_b)
+            @test cv_g
+            if tag === :g1
+                @test g1_v > T(1e-2) && g1_v > T(1.2) * max(g2_v, gp_v)
+                @test isapprox(sg_g, g1_v; rtol = 8 * eps(T))
+            elseif tag === :g2
+                @test g2_v > T(1e-2) && g2_v > T(1.2) * max(g1_v, gp_v)
+                @test isapprox(sg_g, g2_v; rtol = 8 * eps(T))
+            else
+                @test gp_v > T(1e-2) && gp_v > T(1.2) * max(g1_v, g2_v)
+                @test isapprox(sg_g, gp_v; rtol = 8 * eps(T))
+            end
+        end
+
         # End-to-end integrate across all three schemes
         for sc in (:midpoint, :energy_conserving, :gauss4)
             res = integrate(prob, SpaceTimeGalerkin(ans, LowVariationalCoupling(;
@@ -966,6 +1160,8 @@ include("../helpers/nonlinear_vp_reference.jl")
             @test eltype(res.electric_energy) === T
             @test res.converged
             @test all(isfinite, res.gauss_residual)
+            @test all(>(zero(T)), res.gauss_residual)
+            @test isapprox(res.gauss_residual[1], g_t; rtol = 8 * eps(T))
             g_post, scale_post = indep_gauss_3d(
                 res.phi_coeffs, res.positions_x, res.positions_y, res.positions_z,
                 res.weights)
