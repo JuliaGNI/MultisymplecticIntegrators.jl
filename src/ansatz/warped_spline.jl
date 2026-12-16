@@ -258,9 +258,10 @@ const WARP_INVERSE_STEPS = 100
 The reference point `ξ` with `Φ(ξ) = x` at the warp coefficients `g`, on the span `(a, b)`: Newton
 safeguarded by bisection, stopped where `|Φ(ξ) - x| ≤ 4 eps L` or after a fixed number of steps.
 
-A `Dirichlet()` warp brackets the root in `[a, b]` and starts at `x`. A `Periodic()` warp solves for
-the offset `e` of `ξ = x - s + e` from the shift `s`, bracketed by the largest value `M` of the warp's
-harmonics, `|e| ≤ M`; every iterate is wrapped into `[a, b)` with `wrap_periodic`, so the first one is
+A `Dirichlet()` warp brackets the root in `[a, b]` and starts at `x` clamped to `[a, b]`, so a point
+past an end inverts to that end. A `Periodic()` warp solves for the offset `e` of `ξ = x - s + e`
+from the shift `s`, bracketed by the largest value `M` of the warp's harmonics, `|e| ≤ M`; every
+iterate is wrapped into `[a, b)` with `wrap_periodic`, so the first one is
 `wrap_periodic(x - s)`, and its residual is read modulo `L`. A warp that is not finite gives `NaN`.
 """
 function warp_inverse(warp::Periodic, g::AbstractVector, x, a, b)

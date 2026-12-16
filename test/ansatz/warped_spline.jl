@@ -457,6 +457,12 @@ end
                 a.warp isa Periodic && (δ = mod(δ + L / 2, L) - L / 2)
                 @test abs(δ) ≤ 8 * eps(T) * L
             end
+            if a.warp isa Dirichlet
+                # a point past an end inverts to that end: the bracket keeps every iterate in
+                # the span, where Newton alone would follow Φ's continuation outside it
+                @test MSI.warp_inverse(a, g, x1 + L / 100) == x1
+                @test MSI.warp_inverse(a, g, x0 - L / 100) == x0
+            end
             @test isnan(MSI.warp_inverse(a, fill(T(NaN), length(g)), x0 + L / 3))
             @test isnan(MSI.warp_inverse(a, [T(Inf); g[2:end]], x0 + L / 3))
         end
@@ -616,6 +622,15 @@ end
         error_ref = norm(r.solution.u[end][1:(end - 1)] .- T.(SG_REFERENCE.u)) /
                     norm(T.(SG_REFERENCE.u))
         @test error_ref < 0.12
+
+        @testset "the mesh energy of the trace" begin
+            # degree 1 in time: ġ = (g_top - g_bottom) / h, so the mesh energy is ½ ε ‖ġ‖²
+            s = cache(int).ansatz
+            gdot = (s.warps[2, :] .- s.warps[1, :]) ./ timestep(prob)
+            mesh = last(r.traces).mesh
+            @test mesh isa T && mesh > 0
+            @test isapprox(mesh, T(1e-2) / 2 * sum(abs2, gdot); rtol = 64 * eps(T))
+        end
 
         @testset "the inversion round trip" begin
             L = T(2π)

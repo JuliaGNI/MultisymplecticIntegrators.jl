@@ -75,6 +75,7 @@ function coupling_term!(
         ω = t.weight[q] * xtab.weight[r]
         gauge += hh * ω * (s.uξ[q, r, 1] * s.Ψ[r, 1]) * s.uτ[q, r, 1]
     end
-    b[nf * nx * D + 1] = folded(s) ? convert(ST, NaN) : gauge
+    # with `nwarp = 0` the warp is a shift, whose Jacobian is 1, so the slab never folds
+    b[nf * nx * D + 1] = gauge
     return nothing
 end
