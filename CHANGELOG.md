@@ -394,7 +394,10 @@ keeping.
   - `slab_step_map` in `scripts/physics_diagnostics.jl` now accepts `SpatialELMAnsatz`, reading its
     `(bottom, flux)` canonical coordinates through the same branch as `TensorBSplineAnsatz`, and
     `selfcheck_physics_diagnostics()` checks `symplecticity_defect` (`< 1e-10`) and
-    `time_reversibility_defect` (`< 1e-11` over 4 steps) on a `Wave` `:silu`/`:gauss2` slab.
+    `time_reversibility_defect` (`< 1e-11` over 4 steps) on a `Wave` `:silu`/`:gauss2` slab. Check 7
+    has a negative control: a damped step map (momenta scaled by 0.95 after each step) must exceed
+    both bounds, `symplecticity_defect > 1e-10` and `time_reversibility_defect > 1e-11`. Both bounds
+    are empirical literals (measured 8.6e-12 and 2.3e-14 on Julia 1.13.5).
   - `scripts/nonvlasov_benchmark.jl` adds `--tag wave2_elm` and 13 `SpatialELMAnsatz` cases
     (`--method spatial_elm`) across all six 1+1D problem families: two `:smoke` runs
     (`wave-dir-elm-smoke` on `Wave`, and `transport-inflow-elm-smoke` on `LinearTransport` with
@@ -404,10 +407,6 @@ keeping.
     `VectorWave`/`PeriodicVectorWave` (with Yoshida-4 spectral oracles), `SineGordon` kink,
     Hirota collision, and breather, periodic `LinearTransport`, and Airy (`:chebykan`) and
     periodic (`:fourier`, with Yoshida-4 oracle) `LinearLayer`.
-  - `_nonlinear_dirichlet_vector_wave_problem` in `scripts/nonvlasov_benchmark.jl` now returns
-    `(left = (u = z, v = z, w = z), right = (u = z, v = z, w = z))` from `bcs_function` rather than
-    `(u = (z, z), v = (z, z), w = (z, z))`, matching the `LagrangianPDEProblem` side-data contract
-    required by methods that read `bcs_function` such as `SpatialELMAnsatz`'s Dirichlet lift.
   - `scripts/README.md` documents `SpatialELMAnsatz`, `InflowOutflow()`, and `--tag wave2_elm` in
     the `nonvlasov_benchmark.jl` entry.
 
@@ -1910,6 +1909,14 @@ keeping.
   that resolves with it.
 
 ### Bug Fixes
+
+- **The nonlinear Dirichlet `VectorWave` benchmark problem follows the side-data contract of
+  `LagrangianPDEProblem`.** `_nonlinear_dirichlet_vector_wave_problem` in
+  `scripts/nonvlasov_benchmark.jl` returned `(u = (z, z), v = (z, z), w = (z, z))` from
+  `bcs_function`, a layout that did not follow the documented contract: `left` and `right`, each
+  `(u, v, w)` of `D` vectors. It now returns
+  `(left = (u = z, v = z, w = z), right = (u = z, v = z, w = z))`. A method that reads
+  `bcs_function`, such as the Dirichlet lift of `SpatialELMAnsatz`, needs the new layout.
 
 - **`SimpleSplines` 0.4 is the floor, from 0.3.5, and the known issue K114 is closed.** The Low
   Vlasov slabs evaluate a spline in place with `evaluate!`, which the package imports from

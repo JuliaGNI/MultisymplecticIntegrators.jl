@@ -1426,6 +1426,9 @@ function build_cases()
             a = SpatialELMAnsatz(xspan = (0.0, 1.0), nfeatures = 16, features = :silu,
                 x_boundary = Dirichlet(), time_scheme = :gauss2, ncells = 32, n = 4)
             m = SpaceTimeGalerkin(a, CoefficientRestriction())
+            # The tight stop is `1e-13`, not the siblings' `1e-14`: this slab's residual
+            # stalls at `1.1e-14`, and `f_abstol = 1e-14` throws `STALLED`. At `1e-13` the
+            # defect equals the default stop's bit for bit (`2.8e-14`, Julia 1.13.5).
             s_def, q0, p0 = slab_step_map(p, m; solver_keywords = (;))
             s_tight, _, _ = slab_step_map(p, m;
                 solver_keywords = (f_abstol = 1e-13, f_reltol = 0.0))
@@ -1522,9 +1525,9 @@ function build_cases()
             end
             function oracle(N, dt)
                 x_or, _, _ = periodic_fourier_grid(N, (0.0, 2π))
-                u0 = hcat(0.6 .* cos.(x_or), 0.5 .* sin.(x_or))
-                v0 = hcat(0.4 .* sin.(x_or), 0.5 .* cos.(x_or))
-                return yoshida4_periodic_1d(u0, v0, (0.0, 2π), (0.0, 4.0), dt, accel!)
+                ics = p.ics_function(x_or, p.params)
+                return yoshida4_periodic_1d(ics.u, ics.v, (0.0, 2π), (0.0, 4.0), dt,
+                    accel!)
             end
             or = oracle(32, 0.0025)
             a = SpatialELMAnsatz(xspan = (0.0, 2π), nfeatures = 21, features = :fourier,

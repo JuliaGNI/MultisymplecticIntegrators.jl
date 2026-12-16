@@ -1123,8 +1123,16 @@ The bounds and their sources (measured values on Julia 1.13.5):
   `eps_fd = 1e-4` (measured `6.8e-11`); its reversibility `< 1e-11` is round-off (measured
   `8.2e-16`).
 - `SpatialELMAnsatz` `slab_step_map` (`symplecticity_defect < 1e-10`,
-  `time_reversibility_defect < 1e-11`): round-off of the solve at `f_abstol = 1e-13` and of
-  the finite differences (measured `8.6e-12`, `2.3e-14`).
+  `time_reversibility_defect < 1e-11`): empirical bounds. The `Wave` slab is linear, so its
+  solve ends at round-off (both defects are the same at `f_abstol` from `1e-10` to `1e-13`),
+  and the symplecticity defect is the round-off of the finite differences, which grows as
+  `1 / eps_fd`. With a unit round-off in each evaluation of the map, that round-off bounds
+  the defect by `(‖DPhi‖₁ + ‖DPhi‖∞) · 2d · (3/2) eps max|z₁| / eps_fd = 3.0e-10` at the
+  default `eps_fd = eps^(1/5)` (both norms `24.2`, `2d = 20`), looser than `1e-10`
+  (measured `8.6e-12`). The reversibility defect (measured `2.3e-14`) equals a unit round-off
+  per step carried through the 4 + 4 steps, `2.3e-14`, so a step's error is not below a unit
+  round-off, and no bound on it is derived here. The damped map gives `5.0e-2` and
+  `1.4e-1`, above the pass bounds.
 
 The Wave, VectorWave, SineGordon and LinearTransport diagnostics are not checked here; the
 benchmark archives their values on each case's exact solution as `<key>_exact` beside the
@@ -1269,6 +1277,13 @@ function selfcheck_physics_diagnostics()
         efn, eq0, ep0 = slab_step_map(p_elm, m_elm)
         @test symplecticity_defect(efn, eq0, ep0).defect < 1e-10
         @test time_reversibility_defect(efn, eq0, ep0; nsteps = 4) < 1e-11
+        # Negative control: the damped map fails both pass bounds
+        bad_efn(q, p) = begin
+            q1, p1 = efn(q, p)
+            q1, 0.95 .* p1
+        end
+        @test symplecticity_defect(bad_efn, eq0, ep0).defect > 1e-10
+        @test time_reversibility_defect(bad_efn, eq0, ep0; nsteps = 4) > 1e-11
     end
     return nothing
 end
