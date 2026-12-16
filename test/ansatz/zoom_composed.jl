@@ -5,7 +5,7 @@ using LinearAlgebra: norm, svdvals
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: zoom_lagrangian, zoom_mass_matrix, zoom_step, zoom_map,
                                   zoom_inverse, zoom_field, vftt_run, vftt_step!,
-                                  vftt_field,
+                                  vftt_field, vftt_lagrangian, vftt_mass_matrix,
                                   vftt_step
 using SimpleSplines: Dirichlet, Periodic
 using Test
@@ -538,19 +538,36 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         dirichlet = SeparableLagrangianPDEProblem(; xspan = box(2), kw...,
             x_boundary = Dirichlet())
         trapped = SeparableLagrangianPDEProblem(; xspan = box(2), kw..., trap = (0, 4))
-        @test_throws r"^ArgumentError: integrate: VariationalFTTAnsatz takes a Periodic\(\) box, got Dirichlet\(\)" integrate(
-            dirichlet, vftt)
-        @test_throws r"^ArgumentError: integrate: VariationalFTTAnsatz takes no trap, got trap = \(0\.0f?0?, 4\.0f?0?\)" integrate(
-            trapped, vftt)
         zoom = ZoomComposedAnsatz(T[0.4, 1, 0.5, 0.2], T[0, 0, 0.1, 0]; nq = 8, width = T(0.3))
         periodic = SeparableLagrangianPDEProblem(; xspan = box(1), kw...)
-        @test_throws r"^ArgumentError: integrate: ZoomComposedAnsatz takes a Dirichlet\(\) box, got Periodic\(\)" integrate(
-            periodic, zoom)
         zoom_3d = ZoomComposedAnsatz(T[0.5, 1, 0.5, 1, 0.5, 1, 0.3], zeros(T, 7); nq = 2,
             width = T(0.3))
         cube = SeparableLagrangianPDEProblem(; xspan = box(3), kw..., x_boundary = Dirichlet())
-        @test_throws r"^ArgumentError: integrate: ZoomComposedAnsatz takes a box of one or two dimensions, got 3" integrate(
-            cube, zoom_3d)
+        # `integrate` and every helper that takes the problem refuse the mismatch
+        q, q̇ = T[0.6, 0.25, 0.45, 0.16, 0.16], T[0, 0.7, 0.15, 0, 0]
+        x = (T(0.5), T(0.5))
+        vftt_calls(problem) = (() -> integrate(problem, vftt),
+            () -> vftt_lagrangian(problem, vftt, q, q̇), () -> vftt_mass_matrix(problem, vftt, q),
+            () -> vftt_step(problem, vftt, q, q̇), () -> vftt_field(problem, vftt, q, x))
+        zoom_calls(problem, ansatz) = (() -> integrate(problem, ansatz),
+            () -> zoom_lagrangian(problem, ansatz, ansatz.q₀, ansatz.q̇₀),
+            () -> zoom_mass_matrix(problem, ansatz, ansatz.q₀),
+            () -> zoom_step(problem, ansatz, ansatz.q₀, ansatz.q̇₀),
+            () -> zoom_map(problem, ansatz, ansatz.q₀, 1, T(0.5)),
+            () -> zoom_inverse(problem, ansatz, ansatz.q₀, 1, T(0.5)),
+            () -> zoom_field(problem, ansatz, ansatz.q₀, ntuple(_ -> T(0.5), length(xspan(problem)))))
+        for f in vftt_calls(dirichlet)
+            @test_throws r"^ArgumentError: VariationalFTTAnsatz takes a Periodic\(\) box, got Dirichlet\(\)" f()
+        end
+        for f in vftt_calls(trapped)
+            @test_throws r"^ArgumentError: VariationalFTTAnsatz takes no trap, got trap = \(0\.0f?0?, 4\.0f?0?\)" f()
+        end
+        for f in zoom_calls(periodic, zoom)
+            @test_throws r"^ArgumentError: ZoomComposedAnsatz takes a Dirichlet\(\) box, got Periodic\(\)" f()
+        end
+        for f in zoom_calls(cube, zoom_3d)
+            @test_throws r"^ArgumentError: ZoomComposedAnsatz takes a box of one or two dimensions, got 3" f()
+        end
     end
 
     @testset "the guards" begin

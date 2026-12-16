@@ -31,7 +31,8 @@ is no coupling or slab scheme to choose.
 Throws a `DimensionMismatch` where `q̇₀` and `q₀` differ in length, and an `ArgumentError` for an
 empty state, for a `Bool`, non-real or non-finite entry, for `nq < 2`, and for an `inertia` that is
 a `Bool`, not real, negative or not finite. `integrate` checks the rest of the state, as its
-docstring says.
+docstring says. `integrate`, `vftt_lagrangian`, `vftt_mass_matrix`, `vftt_step` and `vftt_field`
+throw an `ArgumentError` for a problem with `x_boundary = Dirichlet()` or a nonzero trap.
 """
 struct VariationalFTTAnsatz{S <: AbstractFloat, I <: AbstractFloat}
     q₀::Vector{S}
@@ -73,6 +74,10 @@ end
 
 function vftt_model(problem::SeparableLagrangianPDEProblem{d, T},
         ansatz::VariationalFTTAnsatz) where {d, T}
+    x_boundary(problem) isa Periodic || throw(ArgumentError(
+        "VariationalFTTAnsatz takes a Periodic() box, got $(x_boundary(problem))"))
+    all(iszero, problem.trap) || throw(ArgumentError(
+        "VariationalFTTAnsatz takes no trap, got trap = $(problem.trap)"))
     sides = xspan(problem)
     return VFTTModel{d, T}(map(first, sides), map(s -> s[2] - s[1], sides), ansatz.nq,
         problem.c, problem.m, problem.β, convert(T, ansatz.inertia))
@@ -380,13 +385,11 @@ function _model_step(fn::String, model::SeparableModel{d, T}, h::T, q_n::Abstrac
 end
 
 # The start of a run in the problem's element type: the state, the velocity and the model, with the
-# checks that need `d`, `T` and the boundary condition.
+# checks that need `d` and `T`. The model is built first, because `vftt_model` refuses a box that
+# is not periodic or has a trap.
 function vftt_start(problem::SeparableLagrangianPDEProblem{d, T},
         ansatz::VariationalFTTAnsatz) where {d, T}
-    x_boundary(problem) isa Periodic || throw(ArgumentError(
-        "integrate: VariationalFTTAnsatz takes a Periodic() box, got $(x_boundary(problem))"))
-    all(iszero, problem.trap) || throw(ArgumentError(
-        "integrate: VariationalFTTAnsatz takes no trap, got trap = $(problem.trap)"))
+    model = vftt_model(problem, ansatz)
     bs = 1 + 2d
     n = length(ansatz.q₀)
     n % bs == 0 || throw(DimensionMismatch(
@@ -402,7 +405,7 @@ function vftt_start(problem::SeparableLagrangianPDEProblem{d, T},
     inertia = convert(T, ansatz.inertia)
     isfinite(inertia) ||
         throw(ArgumentError("integrate: inertia must be finite in $T, got $inertia"))
-    return q₀, q̇₀, vftt_model(problem, ansatz)
+    return q₀, q̇₀, model
 end
 
 """

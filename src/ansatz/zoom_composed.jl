@@ -44,7 +44,9 @@ Throws a `DimensionMismatch` where `q̇₀` and `q₀` differ in length, and an 
 empty state, for a `Bool`, non-real or non-finite entry, for `nq < 2`, for a `width` that is not
 finite and positive, for a `zoom_max` outside `[0, 1)`, for an `inertia` that is negative or not
 finite, and for a `width`, `zoom_max` or `inertia` that is a `Bool` or not real. `integrate` checks
-the rest, as its docstring says.
+the rest, as its docstring says. `integrate`, `zoom_lagrangian`, `zoom_mass_matrix`, `zoom_step`,
+`zoom_map`, `zoom_inverse` and `zoom_field` throw an `ArgumentError` for a problem with
+`x_boundary = Periodic()` or more than two dimensions.
 """
 struct ZoomComposedAnsatz{S <: AbstractFloat, P <: AbstractFloat}
     q₀::Vector{S}
@@ -108,6 +110,10 @@ end
 
 function vftt_model(problem::SeparableLagrangianPDEProblem{d, T},
         ansatz::ZoomComposedAnsatz) where {d, T}
+    x_boundary(problem) isa Dirichlet || throw(ArgumentError(
+        "ZoomComposedAnsatz takes a Dirichlet() box, got $(x_boundary(problem))"))
+    d ≤ 2 || throw(ArgumentError(
+        "ZoomComposedAnsatz takes a box of one or two dimensions, got $d"))
     sides = xspan(problem)
     M = _zoom_modes(d, length(ansatz.q₀))
     nq = ansatz.nq
@@ -452,13 +458,10 @@ end
 _degeneracy_note(::ZoomModel) = "; a positive inertia covers the warp of a vanishing field"
 
 # The start of a run in the problem's element type: the state, the velocity and the model, with the
-# checks that need `d`, `T` and the boundary condition.
+# checks that need `d` and `T`; `vftt_model` refuses a box that is not Dirichlet or has more than
+# two dimensions.
 function vftt_start(problem::SeparableLagrangianPDEProblem{d, T},
         ansatz::ZoomComposedAnsatz) where {d, T}
-    x_boundary(problem) isa Dirichlet || throw(ArgumentError(
-        "integrate: ZoomComposedAnsatz takes a Dirichlet() box, got $(x_boundary(problem))"))
-    d ≤ 2 || throw(ArgumentError(
-        "integrate: ZoomComposedAnsatz takes a box of one or two dimensions, got $d"))
     model = vftt_model(problem, ansatz)
     ansatz.nq > model.M || throw(ArgumentError(
         "integrate: nq must exceed the number of modes per axis M = $(model.M), got $(ansatz.nq)"))
