@@ -449,7 +449,7 @@ keeping.
   `scripts/method_of_lines_derivatives.jl` measures, for each of the three cases and each selection,
   the build of the ansatz, the first call of `integrate` and the warm time per step, one fresh
   process per run. A chain with no parameters under `gauge_check = false` throws a `MethodError`
-  in either selection, K164 in `KNOWN_ISSUES.md`.
+  in either selection, K170 in `KNOWN_ISSUES.md`.
 
 - **The separable φ⁴ Klein–Gordon problem on a periodic box of any dimension
   (`SeparableLagrangianPDEProblem`) and the variational functional tensor train ansatz

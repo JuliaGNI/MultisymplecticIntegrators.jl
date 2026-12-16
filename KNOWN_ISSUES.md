@@ -1309,7 +1309,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: #125, the decision that `MethodOfLines` stops at and judges by `8 eps(T) + β`, as #121
 
-### K164 · A `MethodOfLines` of a chain with no parameters under `gauge_check = false` throws `MethodError: no method matching zero(::Type{Any})`.
+### K170 · A `MethodOfLines` of a chain with no parameters under `gauge_check = false` throws `MethodError: no method matching zero(::Type{Any})`.
 
 - location: `src/core/roundoff.jl` `return eps(T) * norm((e.bound for e in b), p)`
 - evidence: `integrate(SineGordon.problem(timespan = (0, 0.1), timestep = 0.05),
@@ -1324,7 +1324,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-16, the edges of the symbolic derivatives of `NestedSymbolicAnsatz`
 
-### K170 · Under `Dirichlet()`, the field of a `NestedSymbolicAnsatz` is `NaN` on a finite span whose squared length overflows.
+### K171 · Under `Dirichlet()`, the field of a `NestedSymbolicAnsatz` is `NaN` on a finite span whose squared length overflows.
 
 - location: `src/ansatz/nested_symbolic.jl` `bubble = 4 * (x - a) * (b - x) / len^2`
 - evidence: the bubble `4(x − a)(b − x)/L²` and its slope square the length `L` before they divide
