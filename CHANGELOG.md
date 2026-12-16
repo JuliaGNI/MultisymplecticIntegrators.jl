@@ -386,6 +386,25 @@ keeping.
 
 ### New Features
 
+- **`WarpedSplineAnsatz`, a spline slab on a moving coordinate warp, and its coupling
+  `TangentAdjoint`.** The field is `u(t̂, Φ(t̂, ξ)) = ∑ c_{k,j} φ_k(t̂) B_j(ξ)` on the reference
+  B-spline basis of `CoMovingSplineAnsatz`, with the warp `Φ(t̂, ξ) = ξ + ∑ g_m(t̂) ψ_m(ξ)`: a
+  `Periodic()` warp has a shift and `nwarp` Fourier harmonics, and a `Dirichlet()` warp has `nwarp`
+  sine modes that fix both ends of the interval. The action is the density at the physical point
+  times the Jacobian `J = ∂Φ/∂ξ`, plus the mesh inertia `½ ε_α ‖ġ‖²`, `eps_alpha` in the
+  constructor; a slab whose warp folds (`J ≤ 0` at a quadrature node) has a residual of `NaN`. A
+  `Dirichlet()` warp takes a density whose parameters carry `:x`, such as `LinearLayer`, whose
+  slope in `x` comes from ForwardDiff; a `Periodic()` warp takes a translation-invariant density.
+  The solution on `xgrid(problem)` is the physical field, found by inverting the warp, and a
+  step's trace holds the field at the quadrature nodes with `J`, the physical points `x` and the
+  mesh energy, which `energy_error` adds. The ansatz pairs with `CoefficientRestriction()` and
+  `TangentAdjoint()`, refuses the weak couplings and forced problems, and runs in `Float32` and
+  `Float64`. `TangentAdjoint()` replaces the shift's test row by the dynamic-orthogonality gauge
+  `∫∫ (∂_ξ û ψ₁) ∂_t̂ û = 0` for the doubled-field density of `LinearTransport`, on a `Periodic()`
+  warp with `nwarp = 0` and one time cell of degree 1: it tracks the shift `c t`, which the
+  restricted coupling leaves to the inertia (it freezes the shift at `ε_α > 0`) or to the solver
+  (at `ε_α = 0`, see K152).
+
 - **`MethodOfLines`, the method of lines of a nested symbolic chain, with `NestedSymbolicAnsatz`
   and `fit_parameters`.** The field is `u(t, x) = chain(embed(x); θ(t))` for an
   AbstractNeuralNetworks chain, with the embedding of `Free()`, of `Dirichlet()` (a bubble that

@@ -1308,3 +1308,18 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   has them; a term that is too low at a jump can only reject a step.
 - kind: defect
 - found: #125, the decision that `MethodOfLines` stops at and judges by `8 eps(T) + β`, as #121
+
+### K152 · The shift of a `CoMovingSplineAnsatz` is a gauge direction that the solver chooses.
+
+- location: `src/ansatz/comoving_spline.jl`
+- evidence: on the doubled-field density `L = ψ(v₁ + c w₁)` of `LinearTransport` with `c = 1`,
+  `h = 0.1` and 20 steps, the case of `test/ansatz/comoving_spline.jl` at MSI `903f829`
+  (`shift_probe.jl`), every step converges with `s_top = 1.99419` against the exact shift
+  `c t = 2`; a second implementation of the same slab reaches `s_top = 1.99705`. The field error is
+  `≈ 2e-2` in both. With the adjoint restricted to the reference span, the shift's test row is
+  empty, and the truncated-SVD Newton step picks the shift by its minimum norm, so its value
+  follows the solver and not the equation. `TangentAdjoint` on a `WarpedSplineAnsatz` with a
+  `Periodic()` warp and `nwarp = 0` replaces that row by the dynamic-orthogonality gauge and tracks
+  `c t`.
+- kind: defect
+- found: 2026-12-14

@@ -33,6 +33,7 @@ makedocs(;
         "Library" => "library.md",
         "The round-off bound" => "roundoff.md",
         "The ansatz families" => "ansatz.md",
+        "The warped spline ansatz" => "warped_spline.md",
         "The variational functional tensor train" => "variational_ftt.md",
         "The Koopman–van Hove wavefunction" => "rational_chebyshev_kvh.md",
         "The method of lines" => "method_of_lines.md",
