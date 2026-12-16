@@ -86,9 +86,8 @@ end
         M.fit_bubble!(w, base_m, ansatz, c.coupling, sample, c.ansatz)
         @test c.ansatz.fit.atoms === prev_atoms
         @test c.ansatz.fit.table === prev_table
-        # compare repeat allocation at two dictionary sizes: since bubble_atoms is not rebuilt,
-        # repeat allocation is independent of dictionary size (unlike base, which allocates
-        # bubble_atoms on every call)
+        # compare repeat allocation at two dictionary sizes: reusing the cached dictionary keeps
+        # repeat allocation independent of dictionary size
         a_small = fit_alloc(w, base_m, ansatz, c.coupling, sample, c.ansatz)
         big_m = BubbleGreedy(nα = 11, nβ = 11, nγ = 11)
         M.fit_bubble!(w, big_m, ansatz, c.coupling, sample, c.ansatz)
@@ -242,7 +241,7 @@ end
     end
 end
 
-@testset "two-step FixedBoundaryNetwork allocation drop" begin
+@testset "two-step FixedBoundaryNetwork allocation bounds" begin
     pred_alloc(sample, s, c, p, st) = (M.predictor_sample!(sample, s, c, p, st);
         @allocated M.predictor_sample!(sample, s, c, p, st))
     for T in (Float64, Float32)
@@ -262,9 +261,9 @@ end
         smp = zeros(T, length(a.tabulation.tnode), length(a.tabulation.xnode), 1)
         ap = pred_alloc(smp, cp.ansatz, cp, problem, current(slab_p.solstep))
         if Base.JLOptions().check_bounds != 1
-            # base allocates > 100 KB rebuilding predictor_mass + 8 scratch arrays; branch < 20 KB
+            # reusing predictor_mass and the eight scratch arrays keeps repeat allocation below 20 KB
             @test ap < 20_000
-            # later_step_allocations drops from 35296/29728 B on base to ~18240/16000 B
+            # later steps reuse cached buffers and stay below the per-step allocation ceiling
             int_c = GeometricIntegrator(problem, m_cont; max_iterations = 2)
             integrate(GeometricIntegrator(problem, m_cont; max_iterations = 2))
             sol = GeometricSolution(problem)
@@ -275,8 +274,8 @@ end
                 push!(step_bytes, @allocated integrate!(st, int_c))
                 copy!(sol, current(st), n)
             end
-            base_bytes = T === Float64 ? 35296 : 29728
-            @test minimum(step_bytes[2:end]) < base_bytes
+            max_step_bytes = T === Float64 ? 35296 : 29728
+            @test minimum(step_bytes[2:end]) < max_step_bytes
         end
     end
 end
