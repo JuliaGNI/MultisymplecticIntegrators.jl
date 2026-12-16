@@ -174,6 +174,13 @@ include("couplings/low_variational_3d.jl")
 include("couplings/vlasov_maxwell_splitting.jl")
 export VlasovMaxwellSplitting
 
+# the 1D1V Fourier-field particle ansatz, its samplers and its generating-function couplings
+include("ansatz/vlasov_genfun.jl")
+export GeneratingFunctionVlasovAnsatz, HaltonSampler, QuietStartSampler, sample_particles
+
+include("couplings/vlasov_genfun.jl")
+export ComposedFlowMapVlasov, PoincareGeneratingVlasov, Type2GeneratingVlasov
+
 # the gauge-fixed variational functional tensor train of a separable problem, with its own integrate
 include("ansatz/variational_ftt.jl")
 export VariationalFTTAnsatz

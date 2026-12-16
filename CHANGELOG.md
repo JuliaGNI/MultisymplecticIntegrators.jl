@@ -649,6 +649,44 @@ keeping.
   schemes stop their fixed-point iteration on the change of the displacement from the step's start
   position, so the default `tol = 100 * eps(T)` is also met on an `xspan` far from the origin. On
   the 2D2V slab this stop includes the Lorentz solve, so it holds for `B0 ≠ 0` too.
+- **1D1V Fourier-field particle integrators of a `LowVlasovProblem` with no phase-space grid
+  (`GeneratingFunctionVlasovAnsatz`, `HaltonSampler`, `QuietStartSampler`, `sample_particles`,
+  `ComposedFlowMapVlasov`, `PoincareGeneratingVlasov`, `Type2GeneratingVlasov`).** The ansatz puts
+  the potential on `nmodes` Fourier modes and the distribution on a frozen particle quadrature
+  from a sampler: the reflection-paired `HaltonSampler` or the stratified `QuietStartSampler`, each
+  with a normal velocity proposal centred at the midpoint of `vspan` and weights `f₀ / g` read at
+  each node and scaled to sum to the length of `xspan`. The inverse normal CDF of the proposal is
+  `-√2 erfcinv(2p)`, so `SpecialFunctions = "2.2"` is a direct dependency. A node outside `vspan`
+  is refused, not clipped; so is a node count past `typemax(Int)` (`2 npairs` of the
+  `HaltonSampler`, `nx nv` of the `QuietStartSampler`), and `integrate` refuses sampled vectors
+  that are empty or of unequal length, each with an `ArgumentError`. The three couplings pair with
+  this ansatz alone, as
+  `SpaceTimeGalerkin(ansatz, coupling)`; each step attempts to solve the slab's Fourier
+  coefficients for the midpoint Gauss law with GeometricSolvers' `Newton` (`LUFactorization`,
+  `Backtracking`, a ForwardDiff Jacobian) and moves the particles by a kick-drift-kick composition
+  of shears, by the Poincaré generating function of order 2 or 4
+  (`PoincareGeneratingVlasov(; order)`), or by the type-2 generating function. A solve that does
+  not converge, whether it reaches `max_iterations` or GeometricSolvers ends it with `STALLED`
+  when a Newton step falls below its relative step tolerance before the residual test holds, sets
+  the `converged` of the result to `false` and the run goes on, so check `converged`, and
+  `gauss_residual` where the residual matters. `integrate` returns the energy, momentum and Gauss-residual
+  histories, the coefficients of every step, the final particles, and the smallest caustic margin
+  of the particle steps, `det(I - (h/2) J H_G)` for the Poincaré couplings, as `min_caustic` and
+  `caustic_free`; a step across a caustic is reported, not refused, but `Type2GeneratingVlasov`
+  refuses a step whose Jacobian determinant `1 + (h²/2) φ''(xₙ)` is zero or not finite at the
+  field that moves the particles, after the field solve, with an `ArgumentError`. Inside the field
+  solve, a trial field at which a Type-2 step is singular or not finite gives a `NaN` residual, so
+  GeometricSolvers' line search backtracks from it; when the Poisson guess `P(Xₙ)` itself gives
+  one, so that the solve ends `NONFINITE` at 0 iterations, the step solves again from the zero
+  field, where every Type-2 determinant is 1. A slab whose guess is singular but that has a
+  regular root is therefore solved, not refused: one particle with `(x, v, w) = (0, π + 1, 2π)`
+  on `xspan = (0, 2π)`, one mode, `h = 1`, reaches the field `(a₁, b₁) = (0, 2)`. The potential `φ` of these couplings is `-ϕ` of the Low
+  problems. The methods
+  run in `Float32` and `Float64`; a `BigFloat` problem is refused.
+  On strong Landau damping (`alpha = 0.25`, 3000 Halton particles, 6 modes, `h = 0.1` to
+  `t = 15`) the relative energy drift of the four couplings is between `7.3e-5` and `2.8e-4`, and
+  the electric energy is within `0.019` (relative 2-norm) of a Fourier–Fourier Strang-splitting
+  reference.
 - **2+1D (`t + x + v`) fibred variational slab for linearised split-parity Vlasov–Poisson
   (`FibredLagrangianProblem`, `LinearisedParityVlasov`, `FibredSpaceTimeAnsatz`,
   `FibredSchurCoupling`, `resonant_velocity_mesh`, `vspan`).** Implements periodic-in-`x` ×

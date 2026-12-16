@@ -1312,6 +1312,24 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: #125, the decision that `MethodOfLines` stops at and judges by `8 eps(T) + β`, as #121
 
+### K152 · The order-4 particle stop of `PoincareGeneratingVlasov` is not met on a large Fourier field, so the run reports `converged = false`.
+
+- location: `src/couplings/vlasov_genfun.jl` `function _particle_stop(`
+- evidence: `landau_damping(; k = 0.02, alpha = 0.5, vmax = 6, timespan = (0, 1),
+  timestep = 0.1)` with `HaltonSampler(npairs = 200, sigma = 1.6)` and `nmodes = 6` has
+  `‖θ‖∞ ≈ 1317`. `PoincareGeneratingVlasov(order = 4)` returns `converged = false`, also with 60
+  in place of 30 particle iterations, while every field solve returns `SUCCESS`; order 2,
+  Type-2 and the composed map converge on the same problem, and order 4 converges at `k = 0.05`
+  (`‖θ‖∞ ≈ 211`) and `k = 0.1`. The order-4 iteration ends in a 2-cycle at round-off: at the
+  second step the particle at `x ≈ 149.7`, `v ≈ 0.534` alternates its update between
+  `±(1.08e-16, 2.16e-15)`, while the stop `4 eps(T) max(1, ‖displacement‖∞)` is `8.9e-16`. The
+  rounding of `h ∂ₓG₄` scales with `h Σ_m k_m (|a_m| + |b_m|) ≈ 3.1` and with the phases
+  `k_m (x̄ - x_a)`, up to 18 rad here, not with the displacement (Julia 1.13.5,
+  GeometricSolvers 0.1.9).
+- kind: found late
+- found: #129, outside the runs of its tests, which have `‖θ‖∞ < 1`; the stop is the documented
+  form of the `PoincareGeneratingVlasov` docstring
+
 ### K155 · The magnetic energy of a `VlasovMaxwellSplitting` run is `NaN` for a small finite `k` that the problem accepts.
 
 - location: `src/couplings/vlasov_maxwell_splitting.jl` `sbz += (m * k)^2 * (Ac[m]^2 + As[m]^2)`
