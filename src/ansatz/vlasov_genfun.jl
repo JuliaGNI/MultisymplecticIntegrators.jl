@@ -19,6 +19,13 @@ element type of the problem. `Φ⁻¹(p) = -√2 erfcinv(2p)`, with `erfcinv` of
 struct HaltonSampler
     npairs::Int
     sigma::Float64
+    # The one constructor, so that a positional call passes the checks of the keyword one.
+    function HaltonSampler(npairs::Integer, sigma::Real)
+        n = _positive_count(npairs, :npairs)
+        n ≤ typemax(Int) ÷ 2 ||
+            throw(ArgumentError("2 npairs must be ≤ typemax(Int), got npairs = $npairs"))
+        return new(n, _proposal_sigma(sigma))
+    end
 end
 
 """
@@ -44,6 +51,15 @@ struct QuietStartSampler
     nx::Int
     nv::Int
     sigma::Float64
+    # The one constructor, so that a positional call passes the checks of the keyword one.
+    function QuietStartSampler(nx::Integer, nv::Integer, sigma::Real)
+        nx_i = _positive_count(nx, :nx)
+        nv_i = _positive_count(nv, :nv)
+        iseven(nv_i) || throw(ArgumentError("nv must be even, got $nv"))
+        nx_i ≤ typemax(Int) ÷ nv_i ||
+            throw(ArgumentError("nx nv must be ≤ typemax(Int), got nx = $nx, nv = $nv"))
+        return new(nx_i, nv_i, _proposal_sigma(sigma))
+    end
 end
 
 # A count keyword as an `Int`: an integer `≥ 1` that is not a `Bool` and fits in an `Int`.
@@ -65,20 +81,10 @@ function _proposal_sigma(sigma::Real)
     return s
 end
 
-function HaltonSampler(; npairs::Integer, sigma::Real = 1)
-    n = _positive_count(npairs, :npairs)
-    n ≤ typemax(Int) ÷ 2 ||
-        throw(ArgumentError("2 npairs must be ≤ typemax(Int), got npairs = $npairs"))
-    return HaltonSampler(n, _proposal_sigma(sigma))
-end
+HaltonSampler(; npairs::Integer, sigma::Real = 1) = HaltonSampler(npairs, sigma)
 
 function QuietStartSampler(; nx::Integer, nv::Integer, sigma::Real = 1)
-    nx_i = _positive_count(nx, :nx)
-    nv_i = _positive_count(nv, :nv)
-    iseven(nv_i) || throw(ArgumentError("nv must be even, got $nv"))
-    nx_i ≤ typemax(Int) ÷ nv_i ||
-        throw(ArgumentError("nx nv must be ≤ typemax(Int), got nx = $nx, nv = $nv"))
-    return QuietStartSampler(nx_i, nv_i, _proposal_sigma(sigma))
+    return QuietStartSampler(nx, nv, sigma)
 end
 
 """
@@ -103,11 +109,14 @@ a method: integrate with `SpaceTimeGalerkin(ansatz, coupling)`.
 struct GeneratingFunctionVlasovAnsatz{S} <: SpaceTimeAnsatz
     sampler::S
     nmodes::Int
+    # The one constructor, so that a positional call passes the checks of the keyword one.
+    function GeneratingFunctionVlasovAnsatz(sampler, nmodes::Integer)
+        return new{typeof(sampler)}(sampler, _positive_count(nmodes, :nmodes))
+    end
 end
 
 function GeneratingFunctionVlasovAnsatz(; sampler, nmodes::Integer = 6)
-    return GeneratingFunctionVlasovAnsatz{typeof(sampler)}(
-        sampler, _positive_count(nmodes, :nmodes))
+    return GeneratingFunctionVlasovAnsatz(sampler, nmodes)
 end
 
 # The inverse normal CDF `Φ⁻¹(p) = -√2 erfcinv(2p)` in Float64, with `erfcinv` of

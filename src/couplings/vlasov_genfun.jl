@@ -16,9 +16,11 @@ result are those of `φ`.
 One step from `(X_n, V_n)` with `h = timestep(problem)` solves the slab coefficients
 `θ_n = P(X_m(θ_n))`, with `X_m` the particles' midpoints below, by GeometricSolvers' `Newton`
 with `LUFactorization` and `Backtracking`, a ForwardDiff Jacobian, the guess `P(X_n)` and the
-residual test `‖θ - P(X_m(θ))‖∞ ≤ tol`; GeometricSolvers also ends a solve with success when a
-Newton step is below its default relative step tolerance `2 eps(T)`, so the `gauss_residual` of
-the result records the residual that each step reaches. Then the step moves each particle with
+residual test `‖θ - P(X_m(θ))‖∞ ≤ tol`. GeometricSolvers also ends a solve when a Newton step is
+below its default relative step tolerance `2 eps(T)`: with `SUCCESS` where its rate test holds,
+and otherwise with `STALLED`, which sets the `converged` of the result to `false`. The
+`gauss_residual` of the result records the residual that each step reaches, so read it where the
+residual matters. Then the step moves each particle with
 `θ_n` and wraps its position as `x_a + mod(x - x_a, L)`. `tol` defaults to
 `100 eps(T) max(1, ‖P(X_n)‖∞)` for the
 element type `T` of the problem; a given `tol` is converted to `T` and must be finite and positive
@@ -41,6 +43,11 @@ $(_GENFUN_FIELD_DOC)
 struct ComposedFlowMapVlasov{TT <: Union{Nothing, Real}} <: SlabCoupling
     tol::TT
     max_iterations::Int
+    # The one constructor, so that a positional call passes the checks of the keyword one.
+    function ComposedFlowMapVlasov(tol, max_iterations::Integer)
+        t = _coupling_tol(tol)
+        return new{typeof(t)}(t, _positive_count(max_iterations, :max_iterations))
+    end
 end
 
 """
@@ -66,6 +73,15 @@ struct PoincareGeneratingVlasov{TT <: Union{Nothing, Real}} <: SlabCoupling
     order::Int
     tol::TT
     max_iterations::Int
+    # The one constructor, so that a positional call passes the checks of the keyword one.
+    function PoincareGeneratingVlasov(order, tol, max_iterations::Integer)
+        # A `Bool` is an `Integer`, but neither `true` nor `false` equals 2 or 4.
+        (order isa Integer && (order == 2 || order == 4)) ||
+            throw(ArgumentError("order must be 2 or 4, got $(repr(order))"))
+        t = _coupling_tol(tol)
+        return new{typeof(t)}(
+            Int(order), t, _positive_count(max_iterations, :max_iterations))
+    end
 end
 
 """
@@ -85,6 +101,11 @@ $(_GENFUN_FIELD_DOC)
 struct Type2GeneratingVlasov{TT <: Union{Nothing, Real}} <: SlabCoupling
     tol::TT
     max_iterations::Int
+    # The one constructor, so that a positional call passes the checks of the keyword one.
+    function Type2GeneratingVlasov(tol, max_iterations::Integer)
+        t = _coupling_tol(tol)
+        return new{typeof(t)}(t, _positive_count(max_iterations, :max_iterations))
+    end
 end
 
 # The tolerance keyword of a coupling: `nothing` or a real number that is not a `Bool`. Its range
@@ -97,22 +118,15 @@ function _coupling_tol(tol)
 end
 
 function ComposedFlowMapVlasov(; tol = nothing, max_iterations::Integer = 40)
-    t = _coupling_tol(tol)
-    return ComposedFlowMapVlasov{typeof(t)}(t, _positive_count(max_iterations, :max_iterations))
+    return ComposedFlowMapVlasov(tol, max_iterations)
 end
 
 function PoincareGeneratingVlasov(; order = 2, tol = nothing, max_iterations::Integer = 40)
-    # A `Bool` is an `Integer`, but neither `true` nor `false` equals 2 or 4.
-    (order isa Integer && (order == 2 || order == 4)) ||
-        throw(ArgumentError("order must be 2 or 4, got $(repr(order))"))
-    t = _coupling_tol(tol)
-    return PoincareGeneratingVlasov{typeof(t)}(
-        Int(order), t, _positive_count(max_iterations, :max_iterations))
+    return PoincareGeneratingVlasov(order, tol, max_iterations)
 end
 
 function Type2GeneratingVlasov(; tol = nothing, max_iterations::Integer = 40)
-    t = _coupling_tol(tol)
-    return Type2GeneratingVlasov{typeof(t)}(t, _positive_count(max_iterations, :max_iterations))
+    return Type2GeneratingVlasov(tol, max_iterations)
 end
 
 const _GenFunCoupling = Union{

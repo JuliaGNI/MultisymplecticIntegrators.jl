@@ -3,7 +3,7 @@ using JET
 using LinearAlgebra: I, det, norm
 using MultisymplecticIntegrators
 using Random: Xoshiro, randn
-using SpecialFunctions: erfinv
+using SpecialFunctions: erfc
 using Test
 
 const M = MultisymplecticIntegrators
@@ -138,7 +138,8 @@ end
 # receives. The solve's residual test and the `gauss_residual` of a step evaluate
 # `θ - P(X_m(θ))` by the same code, so a solve that ends on its residual test leaves a
 # `gauss_residual` at most its `f_abstol`; one that ends on GeometricSolvers' relative step
-# tolerance `2 eps(T)` leaves a residual of that step through `I - ∂P/∂θ`, which is smaller.
+# tolerance `2 eps(T)`, with `SUCCESS` through its rate test or with `STALLED`, leaves a residual of
+# that step through `I - ∂P/∂θ`, which is smaller.
 function run_with_tols(problem::LowVlasovProblem{T}, ansatz, c) where {T}
     tols = T[]
     solve = function (residual, guess, method, cache; options)
@@ -509,9 +510,11 @@ end
     end
 
     # The nodes against their formulas, on an offset xspan and a vspan whose midpoint is not 0, with
-    # Φ⁻¹ from erfinv, which the samplers do not call; erfinv and erfcinv are each accurate to a
-    # few ulp in Float64, so the velocities agree to the rounding of `v_c + σ Φ⁻¹` in T. The
-    # weights are `f₀ / g` at the nodes returned, scaled to sum to `L`.
+    # Φ⁻¹ by bisection on `Φ(z) = erfc(-z/√2)/2` in 256-bit BigFloat, whose `erfc` is MPFR's: a
+    # reference that shares no code with `erfcinv`, which calls `erfinv` for these probabilities.
+    # 300 halvings of `[-10, 10]` leave it correctly rounded in Float64, and `erfcinv` is accurate to a few
+    # ulp there, so the velocities agree to the rounding of `v_c + σ Φ⁻¹` in T. The weights are
+    # `f₀ / g` at the nodes returned, scaled to sum to `L`.
     @testset "The nodes and weights of the samplers, $T" for T in (Float64, Float32)
         x_a, L, v_a, v_b, σ = 1.0, 4π, -5.0, 7.0, 1.3
         v_c = (v_a + v_b) / 2
@@ -527,7 +530,14 @@ end
             end
             return r
         end
-        Φinv(p) = sqrt(2) * erfinv(2p - 1)
+        Φinv(p) = setprecision(BigFloat, 256) do
+            lo, hi = big(-10.0), big(10.0)
+            for _ in 1:300
+                mid = (lo + hi) / 2
+                erfc(-mid / sqrt(big(2))) / 2 < p ? (lo = mid) : (hi = mid)
+            end
+            Float64((lo + hi) / 2)
+        end
         halton = Tuple{Float64, Float64}[]
         for i in 1:7
             x = x_a + L * radical_inverse(i, 2)
@@ -727,6 +737,16 @@ end
         @test lone_run(PoincareGeneratingVlasov()).min_caustic ≈ 1 + h^2 / (2L) rtol=8 *
                                                                                      eps(T)
         @test lone_run(PoincareGeneratingVlasov(order = 4)).min_caustic > 1 + h^2 / (4L)
+
+        # With the weight `2L/h²` the particle is at rest in its own field, `φ'' = -4/h²` at x_a,
+        # so every Type-2 determinant is `1 - 2 = -1`: `integrate` reports it with its sign.
+        heavy = StoredSampler((; positions = T[0], velocities = T[0], weights = [2L / h^2]))
+        heavy_run = integrate(problem,
+            SpaceTimeGalerkin(
+                GeneratingFunctionVlasovAnsatz(; sampler = heavy, nmodes = 1),
+                Type2GeneratingVlasov()))
+        @test heavy_run.min_caustic ≈ -1 rtol=8 * eps(T)
+        @test !heavy_run.caustic_free
     end
 
     @testset "The ansatz is not a method" begin
@@ -780,6 +800,21 @@ end
                     () -> make(s))
             end
         end
+        # A positional call passes the same checks, and a valid one equals the keyword call.
+        for (pattern, make) in ((r"^npairs must be ≥ 1", () -> HaltonSampler(0, 1.0)),
+            (r"^nv must be even", () -> QuietStartSampler(1, 3, 1.0)),
+            (r"^sigma must be finite and positive", () -> QuietStartSampler(1, 2, 0.0)),
+            (r"^nmodes must be ≥ 1", () -> GeneratingFunctionVlasovAnsatz(nothing, 0)),
+            (r"^max_iterations must be ≥ 1", () -> ComposedFlowMapVlasov(nothing, 0)),
+            (r"^order must be 2 or 4", () -> PoincareGeneratingVlasov(3, nothing, 40)),
+            (r"^tol must be nothing or a real number",
+            () -> Type2GeneratingVlasov(true, 40)))
+            @test throws_argument(pattern, make)
+        end
+        @test HaltonSampler(3, 1.5) == HaltonSampler(npairs = 3, sigma = 1.5)
+        @test QuietStartSampler(3, 4, 1.5) == QuietStartSampler(nx = 3, nv = 4, sigma = 1.5)
+        @test PoincareGeneratingVlasov(4, 1e-9, 7) ==
+              PoincareGeneratingVlasov(order = 4, tol = 1e-9, max_iterations = 7)
         # The missing `sampler` and the keywords a coupling does not take are errors of the
         # language, which no guard writes.
         # ast-grep-ignore: test-throws-bare-type

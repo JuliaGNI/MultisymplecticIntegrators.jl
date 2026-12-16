@@ -566,11 +566,15 @@ keeping.
   `HaltonSampler`, `nx nv` of the `QuietStartSampler`), and `integrate` refuses sampled vectors
   that are empty or of unequal length, each with an `ArgumentError`. The three couplings pair with
   this ansatz alone, as
-  `SpaceTimeGalerkin(ansatz, coupling)`; each step solves the slab's Fourier coefficients for the
-  midpoint Gauss law with GeometricSolvers' `Newton` (`LUFactorization`, `Backtracking`, a
-  ForwardDiff Jacobian) and moves the particles by a kick-drift-kick composition of shears, by the
-  Poincaré generating function of order 2 or 4 (`PoincareGeneratingVlasov(; order)`), or by the
-  type-2 generating function. `integrate` returns the energy, momentum and Gauss-residual
+  `SpaceTimeGalerkin(ansatz, coupling)`; each step attempts to solve the slab's Fourier
+  coefficients for the midpoint Gauss law with GeometricSolvers' `Newton` (`LUFactorization`,
+  `Backtracking`, a ForwardDiff Jacobian) and moves the particles by a kick-drift-kick composition
+  of shears, by the Poincaré generating function of order 2 or 4
+  (`PoincareGeneratingVlasov(; order)`), or by the type-2 generating function. A solve that does
+  not converge, whether it reaches `max_iterations` or GeometricSolvers ends it with `STALLED`
+  when a Newton step falls below its relative step tolerance before the residual test holds, sets
+  the `converged` of the result to `false` and the run goes on, so check `converged`, and
+  `gauss_residual` where the residual matters. `integrate` returns the energy, momentum and Gauss-residual
   histories, the coefficients of every step, the final particles, and the smallest caustic margin
   of the particle steps, `det(I - (h/2) J H_G)` for the Poincaré couplings, as `min_caustic` and
   `caustic_free`; a step across a caustic is reported, not refused, but `Type2GeneratingVlasov`

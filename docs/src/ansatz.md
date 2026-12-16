@@ -18,8 +18,9 @@ series of `nmodes` modes and the distribution on a frozen particle quadrature, w
 grid. Its particles come from `sample_particles(sampler, problem)`: the reflection-paired
 `HaltonSampler` or the stratified `QuietStartSampler`, each with a normal velocity proposal
 centred at the midpoint of `vspan`, or a sampler of the caller's own with a `sample_particles`
-method. Each node's weight is `f₀ / g` at its own node, scaled so that the weights sum to the
-length of `xspan`. The ansatz has an `integrate` method of its own, with one of the couplings of
+method. The two samplers give each node the weight `f₀ / g` at its own node, scaled so that the
+weights sum to the length of `xspan`; a sampler of the caller's own chooses its weights, and
+`integrate` uses them as they are. The ansatz has an `integrate` method of its own, with one of the couplings of
 the page *Couplings and initial guesses*.
 
 ```@autodocs
