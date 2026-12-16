@@ -3,7 +3,7 @@
         warp = Periodic(), nwarp = 1, eps_alpha = 1e-2)
 
 A B-spline space-time ansatz on a reference coordinate `ξ` that a smooth coordinate warp
-`x = Φ(ξ, t̂)` carries, with a mesh inertia that keeps the warp a state of its own.
+`x = Φ(t̂, ξ)` carries, with a mesh inertia that keeps the warp a state of its own.
 
 On `xspan = (a, b)`, `L = b - a`, with `θ_m = k_m (ξ - a)`, the warp is
 
@@ -18,7 +18,7 @@ The Jacobian of the warp is `J = ∂_ξΦ = 1 + Σ_k g_k ∂_ξΨ_k`, with `Ψ_k
 
 ```math
 u_h(t̂, x) = \\sum_{k=1}^{N_t} \\sum_{j=1}^{N_x} c_{k,j} \\, \\phi_k(t̂) \\, B_j(ξ), \\qquad
-x = Φ(ξ, t̂),
+x = Φ(t̂, ξ),
 ```
 
 with `\\phi_k` a clamped B-spline basis of degree `degree[1]` on `ncells[1]` uniform cells of
@@ -1086,15 +1086,27 @@ function energy_error(problem::LagrangianPDEProblem{T}, ansatz::WarpedSplineAnsa
     isempty(traces) &&
         throw(ArgumentError("the run stored no trace, so it has no energy; `integrate` returns " *
                             "an empty `traces` for a run that took no step"))
-    ω = space_quadrature_weights(ansatz)
-    params = problem.params
-    spatial = params isa NamedTuple && :x in keys(params)
     energies = Vector{T}(undef, length(traces))
-    for (n, trace) in enumerate(traces)
-        energies[n] = step_energy(problem.density, params, ω .* trace.J, trace, n,
-            Val(problem.D), spatial ? trace.x : nothing) + trace.mesh
-    end
+    # `Val(problem.D)` is built once for the run, behind one function barrier, as in
+    # `quadrature_energy_error`
+    warped_step_energies!(energies, problem.density, problem.params,
+        space_quadrature_weights(ansatz), traces, Val(problem.D))
     return relative_deviation(energies)
+end
+
+# The energy of every trace of a run: the quadrature weights `ω_r J_r`, the density at the physical
+# points `x_r` where its parameters carry a key `:x`, and the mesh energy.
+function warped_step_energies!(
+        energies::AbstractVector, density, params, ω::AbstractVector,
+        traces, ::Val{D}) where {D}
+    spatial = params isa NamedTuple && :x in keys(params)
+    weights = similar(ω)
+    for (n, trace) in enumerate(traces)
+        weights .= ω .* trace.J
+        energies[n] = step_energy(density, params, weights, trace, n, Val(D),
+            spatial ? trace.x : nothing) + trace.mesh
+    end
+    return energies
 end
 
 function Base.show(io::IO, ansatz::WarpedSplineAnsatz{T}) where {T}
