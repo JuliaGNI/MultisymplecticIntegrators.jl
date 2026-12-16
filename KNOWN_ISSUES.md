@@ -1354,3 +1354,30 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: not verified
 - found: 2026-12-15, a critic of the 1D1V generating-function part; the two edges of its spec
   meet at `det = 0`
+
+### K166 · A caller's sampler that returns no particle runs and reports `caustic_free = true`, and one that returns vectors of unequal length throws a Base `DimensionMismatch`.
+
+- location: `src/couplings/vlasov_genfun.jl` `function _integrate_genfun(`
+- evidence: a caller's sampler type `ListSampler` with
+  `M.sample_particles(s::ListSampler, ::LowVlasovProblem) = (; positions = s.X, velocities = s.V, weights = s.w)`,
+  on `NonlinearVlasovPoisson.landau_damping(; k = 0.5, alpha = 0.25, vmax = 6, timespan = (0, 0.2), timestep = 0.1)`
+  with `SpaceTimeGalerkin(GeneratingFunctionVlasovAnsatz(; sampler = s), Type2GeneratingVlasov())`
+  (Julia 1.13.5): `ListSampler(Float64[], Float64[], Float64[])` returns `converged = true`,
+  `min_caustic = Inf`, `caustic_free = true`; `ListSampler([1.0, 2.0], [0.1], [2π, 2π])` throws
+  `DimensionMismatch: all inputs to eachindex must have the same indices, got Base.OneTo(2) and Base.OneTo(1)`.
+  Neither result is checked at the entry with a message that names the sampler.
+- kind: found late
+- found: 2026-12-16, outside every clause of the 1D1V generating-function part
+
+### K167 · The particle counts `2n` of `HaltonSampler` and `nx * nv` of `QuietStartSampler` are not checked for overflow, so a large count throws a `BoundsError` or a Base `ArgumentError`.
+
+- location: `src/ansatz/vlasov_genfun.jl` `function sample_particles(sampler::HaltonSampler`
+- evidence: on the problem of K166 (Julia 1.13.5),
+  `sample_particles(QuietStartSampler(nx = 2^32, nv = 2^32), problem)` throws
+  `BoundsError: attempt to access 0-element Vector{Float64} at index [1]`, because `nx * nv`
+  wraps to `0`, and `sample_particles(HaltonSampler(npairs = 2^62), problem)` throws
+  `ArgumentError: invalid GenericMemory size: the number of elements is either negative or too large for system address width`.
+  The second count is in `src/ansatz/vlasov_genfun.jl`
+  `function sample_particles(sampler::QuietStartSampler`.
+- kind: found late
+- found: 2026-12-16, outside every clause of the 1D1V generating-function part
