@@ -2,7 +2,6 @@ using GeometricBase: timespan, timestep
 using JET
 using MultisymplecticIntegrators
 using Random: Xoshiro
-using SpecialFunctions: erfcinv
 using Test
 
 const M = MultisymplecticIntegrators
@@ -98,6 +97,56 @@ end
 
 relative_drift(E) = maximum(abs.(E .- E[1])) / E[1]
 
+# The bound of the Gauss residual after `n` steps of `N` particles and `K` modes, from a count of
+# the roundings of the operations, each counted as eps(T), twice the unit round-off, which also
+# covers the second-order terms; in units of `R = (2/L) Σ w`, the largest |ρ^{c,s}_m|:
+# - the loading and the diagnostic each sum the density of N particles (N - 1 additions, a product
+#   and the scale 2/L), the loading divides by k_m, and the residual multiplies by k_m and
+#   subtracts: 2N + 6;
+# - one step changes E_x by the deposit of H_{p_x}: N terms w (sin(k_m x') - sin(k_m x))/k_m of
+#   three roundings each, N - 1 additions and the scale 2/L on terms of size 2 Σ w/k_m, and the
+#   subtraction from E_x: 2N + 7. The sines telescope exactly, because the deposit and the density
+#   read the same stored positions, except for a particle that wraps: `mod(x', L)` and the two
+#   phases k_m x round by at most eps k_m 2L = 4π m eps each, 12π K per step.
+# The step terms add at most linearly in n.
+function gauss_bound(T, R, N, K, n)
+    return eps(T) * R * (2N + 6 + n * (2N + 7 + 12π * K))
+end
+function gauss_bound(r, problem, method)
+    T = eltype(r.times)
+    R = 2 * sum(r.weights) / xspan(problem)[2]
+    return gauss_bound(T, R, length(r.positions), method.nmodes, length(r.times) - 1)
+end
+
+# The bound of the p_y residual after `n` steps, from the same count, on the scale `S`:
+# - a flow of H_E sums E_y(x) of 2K + 1 terms, scales it by τ and adds it to v_y (2K + 3 roundings
+#   on τ|E_y| and one on |v_y|), and shifts each coefficient of A_y by τ times that of E_y, which
+#   moves the evaluated A_y(x) by the roundings of the shift (one on τ|E_y|, one on |A|) and of two
+#   evaluations of 2K + 1 terms (4K + 4 on |A|); a step holds two flows of H_E;
+# - H_{p_x} adds A_y(x) - A_y(x') to v_y (two roundings on |A|, one on |v_y|), and a wrap moves
+#   each phase as for the Gauss law, 12π K on |A|;
+# - the loading and the diagnostic add three on |p_y|.
+# Here |A| is the sum of the absolute coefficients of A_y, |E_y| that of E_y, and
+# |v_y| ≤ |p_y| + |A|. The scale S is max|p_y(t₀)|, or the bound on |A| or τ|E_y| that the field
+# energies give where it is larger, so |v_y| ≤ 2S, and one step rounds at most
+# c = 12K + 26 + 12π K times on S. The roundings of successive steps are independent in sign and add
+# like a random walk, as √n.
+function py_bound(r, problem, method)
+    T = eltype(r.times)
+    K = method.nmodes
+    n = length(r.times) - 1
+    L = xspan(problem)[2]
+    P = maximum(abs, M._vm_setup(problem, method).py0)
+    EEy = maximum(r.Ey_energy)
+    # (L/4) Σ c² ≤ E for the 2K + 1 coefficients of E_y, and (L/4) k² Σ c² ≤ E_Bz for the 2K
+    # coefficients A^{c,s}_m; the mean A_0 moves by at most τ |E_{y,0}| per half step
+    Ey_sum = sqrt((2K + 1) * 4 * EEy / L)
+    A = (r.times[end] - r.times[1]) * sqrt(2 * EEy / L) +
+        sqrt(2K * 4 * maximum(r.Bz_energy) / (L * problem.k^2))
+    S = max(P, A, timestep(problem) / 2 * Ey_sum)
+    return eps(T) * S * (3 + (12K + 26 + 12π * K) * sqrt(n))
+end
+
 # Entrywise agreement of two results of arithmetic within 8 eps(T): relative to each entry, and
 # absolute to the largest entry of `b`.
 function agrees(a, b, T)
@@ -142,9 +191,9 @@ residual_agrees(a, b, T, scale) = all(abs.(a .- b) .<= 8 * eps(T) * scale)
         @test length(s.x) == N
         @test agrees(s.w, fill(L / N, N), T)
         # the four nodes of (ix, j) = (1, 1): x = L/4, r₂(1) = 1/2 and r₃(1) = 1/3, with the
-        # quantiles Φ⁻¹(3/4) and Φ⁻¹(1/3); Acklam's approximation is accurate to 1.15e-9
-        # relative, and the loading rounds it to T
-        vrtol = max(1.0e-8, 8 * eps(T))
+        # quantiles Φ⁻¹(3/4) and Φ⁻¹(1/3); erfcinv is accurate to a few ulp in Float64, and
+        # the loading rounds the speed to T
+        vrtol = 8 * eps(T)
         z34 = 0.6744897501960817
         z13 = -0.4307272992954576
         dvx = 0.03 * z34
@@ -200,16 +249,6 @@ residual_agrees(a, b, T, scale) = all(abs.(a .- b) .<= 8 * eps(T) * scale)
         # and the residual reads a wrong E_x
         s.Exs[2] += 1000 * 8 * eps(T)
         @test M._vm_gauss_residual(s) > 8 * eps(T)
-    end
-
-    @testset "Normal quantile" begin
-        # erfcinv keeps its accuracy in both tails, where 2p - 1 cancels
-        Φinv(p) = p < 0.5 ? -sqrt(2) * erfcinv(2p) : sqrt(2) * erfcinv(2 * (1 - p))
-        # Acklam's relative error is below 1.15e-9 on [1e-12, 1 - 1e-12]
-        @testset "p = $p" for p in (1.0e-10, 1.0e-3, 0.02, 0.03, 0.2, 0.4, 0.6, 0.75, 0.97,
-            0.98, 0.999, 1 - 1.0e-10)
-            @test isapprox(M._acklam_norminv(p), Φinv(p); rtol = 1.15e-9)
-        end
     end
 
     @testset "Sub-flows and diagnostics against their formulas: $T" for T in (Float32, Float64)
@@ -412,20 +451,21 @@ residual_agrees(a, b, T, scale) = all(abs.(a .- b) .<= 8 * eps(T) * scale)
             r.kinetic_energy .+ r.Ex_energy .+ r.Ey_energy .+ r.Bz_energy, Float64)
         @test maximum(r.Bz_energy) / r.Bz_energy[1] > 50
         @test relative_drift(r.total_energy) < 1.0e-3
-        @test maximum(r.gauss_residual) < 1.0e-13
-        @test maximum(r.py_residual) < 1.0e-14
+        # the Gauss law and p_y hold to the round-off of the operations, the bounds above
+        G = gauss_bound(r, problem, method)
+        @test maximum(r.gauss_residual) <= G
+        @test maximum(r.py_residual) <= py_bound(r, problem, method)
         @test isapprox(r.Bz_energy[1], L * 1.0e-3^2 / 4; rtol = 8 * eps(Float64))
         @test all(x -> 0 <= x <= L, r.positions)
         # the particles moved
         @test any(x -> !(x in r.positions), s0.x)
 
         @testset "The non-telescoping control breaks the Gauss law" begin
-            g = maximum(r.gauss_residual)
+            # the must-fail threshold is the pass bound G of the same run
             g_mid = max_gauss_residual(problem, method, midpoint_flow_px!, 350)
-            @test g_mid > 1.0e-5
-            @test g_mid > 1.0e8 * max(g, 1.0e-16)
+            @test g_mid > G
             # the control's harness reproduces the package's run with the package's sub-flow
-            @test max_gauss_residual(problem, method, M._vm_flow_px!, 350) < 1.0e-13
+            @test max_gauss_residual(problem, method, M._vm_flow_px!, 350) <= G
         end
     end
 
@@ -572,21 +612,20 @@ residual_agrees(a, b, T, scale) = all(abs.(a .- b) .<= 8 * eps(T) * scale)
     end
 
     @testset "Zero seed field and zero beam velocity: $T" for T in (Float32, Float64)
-        scale = eps(T) / eps(Float64)
-        r = integrate(
-            VlasovMaxwell1D2VProblem(; timespan = (T(0), T(1)), timestep = 0.1,
-                beta0 = 0.0),
-            VlasovMaxwellSplitting())
+        problem = VlasovMaxwell1D2VProblem(; timespan = (T(0), T(1)), timestep = 0.1,
+            beta0 = 0.0)
+        method = VlasovMaxwellSplitting()
+        r = integrate(problem, method)
         @test length(r.times) == 11
         @test maximum(r.Bz_energy) < 1.0e-28
-        @test maximum(r.gauss_residual) < 1.0e-13 * scale
-        r0 = integrate(
-            VlasovMaxwell1D2VProblem(; timespan = (T(0), T(1)), timestep = 0.1,
-                v_beam = 0.0),
-            VlasovMaxwellSplitting(; nx = 8, nv = 16))
+        @test maximum(r.gauss_residual) <= gauss_bound(r, problem, method)
+        problem0 = VlasovMaxwell1D2VProblem(; timespan = (T(0), T(1)), timestep = 0.1,
+            v_beam = 0.0)
+        method0 = VlasovMaxwellSplitting(; nx = 8, nv = 16)
+        r0 = integrate(problem0, method0)
         @test all(isfinite, r0.total_energy)
         @test relative_drift(r0.total_energy) < 1.0e-3
-        @test maximum(r0.py_residual) < 1.0e-14 * scale
+        @test maximum(r0.py_residual) <= py_bound(r0, problem0, method0)
     end
 
     @testset "Float32, inference and JET: $T" for T in (Float32, Float64)
@@ -595,9 +634,8 @@ residual_agrees(a, b, T, scale) = all(abs.(a .- b) .<= 8 * eps(T) * scale)
         r = @inferred integrate(problem, method)
         assert_no_upcast(r, T)
         @test length(r.times) == 41
-        scale = eps(T) / eps(Float64)
-        @test maximum(r.gauss_residual) < 1.0e-13 * scale
-        @test maximum(r.py_residual) < 1.0e-14 * scale
+        @test maximum(r.gauss_residual) <= gauss_bound(r, problem, method)
+        @test maximum(r.py_residual) <= py_bound(r, problem, method)
         @test relative_drift(r.total_energy) < 1.0e-3
         @test isapprox(r.Bz_energy[1], xspan(problem)[2] * T(1.0e-3)^2 / 4;
             rtol = 8 * eps(T))

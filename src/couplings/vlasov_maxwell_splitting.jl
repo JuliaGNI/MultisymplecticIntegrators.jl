@@ -45,8 +45,8 @@ The loading is a quiet start of `N = 2 nx nv` particles of weight `L/N`: for eac
 positions `x = L (i - ½)/nx` and each `j = 1, …, nv/2`, the speeds
 `|v_x| = σ_x |Φ⁻¹(½ + ½ r₂(j))|` and `v_y = v_beam + σ_y Φ⁻¹(r₃(j))`, with `r_b` the radical
 inverse in base `b` and `Φ⁻¹` the normal quantile, give the four particles `(s_x |v_x|, s_y v_y)`,
-`s_x, s_y ∈ (-1, 1)`. The quantile is Acklam's rational approximation, accurate to a relative
-`1.15e-9` on `[1e-12, 1 - 1e-12]`. `nmodes`, `nx` and `nv` are integers of at least 1 and not
+`s_x, s_y ∈ (-1, 1)`. The quantile is `Φ⁻¹(p) = -√2 erfcinv(2p)`, with `erfcinv` of
+SpecialFunctions, in `Float64`. `nmodes`, `nx` and `nv` are integers of at least 1 and not
 `Bool`s, `nv` is even, and each count and `N` fit in `Int`; each violation throws an
 `ArgumentError`. `VlasovMaxwellSplitting(nmodes, nx, nv)` takes the same counts by position.
 """
@@ -76,30 +76,6 @@ function _vm_count(n::Integer, name::Symbol)
         "$name must be an integer of at least 1, not a Bool, got $n"))
     n <= typemax(Int) || throw(ArgumentError("$name must fit in Int, got $n"))
     return nothing
-end
-
-# Acklam's rational approximation of the standard normal quantile `Φ⁻¹(p)`, with a relative error
-# below 1.15e-9 on `[1e-12, 1 - 1e-12]`, for `p` in `(0, 1)`.
-function _acklam_norminv(p::Float64)
-    a = (-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02,
-        1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00)
-    b = (-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02,
-        6.680131188771972e+01, -1.328068155288572e+01)
-    c = (-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00,
-        -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00)
-    d = (7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00,
-        3.754408661907416e+00)
-    plow = 0.02425
-    if p < plow || p > 1.0 - plow
-        q = sqrt(-2.0 * log(min(p, 1.0 - p)))
-        z = (((((c[1] * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) * q + c[6]) /
-            ((((d[1] * q + d[2]) * q + d[3]) * q + d[4]) * q + 1.0)
-        return p < plow ? z : -z
-    end
-    q = p - 0.5
-    r = q * q
-    return (((((a[1] * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * r + a[6]) * q /
-           (((((b[1] * r + b[2]) * r + b[3]) * r + b[4]) * r + b[5]) * r + 1.0)
 end
 
 # The particles, the Fourier coefficients of the fields, the invariants `p_y(t₀)` and the two
@@ -217,8 +193,9 @@ function _vm_setup(problem::VlasovMaxwell1D2VProblem{T},
         for j in 1:nh
             r2 = _radical_inverse(j, 2, Float64)
             r3 = _radical_inverse(j, 3, Float64)
-            dvx = convert(T, Float64(σx) * abs(_acklam_norminv(0.5 + 0.5 * r2)))
-            dvy = convert(T, Float64(vb) + Float64(σy) * _acklam_norminv(r3))
+            # Φ⁻¹(p) = -√2 erfcinv(2p), at p = ½ + ½ r₂ and p = r₃
+            dvx = convert(T, Float64(σx) * abs(sqrt(2.0) * erfcinv(1.0 + r2)))
+            dvy = convert(T, Float64(vb) - Float64(σy) * sqrt(2.0) * erfcinv(2.0 * r3))
             for sx in (-1, 1), sy in (-1, 1)
 
                 p += 1
