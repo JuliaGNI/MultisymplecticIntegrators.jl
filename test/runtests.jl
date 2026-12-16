@@ -44,6 +44,7 @@ const TESTS = [
     ],
     "ansatz" => [
         "Co-moving spline ansatz" => "ansatz/comoving_spline.jl",
+        "Warped spline ansatz" => "ansatz/warped_spline.jl",
         "Symbolic ansatz" => "ansatz/symbolic.jl",
         "Network ansatz" => "ansatz/network.jl",
         "Network ansatz: cases" => "ansatz/network_cases.jl",

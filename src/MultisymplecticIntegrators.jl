@@ -137,6 +137,14 @@ export HardConstraintLifting
 include("ansatz/comoving_spline.jl")
 export CoMovingSplineAnsatz
 
+# the warped spline ansatz, a co-moving coordinate warp with mesh inertia, and its tangent-adjoint
+# coupling of the doubled-field transport density
+include("ansatz/warped_spline.jl")
+export WarpedSplineAnsatz
+
+include("couplings/tangent_adjoint.jl")
+export TangentAdjoint
+
 # the 2+1D fibred space-time ansatz and base-potential Schur-complement coupling
 include("ansatz/fibred_spline.jl")
 export FibredSpaceTimeAnsatz, resonant_velocity_mesh

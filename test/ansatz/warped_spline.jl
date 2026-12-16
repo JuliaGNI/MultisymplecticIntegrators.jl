@@ -1,0 +1,784 @@
+using GeometricBase: parameters, timestep
+using GeometricIntegratorsBase: GeometricIntegrator, cache, nlsolution, residual!
+import GeometricSolvers
+using ForwardDiff
+using JET
+using LinearAlgebra: cond, norm
+using MultisymplecticIntegrators
+using Random: Xoshiro
+using SimpleSplines
+using Symbolics
+using Test
+
+include("../helpers/testsetup.jl")
+
+const MSI = MultisymplecticIntegrators
+
+# Smooth graded periodic mesh on `[0, 2π]` concentrating cells near `x_center` with strength `beta`.
+function graded_periodic_mesh(::Type{T}, ncells_x::Integer, x_center::T;
+        beta::T = T(0.68)) where {T <: AbstractFloat}
+    L = T(2π)
+    pts = Vector{T}(undef, ncells_x + 1)
+    for i in 0:ncells_x
+        s = T(i) / T(ncells_x)
+        pts[i + 1] = L * (s - beta * sin(2 * T(π) * (s - x_center / L)) / (2 * T(π)))
+    end
+    pts[1] = zero(T)
+    pts[end] = L
+    return GeneralMesh(pts)
+end
+
+# The test's own warp functions and their slopes, written from the closed forms of the warp.
+function test_psi(periodic::Bool, k::Integer, ξ, a, L)
+    if periodic
+        k == 1 && return one(ξ)
+        m = k ÷ 2
+        κ = 2 * oftype(L, π) * m / L
+        θ = κ * (ξ - a)
+        return iseven(k) ? sin(θ) / κ : (1 - cos(θ)) / κ
+    end
+    κ = oftype(L, π) * k / L
+    return sin(κ * (ξ - a)) / κ
+end
+
+function test_dpsi(periodic::Bool, k::Integer, ξ, a, L)
+    if periodic
+        k == 1 && return zero(ξ)
+        m = k ÷ 2
+        θ = 2 * oftype(L, π) * m / L * (ξ - a)
+        return iseven(k) ? cos(θ) : sin(θ)
+    end
+    return cos(oftype(L, π) * k / L * (ξ - a))
+end
+
+function test_phi(periodic, g, ξ, a, L)
+    ξ + sum(g[k] * test_psi(periodic, k, ξ, a, L) for k in eachindex(g))
+end
+
+# The periodic Sine-Gordon pulse of the sibling's energy testset.
+function sg_problem(::Type{T}; h = T(0.04), tend = T(0.8)) where {T}
+    L = T(2π)
+    f(x) = T(0.8) * exp(T(-8) * (one(T) - cos(x - T(π))))
+    df(x) = T(-6.4) * sin(x - T(π)) * exp(T(-8) * (one(T) - cos(x - T(π))))
+    sols = (u = field_exact((t, x, p) -> f(x), 1),
+        v = field_exact((t, x, p) -> -T(0.4) * df(x), 1),
+        w = field_exact((t, x, p) -> df(x), 1))
+    return LagrangianPDEProblem(SineGordon.density(params = (c = one(T),));
+        ics_function = (x, p) -> field_initial_data(sols, x, p, 1, zero(T)),
+        bcs_function = (t, p) -> field_side_data(sols, t, p, 1, (zero(T), L)),
+        timespan = (zero(T), tend), timestep = h, xspan = (zero(T), L), xstep = L / 64,
+        params = (c = one(T),))
+end
+
+# The sharp two-peak periodic pulse of the sibling's transport testset, and its profile.
+function transport_pulse(x::T) where {T}
+    exp(T(-22) * (one(T) - cos(x - T(π)))) +
+    T(0.6) * exp(T(-35) * (one(T) - cos(x - (T(π) + T(0.35)))))
+end
+
+function lt_problem(::Type{T}) where {T}
+    L = T(2π)
+    f = transport_pulse
+    df(x) = ForwardDiff.derivative(f, x)
+    sols = (u = field_exact((t, x, p) -> (f(x - p.c * t), zero(T)), 2),
+        v = field_exact((t, x, p) -> (-p.c * df(x - p.c * t), zero(T)), 2),
+        w = field_exact((t, x, p) -> (df(x - p.c * t), zero(T)), 2))
+    return LagrangianPDEProblem(LinearTransport.density(); D = 2,
+        ics_function = (x, p) -> field_initial_data(sols, x, p, 2, zero(T)),
+        bcs_function = (t, p) -> field_side_data(sols, t, p, 2, (zero(T), L)),
+        solutions = sols, timespan = (zero(T), T(2)), timestep = T(0.1),
+        xspan = (zero(T), L), xstep = L / 256, params = (c = one(T),))
+end
+
+function ll_problem(::Type{T}) where {T}
+    return LinearLayer.problem(T = T, timespan = (zero(T), T(0.5)), timestep = T(0.025),
+        xstep = T(0.01))
+end
+
+function lt_ansatz(::Type{T}; kwargs...) where {T}
+    WarpedSplineAnsatz(; degree = (1, 3), ncells = 1,
+        xmesh = graded_periodic_mesh(T, 18, T(π); beta = T(0.72)), kwargs...)
+end
+function sg_ansatz(::Type{T}; kwargs...) where {T}
+    WarpedSplineAnsatz(; degree = (1, 3), ncells = 1,
+        xmesh = graded_periodic_mesh(T, 10, T(π); beta = T(0.5)), kwargs...)
+end
+function ll_ansatz(::Type{T}; kwargs...) where {T}
+    WarpedSplineAnsatz(; degree = (1, 3),
+        ncells = (1, 6), xspan = (zero(T), one(T)), warp = Dirichlet(), kwargs...)
+end
+
+# The data of `VectorWave` with `D` components of their own amplitudes on `(0, 1)`, on its coupled
+# density `vector_density` with the quartic coupling `β = 0.3`
+function vw_problem(::Type{T}, D) where {T}
+    amplitudes = (A1 = (0.8, 0.3, 0.5, 0.2), A2 = (0.0, 0.2, 0.0, 0.0),
+        B1 = (0.6, 0.0, 0.4, 0.1), B2 = (0.0, 0.0, 0.1, 0.0))
+    params = merge((c = 0.5, l = 1.0), map(a -> a[1:D], amplitudes))
+    p = VectorWave.problem(T = T, params = params, timespan = (zero(T), T(0.5)),
+        timestep = T(0.05), xstep = T(0.01))
+    return LagrangianPDEProblem(
+        VectorWave.vector_density(params = p.params, D = D, β = 0.3);
+        D = D, ics_function = p.ics_function, bcs_function = p.bcs_function,
+        timespan = p.timespan, timestep = timestep(p), xspan = p.xspan, xstep = p.xstep,
+        params = p.params)
+end
+vw_ansatz(::Type{T}; kwargs...) where {T} = ll_ansatz(T; nwarp = 2, kwargs...)
+
+# The relative L2 error of component 1 of the last solution on the grid of a periodic problem,
+# without its last point, which repeats the first.
+function periodic_error(problem, result, exact)
+    grid = collect(xgrid(problem))
+    n = length(grid) - 1
+    u1 = result.solution.u[end][1:n]
+    ref = exact.(grid[1:n])
+    return norm(u1 .- ref) / norm(ref)
+end
+
+# The integrator with the coupling block's datum of the first slab fixed, as a step fixes it.
+function first_slab(problem, method)
+    int = GeometricIntegrator(problem, method)
+    c = cache(int)
+    MSI.slab_bottom!(c, c.coupling, problem, MSI.ansatz(method), nothing)
+    return int, c
+end
+
+bottom_vector(c) = [vec(c.coupling.bottom_c); c.coupling.bottom_g]
+entering_momentum(c) = [vec(c.coupling.flux_c); c.coupling.flux_g]
+
+function slab_residual(int, problem, x)
+    b = similar(x)
+    residual!(b, x, nothing, parameters(problem), int)
+    return b
+end
+
+# The test's own slab action: the warp from `test_psi`, the field from
+# SimpleSplines' basis of the ansatz, the density at `x = Φ(ξ_r)` by `merge`, and the mesh inertia.
+function oracle_action(a, problem, zb, zt)
+    tb = MSI.time_basis(a)
+    xb = MSI.space_basis(a)
+    trule, xrule = MSI.quadratures(MSI.quadrature(a))
+    tn, tw = MSI.quadrature_nodes(trule), MSI.quadrature_weights(trule)
+    xn, xw = MSI.quadrature_nodes(xrule), MSI.quadrature_weights(xrule)
+    nx = MSI.nspace_functions(a)
+    D = problem.D
+    n = nx * D
+    periodic = a.warp isa Periodic
+    x0, x1 = xspan(a)
+    L = x1 - x0
+    h = timestep(problem)
+    params = parameters(problem)
+    cb, gb = reshape(zb[1:n], nx, D), zb[(n + 1):end]
+    ct, gt = reshape(zt[1:n], nx, D), zt[(n + 1):end]
+    S = zero(promote_type(eltype(zb), eltype(zt)))
+    for (q, τ) in enumerate(tn)
+        φ = (SimpleSplines.evaluate(tb, 1, τ), SimpleSplines.evaluate(tb, 2, τ))
+        φ′ = (SimpleSplines.evaluate(tb, 1, τ, 1), SimpleSplines.evaluate(tb, 2, τ, 1))
+        g = gb .* φ[1] .+ gt .* φ[2]
+        gτ = gb .* φ′[1] .+ gt .* φ′[2]
+        for (r, ξ) in enumerate(xn)
+            Φ = test_phi(periodic, g, ξ, x0, L)
+            Φτ = sum(gτ[k] * test_psi(periodic, k, ξ, x0, L) for k in eachindex(g))
+            J = 1 + sum(g[k] * test_dpsi(periodic, k, ξ, x0, L) for k in eachindex(g))
+            B = [SimpleSplines.evaluate(xb, j, ξ) for j in 1:nx]
+            B′ = [SimpleSplines.evaluate(xb, j, ξ, 1) for j in 1:nx]
+            c = cb .* φ[1] .+ ct .* φ[2]
+            cτ = cb .* φ′[1] .+ ct .* φ′[2]
+            u = ntuple(d -> sum(c[j, d] * B[j] for j in 1:nx), D)
+            uτ = ntuple(d -> sum(cτ[j, d] * B[j] for j in 1:nx), D)
+            w = ntuple(d -> sum(c[j, d] * B′[j] for j in 1:nx) / J, D)
+            v = ntuple(d -> uτ[d] / h - Φτ / h * w[d], D)
+            pr = haskey(params, :x) ? merge(params, (; x = Φ)) : params
+            ℓ = problem.density isa MSI.LagrangianDensity ?
+                sum(d -> problem.density(u[d], v[d], w[d], pr), 1:D) :
+                problem.density(u, v, w, pr)
+            S += h * tw[q] * xw[r] * J * ℓ
+        end
+        S += h * tw[q] * a.eps_alpha / 2 * sum(abs2, gτ ./ h)
+    end
+    return S
+end
+
+# The step map `(q, p) ↦ (q', p')` of the restriction: the bottom row and the entering momentum in,
+# the top row and the momentum it hands on out, solved at `f_abstol`, `f_reltol = 0`.
+function step_map(int, problem, f_abstol)
+    c = cache(int)
+    a = MSI.ansatz(MSI.method(int))
+    T = eltype(nlsolution(c))
+    nx, D = size(c.coupling.bottom_c)
+    n = nx * D
+    params = parameters(problem)
+    F!(y, x, _) = residual!(y, x, nothing, params, int)
+    newton = GeometricSolvers.Newton(;
+        linsolve = GeometricSolvers.SVDFactorization(; rtol = sqrt(eps(T))),
+        globalization = GeometricSolvers.DogLeg())
+    options = GeometricSolvers.Options(T; f_abstol = T(f_abstol), f_reltol = zero(T),
+        max_iterations = 100)
+    nt = MSI.ntime_functions(a)
+    return function (q, p)
+        c.coupling.bottom_c .= reshape(q[1:n], nx, D)
+        c.coupling.bottom_g .= q[(n + 1):end]
+        c.coupling.flux_c .= reshape(p[1:n], nx, D)
+        c.coupling.flux_g .= p[(n + 1):end]
+        solver = GeometricSolvers.init(
+            GeometricSolvers.NonlinearProblem(F!), copy(q), newton,
+            nothing; options)
+        x, _ = GeometricSolvers.solve!(solver, copy(q), nothing)
+        MSI.slab_residual!(c, x, problem, nt - 1, nothing)
+        return (
+            Vector{T}(x), [vec(c.ansatz.residual_c[nt, :, :]); c.ansatz.residual_g[nt, :]])
+    end
+end
+
+# The condition number of the `J`-weighted mass matrix of the space basis at the nodes of a trace.
+function weighted_mass_cond(a, J)
+    xb = MSI.space_basis(a)
+    ξ = space_quadrature_nodes(a)
+    ω = MSI.space_quadrature_weights(a)
+    nx = MSI.nspace_functions(a)
+    B = [SimpleSplines.evaluate(xb, j, ξ[r]) for r in eachindex(ξ), j in 1:nx]
+    return cond(B' * (B .* (ω .* J)))
+end
+
+# A Float64 reference of the periodic Sine-Gordon pulse at `t = 0.8`, on a fine uniform spline.
+const SG_REFERENCE = let T = Float64
+    p = sg_problem(T; h = T(0.005))
+    a = TensorBSplineAnsatz(degree = (1, 3), ncells = (1, 128), xspan = (zero(T), T(2π)),
+        x_boundary = Periodic())
+    r = integrate(p, SpaceTimeGalerkin(a); f_abstol = 1e-13, f_reltol = 0.0)
+    @assert all(r.stats.converged)
+    grid = collect(xgrid(p))
+    (x = grid[1:(end - 1)], u = r.solution.u[end][1:(end - 1)])
+end
+
+@testset "Warped spline ansatz" begin
+    @testset "Construction, element type and guards" for T in (Float64, Float32)
+        for (span, S) in (((0, 1), Float64), ((0.0f0, 1), Float32), ((0.0, 1.0), Float64),
+            ((0.0f0, 1.0f0), Float32))
+            a = WarpedSplineAnsatz(degree = (1, 3), ncells = (1, 4), xspan = span,
+                warp = Dirichlet(), nwarp = 1)
+            @test xspan(a) isa NTuple{2, S}
+            @test eltype(space_quadrature_nodes(a)) === S
+            @test a.eps_alpha === S(1e-2)
+        end
+        a_mesh = WarpedSplineAnsatz(degree = (1, 3), xmesh = graded_periodic_mesh(T, 8, T(π)))
+        @test xspan(a_mesh) === (zero(T), T(2π))
+        @test eltype(space_quadrature_nodes(a_mesh)) === T
+        @test ncells(a_mesh) == (1, 8)
+        @test a_mesh.warp isa Periodic && a_mesh.nwarp === 1
+        @test MSI.nwarp_functions(a_mesh) == 3
+        a_i32 = WarpedSplineAnsatz(
+            degree = (1, 3), ncells = (1, 8), xspan = (zero(T), one(T)),
+            nwarp = Int32(2))
+        @test a_i32.nwarp === 2
+        @test MSI.nwarp_functions(a_i32) == 5
+        @test !is_linear_in_coefficients(a_i32)
+
+        span = (zero(T), one(T))
+        build(; kwargs...) = WarpedSplineAnsatz(; degree = (1, 3), ncells = (1, 8),
+            xspan = span, kwargs...)
+        @test_throws r"^ArgumentError: nwarp must be an integer other than a Bool, got true$" build(
+            nwarp = true)
+        @test_throws r"^ArgumentError: nwarp must be ≥ 0, got -1$" build(nwarp = -1)
+        @test_throws r"^ArgumentError: a Dirichlet\(\) warp needs nwarp ≥ 1, got 0$" build(
+            warp = Dirichlet(), nwarp = 0)
+        @test_throws r"^ArgumentError: warp must be Periodic\(\) or Dirichlet\(\), got .*$" build(
+            warp = Free())
+        for bad in (-1, NaN, Inf)
+            @test_throws r"^ArgumentError: eps_alpha must be finite and ≥ 0 in .*, got .*$" build(
+                eps_alpha = bad)
+        end
+        @test_throws r"^ArgumentError: eps_alpha must be a real number, got .*$" build(
+            eps_alpha = 1.0im)
+        @test_throws r"^ArgumentError: eps_alpha must be finite and ≥ 0 in Float32, got Inf$" WarpedSplineAnsatz(
+            degree = (1, 3), ncells = (1, 8), xspan = (0.0f0, 1.0f0), eps_alpha = 1e39)
+        @test_throws r"^ArgumentError: the length xspan\[2\] - xspan\[1\] must be finite in .*$" WarpedSplineAnsatz(
+            degree = (1, 3), ncells = (1, 8), xspan = (-floatmax(T), floatmax(T)))
+        @test_throws r"^ArgumentError: xspan must increase, got .*$" WarpedSplineAnsatz(
+            degree = (1, 3), ncells = (1, 8), xspan = (1, 0))
+        @test_throws r"^ArgumentError: xspan must increase, got .*$" WarpedSplineAnsatz(
+            degree = (1, 3), ncells = (1, 8), xspan = (one(T), zero(T)))
+        @test_throws r"^ArgumentError: xspan must be finite, got .*$" WarpedSplineAnsatz(
+            degree = (1, 3), ncells = (1, 8), xspan = (zero(T), T(Inf)))
+        @test_throws r"^ArgumentError: degree must be ≥ 1 in the time direction, got \(0, 0\)$" WarpedSplineAnsatz(
+            degree = 0, ncells = (1, 8), xspan = span)
+        @test_throws r"^ArgumentError: ncells\[2\] must be ≥ 4 for periodic splines, got 3$" WarpedSplineAnsatz(
+            degree = (1, 3), ncells = (1, 3), xspan = span, warp = Periodic())
+        @test_throws r"^ArgumentError: ncells\[1\] must be ≥ 1, got 0$" WarpedSplineAnsatz(
+            degree = (1, 3), ncells = (0, 4), xspan = span)
+        @test_throws r"^ArgumentError: n must be ≥ 1, got \(0, 0\)$" build(n = 0)
+        @test_throws r"^ArgumentError: ncells\[2\] must be ≥ 1, got 0$" WarpedSplineAnsatz(
+            degree = (1, 3), ncells = (1, 0), xspan = span, warp = Dirichlet())
+        @test_throws r"^ArgumentError: xmesh must have ≥ 4 cells for periodic splines, got 3$" WarpedSplineAnsatz(
+            degree = (1, 3), xmesh = UniformMesh(3, zero(T) .. one(T)))
+
+        @test build(eps_alpha = 0).eps_alpha === zero(T)
+        @test build(eps_alpha = 1e12).eps_alpha === T(1e12)
+        @test WarpedSplineAnsatz(degree = (1, 3), ncells = (1, 8), xspan = (0.0f0, 1.0f0),
+            eps_alpha = 1e-50).eps_alpha === 0.0f0
+        @test MSI.nwarp_functions(build(nwarp = 0)) == 1
+        a_d1 = WarpedSplineAnsatz(degree = (1, 3), ncells = (1, 1), xspan = span,
+            warp = Dirichlet())
+        @test ncells(a_d1) == (1, 1)
+        @test a_d1.warp isa Dirichlet
+    end
+
+    @testset "Problem and coupling guards" for T in (Float64, Float32)
+        prob = sg_problem(T; tend = T(0.08))
+        a = sg_ansatz(T)
+        u_sym, v_sym, w_sym, x_sym = Symbolics.variable.((:u, :v, :w, :x))
+        sd_params = (x = zero(T),)
+        sd_dens = LagrangianDensity(
+            (v_sym^2 - w_sym^2 - (one(T) + T(0.2) * cos(x_sym)) * u_sym^2) / 2,
+            u_sym, v_sym, w_sym; params = sd_params)
+        prob_sd = LagrangianPDEProblem(sd_dens; ics_function = prob.ics_function,
+            bcs_function = prob.bcs_function, timespan = (zero(T), T(0.08)),
+            timestep = T(0.04), xspan = (zero(T), T(2π)), xstep = T(2π) / 64,
+            params = sd_params)
+        @test_throws r"^ArgumentError: a WarpedSplineAnsatz with a Periodic\(\) warp requires a translation-invariant density \(parameters without key :x\)$" GeometricIntegrator(
+            prob_sd, SpaceTimeGalerkin(a))
+        prob_forced = LagrangianPDEProblem(SineGordon.density(params = (c = one(T),));
+            ics_function = prob.ics_function, bcs_function = prob.bcs_function,
+            timespan = (zero(T), T(0.08)), timestep = T(0.04), xspan = (zero(T), T(2π)),
+            xstep = T(2π) / 64, params = (c = one(T),),
+            forcing = (t, x, p) -> T(0.1) * sin(x - t))
+        @test_throws r"^ArgumentError: WarpedSplineAnsatz does not support forced problems \(forcing !== nothing\)$" GeometricIntegrator(
+            prob_forced, SpaceTimeGalerkin(a))
+        prob_vw4 = vw_problem(T, 4)
+        @test_throws r"^ArgumentError: a WarpedSplineAnsatz takes a coupled density of at most 3 components, got D = 4$" GeometricIntegrator(
+            prob_vw4, SpaceTimeGalerkin(ll_ansatz(T; nwarp = 1)))
+        O = T === Float64 ? Float32 : Float64
+        @test_throws r"^ArgumentError: the ansatz element type .* does not match the problem's .*$" GeometricIntegrator(
+            prob, SpaceTimeGalerkin(sg_ansatz(O)))
+        a_half = WarpedSplineAnsatz(degree = (1, 3), ncells = (1, 8), xspan = (
+            zero(T), T(π)))
+        @test_throws r"^ArgumentError: the ansatz xspan .* does not match the problem's .*$" GeometricIntegrator(
+            prob, SpaceTimeGalerkin(a_half))
+        for bad_c in (WeakInitialCondition(), WeakInitialAndBoundaryConditions())
+            @test_throws r"^ArgumentError: .* cannot pair with a WarpedSplineAnsatz; a WarpedSplineAnsatz takes CoefficientRestriction or TangentAdjoint$" GeometricIntegrator(
+                prob, SpaceTimeGalerkin(a, bad_c))
+        end
+        @test_throws r"^ArgumentError: HardConstraintLifting cannot pair with a WarpedSplineAnsatz.*$" GeometricIntegrator(
+            prob, SpaceTimeGalerkin(a, HardConstraintLifting()))
+        @test_throws r"^ArgumentError: FixedBoundary takes a FixedBoundaryNetwork, got WarpedSplineAnsatz$" GeometricIntegrator(
+            prob, SpaceTimeGalerkin(a, FixedBoundary()))
+        @test_throws r"^ArgumentError: linear_solver = true needs an ansatz whose step is affine in its unknowns; WarpedSplineAnsatz is not$" GeometricIntegrator(
+            prob, SpaceTimeGalerkin(a, CoefficientRestriction(); linear_solver = true))
+        int = GeometricIntegrator(ll_problem(T), SpaceTimeGalerkin(ll_ansatz(T; nwarp = 2)))
+        @test length(nlsolution(cache(int))) == MSI.nspace_functions(ll_ansatz(T)) + 2
+    end
+
+    @testset "The tangent coupling's guards" for T in (Float64, Float32)
+        lt = lt_problem(T)
+        @test_throws r"^ArgumentError: TangentAdjoint needs nwarp = 0, got nwarp = 1$" GeometricIntegrator(
+            lt, SpaceTimeGalerkin(lt_ansatz(T; nwarp = 1), TangentAdjoint()))
+        a_dir = WarpedSplineAnsatz(
+            degree = (1, 3), ncells = (1, 18), xspan = (zero(T), T(2π)),
+            warp = Dirichlet(), nwarp = 1)
+        @test_throws r"^ArgumentError: TangentAdjoint needs a Periodic\(\) warp, got Dirichlet\(\)$" GeometricIntegrator(
+            lt, SpaceTimeGalerkin(a_dir, TangentAdjoint()))
+        @test_throws r"^ArgumentError: TangentAdjoint needs the density of LinearTransport, got a LagrangianDensity$" GeometricIntegrator(
+            sg_problem(T), SpaceTimeGalerkin(sg_ansatz(T; nwarp = 0), TangentAdjoint()))
+        @test_throws r"^ArgumentError: TangentAdjoint needs one time cell of degree 1, got degree 2 on 1 time cells$" GeometricIntegrator(
+            lt, SpaceTimeGalerkin(
+                WarpedSplineAnsatz(degree = (2, 3), ncells = 1,
+                    xmesh = graded_periodic_mesh(T, 18, T(π)), nwarp = 0),
+                TangentAdjoint()))
+        cm = CoMovingSplineAnsatz(degree = (1, 3), ncells = 1,
+            xmesh = graded_periodic_mesh(T, 18, T(π)))
+        tb = TensorBSplineAnsatz(
+            degree = (1, 3), ncells = (1, 18), xspan = (zero(T), T(2π)),
+            x_boundary = Periodic())
+        @test_throws r"^ArgumentError: TangentAdjoint takes a WarpedSplineAnsatz, got CoMovingSplineAnsatz$" GeometricIntegrator(
+            lt, SpaceTimeGalerkin(cm, TangentAdjoint()))
+        @test_throws r"^ArgumentError: TangentAdjoint takes a WarpedSplineAnsatz, got TensorBSplineAnsatz$" GeometricIntegrator(
+            lt, SpaceTimeGalerkin(tb, TangentAdjoint()))
+        int = GeometricIntegrator(lt, SpaceTimeGalerkin(lt_ansatz(T; nwarp = 0), TangentAdjoint()))
+        @test length(nlsolution(cache(int))) == 2 * 18 + 1
+    end
+
+    @testset "Warp tables at three scales" for T in (Float64, Float32)
+        rng = Xoshiro(11)
+        for warp in (Periodic(), Dirichlet()), L in (T(2π), T(3e8), T(3e-8))
+
+            periodic = warp isa Periodic
+            x0 = L / 4
+            a = WarpedSplineAnsatz(degree = (1, 3), ncells = (1, 4), xspan = (x0, x0 + L),
+                warp = warp, nwarp = 2)
+            Ψ, Ψξ = MSI.warp_tables(a)
+            @test eltype(Ψ) === T && eltype(Ψξ) === T
+            ξ = space_quadrature_nodes(a)
+            na = MSI.nwarp_functions(a)
+            g = T[0.6 * rand(rng) - 0.3 for _ in 1:na]
+            Lspan = xspan(a)[2] - xspan(a)[1]
+            for r in eachindex(ξ)
+                J = 1 + sum(g[k] * Ψξ[r, k] for k in 1:na)
+                J_ad = ForwardDiff.derivative(y -> test_phi(periodic, g, y, x0, Lspan), ξ[r])
+                @test abs(J - J_ad) ≤ 8 * eps(T) * abs(J_ad)
+                for k in 1:na
+                    @test abs(Ψ[r, k] - test_psi(periodic, k, ξ[r], x0, Lspan)) ≤
+                          8 * eps(T) * Lspan
+                end
+            end
+        end
+    end
+
+    @testset "The Dirichlet ends are fixed" for T in (Float64, Float32)
+        rng = Xoshiro(12)
+        for span in ((zero(T), one(T)), (T(-0.7), T(2.3)))
+            a = WarpedSplineAnsatz(degree = (1, 3), ncells = (1, 4), xspan = span,
+                warp = Dirichlet(), nwarp = 3)
+            L = span[2] - span[1]
+            for _ in 1:20
+                g = T[0.6 * rand(rng) - 0.3 for _ in 1:3]
+                @test abs(first(MSI.warp_map(a, g, span[1])) - span[1]) ≤ 4 * eps(T) * L
+                @test abs(first(MSI.warp_map(a, g, span[2])) - span[2]) ≤ 4 * eps(T) * L
+            end
+        end
+    end
+
+    @testset "The inversion on a strong warp and on a non-finite one" for T in (Float64, Float32)
+        # Warps whose Jacobian falls to about 0.05, where a Newton step can leave the bracket and
+        # the bisection brings it back.
+        ap = WarpedSplineAnsatz(degree = (1, 3), ncells = (1, 8), xspan = (zero(T), T(2π)),
+            nwarp = 1)
+        ad = WarpedSplineAnsatz(
+            degree = (1, 3), ncells = (1, 8), xspan = (T(-0.7), T(2.3)),
+            warp = Dirichlet(), nwarp = 1)
+        for (a, g) in ((ap, T[0.4, 0.3, 0.9]), (ap, T[-1.3, 0.0, -0.95]), (ad, T[0.95]),
+            (ad, T[-0.95]))
+            x0, x1 = xspan(a)
+            L = x1 - x0
+            for x in range(x0, x1; length = 101)
+                ξ = MSI.warp_inverse(a, g, x)
+                @test x0 ≤ ξ ≤ x1
+                δ = first(MSI.warp_map(a, g, ξ)) - x
+                a.warp isa Periodic && (δ = mod(δ + L / 2, L) - L / 2)
+                @test abs(δ) ≤ 8 * eps(T) * L
+            end
+            @test isnan(MSI.warp_inverse(a, fill(T(NaN), length(g)), x0 + L / 3))
+            @test isnan(MSI.warp_inverse(a, [T(Inf); g[2:end]], x0 + L / 3))
+        end
+        # the solution of a slab whose warp is not finite is `NaN`
+        prob = sg_problem(T)
+        a = sg_ansatz(T; nwarp = 1)
+        _, c = first_slab(prob, SpaceTimeGalerkin(a))
+        s = c.ansatz
+        fill!(s.warps, T(NaN))
+        n = length(s.output.points)
+        u, v, w = zeros(T, n, 1), zeros(T, n, 1), zeros(T, n, 1)
+        MSI.top_values!(u, v, w, s, s.output, timestep(prob))
+        @test all(isnan, u) && all(isnan, v) && all(isnan, w)
+    end
+
+    @testset "The diffeomorphism bracket" for T in (Float64, Float32)
+        prob = ll_problem(T)
+        a = ll_ansatz(T; nwarp = 1)
+        int, c = first_slab(prob, SpaceTimeGalerkin(a))
+        nx = MSI.nspace_functions(a)
+        tn = c.ansatz.tabulation.time.node
+        top = [SimpleSplines.evaluate(MSI.time_basis(a), 2, τ) for τ in tn]
+        _, Ψξ = MSI.warp_tables(a)
+        slope = minimum(φ * ψ for φ in top, ψ in Ψξ[:, 1])
+        @test slope < 0
+        for (Jmin, folds) in ((T(-0.01), true), (T(0.01), false))
+            x = [vec(c.coupling.bottom_c); (Jmin - 1) / slope]
+            b = slab_residual(int, prob, x)
+            @test length(b) == nx + 1
+            @test folds ? all(isnan, b) : all(isfinite, b)
+            # the minimum of `J` over the slab's nodes is the one the vector was built for
+            @test minimum(c.ansatz.jac) ≈ Jmin rtol = 64 * eps(T)
+        end
+    end
+
+    @testset "The action oracle" for T in (Float64, Float32)
+        rng = Xoshiro(13)
+        cases = (
+            ("SineGordon", sg_problem(T), eps -> sg_ansatz(T; nwarp = 1, eps_alpha = eps)),
+            ("LinearLayer", ll_problem(T), eps -> ll_ansatz(T; nwarp = 2, eps_alpha = eps)),
+            # the coupled density of one, two and three components
+            (("VectorWave, D = $D", vw_problem(T, D), eps -> vw_ansatz(T; eps_alpha = eps))
+            for D in 1:3)...)
+        for (name, prob, make) in cases, eps_alpha in (0.0, 1e-2)
+
+            a = make(eps_alpha)
+            int, c = first_slab(prob, SpaceTimeGalerkin(a))
+            zb = bottom_vector(c)
+            nfield = length(zb) - MSI.nwarp_functions(a)
+            scale = maximum(abs, zb[1:nfield])
+            x = copy(zb)
+            for i in 1:nfield
+                x[i] += T(0.1 * scale * randn(rng))
+            end
+            for i in (nfield + 1):length(x)
+                x[i] = T(0.2 * (2 * rand(rng) - 1))
+            end
+            b = slab_residual(int, prob, x)
+            oracle = ForwardDiff.gradient(z -> oracle_action(a, prob, z, x), zb) .+
+                     entering_momentum(c)
+            tol = T === Float64 ? 1e-12 : 1e-12 * 2^29
+            @test maximum(abs, b .- oracle) ≤ tol * maximum(abs, oracle)
+            @test eltype(b) === T
+        end
+    end
+
+    @testset "The rigid warp is the sibling" for T in (Float64, Float32)
+        prob = sg_problem(T)
+        mesh = graded_periodic_mesh(T, 10, T(π); beta = T(0.5))
+        aw = WarpedSplineAnsatz(degree = (1, 3), ncells = 1, xmesh = mesh, nwarp = 0,
+            eps_alpha = 0)
+        ac = CoMovingSplineAnsatz(degree = (1, 3), ncells = 1, xmesh = mesh)
+        mw = SpaceTimeGalerkin(aw)
+        mc = SpaceTimeGalerkin(ac)
+        intw, cw = first_slab(prob, mw)
+        intc, cc = first_slab(prob, mc)
+        @test bottom_vector(cw) == [vec(cc.coupling.bottom_c); cc.coupling.bottom_s]
+        rng = Xoshiro(14)
+        x = bottom_vector(cw)
+        x .+= T.(0.05 .* randn(rng, length(x)))
+        bw = slab_residual(intw, prob, x)
+        bc = slab_residual(intc, prob, x)
+        @test maximum(abs, bw .- bc) ≤ 64 * eps(T) * maximum(abs, bc)
+        rw = integrate(prob, mw)
+        rc = integrate(prob, mc)
+        @test length(rw.stats.converged) == 20 && all(rw.stats.converged)
+        @test all(rc.stats.converged)
+        uw, uc = rw.solution.u[end], rc.solution.u[end]
+        @test maximum(abs, uw .- uc) ≤ (T === Float64 ? 1e-8 : 1e-3) * maximum(abs, uc)
+        assert_no_upcast(uw, T)
+    end
+
+    @testset "Flat-field negative control" for T in (Float64, Float32)
+        params = map(T, LinearLayer.default_parameters())
+        zero_field = field_exact((t, x, p) -> zero(T), 1)
+        sols = (u = zero_field, v = zero_field, w = zero_field)
+        prob = LagrangianPDEProblem(LinearLayer.density(params = params);
+            ics_function = (x, p) -> field_initial_data(sols, x, p, 1, zero(T)),
+            bcs_function = (t, p) -> field_side_data(sols, t, p, 1, (zero(T), one(T))),
+            timespan = (zero(T), T(0.1)), timestep = T(0.1), xspan = (zero(T), one(T)),
+            xstep = T(0.05), params = params)
+        for (eps_alpha, nondegenerate) in ((0.0, false), (1e-6, true), (1e-2, true))
+            a = WarpedSplineAnsatz(
+                degree = (1, 3), ncells = (1, 4), xspan = (zero(T), one(T)),
+                warp = Dirichlet(), nwarp = 1, eps_alpha = eps_alpha)
+            int, c = first_slab(prob, SpaceTimeGalerkin(a))
+            z = zeros(T, length(nlsolution(c)))
+            jac = ForwardDiff.jacobian(x -> slab_residual(int, prob, x), z)
+            @test eltype(jac) === T
+            @test legendre_nondegeneracy(jac).nondegenerate == nondegenerate
+        end
+    end
+
+    @testset "LinearTransport: the tangent coupling tracks the shift" for T in (Float64, Float32)
+        prob = lt_problem(T)
+        exact(x) = transport_pulse(x - 2 * one(T))
+        run(a, coupling) = begin
+            int = GeometricIntegrator(prob, SpaceTimeGalerkin(a, coupling))
+            r = integrate(int)
+            (r, MSI.top_warp(cache(int)), periodic_error(prob, r, exact))
+        end
+        rt, gt, et = run(lt_ansatz(T; nwarp = 0), TangentAdjoint())
+        @test length(rt.stats.converged) == 20 && all(rt.stats.converged)
+        @test abs(gt[1] - 2) < (T === Float64 ? 1e-12 : 1e-5)
+        assert_no_upcast(rt.solution.u[end], T)
+        for nwarp in (0, 1)
+            rr, gr, er = run(lt_ansatz(T; nwarp, eps_alpha = 1e-2), CoefficientRestriction())
+            @test all(rr.stats.converged)
+            @test abs(gr[1]) < (T === Float64 ? 1e-8 : 1e-3)
+            @test er > 0.2
+            @test et < 0.1 * er
+        end
+        # at ε_α = 0 the shift of the restriction is a gauge direction that the solver chooses
+        for nwarp in (0, 1)
+            r0, _, e0 = run(lt_ansatz(T; nwarp, eps_alpha = 0), CoefficientRestriction())
+            @test all(r0.stats.converged)
+            @test e0 < 5e-2
+        end
+        # ε_α enters only the warp row, which the gauge replaces
+        rt0, gt0, et0 = run(lt_ansatz(T; nwarp = 0, eps_alpha = 0), TangentAdjoint())
+        @test all(rt0.stats.converged)
+        @test et0 < 5e-2 && et < 5e-2
+        @test abs(gt0[1] - gt[1]) < (T === Float64 ? 1e-12 : 1e-5)
+    end
+
+    @testset "Periodic SineGordon pulse with a stretching warp" for T in (Float64, Float32)
+        prob = sg_problem(T)
+        a = sg_ansatz(T; nwarp = 1, eps_alpha = 1e-2)
+        method = SpaceTimeGalerkin(a)
+        int = GeometricIntegrator(prob, method)
+        r = integrate(int)
+        @test length(r.stats.converged) == 20 && all(r.stats.converged)
+        g = MSI.top_warp(cache(int))
+        @test max(abs(g[2]), abs(g[3])) > 1e-3
+        eerr = energy_error(prob, a, r.traces)
+        @test maximum(eerr) < 6.6e-2
+        error_ref = norm(r.solution.u[end][1:(end - 1)] .- T.(SG_REFERENCE.u)) /
+                    norm(T.(SG_REFERENCE.u))
+        @test error_ref < 0.12
+
+        @testset "the inversion round trip" begin
+            L = T(2π)
+            for x in xgrid(prob)
+                ξ = MSI.warp_inverse(a, g, x)
+                @test zero(T) ≤ ξ < L
+                Φ = first(MSI.warp_map(a, g, ξ))
+                @test abs(mod(Φ - x + L / 2, L) - L / 2) ≤ 8 * eps(T) * L
+            end
+        end
+
+        @testset "the energy diagnostic" begin
+            @test eerr == energy_error(prob, method, r.traces)
+            @test length(eerr) == 20 && iszero(first(eerr)) && eltype(eerr) === T
+            ω = MSI.space_quadrature_weights(a)
+            E = map(r.traces) do trace
+                sum(ω[i] * trace.J[i] *
+                    energy_density(
+                        prob.density, trace.u[i], trace.v[i], trace.w[i], prob.params)
+                for i in eachindex(ω)) + trace.mesh
+            end
+            @test maximum(abs, eerr .- abs.((E .- E[1]) ./ E[1])) ≤ 64 * eps(T)
+            @test any(trace -> any(!=(one(T)), trace.J), r.traces)
+            @test any(trace -> trace.mesh > 0, r.traces)
+            foreach(trace -> assert_no_upcast(trace, T), r.traces)
+            @test which(energy_error, Tuple{typeof(prob), typeof(a), typeof(r.traces)}).file ===
+                  which(top_trace, Tuple{typeof(cache(int))}).file
+            @test_throws r"^ArgumentError: the run stored no trace, so it has no energy" energy_error(
+                prob, a, empty(r.traces))
+        end
+
+        if T === Float64
+            int1, c1 = first_slab(prob, method)
+            q0, p0 = bottom_vector(c1), entering_momentum(c1)
+            # eps_fd = 1e-4, a step between the truncation of a larger one and the solves' stop
+            # divided by a smaller one
+            audit = symplecticity_defect(step_map(int1, prob, 1e-13), q0, p0; eps_fd = 1e-4)
+            @test audit.defect < 1e-10
+        end
+    end
+
+    @testset "Dirichlet LinearLayer with ForwardDiff ∂ₓL" for T in (Float64, Float32)
+        prob = ll_problem(T)
+        a = ll_ansatz(T; nwarp = 2, eps_alpha = 1e-2)
+        method = SpaceTimeGalerkin(a)
+        int = GeometricIntegrator(prob, method)
+        r = integrate(int)
+        @test length(r.stats.converged) == 20 && all(r.stats.converged)
+        grid = collect(xgrid(prob))
+        u_ex = [LinearLayer.solution_u(T(0.5), x, parameters(prob)) for x in grid]
+        u = r.solution.u[end]
+        @test norm(u .- u_ex) / norm(u_ex) < 3e-3
+        @test maximum(energy_error(prob, a, r.traces)) < 6.5e-2
+        @test abs(first(u)) ≤ 10 * eps(T) && abs(last(u)) ≤ 10 * eps(T)
+        assert_no_upcast(u, T)
+        g = MSI.top_warp(cache(int))
+        @test maximum(abs, g) > 1e-4
+        @testset "the inversion round trip" begin
+            for x in grid
+                ξ = MSI.warp_inverse(a, g, x)
+                @test abs(first(MSI.warp_map(a, g, ξ)) - x) ≤ 8 * eps(T)
+            end
+            @test MSI.warp_inverse(a, g, zero(T)) === zero(T)
+            @test MSI.warp_inverse(a, g, one(T)) === one(T)
+        end
+        if T === Float64
+            int1, c1 = first_slab(prob, method)
+            q0, p0 = bottom_vector(c1), entering_momentum(c1)
+            # eps_fd = 5e-4. At f_abstol = 1e-13 the audit's error is the solves' stop divided by
+            # the step: the defect measured 7e-11 at 4e-4 and 5e-4, 1.5e-10 at 3e-4 and at the
+            # default step eps^(1/5), 2.5e-10 at 1e-4, and 5.2e-10 at 1e-3, where truncation rules.
+            audit = symplecticity_defect(step_map(int1, prob, 1e-13), q0, p0; eps_fd = 5e-4)
+            @test audit.defect < 1e-10
+        end
+    end
+
+    @testset "The Pareto record" for T in (Float64, Float32)
+        prob = ll_problem(T)
+        grid = collect(xgrid(prob))
+        u_ex = [LinearLayer.solution_u(T(0.5), x, parameters(prob)) for x in grid]
+        records = []
+        a = ll_ansatz(T; nwarp = 2)
+        r = integrate(prob, SpaceTimeGalerkin(a))
+        push!(records,
+            (; label = "warped Dirichlet", dof = MSI.nspace_functions(a) + 2,
+                error = norm(r.solution.u[end] .- u_ex) / norm(u_ex),
+                rel_dE = maximum(energy_error(prob, a, r.traces)),
+                cond_M = T(weighted_mass_cond(a, last(r.traces).J)), R_perp = T(NaN),
+                symp_defect = T(NaN)))
+        tb = TensorBSplineAnsatz(
+            degree = (1, 3), ncells = (1, 8), xspan = (zero(T), one(T)),
+            x_boundary = Dirichlet())
+        rb = integrate(prob, SpaceTimeGalerkin(tb))
+        push!(records,
+            (; label = "static Dirichlet", dof = MSI.nspace_functions(tb),
+                error = norm(rb.solution.u[end] .- u_ex) / norm(u_ex),
+                rel_dE = maximum(energy_error(prob, tb, rb.traces)),
+                cond_M = T(weighted_mass_cond(tb, ones(T, length(space_quadrature_nodes(tb))))),
+                R_perp = T(NaN), symp_defect = T(NaN)))
+        sg = sg_problem(T)
+        for nwarp in (0, 1)
+            aw = sg_ansatz(T; nwarp)
+            rw = integrate(sg, SpaceTimeGalerkin(aw))
+            push!(records,
+                (; label = "warped periodic, nwarp = $nwarp",
+                    dof = MSI.nspace_functions(aw) + MSI.nwarp_functions(aw),
+                    error = norm(rw.solution.u[end][1:(end - 1)] .- T.(SG_REFERENCE.u)) /
+                            norm(T.(SG_REFERENCE.u)),
+                    rel_dE = maximum(energy_error(sg, aw, rw.traces)),
+                    cond_M = T(weighted_mass_cond(aw, last(rw.traces).J)), R_perp = T(NaN),
+                    symp_defect = T(NaN)))
+        end
+        @test records[1].dof == records[2].dof == 9
+        summary = pareto_frontier_summary([records...])
+        @test length(summary.rows) == 4
+        for row in summary.rows
+            @test isfinite(row.dof) && isfinite(row.error) && isfinite(row.rel_dE) &&
+                  isfinite(row.cond_M)
+            @test typeof(row.error) === T && typeof(row.rel_dE) === T &&
+                  typeof(row.cond_M) === T
+        end
+    end
+
+    @testset "Non-finite initial data" for T in (Float64, Float32)
+        sg = sg_problem(T; tend = T(0.08))
+        ll = LinearLayer.problem(T = T, timespan = (zero(T), T(0.05)), timestep = T(0.025),
+            xstep = T(0.01))
+        for (prob, a) in ((sg, sg_ansatz(T)), (ll, ll_ansatz(T; nwarp = 2))),
+            bad in (NaN, Inf)
+
+            ics(x, p) = (
+                s = prob.ics_function(x, p); u = copy(s.u); u[1] = bad; merge(s, (; u)))
+            broken = LagrangianPDEProblem(prob.density; ics_function = ics,
+                bcs_function = prob.bcs_function, timespan = prob.timespan,
+                timestep = timestep(prob), xspan = xspan(prob), xstep = T(0.01),
+                params = prob.params)
+            method = SpaceTimeGalerkin(a)
+            @test_throws r"^(Nonlinear solver failed at timestep n=1|The nonlinear solve did not converge at timestep n=1:)" integrate(
+                broken, method; on_failure = :error)
+            r = @test_logs (:warn,) match_mode=:any integrate(broken, method; on_failure = :warn)
+            @test isempty(r.traces)
+            @test all(isempty, r.stats)
+        end
+    end
+
+    @testset "Inference and JET" for T in (Float64, Float32)
+        lt = lt_problem(T)
+        cases = ((sg_problem(T), SpaceTimeGalerkin(sg_ansatz(T; nwarp = 1))),
+            (ll_problem(T), SpaceTimeGalerkin(ll_ansatz(T; nwarp = 2))),
+            (lt, SpaceTimeGalerkin(lt_ansatz(T; nwarp = 0))),
+            (lt, SpaceTimeGalerkin(lt_ansatz(T; nwarp = 0), TangentAdjoint())))
+        for (prob, method) in cases
+            int = GeometricIntegrator(prob, method)
+            c = cache(int)
+            x = copy(nlsolution(c))
+            b = similar(x)
+            args = (b, x, nothing, parameters(prob), int)
+            @test (@inferred residual!(args...)) === nothing
+            @test (@inferred cache(int, T)) === c
+            @test (@inferred top_trace(cache(int))) isa NamedTuple
+            if JET.JET_AVAILABLE
+                reports = JET.get_reports(JET.report_opt(residual!, typeof.(args);
+                    target_modules = (MultisymplecticIntegrators,)))
+                @test isempty(reports)
+            end
+        end
+    end
+end
