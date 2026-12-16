@@ -139,6 +139,33 @@ function energy_error(problem::LagrangianPDEProblem, method::BoxScheme, traces)
 end
 
 """
+    energy_error(problem, method::MethodOfLines, traces)
+
+The relative deviation of a method of lines run's energy from its value at the first stored step,
+one value per stored step, the first of which is zero.
+
+The energy of a step is `Σ_r w_r H(u_r, v_r, w_r) + E_A`, with `H = v ∂L/∂v − L` the density's
+[`energy_density`](@ref) at the parameters of each node, on the nodes and weights of the ansatz's
+rule, and `E_A` the energy of the anchor that the trace carries: the trace of a step is its midpoint
+state, so the first entry is the energy of the midpoint of the first step and not that of `t₀`. A
+forcing of the problem does work on the field, and the deviation is then a diagnostic only.
+"""
+function energy_error(problem::LagrangianPDEProblem{T}, method::MethodOfLines,
+        traces) where {T}
+    isempty(traces) &&
+        throw(ArgumentError("the run stored no trace, so it has no energy; `integrate` returns " *
+                            "an empty `traces` for a run that took no step"))
+    nodes, weights = nested_quadrature(method.ansatz, problem)
+    energies = Vector{T}(undef, length(traces))
+    step_energies!(
+        energies, problem.density, problem.params, weights, traces, Val(problem.D), nodes)
+    for (n, trace) in enumerate(traces)
+        energies[n] += trace.anchor
+    end
+    return relative_deviation(energies)
+end
+
+"""
     energy_error(problem::SeparableLagrangianPDEProblem, ansatz::VariationalFTTAnsatz, result)
 
 The deviation of the energies of a [`VariationalFTTAnsatz`](@ref) run, the `energy` of the result
@@ -189,8 +216,9 @@ end
     noether_charge(problem, method, traces) -> Union{Vector, Nothing}
 
 The rotation charge of every stored step, `J = ∫ (u₁ v₂ − u₂ v₁) dx` integrated by the method's own
-rule — at the nodes the trace of a slab method is stored on, and at the mean of each box's two nodes
-for the box scheme — and `nothing` for a density without the symmetry.
+rule — at the nodes the trace of a slab method is stored on, at the nodes of the ansatz's rule for a
+[`MethodOfLines`](@ref), whose trace is the midpoint state of a step, and at the mean of each box's
+two nodes for the box scheme — and `nothing` for a density without the symmetry.
 
 The charge is conserved by a density that a rotation of the field's two components leaves
 invariant, and the package's `VectorWave` is the problem with it: its density is the sum of the two
@@ -250,14 +278,18 @@ function trace_charge(::BoxScheme, weights::AbstractVector, trace, nq::Integer)
 end
 
 # The weights of the rule a method's charge is integrated by: the ansatz's space quadrature for a
-# slab method, one weight per node of the trace, and the box scheme's midpoint rule, one weight per
-# box.
+# slab method and for a method of lines, one weight per node of the trace, and the box scheme's
+# midpoint rule, one weight per box.
 function trace_quadrature_weights(problem::LagrangianPDEProblem, method::SpaceTimeGalerkin)
     return space_quadrature_weights(ansatz(method))
 end
 
 function trace_quadrature_weights(problem::LagrangianPDEProblem, ::BoxScheme)
     box_quadrature_weights(problem)
+end
+
+function trace_quadrature_weights(problem::LagrangianPDEProblem, method::MethodOfLines)
+    return last(nested_quadrature(ansatz(method), problem))
 end
 
 """
