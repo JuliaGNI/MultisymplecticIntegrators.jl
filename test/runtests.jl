@@ -49,7 +49,8 @@ const TESTS = [
         "Network ansatz: cases" => "ansatz/network_cases.jl",
         "Variational functional tensor train" => "ansatz/variational_ftt.jl",
         "Rational-Chebyshev KvH ansatz" => "ansatz/rational_chebyshev_kvh.jl",
-        "Nested symbolic ansatz" => "ansatz/nested_symbolic.jl"
+        "Nested symbolic ansatz" => "ansatz/nested_symbolic.jl",
+        "Moving-atom ansatz" => "ansatz/moving_atoms.jl"
     ],
     "couplings" => [
         "Weak multipliers" => "couplings/weak_multipliers.jl",
