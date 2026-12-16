@@ -1497,6 +1497,19 @@ keeping.
 
 ### Changed
 
+- **`LowVariationalCoupling` speeds up the 1D1V, 2D2V and 3D3V field solves and adds a real fast
+  path for unmagnetised 2D2V `:gauss4` steps.** The 3D Kronecker tensor contraction
+  (`_apply_kronecker_3d!`) runs three BLAS `mul!` calls over reshaped and viewed buffers instead
+  of nested scalar loops, with minimal view-header overhead and zero heap matrix allocations.
+  Inside the Picard fixed-point loops of `:midpoint`, `:energy_conserving` and `:gauss4` in 1D,
+  2D and 3D, `_low_deposit_and_poisson!`, `_low2d_deposit_and_poisson!` and
+  `_low3d_deposit_and_poisson!` accept `compute_residual::Bool = true` and skip the discrete
+  Gauss-residual matrix products when called with `compute_residual = false`, while keeping the
+  initial, post-convergence and post-step diagnostic residual checks unchanged. In 2D2V `:gauss4`,
+  `_low2d_step_gauss4!` takes a real-arithmetic branch when `B0 == 0` (`iszero(ω)`) and keeps the
+  complex Lorentz-rotation solve for `B0 != 0`. All public constructors, `integrate` signatures
+  and returned history fields are unchanged.
+
 - **The network ansatz runs on AbstractNeuralNetworks 0.11 and SymbolicNeuralNetworks 0.11.** The
   bounds rise from `AbstractNeuralNetworks = "0.10"` and `SymbolicNeuralNetworks = "0.10"` to
   `"0.11"` each. The two move together, because SymbolicNeuralNetworks 0.10 requires
