@@ -26,6 +26,7 @@ the shell that drives an integrator over the slabs of the time span.
   [the ansatz families](ansatz.md),
   [the variational functional tensor train](variational_ftt.md),
   [the Koopman–van Hove wavefunction](rational_chebyshev_kvh.md),
+  [the method of lines](method_of_lines.md),
   [the couplings and initial guesses](couplings.md), and
   [the example problems and diagnostics](problems.md).
 
