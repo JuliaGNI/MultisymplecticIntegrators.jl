@@ -1,11 +1,15 @@
 """
     MethodOfLines(ansatz::NestedSymbolicAnsatz, parameters::AbstractVector;
         anchor = :kinetic, μ = 0, gauge_check = true) <: SpaceTimeMethod
+    MethodOfLines(ansatz::MovingAtomAnsatz, parameters::AbstractVector;
+        anchor = :kinetic, μ = 0, gauge_check = true) <: SpaceTimeMethod
 
 The method of lines of a [`NestedSymbolicAnsatz`](@ref): the field `u(t, x) = chain(embed(x); θ(t))`
 with the chain's flat parameters `θ` as the unknowns of time, `θ` linear in time on each step, a
-midpoint discrete action and momentum matching through the discrete Legendre transform.
-`parameters` are the initial parameters `θ⁰`, and [`integrate`](@ref) advances them.
+midpoint discrete action and momentum matching through the discrete Legendre transform; or of a
+[`MovingAtomAnsatz`](@ref), whose amplitudes, centres and widths, or a breather's `(A, η)`, are the
+unknowns `θ` of the same step. `parameters` are the initial parameters `θ⁰`, and
+[`integrate`](@ref) advances them.
 
 # The step
 
@@ -19,8 +23,9 @@ L̄(θ, θ̇, t) = \\sum_r w_r \\left[L(u_r, v_r, w_r, p(x_r)) + f(t, x_r) \\cdo
 where `u_r = u(x_r; θ)`, `v_r = ∂u/∂θ(x_r; θ) θ̇` and `w_r = ∂ₓu(x_r; θ)` at the nodes `x_r` and
 weights `w_r` of the ansatz's rule, `p(x_r)` the problem's parameters at `x_r` as
 [`point_parameters`](@ref) gives them, and `f` the problem's forcing, zero where it has none. The
-anchor `A` acts on the indices `J` of the chain's nonlinear block, all parameters but those of a
-linear last layer:
+anchor `A` acts on the indices `J` of the ansatz's nonlinear block: all parameters of a chain but
+those of a linear last layer, the centres and the widths of Gaussian atoms, and both parameters of
+a breather:
 
 - `anchor = :kinetic`: `A = ½ μ Σ_{j∈J} θ̇ⱼ²`;
 - `anchor = :positional`: `A = −½ μ Σ_{j∈J} (θⱼ − θ⁰ⱼ)²`.
@@ -55,13 +60,21 @@ The solution of a step holds `u` and `w` of `θₙ₊₁`, and `v = ∂u/∂θ(�
 [`xgrid`](@ref), component-major. The trace of a step, which [`top_trace`](@ref) gives, is the
 step's midpoint state `(u, v, w)` of `(θₘ, θ̇)` at the nodes of the rule, with the energy of the
 anchor as `anchor`: `½ μ Σ_{j∈J} θ̇ⱼ²` for the kinetic anchor and `½ μ Σ_{j∈J} (θⱼ − θ⁰ⱼ)²` for the
-positional one, at the midpoint. [`energy_error`](@ref) reads it.
+positional one, at the midpoint, and the midpoint parameters `θₘ` as `θ`.
+[`energy_error`](@ref) reads it. The overlap of moving atoms is monitored from `θ`: the singular
+values of their equilibrated mass at `θₘ`, which [`legendre_nondegeneracy`](@ref) gives.
 
 # The checks
 
 The constructor throws an `ArgumentError` for parameters of another length than the chain's, for
 a parameter that is not finite, for a `μ` that is negative or not finite, each as the `Float64`
-that the method stores, and for an `anchor` other than `:kinetic` and `:positional`. The cache,
+that the method stores, and for an `anchor` other than `:kinetic` and `:positional`. For a
+[`MovingAtomAnsatz`](@ref) it throws an `ArgumentError` for parameters of another length than the
+ansatz's, for an entry that is not a real number or is a `Bool`, before the conversion to
+`Float64`, and, after it, for a parameter that is not finite, a Gaussian width that is not
+positive and a breather's `η` that is not positive; its cache throws a `DimensionMismatch` for a
+problem of more than one component, and repeats the checks of finiteness and positivity on the
+parameters in the element type of the problem. The cache,
 which `GeometricIntegrator` and [`integrate`](@ref) build, throws a `DimensionMismatch` where the
 chain's output dimension differs from the problem's components or its input dimension from the
 embedding's, and an `ArgumentError` for `Periodic()`
@@ -73,8 +86,12 @@ nullity above zero. The gauge check evaluates the tangent map in `Float64` whate
 of the problem, scales each nonzero column to unit norm, and counts the singular values at most
 `1e-11` times the largest, as [`gauge_nullity_audit`](@ref) does: a gauge is a property of the
 chain, not of the precision or of the amplitude of the field. A zero column counts as a gauge.
+For moving atoms the check refuses coincident atoms, a zero amplitude, a breather of zero
+amplitude and a width far below the spacing of the nodes, and does not refuse a near overlap,
+which the trace's `θ` monitors.
 """
-struct MethodOfLines{A <: NestedSymbolicAnsatz, L} <: SpaceTimeMethod
+struct MethodOfLines{A <: Union{NestedSymbolicAnsatz, MovingAtomAnsatz}, L} <:
+       SpaceTimeMethod
     ansatz::A
     parameters::Vector{Float64}
     layout::L
@@ -84,14 +101,21 @@ struct MethodOfLines{A <: NestedSymbolicAnsatz, L} <: SpaceTimeMethod
     gauge_check::Bool
 end
 
-function MethodOfLines(ansatz::NestedSymbolicAnsatz, parameters::AbstractVector;
-        anchor = :kinetic, μ::Real = 0, gauge_check::Bool = true)
+# The anchor's weight as the Float64 that the method stores, after the checks of the anchor and of
+# its weight.
+function anchor_weight(anchor, μ::Real)
     (anchor === :kinetic || anchor === :positional) ||
         throw(ArgumentError("anchor must be :kinetic or :positional, got $(repr(anchor))"))
     # the checks read the stored Float64 values, which a finite wider number can overflow
     weight = Float64(μ)
     (isfinite(weight) && weight ≥ 0) ||
         throw(ArgumentError("μ must be finite and non-negative, got $(μ)"))
+    return weight
+end
+
+function MethodOfLines(ansatz::NestedSymbolicAnsatz, parameters::AbstractVector;
+        anchor = :kinetic, μ::Real = 0, gauge_check::Bool = true)
+    weight = anchor_weight(anchor, μ)
     layout, partition = chain_layout(ansatz.chain, Float64)
     length(parameters) == length(layout) ||
         throw(ArgumentError("the chain has $(length(layout)) parameters, got " *
@@ -100,6 +124,23 @@ function MethodOfLines(ansatz::NestedSymbolicAnsatz, parameters::AbstractVector;
     all(isfinite, θ0) ||
         throw(ArgumentError("the parameters must be finite, got $(parameters)"))
     return MethodOfLines(ansatz, θ0, layout, partition.nonlinear, anchor, weight,
+        gauge_check)
+end
+
+# The moving-atom ansatz reads its flat parameters, so its layout is `nothing`.
+function MethodOfLines(ansatz::MovingAtomAnsatz, parameters::AbstractVector;
+        anchor = :kinetic, μ::Real = 0, gauge_check::Bool = true)
+    weight = anchor_weight(anchor, μ)
+    n = atom_parameters(ansatz)
+    length(parameters) == n ||
+        throw(ArgumentError("the moving-atom ansatz has $(n) parameters, got " *
+                            "$(length(parameters))"))
+    all(θ -> θ isa Real && !(θ isa Bool), parameters) ||
+        throw(ArgumentError("the parameters must be real numbers other than Bool, got " *
+                            "$(parameters)"))
+    θ0 = Vector{Float64}(parameters)
+    check_atom_parameters(ansatz, θ0, parameters, "")
+    return MethodOfLines(ansatz, θ0, nothing, atom_nonlinear(ansatz), anchor, weight,
         gauge_check)
 end
 
@@ -157,8 +198,9 @@ tag_level(::Type{MethodOfLinesTag{L}}) where {L} = L
 # The state of the field at one point, `x`, by one forward-mode pass of two partials: `u`, its slope
 # `w = ∂ₓu` and its velocity `v = ∂u/∂θ θ̇`, with the parameters `ps` seeded by `seeded_parameters`
 # under the same tag.
-@inline function node_state(ansatz::NestedSymbolicAnsatz, ps, x::S, span,
-        ::Type{TT}) where {S, TT}
+@inline function node_state(
+        ansatz::Union{NestedSymbolicAnsatz, MovingAtomAnsatz}, ps, x::S,
+        span, ::Type{TT}) where {S, TT}
     out = nested_field(ansatz, ps, Dual{TT}(x, one(S), zero(S)), span)
     u = [value(TT, o) for o in out]
     w = [dual_partials(TT, o, 1) for o in out]
@@ -171,7 +213,7 @@ end
 function seeded_parameters(layout, θ::AbstractVector, θ̇::AbstractVector, ::Type{S},
         ::Type{TT}) where {S, TT}
     seeded = [Dual{TT}(S(θ[i]), zero(S), S(θ̇[i])) for i in eachindex(θ)]
-    return unflatten(layout, seeded)
+    return layout === nothing ? seeded : unflatten(layout, seeded)
 end
 
 # The density at one node, as a sum of its components for a density of one component at a time,
@@ -380,6 +422,7 @@ mutable struct MethodOfLinesCache{ST} <: IntegratorCache{ST}
     trace_u::Vector{ST}
     trace_v::Vector{ST}
     trace_w::Vector{ST}
+    trace_θ::Vector{ST}
     anchor::ST
     iterations::Vector{Int}
     residuals::Vector{ST}
@@ -399,7 +442,7 @@ data: the chain's dimensions, the span of a periodic rule and the side data of a
 at every time of the run.
 """
 function check_method_of_lines(problem::LagrangianPDEProblem{T},
-        method::MethodOfLines) where {T}
+        method::MethodOfLines{<:NestedSymbolicAnsatz}) where {T}
     a = ansatz(method)
     check_nested_chain(a, problem)
     if a.x_boundary isa Periodic
@@ -420,6 +463,21 @@ function check_method_of_lines(problem::LagrangianPDEProblem{T},
     end
     return nothing
 end
+
+# The checks of a moving-atom ansatz: one component, and the stored parameters finite, with
+# positive widths or a positive η, in the element type of the problem.
+function check_method_of_lines(problem::LagrangianPDEProblem{T},
+        method::MethodOfLines{<:MovingAtomAnsatz}) where {T}
+    a = ansatz(method)
+    check_atom_components(a, problem)
+    θ = convert(Vector{T}, method.parameters)
+    check_atom_parameters(a, θ, θ, " in $(T)")
+    return nothing
+end
+
+# The noun of the start check's message: a gauge of the chain, or of the moving-atom ansatz.
+gauge_noun(::NestedSymbolicAnsatz) = "a gauge of the chain"
+gauge_noun(::MovingAtomAnsatz) = "a gauge of the moving-atom ansatz"
 
 """
     check_gauge(method, problem, nodes, θ0)
@@ -442,7 +500,8 @@ function check_gauge(method::MethodOfLines, problem::LagrangianPDEProblem, nodes
     nullity = gauge_nullity_audit(J; rtol = 1e-11).nullity
     nullity == 0 ||
         throw(ArgumentError("the tangent map ∂u/∂θ at the initial parameters has nullity " *
-                            "$(nullity) at the nodes of the rule: a gauge of the chain"))
+                            "$(nullity) at the nodes of the rule: " *
+                            gauge_noun(ansatz(method))))
     return nothing
 end
 
@@ -467,7 +526,7 @@ function Cache{ST}(problem::LagrangianPDEProblem{T}, method::MethodOfLines;
     S(values) = Vector{ST}(values)
     return MethodOfLinesCache{ST}(S(nodes), S(weights), S(collect(xgrid(problem))), S(θ0),
         S(θ̇0), S(p0), S(θ0), S(p0), S(θ0), S(θ0 .+ h .* θ̇0),
-        zeros(ST, D * n), zeros(ST, D * n), zeros(ST, D * n), zero(ST),
+        zeros(ST, D * n), zeros(ST, D * n), zeros(ST, D * n), zeros(ST, length(θ0)), zero(ST),
         Int[], ST[], ST[], ST[], Bool[], 0, ST[], ST[])
 end
 
@@ -493,6 +552,7 @@ function reset!(c::MethodOfLinesCache)
     fill!(c.trace_u, 0)
     fill!(c.trace_v, 0)
     fill!(c.trace_w, 0)
+    fill!(c.trace_θ, 0)
     c.anchor = zero(c.anchor)
     empty!(c.iterations)
     empty!(c.residuals)
@@ -520,10 +580,11 @@ end
     top_trace(cache::MethodOfLinesCache)
 
 The trace of the last step: its midpoint state `(u, v, w)` at the nodes of the ansatz's rule,
-component-major, and the energy of the anchor at the midpoint as `anchor`.
+component-major, the energy of the anchor at the midpoint as `anchor`, and the midpoint parameters
+`θₘ = (θₙ + θₙ₊₁)/2` as `θ`, zero in a new or reset cache.
 """
 function top_trace(c::MethodOfLinesCache)
-    return (u = c.trace_u, v = c.trace_v, w = c.trace_w, anchor = c.anchor)
+    return (u = c.trace_u, v = c.trace_v, w = c.trace_w, anchor = c.anchor, θ = c.trace_θ)
 end
 
 # The midpoint time of the step that `sol` ends, read only where the problem has a forcing, so that
@@ -652,6 +713,7 @@ function update!(sol, params, x::AbstractVector,
     θ̇ = (x .- c.θ) ./ h
     θm = (c.θ .+ x) ./ 2
     field_state!(c.trace_u, c.trace_v, c.trace_w, m, p, c.nodes, θm, θ̇)
+    copyto!(c.trace_θ, θm)
     c.anchor = anchor_energy(m, eltype(c.θ)(m.μ), θm, θ̇, c.θ0)
     field_state!(sol.u, sol.v, sol.w, m, p, c.grid, x, θ̇)
     copyto!(c.previous, c.θ)
