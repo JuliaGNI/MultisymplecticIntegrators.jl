@@ -1309,7 +1309,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: #125, the decision that `MethodOfLines` stops at and judges by `8 eps(T) + β`, as #121
 
-### K168 · The shift of a `CoMovingSplineAnsatz` is a gauge direction that the solver chooses.
+### K172 · The shift of a `CoMovingSplineAnsatz` is a gauge direction that the solver chooses.
 
 - location: `src/ansatz/comoving_spline.jl`
 - evidence: on the doubled-field density `L = ψ(v₁ + c w₁)` of `LinearTransport` with `c = 1`,

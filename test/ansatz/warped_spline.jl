@@ -466,6 +466,22 @@ end
             @test isnan(MSI.warp_inverse(a, fill(T(NaN), length(g)), x0 + L / 3))
             @test isnan(MSI.warp_inverse(a, [T(Inf); g[2:end]], x0 + L / 3))
         end
+        # a warp of two harmonics that does not fold (min J ≈ 0.068), with points where the
+        # residual `Φ - x` exceeds L/2 inside the bracket, so a residual taken modulo L would have
+        # the wrong sign there
+        a2 = WarpedSplineAnsatz(degree = (1, 3), ncells = (1, 8), xspan = (zero(T), T(2π)),
+            nwarp = 2)
+        g2 = T[1.24594, -0.765838, 0.651152, 0.204534, -0.647966]
+        L = T(2π)
+        jacobians = [last(MSI.warp_map(a2, g2, ξ))
+                     for ξ in range(zero(T), L; length = 4001)]
+        @test minimum(jacobians) > 0.06
+        for x in [range(zero(T), L; length = 101); T(1.91986)]
+            ξ = MSI.warp_inverse(a2, g2, x)
+            @test zero(T) ≤ ξ < L
+            δ = first(MSI.warp_map(a2, g2, ξ)) - x
+            @test abs(mod(δ + L / 2, L) - L / 2) ≤ 8 * eps(T) * L
+        end
         # the solution of a slab whose warp is not finite is `NaN`
         prob = sg_problem(T)
         a = sg_ansatz(T; nwarp = 1)
@@ -549,7 +565,7 @@ end
         rw = integrate(prob, mw)
         rc = integrate(prob, mc)
         @test length(rw.stats.converged) == 20 && all(rw.stats.converged)
-        @test all(rc.stats.converged)
+        @test length(rc.stats.converged) == 20 && all(rc.stats.converged)
         uw, uc = rw.solution.u[end], rc.solution.u[end]
         @test maximum(abs, uw .- uc) ≤ (T === Float64 ? 1e-8 : 1e-3) * maximum(abs, uc)
         assert_no_upcast(uw, T)
@@ -588,9 +604,20 @@ end
         @test length(rt.stats.converged) == 20 && all(rt.stats.converged)
         @test abs(gt[1] - 2) < (T === Float64 ? 1e-12 : 1e-5)
         assert_no_upcast(rt.solution.u[end], T)
+        # the physical v and w of component 1 on the grid, against the exact -c f′(x - c t) and
+        # f′(x - c t); both measure 0.114 in either precision, and v without the warp velocity
+        # term -Φ_t w measures 1.0
+        grid = collect(xgrid(prob))
+        n = length(grid) - 1
+        w_ex = [ForwardDiff.derivative(transport_pulse, x - 2 * one(T)) for x in grid[1:n]]
+        vt, wt = rt.solution.v[end], rt.solution.w[end]
+        assert_no_upcast(vt, T)
+        assert_no_upcast(wt, T)
+        @test norm(vt[1:n] .+ w_ex) / norm(w_ex) < 0.15
+        @test norm(wt[1:n] .- w_ex) / norm(w_ex) < 0.15
         for nwarp in (0, 1)
             rr, gr, er = run(lt_ansatz(T; nwarp, eps_alpha = 1e-2), CoefficientRestriction())
-            @test all(rr.stats.converged)
+            @test length(rr.stats.converged) == 20 && all(rr.stats.converged)
             @test abs(gr[1]) < (T === Float64 ? 1e-8 : 1e-3)
             @test er > 0.2
             @test et < 0.1 * er
@@ -598,12 +625,12 @@ end
         # at ε_α = 0 the shift of the restriction is a gauge direction that the solver chooses
         for nwarp in (0, 1)
             r0, _, e0 = run(lt_ansatz(T; nwarp, eps_alpha = 0), CoefficientRestriction())
-            @test all(r0.stats.converged)
+            @test length(r0.stats.converged) == 20 && all(r0.stats.converged)
             @test e0 < 5e-2
         end
         # ε_α enters only the warp row, which the gauge replaces
         rt0, gt0, et0 = run(lt_ansatz(T; nwarp = 0, eps_alpha = 0), TangentAdjoint())
-        @test all(rt0.stats.converged)
+        @test length(rt0.stats.converged) == 20 && all(rt0.stats.converged)
         @test et0 < 5e-2 && et < 5e-2
         @test abs(gt0[1] - gt[1]) < (T === Float64 ? 1e-12 : 1e-5)
     end
@@ -630,6 +657,17 @@ end
             mesh = last(r.traces).mesh
             @test mesh isa T && mesh > 0
             @test isapprox(mesh, T(1e-2) / 2 * sum(abs2, gdot); rtol = 64 * eps(T))
+        end
+
+        @testset "the Jacobian of the trace" begin
+            # J_r = 1 + Σ_k g_k ∂_ξΨ_k(ξ_r) of the top warp, from the test's own slopes
+            trace = last(r.traces)
+            ξ = MSI.space_quadrature_nodes(a)
+            J = [1 +
+                 sum(g[k] * test_dpsi(true, k, ξ[i], zero(T), T(2π)) for k in eachindex(g))
+                 for i in eachindex(ξ)]
+            @test eltype(trace.J) === T && length(trace.J) == length(ξ)
+            @test maximum(abs, trace.J .- J) ≤ 8 * eps(T)
         end
 
         @testset "the inversion round trip" begin
@@ -691,6 +729,15 @@ end
         @test maximum(energy_error(prob, a, r.traces)) < 6.5e-2
         @test abs(first(u)) ≤ 10 * eps(T) && abs(last(u)) ≤ 10 * eps(T)
         assert_no_upcast(u, T)
+        # the physical v and w on the grid against the exact standing wave: they measure 2.11e-2
+        # and 2.06e-3 in either precision, and w without the factor 1/J measures 2.85e-3
+        v_ex = [LinearLayer.solution_v(T(0.5), x, parameters(prob)) for x in grid]
+        w_ex = [LinearLayer.solution_w(T(0.5), x, parameters(prob)) for x in grid]
+        v, w = r.solution.v[end], r.solution.w[end]
+        assert_no_upcast(v, T)
+        assert_no_upcast(w, T)
+        @test norm(v .- v_ex) / norm(v_ex) < 2.5e-2
+        @test norm(w .- w_ex) / norm(w_ex) < 2.4e-3
         g = MSI.top_warp(cache(int))
         @test maximum(abs, g) > 1e-4
         @testset "the inversion round trip" begin
@@ -701,12 +748,17 @@ end
             @test MSI.warp_inverse(a, g, zero(T)) === zero(T)
             @test MSI.warp_inverse(a, g, one(T)) === one(T)
         end
-        @testset "the physical points of the trace and the energy at them" begin
+        @testset "the physical points and the Jacobian of the trace, and the energy at them" begin
             trace = last(r.traces)
             ξ = MSI.space_quadrature_nodes(a)
             @test eltype(trace.x) === T && length(trace.x) == length(ξ)
             @test maximum(i -> abs(trace.x[i] - test_phi(false, g, ξ[i], zero(T), one(T))),
                 eachindex(ξ)) ≤ 8 * eps(T)
+            @test eltype(trace.J) === T && length(trace.J) == length(ξ)
+            J = [1 +
+                 sum(g[k] * test_dpsi(false, k, ξr, zero(T), one(T)) for k in eachindex(g))
+                 for ξr in ξ]
+            @test maximum(abs, trace.J .- J) ≤ 8 * eps(T)
             ω = MSI.space_quadrature_weights(a)
             E = map(r.traces) do tr
                 sum(ω[i] * tr.J[i] *
@@ -731,6 +783,17 @@ end
             scaled = (q, p) -> (s = flow(q, p); (s[1], (1 + 1e-9) .* s[2]))
             @test symplecticity_defect(scaled, q0, p0; eps_fd = 4e-4).defect > 1e-10
         end
+    end
+
+    @testset "The parameters at the physical point" for T in (Float64, Float32)
+        # the key :x is the point itself, a floating-point parameter takes its type, and a Bool or
+        # an integer parameter keeps its own
+        x = ForwardDiff.Dual(T(0.3), one(T))
+        p = MSI.warped_point_parameters((x = zero(T), flag = true, n = 3, ω = T(4)), x)
+        @test p.x === x
+        @test p.flag === true && p.n === 3
+        @test p.ω isa typeof(x) && ForwardDiff.value(p.ω) == T(4)
+        @test MSI.warped_point_parameters((c = one(T),), x) === (c = one(T),)
     end
 
     @testset "The Pareto record" for T in (Float64, Float32)
@@ -826,9 +889,13 @@ end
                     # a coupled density reaches the function barrier of `D > 3`, whose `Val(D)`
                     # is built at run time, as the base's `density_derivatives!` builds it; no
                     # other call dispatches at run time
-                    barrier = r -> r isa JET.RuntimeDispatchReport &&
-                                   occursin("warped_density_terms!", sprint(show, r))
-                    @test length(reports) == 1 && barrier(only(reports))
+                    @test length(reports) == 1
+                    report = only(reports)
+                    @test report isa JET.RuntimeDispatchReport
+                    @test occursin("warped_density_terms!", sprint(show, report))
+                    frame = last(report.vst)
+                    @test endswith(string(frame.file), joinpath("ansatz", "warped_spline.jl"))
+                    @test frame.linfo.def.name === :slab_residual!
                 end
             end
         end

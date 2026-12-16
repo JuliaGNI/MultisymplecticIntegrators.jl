@@ -260,9 +260,10 @@ safeguarded by bisection, stopped where `|Φ(ξ) - x| ≤ 4 eps L` or after a fi
 
 A `Dirichlet()` warp brackets the root in `[a, b]` and starts at `x` clamped to `[a, b]`, so a point
 past an end inverts to that end. A `Periodic()` warp solves for the offset `e` of `ξ = x - s + e`
-from the shift `s`, bracketed by the largest value `M` of the warp's harmonics, `|e| ≤ M`; every
-iterate is wrapped into `[a, b)` with `wrap_periodic`, so the first one is
-`wrap_periodic(x - s)`, and its residual is read modulo `L`. A warp that is not finite gives `NaN`.
+from the shift `s`, bracketed by the largest value `M` of the warp's harmonics, `|e| ≤ M`. Its
+residual is `e` plus the harmonics at `ξ`, which increases with `e`; every iterate is wrapped into
+`[a, b)` with `wrap_periodic`, so the first one is `wrap_periodic(x - s)`. A warp that is not finite
+gives `NaN`.
 """
 function warp_inverse(warp::Periodic, g::AbstractVector, x, a, b)
     L = b - a
@@ -279,8 +280,16 @@ function warp_inverse(warp::Periodic, g::AbstractVector, x, a, b)
     e = zero(M)
     for _ in 1:WARP_INVERSE_STEPS
         ξ = wrap_periodic(y + e, a, L)
-        Φ, J = warp_map(warp, g, ξ, a, L)
-        δ = mod(Φ - x + L / 2, L) - L / 2
+        # the residual `Φ(y + e) - x = e + H(ξ)`, with `H` the harmonics of the warp, which is
+        # periodic, so it is read at the wrapped `ξ`; it increases with `e` and changes sign in
+        # `[-M, M]`
+        δ = e
+        J = one(δ)
+        for k in 2:length(g)
+            ψ, ψ′ = warp_function(warp, k, ξ, a, L)
+            δ += g[k] * ψ
+            J += g[k] * ψ′
+        end
         abs(δ) ≤ tol && return ξ
         δ > 0 ? (hi = e) : (lo = e)
         e_new = e - δ / J
@@ -344,14 +353,7 @@ function check_coupling(::LagrangianPDEProblem, ::CoefficientRestriction, ::Warp
     nothing
 end
 
-function check_coupling(::LagrangianPDEProblem, c::WeakInitialCondition, ::WarpedSplineAnsatz)
-    throw(ArgumentError(
-        "$(nameof(typeof(c))) cannot pair with a WarpedSplineAnsatz; " *
-        "a WarpedSplineAnsatz takes CoefficientRestriction or TangentAdjoint"))
-end
-
-function check_coupling(::LagrangianPDEProblem, c::WeakInitialAndBoundaryConditions,
-        ::WarpedSplineAnsatz)
+function check_coupling(::LagrangianPDEProblem, c::MultiplierCoupling, ::WarpedSplineAnsatz)
     throw(ArgumentError(
         "$(nameof(typeof(c))) cannot pair with a WarpedSplineAnsatz; " *
         "a WarpedSplineAnsatz takes CoefficientRestriction or TangentAdjoint"))
@@ -697,11 +699,12 @@ function slab_field!(
 end
 
 # The parameters of the density at the physical point `x`: the key `:x` replaced by `x` itself,
-# which is a `Dual` inside every Jacobian, so it is merged and never converted. The other real
-# parameters take the type of `x`, so that the density reads parameters of one type.
+# which is a `Dual` inside every Jacobian, so it is merged and never converted. The other
+# floating-point parameters take the type of `x`, so that the density reads parameters of one
+# type; a `Bool` or an integer parameter keeps its type.
 @inline function warped_point_parameters(params::NamedTuple{K}, x) where {K}
     :x in K || return params
-    return merge(map(p -> p isa Real ? p + zero(x) : p, params), (; x = x))
+    return merge(map(p -> p isa AbstractFloat ? p + zero(x) : p, params), (; x = x))
 end
 @inline warped_point_parameters(params, x) = params
 
