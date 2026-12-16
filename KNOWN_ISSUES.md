@@ -1163,11 +1163,14 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   same way. `LagrangianPDEProblem`, `FibredLagrangianProblem` and the problems of
   `src/problems/low_vlasov_problem.jl` convert their time step with `convert(T, timestep)`, which
   gives `1.0` for `true` and throws a `MethodError` for `"0.1"`. `SeparableLagrangianPDEProblem`
-  refuses a `Bool` and a non-real time step with an `ArgumentError`. The fix refuses a `Bool` and
-  a non-real bound in `_interval` and a `Bool` and a non-real time step in each constructor, with a
-  test for each.
+  refuses a `Bool` and a non-real time step with an `ArgumentError`. `VlasovMaxwell1D2VProblem`
+  converts `timestep`, `sigma`, `v_beam` and `beta0` the same way: `timestep = true`,
+  `sigma = (true, 0.02)`, `v_beam = true` and `beta0 = true` each build a problem with `1.0` in
+  that place (Julia 1.13.5); only its `k` refuses a `Bool`. The fix refuses a `Bool` and a non-real
+  bound in `_interval` and a `Bool` and a non-real time step, or physical parameter, in each
+  constructor, with a test for each.
 - kind: found late
-- found: 2026-12-14
+- found: 2026-12-14; `VlasovMaxwell1D2VProblem` 2026-12-16
 
 ### K131 · The start check of `VariationalFTTAnsatz` refuses a state by a relative singular-value test that depends on the scale of the box.
 
@@ -1308,3 +1311,72 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   has them; a term that is too low at a jump can only reject a step.
 - kind: defect
 - found: #125, the decision that `MethodOfLines` stops at and judges by `8 eps(T) + β`, as #121
+
+### K155 · The magnetic energy of a `VlasovMaxwellSplitting` run is `NaN` for a small finite `k` that the problem accepts.
+
+- location: `src/couplings/vlasov_maxwell_splitting.jl` `sbz += (m * k)^2 * (Ac[m]^2 + As[m]^2)`
+- evidence: the seed `A^s_1 = beta0/k` squares to `Inf` while `(m k)^2` underflows to `0`, so
+  `Bz_energy` and `total_energy` are `NaN` from the first entry; the run throws no error, because
+  the state stays finite. `integrate(VlasovMaxwell1D2VProblem(; timespan = (0, 1),
+  timestep = 0.1, k), VlasovMaxwellSplitting(; nx = 8, nv = 16))` (Julia 1.13.5) gives
+  `Bz_energy[1] = NaN` at `k = 1e-200` (`Float64`) and `k = 1f-25` (`Float32`), and
+  `Bz_energy[1] = 1.57e144`, `total_energy[1] = Inf`, at `k = 1e-150`. The problem refuses only a
+  `k` whose period `2π/k` is not finite. A fix forms `E_Bz` from `(m k A^{c,s}_m)^2`, or the
+  constructor refuses a `k` below the range where the seed's energy is finite.
+- kind: found late
+- found: 2026-12-15
+
+### K156 · The positional constructors of `VlasovMaxwell1D2VProblem` and `LowVlasovProblem` skip every guard of their keyword constructors.
+
+- location: `src/problems/vlasov_maxwell_1d2v.jl` `struct VlasovMaxwell1D2VProblem{T <: AbstractFloat}`
+- evidence: both structs keep Julia's default positional constructor, and the guards run only in
+  the keyword one. `VlasovMaxwell1D2VProblem((0.0, 1.0), 0.1, -1.25, 0.3, (0.02, 0.02), 1.0e-3)`
+  builds a problem with `xspan = (0.0, -5.03)`, and `integrate` with
+  `VlasovMaxwellSplitting(; nx = 8, nv = 16)` runs it to `t = 1` with a position of `-0.33`.
+  `LowVlasovProblem((x, v) -> 1.0, NamedTuple(), (0.0, 1.0), -0.1, (1.0, 0.0), (0.0, 0.0))`
+  builds a problem with `timestep = -0.1` and `xspan = (1.0, 0.0)` (Julia 1.13.5). A fix moves the
+  guards into an inner constructor of each struct.
+- kind: found late
+- found: 2026-12-15
+
+### K157 · A finite input of `VlasovMaxwell1D2VProblem` can load a non-finite initial state, and `integrate` then names step 1 as the cause.
+
+- location: `src/couplings/vlasov_maxwell_splitting.jl` `function _vm_setup(`
+- evidence: the loading checks the highest wave number and nothing of the state it builds.
+  `VlasovMaxwell1D2VProblem(; timespan = (0.0, 1.0), timestep = 0.1, beta0 = 1.0e300,
+  k = 1.0e-10)` with `VlasovMaxwellSplitting(; nx = 8, nv = 16)` loads `A^s_1 = beta0/k = Inf`,
+  and `integrate` throws `ArgumentError: the state is not finite after step 1`, though the state is
+  not finite before the first step (Julia 1.13.5). A fix checks the loaded state in `_vm_setup`
+  and throws an `ArgumentError` that names the loading.
+- kind: found late
+- found: 2026-12-15
+
+### K158 · In `Float32`, a run whose `k σ` is near `eps(Float32)` loses its energy to the round-off of the initial `E_x`, and the docstrings do not state the limit.
+
+- location: `src/couplings/vlasov_maxwell_splitting.jl` `function _vm_solve_gauss!(`
+- evidence: the initial `E_x` solves the Gauss law from the deposited density, whose round-off
+  `eps(T) (2/L) Σ w` is divided by `k_m`, so its energy grows like `eps(T)²/k³` against a kinetic
+  energy of order `σ²/k`. Over `(0, 4)` with `timestep = 0.1` and
+  `VlasovMaxwellSplitting(; nx = 8, nv = 16)` (Julia 1.13.5), the relative drift of the total
+  energy and the initial `E_x` energy against the kinetic energy are:
+
+  | `T` | `k` | `k σ` | drift | `Ex_energy[1]` | `kinetic_energy[1]` |
+  |:--|:--|:--|:--|:--|:--|
+  | `Float32` | `1.25` | `0.025` | `1.18e-6` | `8.6e-14` | `0.227` |
+  | `Float32` | `1e-4` | `2e-6` | `1.31e-5` | `0.100` | `2843` |
+  | `Float32` | `1e-6` | `2e-8` | `1.71` | `2.60e5` | `2.84e5` |
+  | `Float64` | `1e-6` | `2e-8` | `7.8e-13` | `2.2e-13` | `2.84e5` |
+
+  This is a limit of the precision, not of the splitting. A docs line in the docstring of
+  `VlasovMaxwellSplitting` names it.
+- kind: docs
+- found: 2026-12-15
+
+### K159 · The signature line of the `VlasovMaxwellSplitting` docstring shows only the keyword constructor.
+
+- location: `src/couplings/vlasov_maxwell_splitting.jl` `struct VlasovMaxwellSplitting`
+- evidence: the exported positional constructor `VlasovMaxwellSplitting(nmodes, nx, nv)` runs the
+  same guards and appears only in the last sentence of the docstring's prose, and the part's spec
+  names only the keyword form. A fix adds it as a second signature line.
+- kind: docs
+- found: 2026-12-15
