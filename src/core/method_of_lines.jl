@@ -190,15 +190,6 @@ end
     return u, v, w
 end
 
-# The product of the row `d` of the matrix `M` with the vector `y`.
-function row_dot(M::AbstractMatrix, d, y::AbstractVector)
-    total = zero(promote_type(eltype(M), eltype(y)))
-    for j in eachindex(y)
-        total += M[d, j] * y[j]
-    end
-    return total
-end
-
 # The parameters `θ` with the direction `θ̇` in the form that `node_state` reads: with ForwardDiff's
 # derivatives, `θ` seeded with `θ̇` in the second partial and unflattened into the chain's layout;
 # with the symbolic ones, the flat `θ` and `θ̇` in the element type `S`, `θ` with its partials.
