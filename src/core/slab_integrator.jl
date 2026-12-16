@@ -831,13 +831,23 @@ options.
 function solve_bounded!(int::GeometricIntegrator, sol, params, bound)
     (iszero(bound) || !isfinite(bound)) && return solve_step!(int, sol, params)
     s = solver(int)
-    o = s.options
-    O = typeof(o)
-    options = O(ntuple(
-        i -> fieldname(O, i) === :f_abstol ? o.f_abstol + bound : getfield(o, i),
-        Val(fieldcount(O)))...)
+    options = bounded_options(s.options, bound)
     return last(GeometricSolvers.solve!(
         s, nlsolution(int), (sol, params, withoutsolver(int)); options))
+end
+
+"""
+    bounded_options(options, bound)
+
+The `GeometricSolvers.Options` `options` with `f_abstol` raised by the round-off `bound` of a
+step, and every other field kept; `options` themselves where the bound is zero or not finite,
+which the rule of [`step_converged`](@ref) does not count.
+"""
+function bounded_options(o::O, bound) where {O <: GeometricSolvers.Options}
+    (iszero(bound) || !isfinite(bound)) && return o
+    return O(ntuple(
+        i -> fieldname(O, i) === :f_abstol ? o.f_abstol + bound : getfield(o, i),
+        Val(fieldcount(O)))...)
 end
 
 """

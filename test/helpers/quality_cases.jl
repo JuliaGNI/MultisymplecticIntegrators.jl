@@ -1,12 +1,14 @@
-# The entry points of the inference and JET checks: eleven methods — ten of the eleven pairs of an
+# The entry points of the inference and JET checks: twelve methods — ten of the eleven pairs of an
 # ansatz and a coupling that the slab integrator accepts, with a network's two modes counted apart,
-# all but the `:last_layer` network under the hard-constraint lifting, and the box scheme — each
+# all but the `:last_layer` network under the hard-constraint lifting, the box scheme and the
+# method of lines of a nested symbolic chain — each
 # built as a `GeometricIntegrator` at `T ∈ (Float64, Float32)` and `D ∈ (1, 2)`, unforced and
 # forced. The unforced problem is `Wave.problem` for `D = 1` and `VectorWave.problem` for `D = 2`;
 # the forced one is the manufactured problem of `manufactured.jl`, whose forcing returns a real
 # number at `D = 1` and one value per component at `D = 2`, the two forms a forcing may take. Every
 # method is built at a small size, because the checks read types, not values.
 
+using AbstractNeuralNetworks: Linear, NestedSymbolicChain, PolynomialLayer
 using MultisymplecticIntegrators
 using SimpleSplines: Dirichlet, Free
 using Symbolics: Num, @variables
@@ -88,7 +90,12 @@ const QUALITY_METHODS = [
         (T, D) -> SpaceTimeGalerkin(
             SpatialELMAnsatz(xspan = (zero(T), one(T)), nfeatures = 8, features = :tanh),
             CoefficientRestriction()),
-    "box scheme" => (T, D) -> BoxScheme()
+    "box scheme" => (T, D) -> BoxScheme(),
+    "method of lines" =>
+        (T, D) -> MethodOfLines(
+            NestedSymbolicAnsatz(NestedSymbolicChain(PolynomialLayer(1, 2), Linear(2, D));
+                x_boundary = Free(), ncells = 4),
+            fill(T(0.1), 2D))
 ]
 
 """
