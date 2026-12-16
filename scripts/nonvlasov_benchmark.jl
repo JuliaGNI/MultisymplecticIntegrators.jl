@@ -535,6 +535,61 @@ function _run_vector_wave_case(problem, method; stem, label, problem_sym, method
         energy_series = r.e_series)
 end
 
+# The oracle's right-hand side of the two-component Klein–Gordon equation with the
+# `β |u|²` coupling: `c² ∂ₓ²u - (m² + β |u|²) u`.
+function _vector_wave_accel(c, m, β)
+    return function (out, U, D2, _)
+        mul!(out, D2, U)
+        u1 = @view U[:, 1]
+        u2 = @view U[:, 2]
+        @. out = c^2 * out - (m^2 + β * (u1^2 + u2^2)) * U
+        return nothing
+    end
+end
+
+# The nonlinear Dirichlet `VectorWave` case (β = 1) on `ansatz`, against the Yoshida-4 DST-I
+# oracle and its refinement.
+function _vecwave_nl_dir_case(ansatz; stem, label, method_sym, tag)
+    c, m, β = 0.5, 0.5, 1.0
+    p = _nonlinear_dirichlet_vector_wave_problem(; c, m, β, timespan = (0.0, 4.0),
+        timestep = 0.05, xstep = 1.0 / 32)
+    accel! = _vector_wave_accel(c, m, β)
+    function oracle(N, dt)
+        x_int, _, _ = dirichlet_sine_grid(N, (0.0, 1.0))
+        ics = p.ics_function(x_int, p.params)
+        return yoshida4_dirichlet_1d(ics.u, ics.v, (0.0, 1.0), (0.0, 4.0), dt, accel!)
+    end
+    or = oracle(31, 0.005)
+    rec = _run_vector_wave_case(p, SpaceTimeGalerkin(ansatz, CoefficientRestriction());
+        stem, label, problem_sym = :vector_wave, method_sym, tag, c, m, β,
+        periodic = false, oracle = or, do_symp = true)
+    rec["physics"]["oracle_refinement_diff"] = _oracle_refinement_diff_1d(or,
+        oracle(63, 0.0025))
+    return rec
+end
+
+# The strongly coupled `PeriodicVectorWave` prototype (β = 5) on `ansatz`, against the
+# Yoshida-4 Fourier oracle and its refinement.
+function _vecwave_beta5_case(ansatz; stem, label, method_sym, tag)
+    params = (c = 0.5, m = 0.5, β = 5.0, a = 0.5, k = 1)
+    p = PeriodicVectorWave.prototype_problem(; params, timespan = (0.0, 4.0),
+        timestep = 0.025, xstep = 2π / 32)
+    (; c, m, β) = params
+    accel! = _vector_wave_accel(c, m, β)
+    function oracle(N, dt)
+        x_or, _, _ = periodic_fourier_grid(N, (0.0, 2π))
+        ics = p.ics_function(x_or, p.params)
+        return yoshida4_periodic_1d(ics.u, ics.v, (0.0, 2π), (0.0, 4.0), dt, accel!)
+    end
+    or = oracle(32, 0.0025)
+    rec = _run_vector_wave_case(p, SpaceTimeGalerkin(ansatz, CoefficientRestriction());
+        stem, label, problem_sym = :periodic_vector_wave, method_sym, tag, c, m, β,
+        periodic = true, oracle = or)
+    rec["physics"]["oracle_refinement_diff"] = _oracle_refinement_diff_1d(or,
+        oracle(64, 0.00125))
+    return rec
+end
+
 function _run_sine_gordon_case(problem, method; stem, label, method_sym, tag,
         periodic::Bool = false, v0 = nothing, γ = nothing, breather_period = nothing,
         do_symp::Bool = false)
@@ -1008,65 +1063,22 @@ function build_cases()
         :vector_wave, :bspline,
         :wave1,
         () -> begin
-            c, m, β = 0.5, 0.5, 1.0
-            p = _nonlinear_dirichlet_vector_wave_problem(; c, m, β, timespan = (0.0, 4.0),
-                timestep = 0.05, xstep = 1.0 / 32)
-            accel!(out, U, D2, _) = begin
-                mul!(out, D2, U)
-                r2 = @. U[:, 1]^2 + U[:, 2]^2
-                @. out = c^2 * out - (m^2 + β * r2) * U
-                return nothing
-            end
-            function oracle(N, dt)
-                x_int, _, _ = dirichlet_sine_grid(N, (0.0, 1.0))
-                ics = p.ics_function(x_int, p.params)
-                return yoshida4_dirichlet_1d(ics.u, ics.v, (0.0, 1.0), (0.0, 4.0), dt,
-                    accel!)
-            end
-            or = oracle(31, 0.005)
             a = TensorBSplineAnsatz(degree = 2, ncells = (1, 16), xspan = (0.0, 1.0),
                 x_boundary = Dirichlet(), n = 3)
-            rec = _run_vector_wave_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
-                stem = "vecwave-nl-dir-bspline-w1",
-                label = "VectorWave NL Dir (β=1) · TensorBSpline",
-                problem_sym = :vector_wave, method_sym = :bspline, tag = :wave1,
-                c, m, β, periodic = false, oracle = or, do_symp = true)
-            rec["physics"]["oracle_refinement_diff"] = _oracle_refinement_diff_1d(or,
-                oracle(63, 0.0025))
-            rec
+            _vecwave_nl_dir_case(a; stem = "vecwave-nl-dir-bspline-w1",
+                label = "VectorWave NL Dir (β=1) · TensorBSpline", method_sym = :bspline,
+                tag = :wave1)
         end)
 
     add!("vecwave-strong-beta5-bspline-w1", "PeriodicVectorWave (β=5) · TensorBSpline",
         :periodic_vector_wave, :bspline,
         :wave1,
         () -> begin
-            params = (c = 0.5, m = 0.5, β = 5.0, a = 0.5, k = 1)
-            p = PeriodicVectorWave.prototype_problem(; params, timespan = (0.0, 4.0),
-                timestep = 0.025, xstep = 2π / 32)
-            (; c, m, β) = params
-            accel!(out, U, D2, _) = begin
-                mul!(out, D2, U)
-                r2 = @. U[:, 1]^2 + U[:, 2]^2
-                @. out = c^2 * out - (m^2 + β * r2) * U
-                return nothing
-            end
-            function oracle(N, dt)
-                x_or, _, _ = periodic_fourier_grid(N, (0.0, 2π))
-                u0 = hcat(0.6 .* cos.(x_or), 0.5 .* sin.(x_or))
-                v0 = hcat(0.4 .* sin.(x_or), 0.5 .* cos.(x_or))
-                return yoshida4_periodic_1d(u0, v0, (0.0, 2π), (0.0, 4.0), dt, accel!)
-            end
-            or = oracle(32, 0.0025)
             a = TensorBSplineAnsatz(degree = 2, ncells = (1, 24), xspan = (0.0, 2π),
                 x_boundary = Periodic(), n = 3)
-            rec = _run_vector_wave_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
-                stem = "vecwave-strong-beta5-bspline-w1",
-                label = "PeriodicVectorWave (β=5) · TensorBSpline",
-                problem_sym = :periodic_vector_wave, method_sym = :bspline, tag = :wave1,
-                c, m, β, periodic = true, oracle = or)
-            rec["physics"]["oracle_refinement_diff"] = _oracle_refinement_diff_1d(or,
-                oracle(64, 0.00125))
-            rec
+            _vecwave_beta5_case(a; stem = "vecwave-strong-beta5-bspline-w1",
+                label = "PeriodicVectorWave (β=5) · TensorBSpline", method_sym = :bspline,
+                tag = :wave1)
         end)
 
     add!("sg-breather-bspline-w1", "SineGordon Breather · TensorBSpline",
@@ -1480,66 +1492,21 @@ function build_cases()
     add!("vecwave-nl-dir-elm-w2", "VectorWave NL Dir (β=1) · SpatialELM (:silu)",
         :vector_wave, :spatial_elm, :wave2_elm,
         () -> begin
-            c, m, β = 0.5, 0.5, 1.0
-            p = _nonlinear_dirichlet_vector_wave_problem(; c, m, β, timespan = (0.0, 4.0),
-                timestep = 0.05, xstep = 1.0 / 32)
-            accel!(out, U, D2, _) = begin
-                mul!(out, D2, U)
-                u1 = @view U[:, 1]
-                u2 = @view U[:, 2]
-                @. out = c^2 * out - (m^2 + β * (u1^2 + u2^2)) * U
-                return nothing
-            end
-            function oracle(N, dt)
-                x_int, _, _ = dirichlet_sine_grid(N, (0.0, 1.0))
-                ics = p.ics_function(x_int, p.params)
-                return yoshida4_dirichlet_1d(ics.u, ics.v, (0.0, 1.0), (0.0, 4.0), dt,
-                    accel!)
-            end
-            or = oracle(31, 0.005)
             a = SpatialELMAnsatz(xspan = (0.0, 1.0), nfeatures = 20, features = :silu,
                 x_boundary = Dirichlet(), time_scheme = :gauss2, ncells = 32, n = 4)
-            rec = _run_vector_wave_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
-                stem = "vecwave-nl-dir-elm-w2",
+            _vecwave_nl_dir_case(a; stem = "vecwave-nl-dir-elm-w2",
                 label = "VectorWave NL Dir (β=1) · SpatialELM (:silu)",
-                problem_sym = :vector_wave, method_sym = :spatial_elm, tag = :wave2_elm,
-                c, m, β, periodic = false, oracle = or, do_symp = true)
-            rec["physics"]["oracle_refinement_diff"] = _oracle_refinement_diff_1d(or,
-                oracle(63, 0.0025))
-            rec
+                method_sym = :spatial_elm, tag = :wave2_elm)
         end)
 
     add!("vecwave-beta5-elm-w2", "PeriodicVectorWave (β=5) · SpatialELM (:fourier)",
         :periodic_vector_wave, :spatial_elm, :wave2_elm,
         () -> begin
-            params = (c = 0.5, m = 0.5, β = 5.0, a = 0.5, k = 1)
-            p = PeriodicVectorWave.prototype_problem(; params, timespan = (0.0, 4.0),
-                timestep = 0.025, xstep = 2π / 32)
-            (; c, m, β) = params
-            accel!(out, U, D2, _) = begin
-                mul!(out, D2, U)
-                u1 = @view U[:, 1]
-                u2 = @view U[:, 2]
-                @. out = c^2 * out - (m^2 + β * (u1^2 + u2^2)) * U
-                return nothing
-            end
-            function oracle(N, dt)
-                x_or, _, _ = periodic_fourier_grid(N, (0.0, 2π))
-                ics = p.ics_function(x_or, p.params)
-                return yoshida4_periodic_1d(ics.u, ics.v, (0.0, 2π), (0.0, 4.0), dt,
-                    accel!)
-            end
-            or = oracle(32, 0.0025)
             a = SpatialELMAnsatz(xspan = (0.0, 2π), nfeatures = 21, features = :fourier,
                 x_boundary = Periodic(), time_scheme = :gauss2, ncells = 32, n = 4)
-            rec = _run_vector_wave_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
-                stem = "vecwave-beta5-elm-w2",
+            _vecwave_beta5_case(a; stem = "vecwave-beta5-elm-w2",
                 label = "PeriodicVectorWave (β=5) · SpatialELM (:fourier)",
-                problem_sym = :periodic_vector_wave, method_sym = :spatial_elm,
-                tag = :wave2_elm, c, m, β, periodic = true, oracle = or)
-            rec["physics"]["oracle_refinement_diff"] = _oracle_refinement_diff_1d(or,
-                oracle(64, 0.00125))
-            rec
+                method_sym = :spatial_elm, tag = :wave2_elm)
         end)
 
     add!("sg-kink-elm-w2", "SineGordon Kink · SpatialELM (:silu, Dirichlet lift)",
