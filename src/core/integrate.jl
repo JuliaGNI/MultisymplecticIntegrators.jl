@@ -172,9 +172,21 @@ struct TraceCallback{C, V}
     on_failure::Symbol
 end
 
+# Shallow, type-stable copy of a step's `top_trace`: copies every array leaf so stored traces never
+# alias the cache, while keeping scalars unchanged and avoiding `deepcopy`'s `IdDict` traversal.
+copy_trace(::Nothing) = nothing
+copy_trace(t::NamedTuple) = map(_copy_trace_entry, t)
+copy_trace(t::AbstractArray) = copy(t)
+copy_trace(t) = deepcopy(t)
+
+_copy_trace_entry(x::AbstractArray) = copy(x)
+_copy_trace_entry(x::Number) = x
+_copy_trace_entry(x::NamedTuple) = copy_trace(x)
+_copy_trace_entry(x) = deepcopy(x)
+
 function (callback::TraceCallback)(run, n, status)
     c = callback.cache
-    push!(callback.traces, deepcopy(top_trace(c)))
+    push!(callback.traces, copy_trace(top_trace(c)))
     record = solve_stats(c)
     if record !== nothing && !record.converged[n]
         message = "The nonlinear solve did not converge at timestep n=$(n): residual " *

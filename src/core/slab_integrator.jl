@@ -1,3 +1,6 @@
+import GeometricSolvers: DenseLU, DenseSVD
+import LinearAlgebra: BlasInt
+
 """
     SpaceTimeGalerkin{A, C, G} <: SpaceTimeMethod
 
@@ -446,8 +449,38 @@ previous slab carried out. The cache counts its steps, so `cache.steps` says whi
 """
 function slab_bottom! end
 
+# Default fallback for ansätze that declare no direct linear method.
+direct_method(::SpaceTimeAnsatz, ::Type) = nothing
+
+# Concrete `GeometricSolvers.LinearSolver` type returned by `factorise_held(nothing, J, lm)` on a
+# square `n × n` Jacobian `J::Matrix{T}`, computed purely at the type level so `CacheType` folds
+# without allocating.
+@inline direct_solver_type(::Nothing, ::Type) = Nothing
+@inline function direct_solver_type(
+        ::GeometricSolvers.LUFactorization{TF}, ::Type{T}) where {TF, T}
+    F = TF === Nothing ? T : TF
+    RHS = F === T ? Nothing : Vector{F}
+    return GeometricSolvers.LinearSolver{T, false, GeometricSolvers.LUFactorization{TF},
+        DenseLU{Matrix{F}, Vector{BlasInt}, RHS}, Vector{T}, RHS}
+end
+@inline function direct_solver_type(
+        ::GeometricSolvers.SVDFactorization{TF, RT}, ::Type{T}) where {TF, RT, T}
+    F = TF === Nothing ? T : TF
+    R = real(F)
+    RHS = F === T ? Nothing : Vector{F}
+    return GeometricSolvers.LinearSolver{
+        T, false, GeometricSolvers.SVDFactorization{TF, RT},
+        DenseSVD{Matrix{F}, Vector{R}, Vector{F}, Vector{R}, Vector{F}, RHS}, Vector{T}, RHS}
+end
+
+@inline function linear_solver_type(
+        a::SpaceTimeAnsatz, ::LagrangianPDEProblem{T}, ::Type{ST}) where {T, ST}
+    ST === T || return Nothing
+    return direct_solver_type(direct_method(a, T), T)
+end
+
 """
-    SpaceTimeGalerkinCache{ST, AD, CD}
+    SpaceTimeGalerkinCache{ST, AD, CD, LS}
 
 The cache of the slab integrator.
 
@@ -465,10 +498,12 @@ for a method with none) and whether the step converged. The direct linear solve 
 two solves, the first and the refinement step, as two iterates. `steps` counts the steps taken,
 which is what tells the coupling and the guess whether the slab is the run's first.
 
-`linear_solver` holds the factorised Jacobian of the direct linear solve, a
-`GeometricSolvers.LinearSolver`, in the cache of the problem's element type from its first
-factorisation on; it is `nothing` before, and in every cache of another element type. Its type is
-known only at run time, so the step reads it through a function barrier.
+`residual_scratch` holds the residual buffer reused by [`guess_residual`](@ref) in the cache of the
+problem's element type, and is empty in caches of other element types.
+
+`linear_solver` holds the factorised Jacobian of the direct linear solve, of concrete type
+`Union{Nothing, LS}`, in the cache of the problem's element type from its first factorisation on;
+it is `nothing` before, and in every cache of another element type (`LS = Nothing`).
 
 `roundoff_x` and `roundoff_b` hold the iterate and the residual of the evaluation of
 [`roundoff_bound`](@ref), in the cache of element type `RunningError{T}`; they are empty in every
@@ -477,7 +512,7 @@ other cache, and take their length at the first evaluation.
 `ansatz` is the ansatz's block, of type `AD`, which holds what the ansatz keeps of a slab, and
 `coupling` the coupling's block, of type `CD`.
 """
-mutable struct SpaceTimeGalerkinCache{ST, AD, CD <: CouplingData} <: IntegratorCache{ST}
+mutable struct SpaceTimeGalerkinCache{ST, AD, CD <: CouplingData, LS} <: IntegratorCache{ST}
     x::Vector{ST}
     u::Array{ST, 3}
     v::Array{ST, 3}
@@ -498,9 +533,10 @@ mutable struct SpaceTimeGalerkinCache{ST, AD, CD <: CouplingData} <: IntegratorC
     linear_held::Vector{ST}
     linear_rhs::Vector{ST}
     linear_zero::Vector{ST}
+    residual_scratch::Vector{ST}
     roundoff_x::Vector{ST}
     roundoff_b::Vector{ST}
-    linear_solver::Union{Nothing, GeometricSolvers.LinearSolver}
+    linear_solver::Union{Nothing, LS}
     ansatz::AD
     coupling::CD
 end
@@ -517,8 +553,10 @@ function Cache{ST}(problem::LagrangianPDEProblem,
     nfree = total_free_coefficients(method, problem)
     nlin = method.linear_solver ? nfree : 0
     nheld = method.linear_solver ? length(held_parameters(slab)) : 0
+    nscratch = ST === datatype(problem) ? nfree : 0
+    LS = linear_solver_type(a, problem, ST)
     return SpaceTimeGalerkinCache{ST, typeof(slab),
-        coupling_data_type(coupling(method), a, problem, ST)}(
+        coupling_data_type(coupling(method), a, problem, ST), LS}(
         zeros(ST, nfree),
         zeros(ST, qt, qx, D),
         zeros(ST, qt, qx, D),
@@ -539,6 +577,7 @@ function Cache{ST}(problem::LagrangianPDEProblem,
         zeros(ST, nheld),
         zeros(ST, nlin),
         zeros(ST, nlin),
+        zeros(ST, nscratch),
         ST[],
         ST[],
         nothing,
@@ -547,8 +586,10 @@ function Cache{ST}(problem::LagrangianPDEProblem,
 end
 
 @inline function CacheType(ST, problem::LagrangianPDEProblem, method::SpaceTimeGalerkin)
-    return SpaceTimeGalerkinCache{ST, ansatz_data_type(ansatz(method), problem, ST),
-        coupling_data_type(coupling(method), ansatz(method), problem, ST)}
+    a = ansatz(method)
+    return SpaceTimeGalerkinCache{ST, ansatz_data_type(a, problem, ST),
+        coupling_data_type(coupling(method), a, problem, ST),
+        linear_solver_type(a, problem, ST)}
 end
 
 """
@@ -702,6 +743,15 @@ function residual!(b::AbstractVector{ST}, x::AbstractVector{ST}, sol, params,
     return nothing
 end
 
+function _finish_update!(sol, c::SpaceTimeGalerkinCache, x::AbstractVector,
+        a::SpaceTimeAnsatz, p::LagrangianPDEProblem)
+    keep_top!(c.ansatz)
+    assign!(sol.u, sol.v, sol.w, c, p)
+    coupling_update!(c.coupling, x, c, a, p)
+    c.steps += 1
+    return nothing
+end
+
 """
     update!(sol, params, x, int)
 
@@ -714,11 +764,7 @@ function update!(sol, params, x::AbstractVector{ST},
     a = ansatz(method(int))
     p = problem(int)
     slab_residual!(c, x, p, free_rows(coupling(c.coupling), a), sol)
-    keep_top!(c.ansatz)
-    assign!(sol.u, sol.v, sol.w, c, p)
-    coupling_update!(c.coupling, x, c, a, p)
-    c.steps += 1
-    return nothing
+    return _finish_update!(sol, c, x, a, p)
 end
 
 # The field at the top of the slab, `t̂ = 1`, at the points of `evaluation`, with the coupling's
@@ -850,6 +896,11 @@ function bounded_options(o::O, bound) where {O <: GeometricSolvers.Options}
         Val(fieldcount(O)))...)
 end
 
+_residual_scratch(::Any, x) = similar(x)
+function _residual_scratch(c::SpaceTimeGalerkinCache{T}, x::AbstractVector{T}) where {T}
+    return resize!(c.residual_scratch, length(x))
+end
+
 """
     guess_residual(x, sol, params, int)
 
@@ -859,7 +910,7 @@ evaluated once at `x`, and its Euclidean norm `‖F(x)‖₂` returned. [`step_r
 at the iterate of a solve that eliminates a block.
 """
 function guess_residual(x, sol, params, int)
-    b = similar(x)
+    b = _residual_scratch(cache(int), x)
     residual!(b, x, sol, params, int)
     return norm(b)
 end
@@ -952,9 +1003,6 @@ end
 One solve of the direct linear step with the factorised Jacobian `J` of `lsolver`:
 `x ← x - J⁻¹ rhs`. The status of the solve is not read: a singular or non-finite solve gives a
 solution of `NaN`s, whose residual records the step as not converged and whose state ends the run.
-
-The function is the barrier behind which the type of `lsolver`, which the cache's field does not
-fix, is known. Its arguments are arrays already, so the call at run time boxes nothing.
 """
 function direct_solve!(x::AbstractVector, lsolver::GeometricSolvers.LinearSolver,
         rhs::AbstractVector)
@@ -1014,7 +1062,8 @@ function integrate_step!(sol, history, params,
         push!(c.converged,
             step_converged(
                 last(c.residuals), last(c.initial_residuals), last(c.bounds), options))
-        update!(sol, params, x, int)
+        # The preceding `residual!` call already evaluated `slab_residual!` at the final `x`.
+        _finish_update!(sol, c, x, ansatz(m), problem(int))
         return direct_status(last(c.converged), rfₐ, eltype(c.residuals))
     end
     x = nlsolution(int)
