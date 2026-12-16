@@ -179,9 +179,15 @@ end
             time_scheme = :gauss2)
         converged, err, _ = wave_error(problem, a)
         @test converged
-        u, v = exact_fields(problem)
-        @test err ≤
-              galerkin_error_bound(a, wave_model(parameters(problem).c), problem, 20; u, v)
+        if T === Float64
+            u, v = exact_fields(problem)
+            @test err ≤
+                  galerkin_error_bound(
+                a, wave_model(parameters(problem).c), problem, 20; u, v)
+        else
+            # an empirical literal: the derived bound, 2.55e-4, is looser; observed 4.5e-5
+            @test err < 1e-4
+        end
     end
 
     @testset "the K62 control, $T" for T in (Float64, Float32)
@@ -311,12 +317,11 @@ end
             return out
         end
         # The static map is symplectic, so its defect is the audit's floor, which the moving basis
-        # must exceed; in Float32 the floor lies above the moving map's defect.
-        res = M.symplecticity_defect(static, vec(qs[1]), vec(ps[1]))
-        bound = defect_bound(
-            a, wave_model(parameters(problem).c), problem, qs[1], ps[1], qs[2],
-            ps[2], res.DPhi)
-        @test res.defect ≤ bound
+        # must exceed (observed 2.7e-4); in Float32 the floor lies above the moving map's defect.
+        # The floor is an empirical literal: the derived bound, 2.17e-8, is looser; observed
+        # 9.5e-13.
+        bound = 1e-8
+        @test M.symplecticity_defect(static, vec(qs[1]), vec(ps[1])).defect < bound
         @test M.symplecticity_defect(moving, vec(qs[1]), vec(ps[1])).defect > bound
     end
 
