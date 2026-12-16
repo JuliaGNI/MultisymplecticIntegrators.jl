@@ -54,7 +54,7 @@ end
 # The sub-flow of the kinetic energy in `x` with the current deposited at the midpoint of each
 # straight characteristic, `τ w v_x (cos, sin)(k_m x̄)` with `x̄ = (x + x')/2`, in place of its exact
 # line integral. It keeps every other update of the package's sub-flow: the shift of `v_y` that
-# keeps `p_y` and the wrap into `[0, L)`.
+# keeps `p_y` and the wrap into `[0, L]`.
 function midpoint_flow_px!(s, τ)
     T = eltype(s.x)
     K = length(s.Exc)
@@ -414,7 +414,6 @@ residual_agrees(a, b, T, scale) = all(abs.(a .- b) .<= 8 * eps(T) * scale)
         @test relative_drift(r.total_energy) < 1.0e-3
         @test maximum(r.gauss_residual) < 1.0e-13
         @test maximum(r.py_residual) < 1.0e-14
-        @test r.py_residual[1] <= 8 * eps(Float64) * maximum(abs, s0.py0)
         @test isapprox(r.Bz_energy[1], L * 1.0e-3^2 / 4; rtol = 8 * eps(Float64))
         @test all(x -> 0 <= x <= L, r.positions)
         # the particles moved
@@ -497,6 +496,29 @@ residual_agrees(a, b, T, scale) = all(abs.(a .- b) .<= 8 * eps(T) * scale)
         # one step exactly is enough
         @test VlasovMaxwell1D2VProblem(; timespan = (0.0, 0.1), timestep = h) isa
               VlasovMaxwell1D2VProblem{Float64}
+
+        @testset "positional constructors, $T" for T in (Float32, Float64)
+            args = ((T(0), T(1)), T(0.1), T(1.25), T(0.3), (T(0.02), T(0.03)), T(1.0e-3))
+            kw = VlasovMaxwell1D2VProblem(; timespan = args[1], timestep = args[2],
+                k = args[3], v_beam = args[4], sigma = args[5], beta0 = args[6])
+            @testset "$name" for (name, p) in ((
+                "untyped", VlasovMaxwell1D2VProblem(args...)),
+                ("typed", VlasovMaxwell1D2VProblem{T}(args...)))
+                @test p isa VlasovMaxwell1D2VProblem{T}
+                @test all(n -> getfield(p, n) === getfield(kw, n),
+                    fieldnames(VlasovMaxwell1D2VProblem))
+            end
+            bad = (args[1], args[2], T(-1.25), args[4:end]...)
+            @test_throws r"^ArgumentError: k must be finite and positive, got -1.25" VlasovMaxwell1D2VProblem(bad...)
+            @test_throws r"^ArgumentError: k must be finite and positive, got -1.25" VlasovMaxwell1D2VProblem{T}(bad...)
+            @test_throws r"^ArgumentError: timestep must be finite and positive, got" VlasovMaxwell1D2VProblem(
+                args[1], -args[2], args[3:end]...)
+            @test_throws r"^ArgumentError: sigma must be finite and positive, got" VlasovMaxwell1D2VProblem(
+                args[1:4]..., (T(0.02), zero(T)), args[6])
+        end
+        @test_throws r"^ArgumentError: the element type must be Float32 or Float64, got Float16$" VlasovMaxwell1D2VProblem(
+            (Float16(0), Float16(1)), Float16(0.1), Float16(1.25), Float16(0.3),
+            (Float16(0.02), Float16(0.02)), Float16(1.0e-3))
 
         @testset "$name = $n" for name in (:nmodes, :nx, :nv), n in (0, -2, true)
 

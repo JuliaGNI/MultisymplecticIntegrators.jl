@@ -24,6 +24,11 @@ exact flows over a time `τ` are those of
   integrated exactly along the straight path from `x` to `x'`; then `x'` wraps into `[0, L]` by
   `mod(x', L)`, which rounds to `L` for a tiny negative `x'`.
 
+The four parts are those of the Hamiltonian splitting of N. Crouseilles, L. Einkemmer and E. Faou
+(*J. Comput. Phys.* 283, 224–240, 2015, doi:10.1016/j.jcp.2014.11.029), in the particle form of
+M. Kraus, K. Kormann, P. J. Morrison and E. Sonnendrücker (*J. Plasma Phys.* 83, 905830401, 2017,
+doi:10.1017/S002237781700040X), whose `H_{p_x}` also integrates the current along each path.
+
 One step of size `h` is `H_E(h/2) H_B(h/2) H_{p_y}(h/2) H_{p_x}(h) H_{p_y}(h/2) H_B(h/2) H_E(h/2)`.
 Each flow is exact and symplectic, `p_y` of every particle is kept to round-off, and so is the
 Gauss law, because the exact current of `H_{p_x}` changes `E_x` by the change of the particles'
@@ -264,20 +269,22 @@ end
 
 # The exact flow of `H_{p_y} = ½ Σ w (p_y - A_y(x))²`, along which `x`, `v_y` and `A_y` are fixed.
 function _vm_flow_py!(s::_VMState{T}, τ::T) where {T}
-    (; x, vx, vy, w, Eyc, Eys, cbuf, sbuf, k, L) = s
+    (; x, vx, vy, w, Ac, As, Eyc, Eys, cbuf, sbuf, k, L) = s
     fill!(cbuf, zero(T))
     fill!(sbuf, zero(T))
     j0 = zero(T)
     @inbounds for p in eachindex(x)
-        _, Bz = _vm_potential(s, x[p])
-        vx[p] += τ * vy[p] * Bz
         wy = w[p] * vy[p]
         j0 += wy
+        Bz = zero(T)
         for m in eachindex(cbuf)
-            sm, cm = sincos(m * k * x[p])
+            km = m * k
+            sm, cm = sincos(km * x[p])
+            Bz += km * (As[m] * cm - Ac[m] * sm)
             cbuf[m] += wy * cm
             sbuf[m] += wy * sm
         end
+        vx[p] += τ * vy[p] * Bz
     end
     s.Ey0 -= τ * j0 / L
     jscale = 2 * τ / L

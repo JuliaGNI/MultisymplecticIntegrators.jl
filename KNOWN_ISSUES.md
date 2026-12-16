@@ -1317,25 +1317,24 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - location: `src/couplings/vlasov_maxwell_splitting.jl` `sbz += (m * k)^2 * (Ac[m]^2 + As[m]^2)`
 - evidence: the seed `A^s_1 = beta0/k` squares to `Inf` while `(m k)^2` underflows to `0`, so
   `Bz_energy` and `total_energy` are `NaN` from the first entry; the run throws no error, because
-  the state stays finite. `integrate(VlasovMaxwell1D2VProblem(; timespan = (0, 1),
-  timestep = 0.1, k), VlasovMaxwellSplitting(; nx = 8, nv = 16))` (Julia 1.13.5) gives
-  `Bz_energy[1] = NaN` at `k = 1e-200` (`Float64`) and `k = 1f-25` (`Float32`), and
-  `Bz_energy[1] = 1.57e144`, `total_energy[1] = Inf`, at `k = 1e-150`. The problem refuses only a
+  the state stays finite. `integrate(VlasovMaxwell1D2VProblem(; timespan, timestep = 0.1, k),
+  VlasovMaxwellSplitting(; nx = 8, nv = 16))` (Julia 1.13.5) gives `Bz_energy[1] = NaN` at
+  `timespan = (0, 1)`, `k = 1e-200` (`Float64`) and at `timespan = (0f0, 1f0)`, `k = 1f-25`
+  (`Float32`), and `Bz_energy[1] = 1.57e144`, `total_energy[1] = Inf`, at `timespan = (0, 1)`,
+  `k = 1e-150`. The problem refuses only a
   `k` whose period `2π/k` is not finite. A fix forms `E_Bz` from `(m k A^{c,s}_m)^2`, or the
   constructor refuses a `k` below the range where the seed's energy is finite.
 - kind: found late
 - found: 2026-12-15
 
-### K156 · The positional constructors of `VlasovMaxwell1D2VProblem` and `LowVlasovProblem` skip every guard of their keyword constructors.
+### K156 · The positional constructor of `LowVlasovProblem` skips every guard of its keyword constructor.
 
-- location: `src/problems/vlasov_maxwell_1d2v.jl` `struct VlasovMaxwell1D2VProblem{T <: AbstractFloat}`
-- evidence: both structs keep Julia's default positional constructor, and the guards run only in
-  the keyword one. `VlasovMaxwell1D2VProblem((0.0, 1.0), 0.1, -1.25, 0.3, (0.02, 0.02), 1.0e-3)`
-  builds a problem with `xspan = (0.0, -5.03)`, and `integrate` with
-  `VlasovMaxwellSplitting(; nx = 8, nv = 16)` runs it to `t = 1` with a position of `-0.33`.
+- location: `src/problems/low_vlasov_problem.jl` `struct LowVlasovProblem{T <: AbstractFloat, F0, PT}`
+- evidence: the struct keeps Julia's default positional constructor, and the guards run only in
+  the keyword one.
   `LowVlasovProblem((x, v) -> 1.0, NamedTuple(), (0.0, 1.0), -0.1, (1.0, 0.0), (0.0, 0.0))`
   builds a problem with `timestep = -0.1` and `xspan = (1.0, 0.0)` (Julia 1.13.5). A fix moves the
-  guards into an inner constructor of each struct.
+  guards into an inner constructor, as `VlasovMaxwell1D2VProblem` has them.
 - kind: found late
 - found: 2026-12-15
 
