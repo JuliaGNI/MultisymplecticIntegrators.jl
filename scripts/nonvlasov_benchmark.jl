@@ -76,12 +76,15 @@ end
 # Smooth graded periodic mesh on `[a, b]` concentrating cells near `x_center`.
 function _graded_periodic_mesh(ncells_x::Integer, xspan::Tuple{Real, Real}, x_center::Real;
         beta::Real = 0.65)
+    abs(beta) < 1 || throw(ArgumentError("need |beta| < 1 for monotonic mesh, got $beta"))
     a, b = Float64(xspan[1]), Float64(xspan[2])
     L = b - a
+    s0 = (Float64(x_center) - a) / L
+    offset = sin(2π * s0)
     pts = Vector{Float64}(undef, ncells_x + 1)
     for i in 0:ncells_x
         s = i / ncells_x
-        pts[i + 1] = a + L * (s - beta * sin(2π * (s - (x_center - a) / L)) / (2π))
+        pts[i + 1] = a + L * (s - beta * (sin(2π * (s - s0)) + offset) / (2π))
     end
     pts[1] = a
     pts[end] = b
@@ -1395,11 +1398,28 @@ end
 _fmt(x::Real) = isfinite(x) ? @sprintf("%.2e", Float64(x)) : "—"
 _fmt(x) = string(x)
 
+const _PROBLEM_DISPLAY = Dict{String, String}(
+    "wave" => "Wave",
+    "vector_wave" => "VectorWave",
+    "periodic_vector_wave" => "PeriodicVectorWave",
+    "sine_gordon" => "SineGordon",
+    "linear_transport" => "LinearTransport",
+    "linear_layer" => "LinearLayer",
+    "separable" => "Separable φ⁴")
+
+function _problem_title(records::Vector{Dict{String, Any}})
+    names = [get(_PROBLEM_DISPLAY, p, p)
+             for p in sort(unique(String(r["problem"]) for r in records))]
+    length(names) <= 3 && return join(names, ", ")
+    return "Wave, Klein–Gordon, Transport & Separable PDEs"
+end
+
 function write_nonvlasov_report(records::Vector{Dict{String, Any}}, tag::String)
     path = joinpath(RESULTS_DIR[], "summary_$(tag).md")
+    ptitle = _problem_title(records)
     atomic_write(path) do tmp
         open(tmp, "w") do io
-            println(io, "# Non-Vlasov Physics & Structure Benchmark — `$(tag)`\n")
+            println(io, "# $(ptitle) — Physics & Structure Benchmark (`$(tag)`)\n")
             println(io,
                 "Wall-time and allocation measurements are not part of this benchmark. " *
                 "`field err` is the error at the final time, in the norm that `error kind` " *
@@ -1453,10 +1473,11 @@ function render_nonvlasov_figures(records::Vector{Dict{String, Any}}, tag::Strin
         times = [Float64.(r["t"]) for r in with_e]
         errs = [Float64.(r["energy_series"]) for r in with_e]
         labels = [String(r["label"]) for r in with_e]
+        ptitle = _problem_title(with_e)
         p_e = joinpath(RESULTS_DIR[], "energy_$(tag).pdf")
         atomic_write(p_e) do tmp
             MultisymplecticIntegrators.Diagnostics.plot_energy_error(times, errs;
-                labels, title = "Non-Vlasov energy error ($(tag))", path = tmp)
+                labels, title = "$(ptitle): Energy Error ($(tag))", path = tmp)
         end
         push!(paths, p_e)
     end
@@ -1469,7 +1490,8 @@ function render_nonvlasov_figures(records::Vector{Dict{String, Any}}, tag::Strin
                 fig = Figure(; size = (760, 420))
                 ax = Axis(fig[1, 1]; xlabel = "Anchor / inertia weight μ",
                     ylabel = "Max relative energy deviation", xscale = log10,
-                    yscale = log10, title = "Anchor / inertia physical bias")
+                    yscale = log10,
+                    title = "LinearLayer Airy & 2D Separable φ⁴: Physical vs. Modified Energy")
                 for mname in sort(unique(r["method"] for r in anc))
                     sub = sort(
                         filter(r -> r["method"] == mname && r["physics"]["mu"] > 0,
@@ -1507,7 +1529,7 @@ function main(args)
         ("--tag", "--problem", "--method", "--figures"))
     tag_str = get(options, "--tag", "smoke")
     if tag_str == "selfcheck"
-        banner("nonvlasov benchmark: running self-checks and negative controls")
+        banner("variational PDE benchmark: running self-checks and negative controls")
         selfcheck_spectral_oracles()
         selfcheck_physics_diagnostics()
         return 0
@@ -1523,9 +1545,9 @@ function main(args)
         ok_tag && ok_prob && ok_meth && ok_pos
     end
     isempty(selected) && throw(ArgumentError(
-        "no non-Vlasov benchmark case matched tag=$(tag_str), options=$(options)"))
+        "no variational PDE benchmark case matched tag=$(tag_str), options=$(options)"))
 
-    banner("nonvlasov benchmark: $(length(selected)) case(s) into $(RUNS_DIR[])")
+    banner("variational PDE benchmark: $(length(selected)) case(s) into $(RUNS_DIR[])")
     records = Dict{String, Any}[]
     for c in selected
         rec = try
