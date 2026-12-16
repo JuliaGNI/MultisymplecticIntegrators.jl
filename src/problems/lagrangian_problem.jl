@@ -199,9 +199,15 @@ A closed form that returns a number gives every component that number; one that 
 supplies the components' values.
 """
 function field_exact(f, D::Integer)
+    d_count = Int(D)
     return function (t, x, params)
-        points = x isa AbstractVector ? x : (x,)
-        return vec([_field_component(f(t, xi, params), d) for xi in points, d in 1:D])
+        if x isa AbstractVector
+            vals = [f(t, xi, params) for xi in x]
+            d_count == 1 && eltype(vals) <: Number && return vals
+            return vec([_field_component(v, d) for v in vals, d in 1:d_count])
+        end
+        v = f(t, x, params)
+        return [_field_component(v, d) for d in 1:d_count]
     end
 end
 
