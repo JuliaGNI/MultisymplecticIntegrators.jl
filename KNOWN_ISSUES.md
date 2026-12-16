@@ -1308,3 +1308,66 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   has them; a term that is too low at a jump can only reject a step.
 - kind: defect
 - found: #125, the decision that `MethodOfLines` stops at and judges by `8 eps(T) + β`, as #121
+
+### K158 · `SpatialELMAnsatz` builds a basis of no function, with no error, on a span whose nodes its element type does not resolve.
+
+- location: `src/ansatz/spatial_elm.jl` `function _orthonormal_basis(`
+- evidence: `SpatialELMAnsatz(xspan = (1.0f7, 1.0f7 + 1), nfeatures = 8, features = :tanh)` gives
+  `nspace_functions == 0`, on 2 distinct nodes of 128, and `integrate` on that span then throws
+  `MethodError: zero(::Type{Any})`; `(1.0f8, 1.0f8 + 64)` gives `r = 7` on 9 distinct nodes, and
+  `(0.0, 5e-324)` in `Float64` gives `r = 0`. The docstring places such a span outside the domain
+  of the ansatz, and the constructor has no guard: a fix refuses `r == 0`, or a span whose nodes
+  coincide, with an `ArgumentError`.
+- kind: found late
+- found: 2026-12-16, the critic of the pull request that adds `SpatialELMAnsatz`
+
+### K159 · `InflowOutflow()` is a `BoundaryCondition` that the other ansätze accept by type, and a `TensorBSplineAnsatz` with it throws a `MethodError` from SimpleSplines.
+
+- location: `src/ansatz/spatial_elm.jl` `struct InflowOutflow <: BoundaryCondition end`
+- evidence: `integrate(LinearTransport.problem(), SpaceTimeGalerkin(TensorBSplineAnsatz(degree = 2,
+  ncells = (2, 10), xspan = (-0.5, 0.5), x_boundary = InflowOutflow()), CoefficientRestriction()))`
+  throws `MethodError: no method matching constraint_coefficients(::InflowOutflow)`, where a
+  boundary kind that the ansatz does not take gives an `ArgumentError`.
+- kind: found late
+- found: 2026-12-16, the critic of the pull request that adds `SpatialELMAnsatz`
+
+### K160 · No test reaches the cut of the two `InflowOutflow()` bases to their common rank where the two ranks differ.
+
+- location: `src/ansatz/spatial_elm.jl` `r = min(size(Φ, 2), size(Φ2, 2))`
+- evidence: the transported-Gaussian test takes `:periodic_rbf` with `nfeatures = 16`, whose two
+  ranks are equal (15 and 15 in `Float64`, 13 and 13 in `Float32`). The ranks differ for `:tanh`
+  with `nfeatures = 8` in `Float32` (7 and 8), `:snake` with 12 in `Float32` (8 and 9) and `:silu`
+  with 40 in `Float64` (16 and 17). The mutant that drops the cut of the second basis survives
+  `test/ansatz/spatial_elm.jl` and `test/verification/spatial_elm.jl`.
+- kind: missing test
+- found: 2026-12-16, the critic of the pull request that adds `SpatialELMAnsatz`
+
+### K161 · The one-feature test of `SpatialELMAnsatz` accepts a basis of no function on the rule of one cell of one node.
+
+- location: `test/ansatz/spatial_elm.jl` `@test M.nspace_functions(b) ≤ 1`
+- evidence: the assertion holds at `nspace_functions(b) == 0` too, the empty basis that no family
+  produces here; the code gives 1 for every family, boundary kind and precision on `ncells = 1`,
+  `n = 1`. A fix asserts `== 1`.
+- kind: missing test
+- found: 2026-12-16, the critic of the pull request that adds `SpatialELMAnsatz`
+
+### K162 · The equal-DOF record of `SpatialELMAnsatz` and `TensorBSplineAnsatz` carries no energy drift and no conditioning.
+
+- location: `test/verification/spatial_elm.jl` `summary = pareto_frontier_summary(collect(records))`
+- evidence: each record holds `label`, `dof` and `error` only, so `pareto_frontier_summary` prints
+  `rel_dE`, `cond_M`, `R_perp` and `symp_defect` as `NaN` for both runs. The record compares the
+  two ansätze by their degrees of freedom and their errors alone.
+- kind: missing test
+- found: 2026-12-16, the critic of the pull request that adds `SpatialELMAnsatz`
+
+### K163 · The `bcs_function` of the example problems allocates at every call, and the lifts of the slab couplings call it once per time node.
+
+- location: `src/problems/lagrangian_problem.jl` `function field_side_data(`
+- evidence: `field_side_data` evaluates `u`, `v` and `w` of the exact solution at both ends per
+  call, and returns them as arrays. After a warm-up,
+  `@allocated` of one call is 672 bytes for `Wave.problem()` and `SineGordon.problem()` and 768
+  bytes for `LinearTransport.problem()` (Julia 1.13.5). The lifts of the hard-constraint lifting,
+  of the weak multipliers and of `SpatialELMAnsatz` under `Dirichlet()` and `InflowOutflow()` call
+  it at each time node of each residual evaluation.
+- kind: defect
+- found: 2026-12-16, the branch verifier of the pull request that adds `SpatialELMAnsatz`

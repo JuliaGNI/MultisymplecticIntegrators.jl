@@ -86,7 +86,8 @@ feature is `σ(w_j (2s - 1) + b_j)` with the input weights
 The ansatz takes `Float32` or `Float64`, from the type of `xspan`. The features act on `s`, so the
 drawn parameters and `r` do not depend on `L`; `Φ` scales as `L^(-1/2)` and its derivative as
 `L^(-3/2)`, and a span on which either leaves the normal range of the type is outside the domain of
-the ansatz.
+the ansatz. So is a span whose ends are so large against `L` that the type does not resolve the
+nodes of the rule: the nodes then coincide, and the basis loses rank, down to no function at all.
 
 ```julia
 ansatz = SpatialELMAnsatz(xspan = (0.0, 1.0), nfeatures = 20, features = :silu,
