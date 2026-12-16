@@ -36,11 +36,7 @@ else
         @testset "T = $T, D = $D, forced = $forced" for T in QUALITY_TYPES,
             D in QUALITY_COMPONENTS, forced in QUALITY_FORCED
             int, args = quality_entry(make, T, D, forced)
-            if name == "box scheme"
-                @test_broken isempty(residual_reports(args))  # issue #70, K61
-            else
-                @test isempty(residual_reports(args))
-            end
+            @test isempty(residual_reports(args))
             @test isempty(cache_reports(int, T))
         end
     end
