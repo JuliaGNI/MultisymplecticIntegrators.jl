@@ -1367,18 +1367,3 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   and throws an `ArgumentError` that names the loading.
 - kind: found late
 - found: 2026-12-15
-
-### K168 · The Type-2 field solve stops with an `ArgumentError` at a trial field whose Jacobian is singular, also when a regular field solves the slab.
-
-- location: `src/couplings/vlasov_genfun.jl` `function _field_residual!(`
-- evidence: `_field_residual!` calls `_particle_step`, so the refusal of a singular or non-finite
-  Type-2 Jacobian also runs at each trial field of the Newton solve, not only at the field that
-  moves the particles. One particle `(x, v, w) = (0, π + 1, 2π)` on `xspan = (0, 2π)`,
-  `nmodes = 1`, `timestep = 1`: the initial guess `P(X_n) = (2, 0)` gives
-  `1 + (h²/2) φ''(0) = 0`, and `integrate` throws "the Type-2 step of timestep 1.0 at x = 0.0
-  has a singular or non-finite Jacobian, … = 0.0", while the field `(0, 2)` gives the
-  determinant `1` and a Gauss residual of `1.2e-16` (Julia 1.13.5, GeometricSolvers 0.1.9). A
-  fix keeps the refusal for the field that moves the particles and lets the solve handle a
-  singular trial field, which changes the refusal that #129 decided.
-- kind: defect
-- found: #129, the decision that a Type-2 step with a singular or non-finite Jacobian is refused

@@ -595,8 +595,15 @@ keeping.
   histories, the coefficients of every step, the final particles, and the smallest caustic margin
   of the particle steps, `det(I - (h/2) J H_G)` for the Poincaré couplings, as `min_caustic` and
   `caustic_free`; a step across a caustic is reported, not refused, but `Type2GeneratingVlasov`
-  refuses a step whose Jacobian determinant `1 + (h²/2) φ''(xₙ)` is zero or not finite with an
-  `ArgumentError`. The potential `φ` of these couplings is `-ϕ` of the Low problems. The methods
+  refuses a step whose Jacobian determinant `1 + (h²/2) φ''(xₙ)` is zero or not finite at the
+  field that moves the particles, after the field solve, with an `ArgumentError`. Inside the field
+  solve, a trial field at which a Type-2 step is singular or not finite gives a `NaN` residual, so
+  GeometricSolvers' line search backtracks from it; when the Poisson guess `P(Xₙ)` itself gives
+  one, so that the solve ends `NONFINITE` at 0 iterations, the step solves again from the zero
+  field, where every Type-2 determinant is 1. A slab whose guess is singular but that has a
+  regular root is therefore solved, not refused: one particle with `(x, v, w) = (0, π + 1, 2π)`
+  on `xspan = (0, 2π)`, one mode, `h = 1`, reaches the field `(a₁, b₁) = (0, 2)`. The potential `φ` of these couplings is `-ϕ` of the Low
+  problems. The methods
   run in `Float32` and `Float64`; a `BigFloat` problem is refused.
   On strong Landau damping (`alpha = 0.25`, 3000 Halton particles, 6 modes, `h = 0.1` to
   `t = 15`) the relative energy drift of the four couplings is between `7.3e-5` and `2.8e-4`, and

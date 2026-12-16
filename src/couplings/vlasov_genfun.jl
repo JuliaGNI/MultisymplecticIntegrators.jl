@@ -94,7 +94,10 @@ The type-2 generating-function slab coupling of a [`GeneratingFunctionVlasovAnsa
 
 with the midpoint `X_m = (x_n + x_{n+1})/2`. `min_caustic` is the determinant
 `1 + (h²/2) φ''(x_n)` of the step's 2 × 2 Newton matrix; a step where it is negative is reported
-there, not refused, and a step where it is zero or not finite is refused with an `ArgumentError`.
+there, not refused. A step where it is zero or not finite at the field that moves the particles is
+refused with an `ArgumentError`. Inside the field solve, such a trial field gives a `NaN`
+residual, from which the line search backtracks; where the guess `P(X_n)` gives one, the solve
+starts again from the zero field, where every determinant is 1.
 
 $(_GENFUN_FIELD_DOC)
 """
@@ -361,22 +364,26 @@ function _particle_step(
     z = zero(promote_type(eltype(θ), typeof(x0), typeof(v0)))
     r1, r2 = _type2_residual(f, θ, x0, v0, z, z, h)
     dx, dv, detm = _solve2(_type2_matrix(f, θ, x0, h), r1, r2)
-    margin = value(detm)
-    (isfinite(margin) && !iszero(margin)) || throw(ArgumentError(
-        "the Type-2 step of timestep $(value(h)) at x = $(value(x0)) has a singular or " *
-        "non-finite Jacobian, 1 + (h²/2) φ''(x) = $margin; lower the timestep"))
     dx = -dx
     dv = -dv
-    return x0 + dx, v0 + dv, dx / 2, margin, true
+    return x0 + dx, v0 + dv, dx / 2, value(detm), true
 end
 
-# The residual `θ - P(X_m(θ))` of the slab coefficients, in place.
+# Whether a particle step of caustic determinant `margin` is regular: a Type-2 step needs
+# `1 + (h²/2) φ''(x_n)` finite and not zero, and the steps of the other couplings always are.
+_regular_step(::Type2GeneratingVlasov, margin) = isfinite(margin) && !iszero(margin)
+_regular_step(::_GenFunCoupling, margin) = true
+
+# The residual `θ - P(X_m(θ))` of the slab coefficients, in place. A trial field at which a
+# particle step is not regular has no midpoints, so its residual is `NaN`: the solver's line search
+# backtracks from it, and at the guess the solve ends with `NONFINITE`.
 function _field_residual!(y::AbstractVector, θ::AbstractVector, c::_GenFunCoupling,
         f::_FourierField1D, X::AbstractVector, V::AbstractVector, w::AbstractVector, h,
         maxit::Int)
     fill!(y, zero(eltype(y)))
     for p in eachindex(X, V, w)
-        _, _, dm, _, _ = _particle_step(c, f, θ, X[p], V[p], h, maxit)
+        _, _, dm, caustic, _ = _particle_step(c, f, θ, X[p], V[p], h, maxit)
+        _regular_step(c, caustic) || return fill!(y, convert(eltype(y), NaN))
         _accumulate_modes!(y, f, X[p], w[p], dm)
     end
     _modes_to_coefficients!(y, f)
@@ -419,7 +426,8 @@ Returns a named tuple:
   docstring of `C` defines: `det(I - (h/2) J H_G)` at the converged midpoint for
   `PoincareGeneratingVlasov`, `1 + (h²/2) φ''(x_n)` for `Type2GeneratingVlasov` and `1` for
   `ComposedFlowMapVlasov`; and `caustic_free = min_caustic > 0`. A step across a caustic is
-  reported here, not refused; a Type-2 step whose determinant is zero or not finite is refused.
+  reported here, not refused; a Type-2 step whose determinant is zero or not finite at the field
+  that moves the particles is refused.
 - `max_iterations`: the largest Newton count of a field solve.
 - `converged`: `true` when every field solve reports convergence and every particle solve meets
   its stop. An unconverged solve sets it to `false`, and the run goes on.
@@ -505,6 +513,12 @@ function _integrate_genfun(problem::LowVlasovProblem{T}, a::GeneratingFunctionVl
         options = GeometricSolvers.Options(T; f_abstol = tol, f_reltol = zero(T),
             max_iterations = c.max_iterations, norm = GeometricSolvers.MaxNorm())
         θ, status = field_solve(residual, guess, newton, nothing; options)
+        if status.code === GeometricSolvers.NONFINITE && iszero(status.iterations)
+            # The residual at the guess `P(X_n)` is not finite, as where a Type-2 step is not
+            # regular there; the zero field, where every Type-2 determinant is 1, is the guess of
+            # a second solve.
+            θ, status = field_solve(residual, zero(guess), newton, nothing; options)
+        end
         max_it_used = max(max_it_used, Int(status.iterations))
         all_converged &= status.code === GeometricSolvers.SUCCESS
         copyto!(view(coefficients, :, step), θ)
@@ -513,6 +527,9 @@ function _integrate_genfun(problem::LowVlasovProblem{T}, a::GeneratingFunctionVl
         for p in eachindex(X, V, w)
             x1, v1, dm, caustic, particle_converged = _particle_step(
                 c, field, θ, X[p], V[p], h, particle_iterations)
+            _regular_step(c, caustic) || throw(ArgumentError(
+                "the Type-2 step of timestep $h at x = $(X[p]) has a singular or non-finite " *
+                "Jacobian, 1 + (h²/2) φ''(x) = $caustic; lower the timestep"))
             _accumulate_modes!(pm, field, X[p], w[p], dm)
             min_caustic = min(min_caustic, caustic)
             all_converged &= particle_converged

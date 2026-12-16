@@ -363,12 +363,46 @@ end
         @test abs(margin(c2, 1.2) - caustic_margin([d2 0; 0 1], T(1.2)).det_margin) ≤
               8 * eps(T)
         # At h = 1 the Type-2 determinant `1 + (h²/2) φ''(0) = 1 - h²` is exactly zero, `k_1 = 1`
-        # being exact in T; the step is refused, whatever the velocity.
+        # being exact in T; the step is not regular, whatever the velocity.
+        for v0 in (zero(T), one(T))
+            m0 = M._particle_step(Type2GeneratingVlasov(), f, θ, zero(T), v0, one(T))[4]
+            @test iszero(m0)
+            @test !M._regular_step(Type2GeneratingVlasov(), m0)
+        end
+    end
+
+    # One particle `(0, v0, 2π)` on `(0, 2π)` with one mode: its Poisson guess `(2, 0)` has
+    # `φ''(0) = -2`, so the Type-2 determinant at h = 1 is exactly zero at that field.
+    @testset "A singular Type-2 field, $T" for T in (Float64, Float32)
+        problem = LowVlasovProblem(; initial_distribution = (x, v, p) -> exp(-v^2 / 2),
+            timespan = (zero(T), one(T)), timestep = one(T), xspan = (zero(T), T(2π)),
+            vspan = (T(-10), T(10)))
+        one_particle(v0) = GeneratingFunctionVlasovAnsatz(; nmodes = 1,
+            sampler = StoredSampler((; positions = T[0], velocities = T[v0],
+                weights = [T(2π)])))
+        # The field that moves the particles is refused, whatever the velocity: here the solve
+        # returns its guess.
+        guess_solve = (residual, guess, method, cache; options) -> (
+            copy(guess), (; iterations = 0, code = M.GeometricSolvers.SUCCESS))
         for v0 in (zero(T), one(T))
             @test throws_argument(
                 r"^the Type-2 step of timestep 1\.0 at x = 0\.0 has a singular or non-finite",
-                () -> M._particle_step(Type2GeneratingVlasov(), f, θ, zero(T), v0, one(T)))
+                () -> M._integrate_genfun(
+                    problem, one_particle(v0), Type2GeneratingVlasov(),
+                    M._PARTICLE_ITERATIONS, guess_solve))
         end
+        # At v0 = π + 1 the singular guess ends the first solve with `NONFINITE`, and the second,
+        # from the zero field, reaches the root `(0, 2)`: the particle moves to x = π with
+        # v = π - 1, X_m = π/2, and `I - ∂P/∂θ = [(π+1)/2 -1/2; 0 1]`, whose inverse has the row
+        # sums `(3/2)/((π+1)/2) < 1` and `1`. So θ is within the Gauss residual `g` of the root,
+        # and the determinant `1 - a_1/2` within `g/2` of 1, each up to a few roundings.
+        (; run, tols) = run_with_tols(problem, one_particle(T(π) + 1), Type2GeneratingVlasov())
+        g = run.gauss_residual[2]
+        @test length(tols) == 2
+        @test run.converged
+        @test g ≤ tols[end]
+        @test maximum(abs.(run.coefficients[:, 1] .- T[0, 2])) ≤ g + 16 * eps(T)
+        @test abs(run.min_caustic - 1) ≤ g / 2 + 8 * eps(T)
     end
 
     @testset "Self-consistent runs: $name" for name in ("poincare2", "poincare4", "type2")
