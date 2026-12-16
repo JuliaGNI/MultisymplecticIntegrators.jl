@@ -134,13 +134,15 @@ end
 
 # Deposit 2D particle weights onto tensor periodic B-splines and solve the zero-mean 2D Poisson
 # equation `Kx * Phi * My + Mx * Phi * Ky = b1_2d - R` in place via Kronecker eigendecomposition.
+# When `compute_residual` is false, skips the Gauss-residual products and returns `(T(0.5) * ep, zero(T))`.
 function _low2d_deposit_and_poisson!(
         Phi::Matrix{T}, R::Matrix{T}, G::Matrix{T}, Tmp::Matrix{T}, Hat::Matrix{T},
         bx_vals::Vector{T}, by_vals::Vector{T}, xbasis, ybasis,
         Mx::Matrix{T}, Kx::Matrix{T}, My::Matrix{T}, Ky::Matrix{T},
         Ux::Matrix{T}, Uy::Matrix{T}, lam_x::Vector{T}, lam_y::Vector{T},
         b1_2d::Matrix{T}, inv_lam::Matrix{T},
-        X::Vector{T}, Y::Vector{T}, w::Vector{T}) where {T <: AbstractFloat}
+        X::Vector{T}, Y::Vector{T}, w::Vector{T};
+        compute_residual::Bool = true) where {T <: AbstractFloat}
     dx = degree(xbasis)
     dy = degree(ybasis)
     nx = size(Phi, 1)
@@ -177,6 +179,9 @@ function _low2d_deposit_and_poisson!(
     end
     mul!(Tmp, Ux, Hat)
     mul!(Phi, Tmp, transpose(Uy))
+    if !compute_residual
+        return T(0.5) * ep, zero(T)
+    end
     # Exact discrete 2D Gauss residual ||Kx * Phi * My + Mx * Phi * Ky - G||_inf
     mul!(Tmp, Kx, Phi)
     mul!(Hat, Tmp, My)
@@ -396,7 +401,8 @@ function _low2d_step_midpoint!(
         iters = k
         _low2d_deposit_and_poisson!(
             Phi, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
-            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, Xb, Yb, w)
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, Xb, Yb, w;
+            compute_residual = false)
         # The change of the displacement X̄ - X is `h²/4` times the change of ∇ϕ̄ passed through
         # the Lorentz solve, which carries no rounding of `|X|`, so the test stays meaningful far
         # from the origin.
@@ -481,7 +487,8 @@ function _low2d_step_energy_conserving!(
         iters = k
         _low2d_deposit_and_poisson!(
             Phi1, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
-            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X1, Y1, w)
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X1, Y1, w;
+            compute_residual = false)
         @inbounds for i in eachindex(Phi0, Phi1, Phi_avg)
             Phi_avg[i] = T(0.5) * (Phi0[i] + Phi1[i])
         end
@@ -550,14 +557,106 @@ function _low2d_step_gauss4!(
         xa::T, Lx::T, ya::T, Ly::T, h::T, tol::T, max_iters::Int,
         B0::T) where {T <: AbstractFloat}
     s3 = sqrt(T(3))
+    half_h = T(0.5) * h
+    ω = -B0
+    if iszero(ω)
+        # Unmagnetised real-arithmetic fast path: stage positions satisfy
+        # X_i = X + c_i h V + h² (A² F)_i without complex 2×2 solves.
+        c1 = T(0.5) - s3 / T(6)
+        c2 = T(0.5) + s3 / T(6)
+        a2_11 = one(T) / T(24)
+        a2_12 = one(T) / T(8) - s3 / T(12)
+        a2_21 = one(T) / T(8) + s3 / T(12)
+        a2_22 = a2_11
+        ba1 = T(0.25) + s3 / T(12)
+        ba2 = T(0.25) - s3 / T(12)
+        c1h = c1 * h
+        c2h = c2 * h
+        h2 = h * h
+
+        @inbounds for p in eachindex(X, Y, Vx, Vy, X1, Y1, X2, Y2, Fx1, Fy1, Fx2, Fy2)
+            X1[p] = X[p] + c1h * Vx[p]
+            Y1[p] = Y[p] + c1h * Vy[p]
+            X2[p] = X[p] + c2h * Vx[p]
+            Y2[p] = Y[p] + c2h * Vy[p]
+            Fx1[p] = zero(T)
+            Fy1[p] = zero(T)
+            Fx2[p] = zero(T)
+            Fy2[p] = zero(T)
+        end
+        iters = 0
+        step_conv = false
+        for k in 1:max_iters
+            iters = k
+            _low2d_deposit_and_poisson!(
+                Phi1, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
+                Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X1, Y1, w;
+                compute_residual = false)
+            _low2d_deposit_and_poisson!(
+                Phi2, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
+                Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X2, Y2, w;
+                compute_residual = false)
+            max_diff = zero(T)
+            @inbounds for p in eachindex(X, Y, Vx, Vy, X1, Y1, X2, Y2, Fx1, Fy1, Fx2, Fy2)
+                fx1, fy1 = _low2d_eval_grad_point!(
+                    bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi1, X1[p], Y1[p])
+                fx2, fy2 = _low2d_eval_grad_point!(
+                    bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi2, X2[p], Y2[p])
+                dfx1 = fx1 - Fx1[p]
+                dfy1 = fy1 - Fy1[p]
+                dfx2 = fx2 - Fx2[p]
+                dfy2 = fy2 - Fy2[p]
+                d = h2 * max(abs(a2_11 * dfx1 + a2_12 * dfx2),
+                    abs(a2_11 * dfy1 + a2_12 * dfy2),
+                    abs(a2_21 * dfx1 + a2_22 * dfx2),
+                    abs(a2_21 * dfy1 + a2_22 * dfy2))
+                if d > max_diff
+                    max_diff = d
+                end
+                Fx1[p] = fx1
+                Fy1[p] = fy1
+                Fx2[p] = fx2
+                Fy2[p] = fy2
+                X1[p] = X[p] + c1h * Vx[p] + h2 * (a2_11 * fx1 + a2_12 * fx2)
+                Y1[p] = Y[p] + c1h * Vy[p] + h2 * (a2_11 * fy1 + a2_12 * fy2)
+                X2[p] = X[p] + c2h * Vx[p] + h2 * (a2_21 * fx1 + a2_22 * fx2)
+                Y2[p] = Y[p] + c2h * Vy[p] + h2 * (a2_21 * fy1 + a2_22 * fy2)
+            end
+            if max_diff ≤ tol
+                step_conv = true
+                break
+            end
+        end
+        _, g1 = _low2d_deposit_and_poisson!(
+            Phi1, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X1, Y1, w)
+        _, g2 = _low2d_deposit_and_poisson!(
+            Phi2, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X2, Y2, w)
+        step_g = max(g1, g2)
+        @inbounds for p in eachindex(X, Y, Vx, Vy, X1, Y1, X2, Y2)
+            fx1, fy1 = _low2d_eval_grad_point!(
+                bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi1, X1[p], Y1[p])
+            fx2, fy2 = _low2d_eval_grad_point!(
+                bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi2, X2[p], Y2[p])
+            X[p] = xa + mod(X[p] + h * Vx[p] + h2 * (ba1 * fx1 + ba2 * fx2) - xa, Lx)
+            Y[p] = ya + mod(Y[p] + h * Vy[p] + h2 * (ba1 * fy1 + ba2 * fy2) - ya, Ly)
+            Vx[p] += half_h * (fx1 + fx2)
+            Vy[p] += half_h * (fy1 + fy2)
+        end
+        ep, gp = _low2d_deposit_and_poisson!(
+            Phi, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X, Y, w)
+        step_g = max(step_g, gp)
+        ek, px, py = _low2d_kinetic_and_momentum(w, Vx, Vy)
+        return ep, ek, px, py, step_g, iters, step_conv
+    end
     a11 = T(0.25)
     a12 = T(0.25) - s3 / T(6)
     a21 = T(0.25) + s3 / T(6)
     a22 = a11
-    half_h = T(0.5) * h
     # Complex Lorentz form: v = vx + i vy, v̇ = f - i ω v with ω = -B0 (q = -1).
     # Stage velocities satisfy (I + i h ω A) [V1; V2] = [r1; r2]; precompute 2×2 inverse once.
-    ω = -B0
     i_hω = Complex{T}(zero(T), h * ω)
     c11 = one(Complex{T}) + i_hω * a11
     c12 = i_hω * a12
@@ -592,10 +691,12 @@ function _low2d_step_gauss4!(
         iters = k
         _low2d_deposit_and_poisson!(
             Phi1, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
-            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X1, Y1, w)
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X1, Y1, w;
+            compute_residual = false)
         _low2d_deposit_and_poisson!(
             Phi2, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
-            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X2, Y2, w)
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X2, Y2, w;
+            compute_residual = false)
         # The change of each stage displacement Xᵢ - X is `h A` times the change of the stage
         # velocities, which the Lorentz solve takes from the change of `h A F` alone; it carries no
         # rounding of `|X|`, so the test stays meaningful far from the origin.
