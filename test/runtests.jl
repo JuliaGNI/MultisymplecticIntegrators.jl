@@ -48,6 +48,7 @@ const TESTS = [
         "Symbolic ansatz" => "ansatz/symbolic.jl",
         "Network ansatz" => "ansatz/network.jl",
         "Network ansatz: cases" => "ansatz/network_cases.jl",
+        "Spatial ELM ansatz" => "ansatz/spatial_elm.jl",
         "Variational functional tensor train" => "ansatz/variational_ftt.jl",
         "Rational-Chebyshev KvH ansatz" => "ansatz/rational_chebyshev_kvh.jl",
         "Nested symbolic ansatz" => "ansatz/nested_symbolic.jl"
@@ -70,6 +71,7 @@ const TESTS = [
         "Property: symmetry" => "verification/properties/symmetry.jl",
         "Manufactured solutions" => "verification/manufactured.jl",
         "Multisymplectic residual" => "verification/multisymplectic_residual.jl",
+        "Spatial ELM ansatz: verification" => "verification/spatial_elm.jl",
         "Long-time energy" => "verification/long_time_energy.jl"
     ],
     "fixedboundary" => [
