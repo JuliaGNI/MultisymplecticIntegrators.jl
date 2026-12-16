@@ -10,12 +10,15 @@ mutable struct NetworkFit{ST}
     correlations::Matrix{ST}
     residual::Matrix{ST}
     coefficients::Matrix{ST}
+    sqrt_weights::Vector{ST}
+    atom_proj::Vector{ST}
     selected::Vector{Int}
     taken::Vector{Bool}
 end
 
 function NetworkFit(::Type{ST}) where {ST}
-    NetworkFit{ST}(nothing, (zeros(ST, 0, 0) for _ in 1:7)..., Int[], Bool[])
+    NetworkFit{ST}(
+        nothing, (zeros(ST, 0, 0) for _ in 1:7)..., ST[], ST[], Int[], Bool[])
 end
 
 """
@@ -52,28 +55,37 @@ function fit_network!(f::NetworkFit{ST}, method::OrthogonalGreedy,
     # the ends compare by value: a `BigFloat` end is a new object at every conversion
     if old === nothing ||
        (old.bias_interval, old.Nw, old.Nb) != (key.bias_interval, key.Nw, key.Nb) ||
-       size(f.table) != (m, N) || size(f.chosen, 2) != S || size(f.residual, 2) != D
+       size(f.table) != (N, m) || size(f.chosen, 2) != S || size(f.residual, 2) != D
         f.atoms, f.selected, f.taken = greedy_atoms(key, ST), zeros(Int, S), falses(m)
-        f.table, f.chosen = zeros(ST, m, N), zeros(ST, N, S)
+        f.table, f.chosen = zeros(ST, N, m), zeros(ST, N, S)
         f.gram, f.residual = zeros(ST, S, S), zeros(ST, N, D)
         f.coefficients, f.correlations = zeros(ST, S, D), zeros(ST, m, D)
-        for k in 1:m, n in 1:N
+        f.sqrt_weights, f.atom_proj = zeros(ST, N), zeros(ST, m)
+        for q in 1:qt, r in 1:qx
 
-            q, r = (n - 1) ÷ qx + 1, (n - 1) % qx + 1
-            f.table[k, n] = sqrt(t.weight[q] * x.weight[r]) * activation(
-                f.atoms[k, 1] * t.node[q] + f.atoms[k, 2] * x.node[r] + f.atoms[k, 3])
+            f.sqrt_weights[(q - 1) * qx + r] = sqrt(t.weight[q] * x.weight[r])
+        end
+        for k in 1:m
+            w1, w2, b = f.atoms[k, 1], f.atoms[k, 2], f.atoms[k, 3]
+            for q in 1:qt, r in 1:qx
+
+                n = (q - 1) * qx + r
+                f.table[n, k] = f.sqrt_weights[n] *
+                                activation(w1 * t.node[q] + w2 * x.node[r] + b)
+            end
         end
     end
     f.method = key
-    for q in 1:qt, r in 1:qx, d in 1:D
-        f.residual[(q - 1) * qx + r, d] = sqrt(t.weight[q] * x.weight[r]) * sample[q, r, d]
+    for d in 1:D, q in 1:qt, r in 1:qx
+        n = (q - 1) * qx + r
+        f.residual[n, d] = f.sqrt_weights[n] * sample[q, r, d]
     end
     fill!(f.taken, false)
+    mul!(f.correlations, transpose(f.table), f.residual)
     s = 0
     while s < S
-        mul!(f.correlations, f.table, f.residual)
         best, k = zero(ST), 0
-        for a in axes(f.table, 1), d in 1:D
+        for d in 1:D, a in 1:m
 
             f.taken[a] && continue
             abs(f.correlations[a, d]) > best && ((k, best) = (a, abs(f.correlations[a, d])))
@@ -81,7 +93,7 @@ function fit_network!(f::NetworkFit{ST}, method::OrthogonalGreedy,
         iszero(best) && break
         f.taken[k] = true
         column = view(f.chosen, :, s + 1)
-        copyto!(column, view(f.table, k, :))
+        copyto!(column, view(f.table, :, k))
         norm2 = sum(abs2, column)
         for j in 1:s
             f.gram[j, s + 1] = dot(view(f.chosen, :, j), column)
@@ -95,6 +107,10 @@ function fit_network!(f::NetworkFit{ST}, method::OrthogonalGreedy,
         for d in 1:D
             f.coefficients[s, d] = dot(column, view(f.residual, :, d))
             axpy!(-f.coefficients[s, d], column, view(f.residual, :, d))
+        end
+        mul!(f.atom_proj, transpose(f.table), column)
+        for d in 1:D
+            axpy!(-f.coefficients[s, d], f.atom_proj, view(f.correlations, :, d))
         end
     end
     ldiv!(UpperTriangular(view(f.gram, 1:s, 1:s)), view(f.coefficients, 1:s, :))

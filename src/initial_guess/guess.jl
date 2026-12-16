@@ -72,8 +72,8 @@ evaluate!(sample, target, cache, ansatz, problem, sol)
 ```
 
 filling `sample`, of size `(Qt, Qx, D)`, with the target's value at the quadrature points of the
-slab. The guess allocates `sample` and the fitted coefficients once per step; the slab cache holds
-no scratch of the guess.
+slab. The guess reuses `cache.u` as `sample` and allocates only the fitted coefficients once per
+step.
 """
 struct FitTo{T <: SlabTarget, M <: Union{Nothing, SlabFitMethod}} <: SlabInitialGuess
     target::T
@@ -135,11 +135,11 @@ end
 
 function apply_guess!(c::SpaceTimeGalerkinCache{ST}, guess::FitTo,
         ansatz::TensorBSplineAnsatz, problem::LagrangianPDEProblem, sol) where {ST}
-    tnodes, xnodes = quadrature_points(c.ansatz)
     nt = ntime_functions(ansatz)
     nx = nspace_functions(ansatz)
     D = components(problem)
-    sample = zeros(ST, length(tnodes), length(xnodes), D)
+    sample = c.u
+    fill!(sample, zero(ST))
     fit = zeros(ST, nt, nx, D)
     evaluate!(sample, guess.target, c, ansatz, problem, sol)
     fit!(fit, fit_method(guess, ansatz), ansatz, sample, c)
@@ -198,24 +198,39 @@ function evaluate!(sample::AbstractArray{ST, 3}, ::PreviousSlab,
     end
     t = c.ansatz.tabulation.time
     x = c.ansatz.tabulation.space
-    for q in 1:nquadrature(t)
-        # the displacement beyond the top of the previous slab, about which `deriv` expands
-        δ = t.node[q]
-        for r in 1:nquadrature(x)
-            for d in 1:D
-                value = zero(ST)
-                for l in axes(x.index, 2)
-                    j = x.index[r, l]
-                    j == 0 && continue
-                    poly = zero(ST)
-                    factor = one(ST)
-                    for k in 0:order
-                        poly += deriv[j, d, k + 1] * factor
-                        factor *= δ / (k + 1)
-                    end
-                    value += poly * x.value[r, l]
-                end
-                sample[q, r, d] = value
+    qt, qx = nquadrature(t), nquadrature(x)
+    # Horner evaluation of Σ_{k=0}^{order} (S_k(r, d) / k!) δ_q^k with the spatial contraction
+    # S_k(r, d) hoisted out of the time loop and 1 / k! computed once per Taylor order.
+    inv_fact = one(ST)
+    for m in 1:order
+        inv_fact /= m
+    end
+    for d in 1:D, r in 1:qx
+
+        sk = zero(ST)
+        for l in axes(x.index, 2)
+            j = x.index[r, l]
+            j == 0 && continue
+            sk += deriv[j, d, order + 1] * x.value[r, l]
+        end
+        coeff = sk * inv_fact
+        for q in 1:qt
+            sample[q, r, d] = coeff
+        end
+    end
+    for k in (order - 1):-1:0
+        inv_fact = k == 0 ? one(ST) : inv_fact * (k + 1)
+        for d in 1:D, r in 1:qx
+
+            sk = zero(ST)
+            for l in axes(x.index, 2)
+                j = x.index[r, l]
+                j == 0 && continue
+                sk += deriv[j, d, k + 1] * x.value[r, l]
+            end
+            coeff = sk * inv_fact
+            for q in 1:qt
+                sample[q, r, d] = sample[q, r, d] * convert(ST, t.node[q]) + coeff
             end
         end
     end
