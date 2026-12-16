@@ -386,6 +386,31 @@ keeping.
 
 ### New Features
 
+- **`SpatialELMAnsatz` and `InflowOutflow()` coverage in the Wave, Klein–Gordon, Transport &
+  Separable PDE physics benchmark suite (`scripts/nonvlasov_benchmark.jl`,
+  `scripts/physics_diagnostics.jl`, `scripts/README.md`).**
+  Extends the benchmark suite and its step-map diagnostics to `SpatialELMAnsatz` with
+  `CoefficientRestriction()`:
+  - `slab_step_map` in `scripts/physics_diagnostics.jl` now accepts `SpatialELMAnsatz`, reading its
+    `(bottom, flux)` canonical coordinates through the same branch as `TensorBSplineAnsatz`, and
+    `selfcheck_physics_diagnostics()` checks `symplecticity_defect` (`< 1e-10`) and
+    `time_reversibility_defect` (`< 1e-11` over 4 steps) on a `Wave` `:silu`/`:gauss2` slab.
+  - `scripts/nonvlasov_benchmark.jl` adds `--tag wave2_elm` and 13 `SpatialELMAnsatz` cases
+    (`--method spatial_elm`) across all six 1+1D problem families: two `:smoke` runs
+    (`wave-dir-elm-smoke` on `Wave`, and `transport-inflow-elm-smoke` on `LinearTransport` with
+    `InflowOutflow()`), one `:reversibility` run (`rev-elm-default-vs-tight`, comparing default
+    tolerances against `f_abstol = 1e-13, f_reltol = 0.0` over 20 steps), and ten `:wave2_elm`
+    runs with `:gauss2` covering inhomogeneous Dirichlet `Wave`, periodic and nonlinear Dirichlet
+    `VectorWave`/`PeriodicVectorWave` (with Yoshida-4 spectral oracles), `SineGordon` kink,
+    Hirota collision, and breather, periodic `LinearTransport`, and Airy (`:chebykan`) and
+    periodic (`:fourier`, with Yoshida-4 oracle) `LinearLayer`.
+  - `_nonlinear_dirichlet_vector_wave_problem` in `scripts/nonvlasov_benchmark.jl` now returns
+    `(left = (u = z, v = z, w = z), right = (u = z, v = z, w = z))` from `bcs_function` rather than
+    `(u = (z, z), v = (z, z), w = (z, z))`, matching the `LagrangianPDEProblem` side-data contract
+    required by methods that read `bcs_function` such as `SpatialELMAnsatz`'s Dirichlet lift.
+  - `scripts/README.md` documents `SpatialELMAnsatz`, `InflowOutflow()`, and `--tag wave2_elm` in
+    the `nonvlasov_benchmark.jl` entry.
+
 - **Non-Vlasov physics and structure-preservation benchmark suite (`scripts/nonvlasov_benchmark.jl`,
   `scripts/physics_diagnostics.jl`, `scripts/spectral_oracles.jl`,
   `scripts/vftt_2d_resolution.jl`).** Adds an independent

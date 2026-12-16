@@ -4,6 +4,7 @@
 #   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag selfcheck
 #   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag smoke
 #   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag wave1
+#   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag wave2_elm
 #   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag longtime
 #   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag anchor_sweep
 #   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag reversibility
@@ -21,9 +22,9 @@
 # the report marks its status `(expected)`.
 #
 # The cases cover `BoxScheme`, `TensorBSplineAnsatz`, `CoMovingSplineAnsatz`,
-# `NestedSymbolicAnsatz` + `MethodOfLines`, and `VariationalFTTAnsatz`, plus a
-# non-symplectic RK4 control on the same reduced Lagrangian. A further method enters as a
-# case of `build_cases()` with the same archive schema.
+# `NestedSymbolicAnsatz` + `MethodOfLines`, `VariationalFTTAnsatz`, and `SpatialELMAnsatz`
+# (including `InflowOutflow()`), plus a non-symplectic RK4 control on the same reduced
+# Lagrangian. A further method enters as a case of `build_cases()` with the same archive schema.
 #
 # Wall-time and allocation measurements are not part of this benchmark.
 
@@ -301,10 +302,8 @@ function _nonlinear_dirichlet_vector_wave_problem(; T = Float64, c = 0.5, m = 0.
         ntuple(
             i -> Wave.initial_data(x, VectorWave.component_parameters(p, i), 1, tspan[1]),
             Val(2))...)
-    bcs = (t, p) -> (
-        u = (zeros(T, 2), zeros(T, 2)),
-        v = (zeros(T, 2), zeros(T, 2)),
-        w = (zeros(T, 2), zeros(T, 2)))
+    z = zeros(T, 2)
+    bcs = (t, p) -> (left = (u = z, v = z, w = z), right = (u = z, v = z, w = z))
     return LagrangianPDEProblem(d; D = 2, ics_function = ics, bcs_function = bcs,
         solutions = nothing, timespan = tspan, timestep = T(timestep), xspan = xsp,
         xstep = T(xstep), params = params)
@@ -1388,6 +1387,265 @@ function build_cases()
                 reversibility_defect_val = rev_def,
                 physics = Dict{String, Any}("rev_default" => rev_def,
                     "rev_tight_1e14" => rev_tight))
+        end)
+
+    # ==== SpatialELMAnsatz (:smoke, :reversibility, and TAG: WAVE2_ELM) ====
+
+    add!("wave-dir-elm-smoke", "Wave Dir · SpatialELM (:silu, gauss2)", :wave,
+        :spatial_elm, :smoke,
+        () -> begin
+            p = Wave.problem(timespan = (0.0, 2.0), timestep = 0.05, xstep = 0.05)
+            a = SpatialELMAnsatz(xspan = (0.0, 1.0), nfeatures = 20, features = :silu,
+                x_boundary = Dirichlet(), time_scheme = :gauss2, ncells = 32, n = 4)
+            _run_wave_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
+                stem = "wave-dir-elm-smoke",
+                label = "Wave Dir · SpatialELM (:silu, gauss2)",
+                method_sym = :spatial_elm, tag = :smoke, boundary = :dirichlet, k_init = 1,
+                do_symp = true)
+        end)
+
+    add!("transport-inflow-elm-smoke",
+        "LinearTransport Inflow · SpatialELM (InflowOutflow)", :linear_transport,
+        :spatial_elm, :smoke,
+        () -> begin
+            p = LinearTransport.problem(timespan = (0.0, 1.5), timestep = 0.05,
+                xstep = 0.01)
+            a = SpatialELMAnsatz(xspan = p.xspan, nfeatures = 20, features = :silu,
+                x_boundary = InflowOutflow(), time_scheme = :midpoint, ncells = 32, n = 4)
+            u_ex(t, x) = LinearTransport.solution_u(t, x, p.params)[1]
+            _run_transport_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
+                stem = "transport-inflow-elm-smoke",
+                label = "LinearTransport Inflow · SpatialELM (InflowOutflow)",
+                method_sym = :spatial_elm, tag = :smoke, periodic = false, u_exact = u_ex)
+        end)
+
+    add!("rev-elm-default-vs-tight", "Reversibility · SpatialELM (Wave)", :wave,
+        :spatial_elm, :reversibility,
+        () -> begin
+            p = Wave.problem(timespan = (0.0, 2.0), timestep = 0.05, xstep = 0.05)
+            a = SpatialELMAnsatz(xspan = (0.0, 1.0), nfeatures = 16, features = :silu,
+                x_boundary = Dirichlet(), time_scheme = :gauss2, ncells = 32, n = 4)
+            m = SpaceTimeGalerkin(a, CoefficientRestriction())
+            s_def, q0, p0 = slab_step_map(p, m; solver_keywords = (;))
+            s_tight, _, _ = slab_step_map(p, m;
+                solver_keywords = (f_abstol = 1e-13, f_reltol = 0.0))
+            rev_def = time_reversibility_defect(s_def, q0, p0; nsteps = 20)
+            rev_tight = time_reversibility_defect(s_tight, q0, p0; nsteps = 20)
+            _make_record(; stem = "rev-elm-default-vs-tight",
+                label = "Reversibility · SpatialELM (Wave)", problem = :wave,
+                method = :spatial_elm, tag = :reversibility,
+                dofs = total_free_coefficients(m, p), horizon = 1.0, dt = 0.05,
+                status = :ok, converged_all = true, max_iters = 0, max_res = 0.0,
+                max_res_over_bound = NaN, error_kind = "none", max_field_error = NaN,
+                final_field_error = NaN, energy_max_rel = NaN, energy_osc = NaN,
+                energy_drift_slope = NaN, energy_total_drift = NaN,
+                reversibility_defect_val = rev_def,
+                physics = Dict{String, Any}("rev_default" => rev_def,
+                    "rev_tight_1e13" => rev_tight))
+        end)
+
+    add!("wave-inhom-elm-w2", "Wave Inhom Dir · SpatialELM (Dirichlet lift)", :wave,
+        :spatial_elm, :wave2_elm,
+        () -> begin
+            p = _inhom_dirichlet_wave_problem(timespan = (0.0, 4.0), timestep = 0.05,
+                xstep = 0.025)
+            a = SpatialELMAnsatz(xspan = (0.0, 1.0), nfeatures = 20, features = :silu,
+                x_boundary = Dirichlet(), time_scheme = :gauss2, ncells = 32, n = 4)
+            _run_wave_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
+                stem = "wave-inhom-elm-w2",
+                label = "Wave Inhom Dir · SpatialELM (Dirichlet lift)",
+                method_sym = :spatial_elm, tag = :wave2_elm, boundary = :dirichlet,
+                k_init = 1)
+        end)
+
+    add!("vecwave-per-elm-w2", "PeriodicVectorWave · SpatialELM (:fourier)",
+        :periodic_vector_wave, :spatial_elm, :wave2_elm,
+        () -> begin
+            p = PeriodicVectorWave.problem(timespan = (0.0, 2.0), timestep = 0.05,
+                xstep = 2π / 32)
+            a = SpatialELMAnsatz(xspan = (0.0, 2π), nfeatures = 15, features = :fourier,
+                x_boundary = Periodic(), time_scheme = :gauss2, ncells = 32, n = 4)
+            _run_vector_wave_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
+                stem = "vecwave-per-elm-w2",
+                label = "PeriodicVectorWave · SpatialELM (:fourier)",
+                problem_sym = :periodic_vector_wave, method_sym = :spatial_elm,
+                tag = :wave2_elm, c = p.params.c, m = p.params.m, β = p.params.β,
+                periodic = true, rotating_a = p.params.a, rotating_k = p.params.k,
+                do_symp = true)
+        end)
+
+    add!("vecwave-nl-dir-elm-w2", "VectorWave NL Dir (β=1) · SpatialELM (:silu)",
+        :vector_wave, :spatial_elm, :wave2_elm,
+        () -> begin
+            c, m, β = 0.5, 0.5, 1.0
+            p = _nonlinear_dirichlet_vector_wave_problem(; c, m, β, timespan = (0.0, 4.0),
+                timestep = 0.05, xstep = 1.0 / 32)
+            accel!(out, U, D2, _) = begin
+                mul!(out, D2, U)
+                u1 = @view U[:, 1]
+                u2 = @view U[:, 2]
+                @. out = c^2 * out - (m^2 + β * (u1^2 + u2^2)) * U
+                return nothing
+            end
+            function oracle(N, dt)
+                x_int, _, _ = dirichlet_sine_grid(N, (0.0, 1.0))
+                ics = p.ics_function(x_int, p.params)
+                return yoshida4_dirichlet_1d(ics.u, ics.v, (0.0, 1.0), (0.0, 4.0), dt,
+                    accel!)
+            end
+            or = oracle(31, 0.005)
+            a = SpatialELMAnsatz(xspan = (0.0, 1.0), nfeatures = 20, features = :silu,
+                x_boundary = Dirichlet(), time_scheme = :gauss2, ncells = 32, n = 4)
+            rec = _run_vector_wave_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
+                stem = "vecwave-nl-dir-elm-w2",
+                label = "VectorWave NL Dir (β=1) · SpatialELM (:silu)",
+                problem_sym = :vector_wave, method_sym = :spatial_elm, tag = :wave2_elm,
+                c, m, β, periodic = false, oracle = or, do_symp = true)
+            rec["physics"]["oracle_refinement_diff"] = _oracle_refinement_diff_1d(or,
+                oracle(63, 0.0025))
+            rec
+        end)
+
+    add!("vecwave-beta5-elm-w2", "PeriodicVectorWave (β=5) · SpatialELM (:fourier)",
+        :periodic_vector_wave, :spatial_elm, :wave2_elm,
+        () -> begin
+            params = (c = 0.5, m = 0.5, β = 5.0, a = 0.5, k = 1)
+            p = PeriodicVectorWave.prototype_problem(; params, timespan = (0.0, 4.0),
+                timestep = 0.025, xstep = 2π / 32)
+            (; c, m, β) = params
+            accel!(out, U, D2, _) = begin
+                mul!(out, D2, U)
+                u1 = @view U[:, 1]
+                u2 = @view U[:, 2]
+                @. out = c^2 * out - (m^2 + β * (u1^2 + u2^2)) * U
+                return nothing
+            end
+            function oracle(N, dt)
+                x_or, _, _ = periodic_fourier_grid(N, (0.0, 2π))
+                u0 = hcat(0.6 .* cos.(x_or), 0.5 .* sin.(x_or))
+                v0 = hcat(0.4 .* sin.(x_or), 0.5 .* cos.(x_or))
+                return yoshida4_periodic_1d(u0, v0, (0.0, 2π), (0.0, 4.0), dt, accel!)
+            end
+            or = oracle(32, 0.0025)
+            a = SpatialELMAnsatz(xspan = (0.0, 2π), nfeatures = 21, features = :fourier,
+                x_boundary = Periodic(), time_scheme = :gauss2, ncells = 32, n = 4)
+            rec = _run_vector_wave_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
+                stem = "vecwave-beta5-elm-w2",
+                label = "PeriodicVectorWave (β=5) · SpatialELM (:fourier)",
+                problem_sym = :periodic_vector_wave, method_sym = :spatial_elm,
+                tag = :wave2_elm, c, m, β, periodic = true, oracle = or)
+            rec["physics"]["oracle_refinement_diff"] = _oracle_refinement_diff_1d(or,
+                oracle(64, 0.00125))
+            rec
+        end)
+
+    add!("sg-kink-elm-w2", "SineGordon Kink · SpatialELM (:silu, Dirichlet lift)",
+        :sine_gordon, :spatial_elm, :wave2_elm,
+        () -> begin
+            p = SineGordon.problem(timespan = (0.0, 2.0), timestep = 0.05, xstep = 0.025)
+            γ = SineGordon.lorentz_factor(p.params)
+            a = SpatialELMAnsatz(xspan = p.xspan, nfeatures = 24, features = :silu,
+                x_boundary = Dirichlet(), time_scheme = :gauss2, ncells = 32, n = 4)
+            _run_sine_gordon_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
+                stem = "sg-kink-elm-w2",
+                label = "SineGordon Kink · SpatialELM (:silu, Dirichlet lift)",
+                method_sym = :spatial_elm, tag = :wave2_elm, periodic = false,
+                v0 = p.params.velocity, γ)
+        end)
+
+    add!("sg-hirota-elm-w2", "SineGordon Hirota Collision · SpatialELM (:periodic_rbf)",
+        :sine_gordon, :spatial_elm, :wave2_elm,
+        () -> begin
+            p = _hirota_collision_problem(timespan = (-2.0, 2.0), timestep = 0.05,
+                xspan = (-10.0, 10.0), xstep = 0.25)
+            a = SpatialELMAnsatz(xspan = (-10.0, 10.0), nfeatures = 48,
+                features = :periodic_rbf, x_boundary = Periodic(), time_scheme = :gauss2,
+                ncells = 48, n = 4)
+            _run_sine_gordon_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
+                stem = "sg-hirota-elm-w2",
+                label = "SineGordon Hirota Collision · SpatialELM (:periodic_rbf)",
+                method_sym = :spatial_elm, tag = :wave2_elm, periodic = true)
+        end)
+
+    add!("sg-breather-elm-w2", "SineGordon Breather · SpatialELM (:periodic_rbf)",
+        :sine_gordon, :spatial_elm, :wave2_elm,
+        () -> begin
+            ω_b = 0.6
+            t0_b = π / (2 * ω_b)
+            period = 2π / ω_b
+            p = _sg_breather_problem(; ω = ω_b, timespan = (t0_b, t0_b + period),
+                timestep = period / 80, xspan = (-10.0, 10.0), xstep = 0.25)
+            a = SpatialELMAnsatz(xspan = (-10.0, 10.0), nfeatures = 48,
+                features = :periodic_rbf, x_boundary = Periodic(), time_scheme = :gauss2,
+                ncells = 48, n = 4)
+            _run_sine_gordon_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
+                stem = "sg-breather-elm-w2",
+                label = "SineGordon Breather · SpatialELM (:periodic_rbf)",
+                method_sym = :spatial_elm, tag = :wave2_elm, periodic = true,
+                breather_period = period)
+        end)
+
+    add!("transport-per-gauss-elm-w2",
+        "LinearTransport Per Gauss · SpatialELM (:periodic_rbf)", :linear_transport,
+        :spatial_elm, :wave2_elm,
+        () -> begin
+            p = _periodic_transport_problem(timespan = (0.0, 0.5), timestep = 0.025,
+                xstep = 1.0 / 64)
+            a = SpatialELMAnsatz(xspan = (0.0, 1.0), nfeatures = 48,
+                features = :periodic_rbf, x_boundary = Periodic(), time_scheme = :gauss2,
+                ncells = 48, n = 4)
+            _run_transport_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
+                stem = "transport-per-gauss-elm-w2",
+                label = "LinearTransport Per Gauss · SpatialELM (:periodic_rbf)",
+                method_sym = :spatial_elm, tag = :wave2_elm, periodic = true)
+        end)
+
+    add!("layer-airy-elm-w2", "LinearLayer Airy · SpatialELM (:chebykan)", :linear_layer,
+        :spatial_elm, :wave2_elm,
+        () -> begin
+            p = LinearLayer.problem(timespan = (0.0, 1.0), timestep = 0.025, xstep = 0.025)
+            pp = p.params
+            V_fn(x) = pp.ω^2 + pp.a^2 * (pp.z2 + pp.a * x)
+            dV_fn(_) = pp.a^3
+            a = SpatialELMAnsatz(xspan = (0.0, 1.0), nfeatures = 16, features = :chebykan,
+                x_boundary = Dirichlet(), time_scheme = :gauss2, ncells = 32, n = 4)
+            _run_linear_layer_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
+                stem = "layer-airy-elm-w2",
+                label = "LinearLayer Airy · SpatialELM (:chebykan)",
+                method_sym = :spatial_elm, tag = :wave2_elm, V_fn, dV_fn,
+                ω_exact = pp.ω, do_symp = true)
+        end)
+
+    add!("layer-per-elm-w2", "LinearLayer Per · SpatialELM (:fourier)", :linear_layer,
+        :spatial_elm, :wave2_elm,
+        () -> begin
+            p = _periodic_linear_layer_problem(timespan = (0.0, 2.0), timestep = 0.05,
+                xstep = 1.0 / 32)
+            V_fn(x) = p.params.m0^2 + p.params.m1^2 * cos(2π * x)
+            dV_fn(x) = -2π * p.params.m1^2 * sin(2π * x)
+            function oracle(N, dt)
+                x_or, _, _ = periodic_fourier_grid(N, (0.0, 1.0))
+                ics = p.ics_function(x_or, p.params)
+                V_vec = [V_fn(xi) for xi in x_or]
+                accel!(out, U, D2, _) = begin
+                    mul!(out, D2, U)
+                    @. out = out - V_vec * U
+                    return nothing
+                end
+                return yoshida4_periodic_1d(ics.u, ics.v, (0.0, 1.0), (0.0, 2.0), dt,
+                    accel!)
+            end
+            or = oracle(32, 0.005)
+            a = SpatialELMAnsatz(xspan = (0.0, 1.0), nfeatures = 19, features = :fourier,
+                x_boundary = Periodic(), time_scheme = :gauss2, ncells = 32, n = 4)
+            rec = _run_linear_layer_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
+                stem = "layer-per-elm-w2",
+                label = "LinearLayer Per · SpatialELM (:fourier)",
+                method_sym = :spatial_elm, tag = :wave2_elm, V_fn, dV_fn, periodic = true,
+                oracle = or, do_symp = true)
+            rec["physics"]["oracle_refinement_diff"] = _oracle_refinement_diff_1d(or,
+                oracle(64, 0.0025))
+            rec
         end)
 
     return cases
