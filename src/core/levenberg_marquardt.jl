@@ -1,3 +1,5 @@
+import ForwardDiff: JacobianConfig, jacobian!
+
 """
     LevenbergMarquardt(; variable_projection = false) <: GeometricSolvers.NonlinearMethod
 
@@ -72,22 +74,50 @@ const LM_TRUNCATION = 1e-12
 """
     jacobian_of(f!, x, n)
 
-The Jacobian, at `x`, of the `n`-residual `f!(b, x)`. The residual buffer is the routine's own, so
-that a caller's residual is not overwritten by the differentiation.
+The Jacobian, at `x`, of the `n`-residual `f!(b, x)`, returned as a `Matrix{eltype(x)}`. The
+residual buffer is the routine's own, so that a caller's residual is not overwritten by the
+differentiation.
 """
 function jacobian_of(f!, x::AbstractVector{T}, n::Integer) where {T}
-    return jacobian(
-        z -> (b = Vector{eltype(z)}(undef, n); f!(b, z); b), x)
+    y = Vector{T}(undef, n)
+    out = Matrix{T}(undef, n, length(x))
+    cfg = JacobianConfig(f!, y, x)
+    jacobian!(out, f!, y, x, cfg)
+    return out
 end
 
 """
+    lm_functions(f!, x, n, N = n)
     lm_functions(f!, n, N = n)
 
-The residual `F!(r, x, p)` and the Jacobian `J!(Jm, x, p)` of the `n`-residual `f!(b, x)`, in the
+The residual `F!(r, z, p)` and the Jacobian `J!(Jm, z, p)` of the `n`-residual `f!(b, z)`, in the
 form that GeometricSolvers calls them, with `N ≥ n` rows. The first `n` rows are those of `f!` and
-of [`jacobian_of`](@ref), and the rows `n + 1:N` are zero. `p` is unused, and `J!` is
-[`jacobian_of`](@ref), so that GeometricSolvers never differentiates the residual.
+its forward-mode Jacobian, and the rows `n + 1:N` are zero. `p` is unused, and `J!` differentiates
+`f!` directly so that GeometricSolvers never differentiates the residual.
+
+When a prototype iterate `x` is given, the residual buffer and `ForwardDiff.JacobianConfig` are
+preallocated once and reused in place across `J!` calls.
 """
+function lm_functions(f!::F, x::AbstractVector{T}, n::Integer, N::Integer = n) where {F, T}
+    y_buf = Vector{T}(undef, n)
+    cfg = JacobianConfig(f!, y_buf, x)
+    return _lm_functions(f!, y_buf, cfg, Int(n), Int(N))
+end
+
+function _lm_functions(f!::F, y_buf::Vector{T}, cfg::C, n::Int, N::Int) where {F, T, C}
+    function F!(r, z, _)
+        f!(view(r, 1:n), z)
+        fill!(view(r, (n + 1):N), zero(eltype(r)))
+        return r
+    end
+    function J!(Jm, z, _)
+        jacobian!(view(Jm, 1:n, :), f!, y_buf, z, cfg)
+        fill!(view(Jm, (n + 1):N, :), zero(eltype(Jm)))
+        return Jm
+    end
+    return F!, J!
+end
+
 function lm_functions(f!, n::Integer, N::Integer = n)
     function F!(r, x, _)
         f!(view(r, 1:n), x)
@@ -134,7 +164,7 @@ residual and in the Jacobian; zero rows leave `JᵀJ` and `Jᵀr`, and so every 
 function least_squares_setup(x::AbstractVector{T}, f!, n::Integer;
         iterations::Integer = 400, μ₀ = LM_MU_START, μ_min = 1e-12) where {T}
     N = max(n, length(x))
-    F!, J! = lm_functions(f!, n, N)
+    F!, J! = lm_functions(f!, x, n, N)
     options = GeometricSolvers.Options(T; f_abstol = zero(T), f_reltol = zero(T),
         x_abstol = zero(T), x_reltol = zero(T), g_tol = zero(T),
         max_iterations = clamp(iterations, 0, typemax(Int32)), max_stalls = 1,
@@ -214,6 +244,13 @@ method that keeps no block of its own answers `nothing`.
 """
 variable_projection_indices(::GeometricMethod) = nothing
 
+function _lm_residual_jacobian(y_buf::Vector{T}, cfg::C) where {T, C}
+    return function J!(Jm, z, q)
+        jacobian!(Jm, (b, y) -> residual!(b, y, q), y_buf, z, cfg, Val(false))
+        return Jm
+    end
+end
+
 """
     initsolver(solvermethod::LevenbergMarquardt, method::GeometricMethod, caches, p; options...)
 
@@ -238,8 +275,10 @@ function initsolver(solvermethod::LevenbergMarquardt, method::GeometricMethod,
     T = eltype(x)
     projected = projected_block(solvermethod, method)
     n = length(x)
+    y_buf = Vector{T}(undef, n)
+    cfg = JacobianConfig(residual!, y_buf, x)
     F!(r, z, q) = residual!(r, z, q)
-    J!(Jm, z, q) = copyto!(Jm, jacobian_of((b, y) -> residual!(b, y, q), z, n))
+    J! = _lm_residual_jacobian(y_buf, cfg)
     joint = GeometricSolvers.NonlinearProblem(F!, J!)
     problem = lm_problem(joint, solvermethod.variable_projection ? projected : nothing, T)
     return GeometricSolvers.init(problem, x, lm_method(T), p;
