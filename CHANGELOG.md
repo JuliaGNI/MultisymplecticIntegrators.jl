@@ -386,6 +386,35 @@ keeping.
 
 ### New Features
 
+- **Non-Vlasov physics and structure-preservation benchmark suite (`scripts/nonvlasov_benchmark.jl`,
+  `scripts/physics_diagnostics.jl`, `scripts/spectral_oracles.jl`).** Adds an independent
+  physics and geometric-structure benchmark harness for the six non-Vlasov problem families (`Wave`,
+  `VectorWave`/`PeriodicVectorWave`, `SineGordon`, `LinearTransport`, `LinearLayer`, and
+  `SeparableLagrangianPDEProblem`), kept separate from the existing benchmark matrix and omitting
+  wall-time and allocation measurements until after package optimisation; no package source or
+  test file changes:
+  - `scripts/spectral_oracles.jl` provides pure-`LinearAlgebra` fourth-order symplectic Yoshida-4
+    spectral reference integrators (`yoshida4_periodic_1d`, `yoshida4_dirichlet_1d` via DST-I, and
+    separable `yoshida4_periodic_2d`) for nonlinear and non-exact PDEs, with
+    `selfcheck_spectral_oracles()` verifying closed-form solutions and a wrong-sign negative control.
+  - `scripts/physics_diagnostics.jl` provides `energy_oscillation_and_drift`, problem-specific
+    diagnostics for all six families (including exact `hirota_kink_antikink` and
+    `sine_gordon_breather` solutions, Poynting and inhomogeneous momentum-balance checks, and
+    grid-free `d`-dimensional `VariationalFTTAnsatz` contractions), raw and symmetrically
+    diagonally equilibrated mass-matrix audits (`equilibrated_mass_audit`, supplying data for K131),
+    canonical step-map extractors (`slab_step_map`, `mol_step_map`, `vftt_step_map`) with
+    `time_reversibility_defect`, a non-symplectic `rk4_manifold_integrate` control on the identical
+    reduced manifold, and `selfcheck_physics_diagnostics()` with failing negative controls.
+  - `scripts/nonvlasov_benchmark.jl` drives the Wave 1 landed methods (`BoxScheme`,
+    `TensorBSplineAnsatz`, `CoMovingSplineAnsatz`, `NestedSymbolicAnsatz` with `MethodOfLines`, and
+    `VariationalFTTAnsatz`) plus the RK4 manifold control across
+    `--tag selfcheck|smoke|wave1|longtime|anchor_sweep|reversibility|all` (with `--problem`,
+    `--method`, `--figures`, `--runs-dir`, and `--results-dir`), archiving into `runs/nonvlasov/`
+    and writing Markdown summary tables (`summary_<tag>.md`) and `CairoMakie` figures
+    (`energy_<tag>.pdf`, `anchor_bias_<tag>.pdf`) into `results/nonvlasov/`. `scripts/Project.toml`
+    adds `AbstractNeuralNetworks = "0.11"` for the benchmark's symbolic chains, and
+    `scripts/README.md` documents all three files.
+
 - **`MethodOfLines`, the method of lines of a nested symbolic chain, with `NestedSymbolicAnsatz`
   and `fit_parameters`.** The field is `u(t, x) = chain(embed(x); θ(t))` for an
   AbstractNeuralNetworks chain, with the embedding of `Free()`, of `Dirichlet()` (a bubble that
