@@ -1308,3 +1308,19 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   has them; a term that is too low at a jump can only reject a step.
 - kind: defect
 - found: #125, the decision that `MethodOfLines` stops at and judges by `8 eps(T) + β`, as #121
+
+### K152 · `fit_parameters` throws on a `NestedSymbolicAnsatz` whose chain has only linear parameters.
+
+- location: `src/ansatz/nested_symbolic.jl` `function fit_parameters(ansatz::NestedSymbolicAnsatz`
+- evidence: the fit passes the chain's linear block to GeometricSolvers' `VariableProjection`
+  whenever that block is not empty, and a chain such as `NestedSymbolicChain(Linear(6, 1))` has
+  every parameter in it, so the outer problem has no variables. On `Wave.problem(timespan =
+  (0.0, 0.2), timestep = 0.1)` with `NestedSymbolicAnsatz(NestedSymbolicChain(Linear(6, 1));
+  x_boundary = Periodic(), modes = (1, 2, 3), ncells = 24, nq = 4)` and `start = ones(6)`
+  (Julia 1.13.5, GeometricSolvers 0.1.9):
+  `ArgumentError: iterate length must exceed inner dimension so outer variables are non-empty`.
+  The fit of such a chain is a linear weighted least-squares problem; the equal-DOF baseline of
+  `test/ansatz/moving_atoms.jl` solves it through the tangent map in the test. A fix solves an
+  all-linear chain without `VariableProjection`.
+- kind: defect
+- found: 2026-12-16, by the moving-atom ansatz's Pareto record

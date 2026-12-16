@@ -386,6 +386,32 @@ keeping.
 
 ### New Features
 
+- **`MovingAtomAnsatz`, a few moving atoms as a second ansatz of `MethodOfLines`.**
+  `MovingAtomAnsatz(:gaussian; atoms = K, nq)` is the field
+  `Σ_k a_k exp(−sin²(π(x − x_k)/L) / w_k²)` of `K` periodic Gaussian wavepackets, `3K`
+  parameters, and `MovingAtomAnsatz(:breather; nq)` the sine-Gordon breather
+  `4 atan(A / cosh(η x))`, centred at `x = 0`, with the two parameters `(A, η)`, both on the
+  uniform rule of `nq` nodes `a + L(j − 1)/nq` and weights `L/nq`. `MethodOfLines(ansatz, θ⁰)`
+  steps them by the same midpoint discrete action, with the anchor on the centres and the widths,
+  or on both parameters of the breather, and refuses parameters of another length, entries that
+  are not real numbers or are `Bool`, and parameters that are not finite, widths or an `η` that
+  are not positive; its cache repeats the last checks in the element type of the problem and
+  refuses a problem of more than one component. The start check refuses coincident atoms, a zero
+  amplitude and a width far below the node spacing, with the noun "a gauge of the moving-atom
+  ansatz", and lets a near overlap run. `fit_parameters` fits the initial `u` by a variable
+  projection over the amplitudes, or a Gauss–Newton of both parameters of the breather, and
+  refuses an initial `u` that is not finite at a node. On the prototype's two pulses of the wave
+  equation (6 parameters, 10 steps of `h = 0.02`) the relative `L²` error is `2.4e-7` and the
+  energy deviation `4.0e-9` in `Float64`, and on its breather (2 parameters, 100 steps of
+  `h = 0.05`) `3.8e-2` and `1.5e-3`, the midpoint rule's phase error. The docs page *The
+  moving-atom ansatz* holds `src/ansatz/moving_atoms.jl`.
+
+- **Every trace of a `MethodOfLines` run carries its midpoint parameters `θₘ` as `θ`.**
+  `top_trace` returns `(u, v, w, anchor, θ)`, with `θ` zero in a new or reset cache. It monitors
+  the overlap of moving atoms: the singular values of their equilibrated mass at `θ`, each nonzero
+  column of `diag(√w) ∂u/∂θ` scaled to unit norm, which `legendre_nondegeneracy` reads. The
+  equilibration makes the monitor independent of the amplitudes.
+
 - **`MethodOfLines`, the method of lines of a nested symbolic chain, with `NestedSymbolicAnsatz`
   and `fit_parameters`.** The field is `u(t, x) = chain(embed(x); θ(t))` for an
   AbstractNeuralNetworks chain, with the embedding of `Free()`, of `Dirichlet()` (a bubble that
