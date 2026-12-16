@@ -1432,3 +1432,16 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `isfinite(max_diff) && max_diff ≤ tol` closes the early-exit path.
 - kind: defect
 - found: 2026-12-16
+
+### K171 · `_apply_kronecker_3d!` does not validate the sizes of `A`, `B` and `C` up front, so a mismatched `B` or `C` mutates scratch buffers before `mul!` throws `DimensionMismatch`.
+
+- location: `src/couplings/low_variational_3d.jl` `function _apply_kronecker_3d!(`
+- evidence: `_apply_kronecker_3d!` checks `size(Out)`, `size(Tmp1)` and `size(Tmp2)` against
+  `size(In)` at entry, leaving `A`, `B` and `C` unchecked until each mode's `mul!`. With a
+  mismatched `B`, mode 1 writes `Tmp1` before mode 2 throws `DimensionMismatch`; with a mismatched
+  `C`, modes 1 and 2 write `Tmp1` and `Tmp2` before mode 3 throws `DimensionMismatch` (`Out` stays
+  unchanged in both cases). Checking `size(A) == (nx, nx)`, `size(B) == (ny, ny)` and
+  `size(C) == (nz, nz)` at entry beside the buffer shape checks refuses every bad factor before
+  any write.
+- kind: found late
+- found: 2026-12-16, the critic

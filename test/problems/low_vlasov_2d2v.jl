@@ -1021,7 +1021,7 @@ include("../helpers/nonlinear_vp_reference.jl")
             @test ep_1p isa T && isfinite(ep_1p) && isfinite(ek_1p) && isfinite(g_1p) &&
                   cv_1p
         end
-        # Non-finite weight or velocity propagates and throws rather than converging silently
+        # Non-finite weight or velocity propagates and throws InexactError in spline evaluation
         # ast-grep-ignore: test-throws-bare-type
         @test_throws InexactError M._low2d_step_gauss4!(
             T[xa + one(T)], T[ya + one(T)], T[zero(T)], T[zero(T)],
