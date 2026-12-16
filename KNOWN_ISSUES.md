@@ -1324,10 +1324,11 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 ### K159 · `InflowOutflow()` is a `BoundaryCondition` that the other ansätze accept by type, and a `TensorBSplineAnsatz` with it throws a `MethodError` from SimpleSplines.
 
 - location: `src/ansatz/spatial_elm.jl` `struct InflowOutflow <: BoundaryCondition end`
-- evidence: `integrate(LinearTransport.problem(), SpaceTimeGalerkin(TensorBSplineAnsatz(degree = 2,
-  ncells = (2, 10), xspan = (-0.5, 0.5), x_boundary = InflowOutflow()), CoefficientRestriction()))`
-  throws `MethodError: no method matching constraint_coefficients(::InflowOutflow)`, where a
-  boundary kind that the ansatz does not take gives an `ArgumentError`.
+- evidence: the constructor `TensorBSplineAnsatz(degree = 2, ncells = (2, 10),
+  xspan = (-0.5, 0.0), x_boundary = InflowOutflow())` throws
+  `MethodError: no method matching constraint_coefficients(::InflowOutflow)`, so no integrator of
+  `LinearTransport.problem()` with it is built, where a boundary kind that the ansatz does not take
+  gives an `ArgumentError`.
 - kind: found late
 - found: 2026-12-16, the critic of the pull request that adds `SpatialELMAnsatz`
 
