@@ -703,11 +703,31 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
             @test getfield(failed_first, field) == getfield(reference, field)
         end
         @test !vftt_run(fail_at(3), problem, ansatz).converged
+        # a failed solve of call 2 that leaves a state with one entry not finite: the run goes on,
+        # and `R_perp` is `NaN` from the midpoint of that step on
+        for (j, value) in ((1, T(Inf)), (2, T(NaN)), (5, T(-Inf)))
+            left = vftt_run(problem, ansatz) do stepper, q_n, p_n, guess
+                q_next, p_next, residual, success, bound = vftt_step!(stepper, q_n, p_n, guess)
+                q_n == reference.q[:, 2] || return q_next, p_next, residual, success, bound
+                q_next = copy(q_next)
+                q_next[j] = value
+                return q_next, p_next, residual, false, bound
+            end
+            @test !left.converged
+            @test left.R_perp[1:2] == reference.R_perp[1:2]
+            @test all(isnan, left.R_perp[3:end])
+        end
     end
 
     # The 1+1D data on the box `[0, 2π s]`, with the centre, the width, the centre velocity and `c`
     # multiplied by `s` and `C`, `Ċ` by `√s`: the same field in box units, whose action scales as
-    # `s`. The stop of each step scales with it through the round-off bound.
+    # `s`. The stop of each step scales with it through the round-off bound. At `s = 30` the
+    # residual of every step lies above `8 eps(T)`, up to 330 times in Float64 and 21 times in
+    # Float32, so `converged` rests on the bound. The solve's own stop does not show here: with
+    # its stop at `8 eps(T)` alone, the first solve still ends with SUCCESS on the solver's other
+    # tests, after 4 Newton steps in Float64 and 3 in Float32, every step converges, and the
+    # states move by 88 eps in Float64 and 8 eps in Float32 relative to their largest entry,
+    # round-off that no assertion pins.
     @testset "the stop scales with the action, s = $s, $T" for s in (30, 1 / 30),
         T in (Float64, Float32)
 

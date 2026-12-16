@@ -382,7 +382,6 @@ end
 # is not finite, or whose terms are not, which a step that does not succeed can leave.
 function _zoom_perp(model::ZoomModel{d, T}, q::AbstractVector{T},
         q̇::AbstractVector{T}) where {d, T}
-    (all(isfinite, q) && all(isfinite, q̇)) || return T(NaN)
     n = length(q)
     C = _zoom_coefficients(model, q)
     U, Uξ = _zoom_grid(model, C)
