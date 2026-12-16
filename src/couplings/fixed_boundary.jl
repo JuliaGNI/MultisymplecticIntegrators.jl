@@ -38,7 +38,8 @@ if !@isdefined(FixedBoundaryData)
     next slab's datum is filled from these two copies. `v_top` is the solved slab's velocity at its
     top time, on the predictor's grid, which a later slab's predictor starts from. All three are
     taken when the step's solution is written, so that no buffer a later residual or a later guess
-    rewrites can move them.
+    rewrites can move them. `pred_mass` and `pred_grid` through `pred_history` are lazily
+    populated predictor caches reused across steps.
     """
     mutable struct FixedBoundaryData{ST} <: CouplingData
         coupling::FixedBoundary
@@ -52,6 +53,15 @@ if !@isdefined(FixedBoundaryData)
         p_next::Vector{ST}
         phi_next::Vector{ST}
         v_top::Matrix{ST}
+        pred_mass::Vector{ST}
+        pred_grid::Vector{ST}
+        pred_u::Matrix{ST}
+        pred_v::Matrix{ST}
+        pred_acc::Matrix{ST}
+        pred_w::Matrix{ST}
+        pred_du::Matrix{ST}
+        pred_dw::Matrix{ST}
+        pred_history::Array{ST, 3}
     end
 
     @doc """
@@ -281,7 +291,15 @@ else
         nfp = length(spatial_free(a))
         return FixedBoundaryData{ST}(c, zeros(ST, nspatial(a)), zeros(ST, nfp),
             side(), side(), side(), side(), zero(ST), zeros(ST, nfp),
-            zeros(ST, nspatial(a)), zeros(ST, PREDICTOR_POINTS, D))
+            zeros(ST, nspatial(a)), zeros(ST, PREDICTOR_POINTS, D),
+            ST[], ST[], zeros(ST, 0, 0), zeros(ST, 0, 0), zeros(ST, 0, 0),
+            zeros(ST, 0, 0), zeros(ST, 0, 0), zeros(ST, 0, 0), zeros(ST, 0, 0, 0))
+    end
+
+    function reset!(c::SpaceTimeGalerkinCache{ST, AD, FixedBoundaryData{ST}}) where {ST, AD}
+        invoke(reset!, Tuple{SpaceTimeGalerkinCache}, c)
+        empty!(c.coupling.pred_mass)
+        return nothing
     end
 
     function coupling_data_type(c::FixedBoundary, a::FixedBoundaryNetwork,
@@ -349,15 +367,44 @@ else
     function top_velocity!(data::FixedBoundaryData{ST}, s::FixedBoundarySlab{ST},
             ansatz::FixedBoundaryNetwork, problem::LagrangianPDEProblem) where {ST}
         a = ansatz
+        D, Sx, St = a.D, a.Sx, a.St
+        xa, xb = a.xspan
+        inv_span = inv(xb - xa)
         h = convert(ST, timestep(problem))
+        inv_h = inv(h)
         φ0 = data.phi
         φ1 = view(data.phi_next, 1:nspatial(a))
         Θ = bubble_parameters(s)
-        for (r, x) in enumerate(predictor_grid(a, ST)), d in axes(data.v_top, 2)
-
-            _, ut, _ = slab_component(a, d, φ0, φ1, Θ, one(ST), x, h,
-                top_sides(data, d))
-            data.v_top[r, d] = ut / h
+        precompute_bubble_units!(s, a, Θ)
+        bα, bβ, bγ = s.bubble_α, s.bubble_β, s.bubble_γ
+        s0_t, s1_t = s.spatial0_t, s.spatial1_t
+        grid = range(convert(ST, xa), convert(ST, xb); length = PREDICTOR_POINTS)
+        for (r, xr) in enumerate(grid)
+            ŝ = (xr - xa) * inv_span
+            bump = (xr - xa) * (xb - xr)
+            for j in 1:Sx
+                s0_t[j] = tanh(φ0[j] * ŝ + φ0[Sx + j])
+                s1_t[j] = tanh(φ1[j] * ŝ + φ1[Sx + j])
+            end
+            for d in axes(data.v_top, 2)
+                ga0, gb0, ga1, gb1, _, _, dga, dgb = top_sides(data, d)
+                m0 = zero(ST)
+                m1 = zero(ST)
+                for j in 1:Sx
+                    m0 += φ0[2 * Sx + (j - 1) * D + d] * s0_t[j]
+                    m1 += φ1[2 * Sx + (j - 1) * D + d] * s1_t[j]
+                end
+                n0 = (1 - ŝ) * ga0 + ŝ * gb0 + bump * m0
+                n1 = (1 - ŝ) * ga1 + ŝ * gb1 + bump * m1
+                ψ = zero(ST)
+                for j in 1:St
+                    ψ += Θ[3 * St + (j - 1) * D + d] * tanh(bα[j] + bβ[j] * ŝ + bγ[j])
+                end
+                rat = h * dga + ga0 - ga1
+                rbt = h * dgb + gb0 - gb1
+                ut = n1 - n0 + (1 - ŝ) * rat + ŝ * rbt - bump * ψ
+                data.v_top[r, d] = ut * inv_h
+            end
         end
         return nothing
     end
@@ -578,22 +625,54 @@ else
         return derivatives(density, u, v, w, params).v[d]
     end
 
-    @inline function field_derivative_u(density::LagrangianDensity, u, v, w, params,
-            d::Integer)
-        return derivative_u(density, u[d], v[d], w[d], params)
+    # Fill `du` and `dw` at every predictor grid point without allocating runtime tuples, calling
+    # coupled `derivatives` once per grid point with static `Val` dispatch for `D ∈ (1, 2, 3)`.
+    function predictor_derivatives!(du::AbstractMatrix, dw::AbstractMatrix,
+            density::LagrangianDensity, u::AbstractMatrix, v::AbstractMatrix,
+            w::AbstractMatrix, params, D::Integer, grid)
+        n = size(u, 1)
+        for r in 1:n
+            pr = grid === nothing ? params : point_parameters(params, grid[r])
+            for d in 1:D
+                ur, vr, wr = u[r, d], v[r, d], w[r, d]
+                du[r, d] = derivative_u(density, ur, vr, wr, pr)
+                dw[r, d] = derivative_w(density, ur, vr, wr, pr)
+            end
+        end
+        return nothing
     end
 
-    @inline function field_derivative_u(density, u, v, w, params, d::Integer)
-        return derivatives(density, u, v, w, params).u[d]
+    function predictor_derivatives!(du::AbstractMatrix, dw::AbstractMatrix,
+            density, u::AbstractMatrix, v::AbstractMatrix, w::AbstractMatrix,
+            params, D::Integer, grid)
+        if D == 1
+            _predictor_derivatives!(du, dw, density, u, v, w, params, Val(1), grid)
+        elseif D == 2
+            _predictor_derivatives!(du, dw, density, u, v, w, params, Val(2), grid)
+        elseif D == 3
+            _predictor_derivatives!(du, dw, density, u, v, w, params, Val(3), grid)
+        else
+            _predictor_derivatives!(du, dw, density, u, v, w, params, Val(D), grid)
+        end
+        return nothing
     end
 
-    @inline function field_derivative_w(density::LagrangianDensity, u, v, w, params,
-            d::Integer)
-        return derivative_w(density, u[d], v[d], w[d], params)
-    end
-
-    @inline function field_derivative_w(density, u, v, w, params, d::Integer)
-        return derivatives(density, u, v, w, params).w[d]
+    function _predictor_derivatives!(du::AbstractMatrix, dw::AbstractMatrix,
+            density, u::AbstractMatrix, v::AbstractMatrix, w::AbstractMatrix,
+            params, ::Val{D}, grid) where {D}
+        n = size(u, 1)
+        for r in 1:n
+            point_u = ntuple(d -> u[r, d], Val(D))
+            point_v = ntuple(d -> v[r, d], Val(D))
+            point_w = ntuple(d -> w[r, d], Val(D))
+            pr = grid === nothing ? params : point_parameters(params, grid[r])
+            deriv = derivatives(density, point_u, point_v, point_w, pr)
+            for d in 1:D
+                du[r, d] = deriv.u[d]
+                dw[r, d] = deriv.w[d]
+            end
+        end
+        return nothing
     end
 
     # The two points at which the predictor reads the density's velocity derivative, the same points
@@ -669,7 +748,7 @@ else
             row::Integer, t) where {ST}
         p = parameters(problem)
         bcs = problem.bcs_function(t, p)
-        for d in eachindex(data.ga[row, :])
+        for d in axes(data.ga, 2)
             data.ga[row, d] = ST(bcs.left.u[d])
             data.gb[row, d] = ST(bcs.right.u[d])
             data.dga[row, d] = ST(side_derivative(
@@ -812,38 +891,23 @@ else
             mass, D::Integer, grid = nothing)
         n = size(u, 1)
         T = eltype(u)
-        for r in 1:n
-            if r == 1
-                for d in 1:D
-                    w[r, d] = (u[2, d] - u[1, d]) / dx
-                end
-            elseif r == n
-                for d in 1:D
-                    w[r, d] = (u[n, d] - u[n - 1, d]) / dx
-                end
-            else
-                for d in 1:D
-                    w[r, d] = (u[r + 1, d] - u[r - 1, d]) / (2 * dx)
-                end
-            end
-        end
-        for r in 1:n
-            point_u = ntuple(d -> u[r, d], D)
-            point_v = ntuple(d -> v[r, d], D)
-            point_w = ntuple(d -> w[r, d], D)
-            pr = grid === nothing ? params : point_parameters(params, grid[r])
-            for d in 1:D
-                du[r, d] = field_derivative_u(density, point_u, point_v, point_w, pr, d)
-                dw[r, d] = field_derivative_w(density, point_u, point_v, point_w, pr, d)
-            end
-        end
+        inv_dx = inv(dx)
+        inv_2dx = inv(2 * dx)
         for d in 1:D
-            acc[1, d] = zero(T)
-            acc[n, d] = zero(T)
+            w[1, d] = (u[2, d] - u[1, d]) * inv_dx
+            for r in 2:(n - 1)
+                w[r, d] = (u[r + 1, d] - u[r - 1, d]) * inv_2dx
+            end
+            w[n, d] = (u[n, d] - u[n - 1, d]) * inv_dx
         end
-        for r in 2:(n - 1), d in 1:D
-
-            acc[r, d] = (du[r, d] - (dw[r + 1, d] - dw[r - 1, d]) / (2 * dx)) / mass[d]
+        predictor_derivatives!(du, dw, density, u, v, w, params, D, grid)
+        for d in 1:D
+            inv_md = inv(mass[d])
+            acc[1, d] = zero(T)
+            for r in 2:(n - 1)
+                acc[r, d] = (du[r, d] - (dw[r + 1, d] - dw[r - 1, d]) * inv_2dx) * inv_md
+            end
+            acc[n, d] = zero(T)
         end
         return acc
     end
@@ -870,34 +934,47 @@ else
         a = s.ansatz
         D, tb = a.D, a.tabulation
         NG, K = PREDICTOR_POINTS, PREDICTOR_SUBSTEPS
-        grid = predictor_grid(a, ST)
+        params = parameters(problem)
+        density = problem.density
+        if isempty(data.pred_grid)
+            data.pred_grid = predictor_grid(a, ST)
+            data.pred_u = zeros(ST, NG, D)
+            data.pred_v = zeros(ST, NG, D)
+            data.pred_acc = zeros(ST, NG, D)
+            data.pred_w = zeros(ST, NG, D)
+            data.pred_du = zeros(ST, NG, D)
+            data.pred_dw = zeros(ST, NG, D)
+            data.pred_history = zeros(ST, K + 1, NG, D)
+        end
+        if isempty(data.pred_mass)
+            data.pred_mass = predictor_mass(density, params, ST, D, xspan(problem))
+        end
+        grid = data.pred_grid
         dx = grid[2] - grid[1]
         h = convert(ST, timestep(problem))
         dt = h / K
-        params = parameters(problem)
-        density = problem.density
-        mass = predictor_mass(density, params, ST, D, xspan(problem))
+        mass = data.pred_mass
         φ0 = data.phi
-        u = zeros(ST, NG, D)
-        v = zeros(ST, NG, D)
-        for r in 1:NG, d in 1:D
+        u = data.pred_u
+        v = data.pred_v
+        for d in 1:D, r in 1:NG
 
             u[r, d] = spatial_network(a, φ0, grid[r], data.ga[1, d], data.gb[1, d], d)
         end
         if c.steps == 0
             initial = problem.ics_function(grid, params)
-            for r in 1:NG, d in 1:D
+            for d in 1:D, r in 1:NG
 
                 v[r, d] = ST(initial.v[r, d])
             end
         else
             copyto!(v, data.v_top)
         end
-        acc = zeros(ST, NG, D)
-        w = zeros(ST, NG, D)
-        du = zeros(ST, NG, D)
-        dw = zeros(ST, NG, D)
-        history = zeros(ST, K + 1, NG, D)
+        acc = data.pred_acc
+        w = data.pred_w
+        du = data.pred_du
+        dw = data.pred_dw
+        history = data.pred_history
         copyto!(view(history, 1, :, :), u)
         predictor_force!(acc, u, v, w, du, dw, density, params, dx, mass, D, grid)
         for k in 1:K
@@ -991,8 +1068,8 @@ else
             a::FixedBoundaryNetwork, data::FixedBoundaryData{ST},
             top::AbstractMatrix{ST}) where {ST}
         nodes, weights, D = a.tabulation.xnode, a.tabulation.xweight, a.D
-        ga1 = [data.ga[end, d] for d in 1:D]
-        gb1 = [data.gb[end, d] for d in 1:D]
+        ga1 = view(data.ga, size(data.ga, 1), :)
+        gb1 = view(data.gb, size(data.gb, 1), :)
         r!(b, φ) = begin
             k = 0
             for r in eachindex(nodes), d in 1:D
@@ -1019,16 +1096,16 @@ else
         N = qt * qx
         f = s.fit
         key, old = BubbleGreedy{NTuple{2, ST}}(method), f.method
-        atoms = bubble_atoms(key, ST)
         # the ranges compare by value: a `BigFloat` end is a new object at every conversion
         if old === nothing ||
            (old.nα, old.nβ, old.nγ, old.α_range,
                old.β_range, old.γ_range, old.iterations) !=
            (key.nα, key.nβ, key.nγ, key.α_range,
                key.β_range, key.γ_range, key.iterations) ||
-           size(f.table) != (size(atoms, 1), N) ||
+           size(f.table, 2) != N ||
            size(f.residual, 2) != D || size(f.coefficients, 1) != St ||
-           size(f.atoms) != size(atoms)
+           size(f.atoms, 2) != 3 || size(f.table, 1) != size(f.atoms, 1)
+            atoms = bubble_atoms(key, ST)
             f.atoms = atoms
             f.table = zeros(ST, size(atoms, 1), N)
             f.target = zeros(ST, N, D)
@@ -1057,21 +1134,24 @@ else
         # solved level is the one this fit is building, not the block's buffer, which the guess's
         # own fit has already overwritten
         φ0, φ1 = data.phi, view(w, 1:nspatial(a))
-        for q in 1:qt, r in 1:qx
-
-            k = (q - 1) * qx + r
-            t̂ = tb.tnode[q]
+        xa, xb = a.xspan
+        inv_span = inv(xb - xa)
+        for r in 1:qx
             x = tb.xnode[r]
-            ŝ = (x - a.xspan[1]) / (a.xspan[2] - a.xspan[1])
+            ŝ = (x - xa) * inv_span
             for d in 1:D
                 ga0, gb0 = data.ga[1, d], data.gb[1, d]
                 ga1, gb1 = data.ga[end, d], data.gb[end, d]
                 n0 = spatial_network(a, φ0, x, ga0, gb0, d)
                 n1 = spatial_network(a, φ1, x, ga1, gb1, d)
-                ra = data.ga[q + 1, d] - (1 - t̂) * ga0 - t̂ * ga1
-                rb = data.gb[q + 1, d] - (1 - t̂) * gb0 - t̂ * gb1
-                base = (1 - t̂) * n0 + t̂ * n1 + (1 - ŝ) * ra + ŝ * rb
-                f.target[k, d] = f.weighted[k] * (sample[q, r, d] - base)
+                for q in 1:qt
+                    k = (q - 1) * qx + r
+                    t̂ = tb.tnode[q]
+                    ra = data.ga[q + 1, d] - (1 - t̂) * ga0 - t̂ * ga1
+                    rb = data.gb[q + 1, d] - (1 - t̂) * gb0 - t̂ * gb1
+                    base = (1 - t̂) * n0 + t̂ * n1 + (1 - ŝ) * ra + ŝ * rb
+                    f.target[k, d] = f.weighted[k] * (sample[q, r, d] - base)
+                end
             end
         end
         copyto!(f.residual, f.target)
