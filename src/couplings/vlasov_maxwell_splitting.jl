@@ -1,5 +1,6 @@
 """
     VlasovMaxwellSplitting(; nmodes::Integer = 4, nx::Integer = 32, nv::Integer = 64)
+    VlasovMaxwellSplitting(nmodes::Integer, nx::Integer, nv::Integer)
 
 The symmetric splitting of the 1D2V Vlasov–Maxwell Hamiltonian into the exact flows of its four
 parts, for `VlasovMaxwell1D2VProblem`, with particles and Fourier fields of `nmodes` modes on no
@@ -20,7 +21,8 @@ exact flows over a time `τ` are those of
 - `H_{p_y}`: `v_x += τ v_y B_z(x)`, and `E_y` decreases by `τ` times the Fourier coefficients of
   the current `J_y = Σ w v_y δ(x - x_p)`;
 - `H_{p_x}`: `x' = x + τ v_x`, `v_y += A_y(x) - A_y(x')`, and `E_x` decreases by the current `J_x`
-  integrated exactly along the straight path from `x` to `x'`; then `x'` wraps into `[0, L)`.
+  integrated exactly along the straight path from `x` to `x'`; then `x'` wraps into `[0, L]` by
+  `mod(x', L)`, which rounds to `L` for a tiny negative `x'`.
 
 One step of size `h` is `H_E(h/2) H_B(h/2) H_{p_y}(h/2) H_{p_x}(h) H_{p_y}(h/2) H_B(h/2) H_E(h/2)`.
 Each flow is exact and symplectic, `p_y` of every particle is kept to round-off, and so is the
@@ -29,7 +31,10 @@ charge density. These hold while the run is stable: the fields' part of the step
 `H_E(h/2) H_B(h) H_E(h/2)`, is the Störmer–Verlet method for the light waves of wave number `k_m`,
 which is stable only for `h k_m < 2`. A run with `h · nmodes · k` above 2 can diverge; the
 default problem over `(0, 35)` with `h = 0.1` keeps its invariants at `nmodes = 16`
-(`h · nmodes · k = 2`) and diverges at `nmodes = 17`.
+(`h · nmodes · k = 2`) and diverges at `nmodes = 17`. The initial `E_x` solves the Gauss law
+from the deposited density, whose round-off is divided by `k_m`; in `Float32`, where `k σ`
+approaches `eps(Float32)`, the energy of that round-off is of the order of the kinetic energy,
+and the total energy is not kept.
 
 The loading is a quiet start of `N = 2 nx nv` particles of weight `L/N`: for each of the `nx`
 positions `x = L (i - ½)/nx` and each `j = 1, …, nv/2`, the speeds
