@@ -76,7 +76,7 @@ function QuietStartSampler(; nx::Integer, nv::Integer, sigma::Real = 1)
     nx_i = _positive_count(nx, :nx)
     nv_i = _positive_count(nv, :nv)
     iseven(nv_i) || throw(ArgumentError("nv must be even, got $nv"))
-    Base.mul_with_overflow(nx_i, nv_i)[2] &&
+    nx_i ≤ typemax(Int) ÷ nv_i ||
         throw(ArgumentError("nx nv must be ≤ typemax(Int), got nx = $nx, nv = $nv"))
     return QuietStartSampler(nx_i, nv_i, _proposal_sigma(sigma))
 end
