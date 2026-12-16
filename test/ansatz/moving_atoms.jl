@@ -263,7 +263,7 @@ end
         gauge_check = false)
     if T === Float32
         @test refuses(build(problem, huge), ArgumentError,
-            r"^the parameters must be finite in Float32, got Float32\[Inf, ")
+            r"^the parameters must be finite in Float32, got Float32\[Inf, 0\.5, 0\.35, 0\.65, 0\.14, 0\.14\]$")
     end
     flat = MethodOfLines(breather_ansatz(), [0.5, 1e-46]; gauge_check = false)
     if T === Float32
@@ -307,7 +307,9 @@ end
     @test u isa Vector{T}
     # the rounding of the argument π(x − x₁)/L, of order eps(T) (|x| + |x₁|), reaches u through
     # the slope of the narrow atom: the bound is 8 eps(T) (max|u| + L max|∂ₓu|). Measured: 10.6
-    # (Float64) and 12.6 (Float32) times eps(T) max|u|, about a fifth of the bound
+    # (Float64) and 12.6 (Float32) times eps(T) max|u|, 15.1 and 12.7 times below the bound; the
+    # mutants that drop the sine or set L = 1 change u by 1.0 max|u|, against a bound of
+    # 3.6e-14 max|u| (Float64) and 1.9e-5 max|u| (Float32)
     slope = maximum(x -> abs(ForwardDiff.derivative(y -> field(ansatz, θ, y, span), x)), nodes)
     @test maximum(abs, u .- u_period) ≤ 8 * eps(T) * (maximum(abs, u) + T(1.5) * slope)
     @test maximum(abs, u .- u_half) > 0.1 * maximum(abs, u)
@@ -441,6 +443,9 @@ end
     @test maximum(abs, b .- b⁰) ≤ 64 * eps(T) * maximum(abs, b⁰)
     @test refuses(() -> fit_parameters(pulse_ansatz(), pulse, θ⁰[1:5]), DimensionMismatch,
         r"^start has 5 entries and the moving-atom ansatz 6 parameters$")
+    @test refuses(
+        () -> fit_parameters(pulse_ansatz(), SineGordon.problem(T = T, D = 2), θ⁰),
+        DimensionMismatch, r"^the moving-atom ansatz has 1 component and the problem 2$")
 end
 
 @testset "The fit of a non-finite initial u, T = $T" for T in (Float64, Float32)

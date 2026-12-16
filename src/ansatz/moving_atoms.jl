@@ -18,9 +18,10 @@ The rule has the `nq` nodes `x_j = a + L(j − 1)/nq` and the weights `L/nq`, `j
 rectangle rule, which is the trapezoidal rule of a periodic integrand. The anchor of a [`MethodOfLines`](@ref) acts on the
 centres and the widths, `K+1:3K`, of the Gaussian atoms and on both parameters of the breather.
 
-`atoms` is read by `:gaussian` alone. The constructor throws an `ArgumentError` for a `kind` other
-than `:gaussian` and `:breather`, for `atoms` that is not an integer of at least 1 or is a `Bool`,
-and for `nq` that is not an integer of at least the number of parameters or is a `Bool`.
+`atoms` is read and checked by `:gaussian` alone; `:breather` ignores it. The constructor throws
+an `ArgumentError` for a `kind` other than `:gaussian` and `:breather`, for `atoms` of
+`:gaussian` that is not an integer of at least 1 or is a `Bool`, and for `nq` that is not an
+integer of at least the number of parameters or is a `Bool`.
 
 # Scale
 

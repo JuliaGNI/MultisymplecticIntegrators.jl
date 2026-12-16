@@ -1309,7 +1309,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: #125, the decision that `MethodOfLines` stops at and judges by `8 eps(T) + β`, as #121
 
-### K152 · `fit_parameters` throws on a `NestedSymbolicAnsatz` whose chain has only linear parameters.
+### K169 · `fit_parameters` throws on a `NestedSymbolicAnsatz` whose chain has only linear parameters.
 
 - location: `src/ansatz/nested_symbolic.jl` `function fit_parameters(ansatz::NestedSymbolicAnsatz`
 - evidence: the fit passes the chain's linear block to GeometricSolvers' `VariableProjection`
