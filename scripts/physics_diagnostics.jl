@@ -3,7 +3,8 @@
 # PDE benchmarks in `MultisymplecticIntegrators.jl`.
 #
 # Depends only on `MultisymplecticIntegrators`, `GeometricBase`, `GeometricIntegratorsBase`,
-# `GeometricSolvers`, `ForwardDiff`, `LinearAlgebra`, and `Test`.
+# `GeometricSolutions`, `GeometricSolvers`, `ForwardDiff`, `LinearAlgebra`, `SimpleSplines`,
+# and `Test`.
 
 using ForwardDiff
 using GeometricBase: timestep, timespan, timesteps
@@ -157,10 +158,10 @@ function wave_physics_diagnostics(t::AbstractVector{<:Real}, x::AbstractVector{<
                 vk[n, k] = (2.0 / L) * _quad_integral(x, Float64.(v[n]) .* basis)
             end
         end
-        ω1 = ω_k(k_init)
-        ϕ = _unwrap_phase([atan(-vk[n, k_init] / ω1, ak[n, k_init]) for n in 1:nt])
+        ω_dir = ω_k(k_init)
+        ϕ = _unwrap_phase([atan(-vk[n, k_init] / ω_dir, ak[n, k_init]) for n in 1:nt])
         ω_num = _linear_fit(t, ϕ).slope
-        rel_disp = abs(ω_num - ω1) / ω1
+        rel_disp = abs(ω_num - ω_dir) / ω_dir
 
         leak = 0.0
         for n in 1:nt
@@ -173,7 +174,7 @@ function wave_physics_diagnostics(t::AbstractVector{<:Real}, x::AbstractVector{<
             end
             e_tot > 0 && (leak = max(leak, e_hi / e_tot))
         end
-        return (; energy = ed, rel_dispersion_error = rel_disp, ω_num, ω_exact = ω1,
+        return (; energy = ed, rel_dispersion_error = rel_disp, ω_num, ω_exact = ω_dir,
             high_k_leakage = leak, poynting_flux_residual = poynting_res,
             width_drift = NaN, max_skewness = NaN, trailing_wave_norm = NaN)
     elseif boundary === :periodic
@@ -203,17 +204,18 @@ function wave_physics_diagnostics(t::AbstractVector{<:Real}, x::AbstractVector{<
                 max(u0_norm, eps(Float64)))
         end
         # Fundamental Fourier mode dispersion check.
-        ω1 = 2π * cf / L
+        ω_per = 2π * cf / L
         c1 = [_quad_integral(x, Float64.(u[n]) .* cos.(θ); periodic = true) for n in 1:nt]
         s1 = [_quad_integral(x, Float64.(u[n]) .* sin.(θ); periodic = true) for n in 1:nt]
         amp1 = hypot.(c1, s1)
         rel_disp = if maximum(amp1) > 1e-10
             ϕ = _unwrap_phase([atan(s1[n], c1[n]) for n in 1:nt])
-            abs(abs(_linear_fit(t, ϕ).slope) - ω1) / ω1
+            abs(abs(_linear_fit(t, ϕ).slope) - ω_per) / ω_per
         else
             NaN
         end
-        return (; energy = ed, rel_dispersion_error = rel_disp, ω_num = NaN, ω_exact = ω1,
+        return (;
+            energy = ed, rel_dispersion_error = rel_disp, ω_num = NaN, ω_exact = ω_per,
             high_k_leakage = NaN, poynting_flux_residual = NaN,
             width_drift = maximum(abs, widths .- widths[1]) / max(widths[1], eps(Float64)),
             max_skewness = maximum(skews), trailing_wave_norm = trail)
@@ -813,7 +815,7 @@ end
 
 Audit both raw `legendre_nondegeneracy(M)` and symmetrically diagonally equilibrated
 `legendre_nondegeneracy(D⁻¹ M D⁻¹)` (`D_ii = √|M_ii|`) to provide quantitative data for
-`KNOWN_ISSUES.md` K142.
+`KNOWN_ISSUES.md` K131.
 """
 function equilibrated_mass_audit(M::AbstractMatrix{<:Real})
     Mf = Matrix{Float64}(M)
@@ -833,7 +835,7 @@ Compute `d`-dimensional physics and manifold-conditioning diagnostics for a
 
 - Spatial momentum conservation `max_dP` across all `d` axes (zero `N^d` grid).
 - Physical PDE energy oscillation/drift vs. modified (inertia-included) energy.
-- Raw and diagonally equilibrated pullback mass-matrix conditioning (`K142`).
+- Raw and diagonally equilibrated pullback mass-matrix conditioning (`K131`).
 - For `d == 2`, exchange symmetry defect `max_exchange_defect` on a `24 × 24` evaluation
   grid.
 """
@@ -898,7 +900,8 @@ end
 # ---- 7. Canonical step-map extractors & time-reversibility -------------------
 
 """
-    slab_step_map(problem, method::SpaceTimeGalerkin; solver_keywords = (;))
+    slab_step_map(problem, method::SpaceTimeGalerkin;
+                  solver_keywords = (f_abstol = 1e-13, f_reltol = 0.0))
 
 Extract the canonical one-step map `(q_n, p_n) -> (q_{n+1}, p_{n+1})` and initial canonical
 state `(q0, p0)` for a `SpaceTimeGalerkin` method with `CoefficientRestriction()` on
@@ -962,7 +965,8 @@ function slab_step_map(problem::LagrangianPDEProblem{T},
 end
 
 """
-    mol_step_map(problem, method::MethodOfLines; solver_keywords = (;))
+    mol_step_map(problem, method::MethodOfLines;
+                 solver_keywords = (f_abstol = 1e-13, f_reltol = 0.0))
 
 Extract the canonical one-step map `(θ_n, p_n) -> (θ_{n+1}, p_{n+1})` and initial state
 `(θ0, p0)` for a `MethodOfLines` integrator.

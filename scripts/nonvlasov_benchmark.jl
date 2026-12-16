@@ -17,8 +17,8 @@
 # `FixedBoundaryNetwork`, `WarpedSplineAnsatz`, `MovingAtomAnsatz`, `ZoomComposedAnsatz`)
 # plug into `build_cases()` with zero archive schema changes.
 #
-# Work–precision (wall-time / allocation) benchmarking is intentionally omitted here until
-# after a dedicated package optimisation pass (see task file).
+# Work–precision (wall-time / allocation) benchmarking is omitted here until
+# after a dedicated package optimisation pass.
 
 using AbstractNeuralNetworks: Affine, DictionaryLayer, Linear, NestedSymbolicChain,
                               nested_symbolic_pr
@@ -37,7 +37,7 @@ include(joinpath(@__DIR__, "archives.jl"))
 include(joinpath(@__DIR__, "spectral_oracles.jl"))
 include(joinpath(@__DIR__, "physics_diagnostics.jl"))
 
-# Default output trees stay disjoint from the legacy matrix's `runs/` and `results/`.
+# Default output trees stay disjoint from the existing matrix's `runs/` and `results/`.
 const DEFAULT_NONVLASOV_RUNS = joinpath(@__DIR__, "..", "runs", "nonvlasov")
 const DEFAULT_NONVLASOV_RESULTS = joinpath(@__DIR__, "..", "results", "nonvlasov")
 
@@ -313,21 +313,15 @@ end
 
 # ---- Helper: BoxScheme multisymplectic 2-form residual check -----------------
 
-function _box_ms_residual(problem::LagrangianPDEProblem)
-    res = integrate(problem, BoxScheme())
-    st0 = res.traces[1]
+function _box_ms_residual(problem::LagrangianPDEProblem, traces)
+    st0 = traces[1]
     N = length(st0.u)
     # Two linearly independent tangent seeds in `(δu, δv, δw)` at the start of step 1.
     δ1 = (u = [sin(π * j / (N + 1)) for j in 1:N], v = zeros(N),
         w = [cos(π * j / (N + 1)) for j in 1:N])
     δ2 = (u = zeros(N), v = [sin(π * j / (N + 1)) for j in 1:N], w = zeros(N))
-    return try
-        r = multisymplectic_residual(problem, BoxScheme(), res.solution, δ1, δ2)
-        maximum(abs, r)
-    catch
-        # Fallback to single-step check if multi-step signature differs
-        NaN
-    end
+    r = multisymplectic_residual(problem, BoxScheme(), traces, δ1, δ2)
+    return Float64(maximum(abs, r))
 end
 
 # ---- Wave 1 case builders ----------------------------------------------------
@@ -369,7 +363,8 @@ function _run_wave_case(
         symp_val = symplecticity_defect(sfn, q0, p0).defect
         rev_val = time_reversibility_defect(sfn, q0, p0; nsteps = 4)
     end
-    ms_val = do_ms && method isa BoxScheme ? _box_ms_residual(problem) : NaN
+    ms_val = do_ms && method isa BoxScheme ? _box_ms_residual(problem, r.result.traces) :
+             NaN
     pdict = Dict{String, Any}(
         "rel_dispersion_error" => phys.rel_dispersion_error,
         "high_k_leakage" => phys.high_k_leakage,
@@ -559,9 +554,24 @@ function _run_linear_layer_case(problem, method; stem, label, method_sym, tag, V
     else
         NaN, NaN
     end
-    # Use `energy_error` (exact quadrature energy on traces) for oscillation/drift decomposition
-    # so `MethodOfLines` midpoint velocities are never penalized by O(h) endpoint shift.
-    ed_q = energy_oscillation_and_drift(ts[2:end], 1.0 .+ r.e_series)
+    # Evaluate exact signed quadrature energies on traces for `MethodOfLines` so midpoint
+    # velocities are not penalized by O(h) endpoint shift, separating physical and modified energy.
+    ed_q, mol_phys_max_rel, mol_mod_max_rel = if method isa MethodOfLines
+        nodes_q, weights_q = MultisymplecticIntegrators.nested_quadrature(
+            method.ansatz, problem)
+        E_phys = Vector{Float64}(undef, length(r.result.traces))
+        MultisymplecticIntegrators.step_energies!(E_phys, problem.density, problem.params,
+            weights_q, r.result.traces, Val(problem.D), nodes_q)
+        E_mod = [E_phys[n] + Float64(r.result.traces[n].anchor)
+                 for n in eachindex(r.result.traces)]
+        t_mid = [Float64(timespan(problem)[1]) + (n - 0.5) * Float64(timestep(problem))
+                 for n in eachindex(r.result.traces)]
+        ed_phys = energy_oscillation_and_drift(t_mid, E_phys)
+        ed_mod = energy_oscillation_and_drift(t_mid, E_mod)
+        ed_mod, ed_phys.max_rel_err, ed_mod.max_rel_err
+    else
+        phys.energy, NaN, NaN
+    end
     symp_val = NaN
     rev_val = NaN
     if do_symp
@@ -571,12 +581,17 @@ function _run_linear_layer_case(problem, method; stem, label, method_sym, tag, V
         symp_val = symplecticity_defect(sfn, q0, p0; eps_fd = efd).defect
         rev_val = time_reversibility_defect(sfn, q0, p0; nsteps = 4)
     end
-    ms_val = do_ms && method isa BoxScheme ? _box_ms_residual(problem) : NaN
+    ms_val = do_ms && method isa BoxScheme ? _box_ms_residual(problem, r.result.traces) :
+             NaN
     pdict = Dict{String, Any}(
         "momentum_balance_residual" => phys.momentum_balance_residual,
         "rel_freq_err" => phys.rel_freq_err,
         "oscillatory_err" => phys.oscillatory_err,
         "evanescent_err" => phys.evanescent_err)
+    if method isa MethodOfLines
+        pdict["energy_phys_max_rel"] = mol_phys_max_rel
+        pdict["modified_energy_max_rel"] = mol_mod_max_rel
+    end
     return _make_record(; stem, label, problem = :linear_layer, method = method_sym, tag,
         dofs = r.dofs, horizon = timespan(problem)[2] - timespan(problem)[1],
         dt = timestep(problem), status = r.converged_all ? :ok : :unconverged,
@@ -867,7 +882,8 @@ function build_cases()
         :bspline, :wave1,
         () -> begin
             # c = 0.5, Δx = 1/16, h = 0.25 => CFL = c h / Δx = 2.0 > 1 (K62 check:
-            # degree-1 Newmark β=1/6 is CFL-limited to 1, while degree-2 Gauss-2 is stable).
+            # degree-1 Newmark β=1/6 is unstable at CFL = 2, while degree-2 with n = 3
+            # remains stable at CFL = 2 before losing stability at larger CFL).
             p = Wave.problem(timespan = (0.0, 5.0), timestep = 0.25, xstep = 0.05)
             a = TensorBSplineAnsatz(degree = (2, 2), ncells = (1, 16), xspan = (0.0, 1.0),
                 x_boundary = Dirichlet(), n = (3, 3))
@@ -1136,7 +1152,6 @@ function build_cases()
                     method_sym = :nested_symbolic, tag = :anchor_sweep, V_fn, dV_fn,
                     ω_exact = pp.ω)
                 rec["physics"]["mu"] = μ_val
-                rec["physics"]["modified_energy_max_rel"] = maximum(abs, rec["energy_series"])
                 rec
             end)
 
@@ -1227,8 +1242,9 @@ function build_cases()
             rev_tight = time_reversibility_defect(s_tight, vq0, vp0; nsteps = 10)
             _make_record(; stem = "rev-vftt-default-vs-tight",
                 label = "Reversibility · VariationalFTT (2D φ⁴)", problem = :separable,
-                method = :vftt, tag = :reversibility, dofs = length(q0), horizon = 0.2,
-                dt = 0.02, status = :ok, converged_all = true, max_iters = 0, max_res = 0.0,
+                method = :vftt, tag = :reversibility, dofs = length(q0),
+                horizon = 10 * timestep(p), dt = timestep(p), status = :ok,
+                converged_all = true, max_iters = 0, max_res = 0.0,
                 max_res_over_bound = NaN, error_kind = "none", max_field_error = NaN,
                 final_field_error = NaN, energy_max_rel = NaN, energy_osc = NaN,
                 energy_drift_slope = NaN, energy_total_drift = NaN,

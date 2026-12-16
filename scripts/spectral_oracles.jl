@@ -172,6 +172,7 @@ function yoshida4_dirichlet_1d(u0_int::AbstractMatrix{<:Real},
     nsteps = round(Int, (t1 - t0) / h)
     isapprox(t0 + nsteps * h, t1; atol = 1e-12 * max(1.0, abs(t1 - t0))) ||
         throw(ArgumentError("timespan $timespan is not an integer multiple of dt = $dt"))
+    save_every ≥ 1 || throw(ArgumentError("save_every must be ≥ 1"))
 
     u = Matrix{Float64}(u0_int)
     v = Matrix{Float64}(v0_int)
@@ -227,6 +228,7 @@ function yoshida4_periodic_2d(u0::AbstractMatrix{<:Real}, v0::AbstractMatrix{<:R
     nsteps = round(Int, (t1 - t0) / h)
     isapprox(t0 + nsteps * h, t1; atol = 1e-12 * max(1.0, abs(t1 - t0))) ||
         throw(ArgumentError("timespan $timespan is not an integer multiple of dt = $dt"))
+    save_every ≥ 1 || throw(ArgumentError("save_every must be ≥ 1"))
 
     u = Matrix{Float64}(u0)
     v = Matrix{Float64}(v0)
