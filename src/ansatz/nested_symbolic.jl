@@ -1,6 +1,6 @@
 """
     NestedSymbolicAnsatz(chain; x_boundary = Free(), modes = (1,), ncells, nq = 4,
-        quadrature_span = nothing)
+        quadrature_span = nothing, derivatives = :forwarddiff)
 
 The field of a method of lines: `u(t, x) = chain(embed(x); θ(t))`, a nested symbolic chain of
 AbstractNeuralNetworks with its flat parameters `θ` as the unknowns of time, and a composite
@@ -16,25 +16,81 @@ follows `x_boundary`, one of SimpleSplines' boundary conditions:
 - `Periodic()`: the input is `(cos kφ, sin kφ)` for each `k` of `modes`, in that order, with
   `φ = 2π(x − a)/L`, so that `u` is `L`-periodic.
 
-`modes` is read by `Periodic()` alone. The constructor throws an `ArgumentError` for another
-boundary condition, for `modes` other than a non-empty tuple of positive integers, for
-`ncells < 1` or `nq < 1`, and for a `quadrature_span` that is not two finite increasing numbers of
-a finite length, and for a number of nodes `ncells nq` beyond `typemax(Int)`; the span throws the
-same where it loses a finite length in the element type of a problem. The chain is checked
-against a problem where [`MethodOfLines`](@ref) builds its cache, and by
+`modes` is read by `Periodic()` alone.
+
+`derivatives` selects how [`MethodOfLines`](@ref) takes the chain's first derivatives: its value,
+its derivative in the input and its derivative in the flat parameters at a node, read as
+`ansatz.derivatives`. With `derivatives = :forwarddiff`, the default, a forward-mode pass of
+ForwardDiff takes them. With `derivatives = :symbolic`, the constructor builds the three kernels of
+`SymbolicNeuralNetworks` from `SymbolicNeuralNetwork(chain)` once and stores them in the ansatz,
+and the method evaluates them and applies the chain rule of the embedding to them; every higher
+derivative is ForwardDiff's over either selection. A chain that SymbolicNeuralNetworks cannot trace, such as
+one that branches on its input or calls `mod2pi`, throws its error from the constructor. The two
+selections agree to round-off and never bit for bit, and two builds of one chain can generate sums
+whose terms differ in order, and so in their rounding (K59 in `KNOWN_ISSUES.md`). Outside the
+domain of a function of the chain they differ: the code of SymbolicNeuralNetworks calls `NaNMath`,
+whose functions return `NaN` there, and ForwardDiff calls those of `Base`, which throw a
+`DomainError`, as `log` does at a negative argument.
+
+The constructor throws an `ArgumentError` for another boundary condition, for `modes` other than a
+non-empty tuple of positive integers, for `ncells < 1` or `nq < 1`, and for a `quadrature_span`
+that is not two finite increasing numbers of a finite length, for a number of nodes `ncells nq`
+beyond `typemax(Int)`, and for `derivatives` other than `:forwarddiff` and `:symbolic`; the span
+throws the same where it loses a finite length in the element type of a problem. The chain is
+checked against a problem where [`MethodOfLines`](@ref) builds its cache, and by
 [`fit_parameters`](@ref).
 """
-struct NestedSymbolicAnsatz{C <: Chain, B, M <: Tuple, S}
+struct NestedSymbolicAnsatz{C <: Chain, B, M <: Tuple, S, K}
     chain::C
     x_boundary::B
     modes::M
     ncells::Int
     nq::Int
     quadrature_span::S
+    derivatives::Symbol
+    kernels::K
 end
 
+"""
+    ChainKernels
+
+The compiled first derivatives of a chain that `SymbolicNeuralNetworks` builds from its symbolic
+form: `value(input, θ)`, the chain's `D` outputs, `slope(input, θ)`, their `D × nin` derivative
+in the input, and `gradient(input, θ)`, their `D × nθ` derivative in the flat parameters `θ`, in
+the order of `flatten(params(NeuralNetwork(chain, T)))`. Each takes the input and the flat `θ` in
+the element types that the method passes, a float, a ForwardDiff `Dual`, a nested `Dual`, a
+[`RunningError`](@ref) or a `Dual` over one, and returns arrays of their promoted type.
+"""
+struct ChainKernels{V, X, G}
+    value::V
+    slope::X
+    gradient::G
+end
+
+"""
+    chain_kernels(chain)
+
+The [`ChainKernels`](@ref) of the chain, built from `SymbolicNeuralNetwork(chain)` by
+`build_flat_function`. A chain that SymbolicNeuralNetworks cannot trace throws its own error here.
+"""
+function chain_kernels(chain::Chain)
+    snn = SymbolicNeuralNetwork(chain)
+    out = chain(snn.input, params(snn))
+    return ChainKernels(build_flat_function(out, snn),
+        build_flat_function(derivative(Jacobian(snn)), snn),
+        build_flat_function(flat_parameter_gradient(out, snn), snn))
+end
+
+# The ansatz of each selection of the derivatives: no kernels for ForwardDiff's, and the chain's
+# kernels for the symbolic ones.
+const ForwardDiffNestedAnsatz = NestedSymbolicAnsatz{
+    <:Chain, <:Any, <:Tuple, <:Any, Nothing}
+const KernelNestedAnsatz = NestedSymbolicAnsatz{
+    <:Chain, <:Any, <:Tuple, <:Any, <:ChainKernels}
+
 function NestedSymbolicAnsatz(chain::Chain; x_boundary = Free(), modes = (1,),
-        ncells::Integer, nq::Integer = 4, quadrature_span = nothing)
+        ncells::Integer, nq::Integer = 4, quadrature_span = nothing,
+        derivatives = :forwarddiff)
     x_boundary isa Union{Free, Dirichlet, Periodic} ||
         throw(ArgumentError("x_boundary must be Free(), Dirichlet() or Periodic(), " *
                             "got $(x_boundary)"))
@@ -48,8 +104,12 @@ function NestedSymbolicAnsatz(chain::Chain; x_boundary = Free(), modes = (1,),
         throw(ArgumentError("ncells nq = $(widemul(Int(ncells), Int(nq))) nodes exceed " *
                             "typemax(Int)"))
     span = quadrature_span === nothing ? nothing : nested_span(quadrature_span)
+    (derivatives === :forwarddiff || derivatives === :symbolic) ||
+        throw(ArgumentError("derivatives must be :forwarddiff or :symbolic, got " *
+                            "$(repr(derivatives))"))
+    kernels = derivatives === :symbolic ? chain_kernels(chain) : nothing
     return NestedSymbolicAnsatz(chain, x_boundary, map(Int, modes), Int(ncells), Int(nq),
-        span)
+        span, derivatives, kernels)
 end
 
 # A quadrature span given by hand: two finite increasing numbers, kept as floats, of a finite
@@ -168,6 +228,45 @@ function nested_field(::Periodic, ansatz::NestedSymbolicAnsatz, ps, x, span)
                 sin(ansatz.modes[i ÷ 2] * φ)
                 for i in 1:(2K)]
     return ansatz.chain(features, ps)
+end
+
+"""
+    nested_embedding(ansatz, x, span)
+
+The embedding of `x` on `span = (a, b)` as `(input, slope, B, B′)`: the chain's input, its
+derivative in `x`, and the factor `B` of the field `u = B chain(input)` and its derivative `B′` in
+`x`; `B = 1` and `B′ = 0` but for `Dirichlet()`.
+"""
+function nested_embedding(ansatz::NestedSymbolicAnsatz, x, span)
+    return nested_embedding(ansatz.x_boundary, ansatz, x, span)
+end
+
+function nested_embedding(::Free, ::NestedSymbolicAnsatz, x, span)
+    return [x], [one(x)], one(x), zero(x)
+end
+
+function nested_embedding(::Dirichlet, ::NestedSymbolicAnsatz, x, span)
+    a, b = span
+    len = b - a
+    bubble = 4 * (x - a) * (b - x) / len^2
+    slope = 4 * (a + b - 2 * x) / len^2
+    ξ = 2 * (x - a) / len - 1
+    return [ξ], [2 / len + zero(x)], bubble, slope
+end
+
+function nested_embedding(::Periodic, ansatz::NestedSymbolicAnsatz, x, span)
+    a, b = span
+    φ = 2 * oftype(x, π) * (x - a) / (b - a)
+    φ′ = 2 * oftype(x, π) / (b - a)
+    K = length(ansatz.modes)
+    features = [isodd(i) ? cos(ansatz.modes[(i + 1) ÷ 2] * φ) :
+                sin(ansatz.modes[i ÷ 2] * φ)
+                for i in 1:(2K)]
+    slopes = [isodd(i) ?
+              -ansatz.modes[(i + 1) ÷ 2] * sin(ansatz.modes[(i + 1) ÷ 2] * φ) * φ′ :
+              ansatz.modes[i ÷ 2] * cos(ansatz.modes[i ÷ 2] * φ) * φ′
+              for i in 1:(2K)]
+    return features, slopes, one(x), zero(x)
 end
 
 """

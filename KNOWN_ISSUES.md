@@ -1263,7 +1263,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K147 · The residual of a method of lines allocates at every quadrature node in every gradient pass.
 
-- location: `src/core/method_of_lines.jl` `@inline function node_state(`
+- location: `src/core/method_of_lines.jl` `@inline function node_state(ansatz::ForwardDiffNestedAnsatz,`
 - evidence: each evaluation of a node allocates the chain's input (`[x]` or the periodic
   features), the three `u`, `v` and `w` comprehensions of `node_state` and the chain's output, and
   the gradient of the action runs one pass per parameter. The minimum of 5 warm calls of
@@ -1308,3 +1308,18 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   has them; a term that is too low at a jump can only reject a step.
 - kind: defect
 - found: #125, the decision that `MethodOfLines` stops at and judges by `8 eps(T) + β`, as #121
+
+### K164 · A `MethodOfLines` of a chain with no parameters under `gauge_check = false` throws `MethodError: no method matching zero(::Type{Any})`.
+
+- location: `src/core/roundoff.jl` `return eps(T) * norm((e.bound for e in b), p)`
+- evidence: `integrate(SineGordon.problem(timespan = (0, 0.1), timestep = 0.05),
+  MethodOfLines(NestedSymbolicAnsatz(NestedSymbolicChain(PolynomialLayer(1, 1)); ncells = 4),
+  Float64[]; gauge_check = false))` throws `MethodError: no method matching zero(::Type{Any})`
+  (Julia 1.13.5), with `derivatives = :forwarddiff` and with `derivatives = :symbolic`: the step's
+  round-off bound takes `norm` of a generator over the empty residual of a step with no unknowns,
+  and `norm` of an empty generator calls `zero` of its element type, which a generator does not
+  know. With `gauge_check = true` the cache refuses the chain first, with
+  `ArgumentError("gauge_nullity_audit: J must be non-empty")`. A fix refuses a chain with no
+  parameters in the constructor of `MethodOfLines`, or gives the bound of an empty residual as zero.
+- kind: defect
+- found: 2026-12-16, the edges of the symbolic derivatives of `NestedSymbolicAnsatz`

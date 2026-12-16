@@ -30,7 +30,16 @@ At `μ = 0`, or with an empty nonlinear block, the anchor has no effect. A step 
 `p₀ = ∂L̄/∂θ̇(θ⁰, θ̇⁰, t₀)`, where `θ̇⁰` is the weighted least-squares solution of
 `∂u/∂θ(x_r; θ⁰) θ̇⁰ = v₀(x_r)` at the nodes of the rule, the projection of the problem's initial
 velocity onto the tangent space. The guess of a step is `2θₙ − θₙ₋₁`, and `θ⁰ + h θ̇⁰` for the
-first. Every derivative is ForwardDiff's.
+first.
+
+The chain's first derivatives at a node, in its input and in its flat parameters, are those that
+the `derivatives` of the ansatz selects: a forward-mode pass of ForwardDiff for `:forwarddiff`, and
+the kernels of SymbolicNeuralNetworks that the constructor of [`NestedSymbolicAnsatz`](@ref) builds
+for `:symbolic`. The two agree to round-off and never bit for bit, two builds of one chain's
+kernels can differ in the order of the terms of their sums (K59 in `KNOWN_ISSUES.md`), and the two
+selections differ outside the domain of a function of the chain, where the kernels return `NaN`
+and ForwardDiff throws a `DomainError`. Every higher derivative is ForwardDiff's over them: the
+gradients of the action and of the averaged Lagrangian and the Jacobian of the step equation.
 
 # The solve
 
@@ -154,10 +163,10 @@ tag_level(::Type{MethodOfLinesTag{L}}) where {L} = L
 ≺(::Type, ::Type{<:MethodOfLinesTag}) = true
 ≺(::Type{<:MethodOfLinesTag}, ::Type) = false
 
-# The state of the field at one point, `x`, by one forward-mode pass of two partials: `u`, its slope
-# `w = ∂ₓu` and its velocity `v = ∂u/∂θ θ̇`, with the parameters `ps` seeded by `seeded_parameters`
-# under the same tag.
-@inline function node_state(ansatz::NestedSymbolicAnsatz, ps, x::S, span,
+# The state of the field at one point, `x`: `u`, its slope `w = ∂ₓu` and its velocity
+# `v = ∂u/∂θ θ̇`, with the parameters `ps` of `seeded_parameters`. With ForwardDiff's derivatives,
+# one forward-mode pass of two partials, with the parameters seeded under the same tag.
+@inline function node_state(ansatz::ForwardDiffNestedAnsatz, ps, x::S, span,
         ::Type{TT}) where {S, TT}
     out = nested_field(ansatz, ps, Dual{TT}(x, one(S), zero(S)), span)
     u = [value(TT, o) for o in out]
@@ -166,12 +175,42 @@ tag_level(::Type{MethodOfLinesTag{L}}) where {L} = L
     return u, v, w
 end
 
-# The parameters `θ`, seeded with the direction `θ̇` in the second partial, unflattened into the
-# chain's layout.
-function seeded_parameters(layout, θ::AbstractVector, θ̇::AbstractVector, ::Type{S},
-        ::Type{TT}) where {S, TT}
+# With the symbolic derivatives, the chain's value `c`, its derivative `∂c/∂input` in the input and
+# `∂c/∂θ` in the flat parameters from the kernels, and the chain rule of the embedding,
+# `u = B c`, `w = B′ c + B ∂c/∂input · input′` and `v = B ∂c/∂θ · θ̇`.
+@inline function node_state(ansatz::KernelNestedAnsatz, ps, x::S, span, ::Type) where {S}
+    θ, θ̇ = ps
+    input, slope, B, B′ = nested_embedding(ansatz, x, span)
+    c = ansatz.kernels.value(input, θ)
+    cx = ansatz.kernels.slope(input, θ)
+    cθ = ansatz.kernels.gradient(input, θ)
+    u = [B * c[d] for d in eachindex(c)]
+    w = [B′ * c[d] + B * row_dot(cx, d, slope) for d in eachindex(c)]
+    v = [B * row_dot(cθ, d, θ̇) for d in eachindex(c)]
+    return u, v, w
+end
+
+# The product of the row `d` of the matrix `M` with the vector `y`.
+function row_dot(M::AbstractMatrix, d, y::AbstractVector)
+    total = zero(promote_type(eltype(M), eltype(y)))
+    for j in eachindex(y)
+        total += M[d, j] * y[j]
+    end
+    return total
+end
+
+# The parameters `θ` with the direction `θ̇` in the form that `node_state` reads: with ForwardDiff's
+# derivatives, `θ` seeded with `θ̇` in the second partial and unflattened into the chain's layout;
+# with the symbolic ones, the flat `θ` and `θ̇` in the element type `S`, `θ` with its partials.
+function seeded_parameters(::ForwardDiffNestedAnsatz, layout, θ::AbstractVector,
+        θ̇::AbstractVector, ::Type{S}, ::Type{TT}) where {S, TT}
     seeded = [Dual{TT}(S(θ[i]), zero(S), S(θ̇[i])) for i in eachindex(θ)]
     return unflatten(layout, seeded)
+end
+
+function seeded_parameters(::KernelNestedAnsatz, layout, θ::AbstractVector,
+        θ̇::AbstractVector, ::Type{S}, ::Type) where {S}
+    return [S(θ[i]) for i in eachindex(θ)], [S(θ̇[i]) for i in eachindex(θ̇)]
 end
 
 # The density at one node, as a sum of its components for a density of one component at a time,
@@ -220,7 +259,7 @@ function averaged_lagrangian(method::MethodOfLines, problem::LagrangianPDEProble
     TT = StateTag
     a = ansatz(method)
     span = xspan(problem)
-    ps = seeded_parameters(method.layout, θ, θ̇, S, TT)
+    ps = seeded_parameters(a, method.layout, θ, θ̇, S, TT)
     total = zero(S)
     for r in eachindex(nodes)
         u, v, w = node_state(a, ps, S(nodes[r]), span, TT)
@@ -310,21 +349,42 @@ point and component, component-major, and a column per parameter, in the element
 """
 function tangent_map(method::MethodOfLines, problem::LagrangianPDEProblem,
         nodes::AbstractVector, θ::AbstractVector{S}) where {S}
-    a = ansatz(method)
     D = components(problem)
+    J = zeros(S, D * length(nodes), length(θ))
+    tangent_map!(J, ansatz(method), method.layout, nodes, θ, map(S, xspan(problem)))
+    return J
+end
+
+# With ForwardDiff's derivatives, the column `j` is the velocity of the direction `eⱼ`.
+function tangent_map!(J::AbstractMatrix, a::ForwardDiffNestedAnsatz, layout, nodes,
+        θ::AbstractVector{S}, span) where {S}
     n = length(nodes)
-    span = map(S, xspan(problem))
     TT = StateTag
-    J = zeros(S, D * n, length(θ))
     for j in eachindex(θ)
         direction = zeros(S, length(θ))
         direction[j] = one(S)
-        ps = seeded_parameters(method.layout, θ, direction, S, TT)
+        ps = seeded_parameters(a, layout, θ, direction, S, TT)
         for i in 1:n
             _, v, _ = node_state(a, ps, S(nodes[i]), span, TT)
-            for d in 1:D
+            for d in eachindex(v)
                 J[(d - 1) * n + i, j] = v[d]
             end
+        end
+    end
+    return J
+end
+
+# With the symbolic derivatives, the row of a node and a component is `B ∂c/∂θ`, from one call of
+# the kernel per node.
+function tangent_map!(J::AbstractMatrix, a::KernelNestedAnsatz, layout, nodes,
+        θ::AbstractVector{S}, span) where {S}
+    n = length(nodes)
+    for i in 1:n
+        input, _, B, _ = nested_embedding(a, S(nodes[i]), span)
+        cθ = a.kernels.gradient(input, θ)
+        for j in axes(cθ, 2), d in axes(cθ, 1)
+
+            J[(d - 1) * n + i, j] = B * cθ[d, j]
         end
     end
     return J
@@ -340,7 +400,7 @@ function field_state!(u::AbstractVector, v::AbstractVector, w::AbstractVector,
         θ, θ̇) where {T}
     a = ansatz(method)
     TT = StateTag
-    ps = seeded_parameters(method.layout, θ, θ̇, T, TT)
+    ps = seeded_parameters(a, method.layout, θ, θ̇, T, TT)
     n = length(points)
     span = xspan(problem)
     for i in 1:n

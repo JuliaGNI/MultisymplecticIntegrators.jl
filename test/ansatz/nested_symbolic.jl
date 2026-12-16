@@ -3,8 +3,11 @@
 # periodic interval, with its order and its angular momentum, and the prototype's vector wave data;
 # and the Airy layer, fitted and anchored. Beside them the discrete action against its definition,
 # the guards, the fits of a chain without and with a linear block, the status that a step returns
-# and the kink under `on_failure = :error`, the quality entry on the forced problem, the
-# embeddings, the composite rule, and the Pareto record of the three cases.
+# and the kink under `on_failure = :error`, the quality entries on the forced problem, the
+# embeddings, the composite rule, and the Pareto record of the three cases. Last, the symbolic
+# derivatives, `derivatives = :symbolic`: the selection, the build of the kernels, the node state,
+# the tangent map and the step equation against those of ForwardDiff, the three cases, the
+# round-off bound, the gauge check and a point outside a function's domain.
 
 using AbstractNeuralNetworks: Affine, DictionaryLayer, Linear, NestedSymbolicChain,
                               NeuralNetwork,
@@ -17,7 +20,7 @@ using GeometricIntegratorsBase: GeometricIntegrator, cache, current, init, nlsol
                                 solve!,
                                 solve_step!, solutionstep, solver
 using GeometricSolutions: GeometricSolution, ReturnCode
-using LinearAlgebra: dot, norm
+using LinearAlgebra: cond, dot, norm
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: step_action, xgrid
 using NeuralNetworkParameters: flatten, unflatten
@@ -40,16 +43,17 @@ function airy_chain()
 end
 raw_chain() = nested_symbolic_pr(1, (exp, sin); use_bias = true, include_constant = true)
 
-function kink_ansatz()
+function kink_ansatz(; derivatives = :forwarddiff)
     NestedSymbolicAnsatz(kink_chain(); x_boundary = Free(), ncells = 64, nq = 6,
-        quadrature_span = (-16, 16))
+        quadrature_span = (-16, 16), derivatives)
 end
 function periodic_ansatz(; modes = (1, 3), chain = periodic_chain(), kwargs...)
     NestedSymbolicAnsatz(
         chain; x_boundary = Periodic(), modes, ncells = 16, nq = 4, kwargs...)
 end
-function airy_ansatz()
-    NestedSymbolicAnsatz(airy_chain(); x_boundary = Dirichlet(), ncells = 16, nq = 4)
+function airy_ansatz(; derivatives = :forwarddiff)
+    NestedSymbolicAnsatz(airy_chain(); x_boundary = Dirichlet(), ncells = 16, nq = 4,
+        derivatives)
 end
 
 # The chain's own layout, read here from AbstractNeuralNetworks and not from the method.
@@ -759,9 +763,10 @@ end
     @test count(!, capped.stats.converged) == failed
 end
 
-@testset "The quality entry on the forced problem" begin
-    make = Dict(QUALITY_METHODS)["method of lines"]
-    @testset "T = $T, D = $D" for (T, D) in Iterators.product(QUALITY_TYPES, QUALITY_COMPONENTS)
+@testset "The quality entries on the forced problem" begin
+    @testset "$name, T = $T, D = $D" for (name, T, D) in Iterators.product(
+        ("method of lines", "method of lines (symbolic)"), QUALITY_TYPES, QUALITY_COMPONENTS)
+        make = Dict(QUALITY_METHODS)[name]
         problem = quality_forced_problem(T, D)
         method = make(T, D)
         result = integrate(problem, method)
@@ -855,4 +860,264 @@ end
             @test all(row -> floats_of_type(row, T), summary.rows)
         end
     end
+end
+
+# The state `(u, v, w)` of `(θ, θ̇)` that `field_state!` gives at the points, component-major, and
+# the tangent map of `tangent_map` there, as `J`.
+function node_states(method, problem, points, θ, θ̇)
+    T = eltype(θ)
+    n = components(problem) * length(points)
+    u, v, w = zeros(T, n), zeros(T, n), zeros(T, n)
+    MSI.field_state!(u, v, w, method, problem, points, θ, θ̇)
+    return (u = u, v = v, w = w, J = MSI.tangent_map(method, problem, points, θ))
+end
+
+# A refusal whose shown message holds the phrase.
+function throws_showing(f, ::Type{E}, phrase::AbstractString) where {E}
+    err = try
+        f()
+        nothing
+    catch e
+        e
+    end
+    return err isa E && occursin(phrase, sprint(showerror, err))
+end
+
+@testset "The selection of the derivatives" begin
+    @test NestedSymbolicAnsatz(kink_chain(); ncells = 4).derivatives === :forwarddiff
+    @test NestedSymbolicAnsatz(kink_chain(); ncells = 4, derivatives = :symbolic).derivatives ===
+          :symbolic
+    @testset "derivatives = $(repr(d))" for d in (:zygote, "symbolic")
+        @test refuses(
+            () -> NestedSymbolicAnsatz(kink_chain(); ncells = 4, derivatives = d),
+            ArgumentError, r"^derivatives must be :forwarddiff or :symbolic, got ")
+    end
+end
+
+@testset "The parameters of a symbolic ansatz, $(eltype(θ⁰))" for θ⁰ in (
+    [1, 0], [true, false], Any[1.0, 0.0])
+    ansatz = NestedSymbolicAnsatz(kink_chain(); ncells = 4, derivatives = :symbolic)
+    method = MethodOfLines(ansatz, θ⁰)
+    @test method.parameters isa Vector{Float64}
+    @test method.parameters == [1, 0]
+end
+
+@testset "The kernels are built by the constructor" begin
+    # SNN traces the chain with symbolic variables: a branch on one throws a TypeError, and
+    # `mod2pi` has no method for them; neither chain is integrated nor cached here
+    branch = NestedSymbolicChain(Affine(1, 1), DictionaryLayer(1, (x -> x > 0 ? x :
+                                                                        zero(x),)))
+    rounding = NestedSymbolicChain(Affine(1, 1), DictionaryLayer(1, (mod2pi,)))
+    @test throws_showing(
+        () -> NestedSymbolicAnsatz(branch; ncells = 4, derivatives = :symbolic), TypeError,
+        "non-boolean (Symbolics.Num)")
+    # the error is SymbolicNeuralNetworks' own, raised while it traces the chain; no guard of
+    # this package writes it
+    # ast-grep-ignore: test-throws-bare-type
+    @test_throws MethodError NestedSymbolicAnsatz(rounding; ncells = 4, derivatives = :symbolic)
+    @test NestedSymbolicAnsatz(branch; ncells = 4).derivatives === :forwarddiff
+    @test NestedSymbolicAnsatz(rounding; ncells = 4, derivatives = :forwarddiff).derivatives ===
+          :forwarddiff
+end
+
+@testset "A symbolic chain with no parameters, T = $T" for T in (Float64, Float32)
+    ansatz = NestedSymbolicAnsatz(NestedSymbolicChain(PolynomialLayer(1, 1)); ncells = 4,
+        derivatives = :symbolic)
+    problem = SineGordon.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05))
+    @test refuses(() -> integrate(problem, MethodOfLines(ansatz, T[])), ArgumentError,
+        r"^gauge_nullity_audit: J must be non-empty$")
+end
+
+@testset "The symbolic node state and tangent map against ForwardDiff, T = $T" for T in (
+    Float64, Float32)
+    # on xspan = (0.5, 2.0), of length 1.5, so that the factors 2/L and 2π/L of the embeddings'
+    # slopes are not 1; the kernels alone agree with ForwardDiff to at most 3.66 eps(T) max|fd|
+    cases = (
+        ("kink, Free()", kink_chain(), (; x_boundary = Free()), [1.3, 0.2], 1),
+        ("kink, Dirichlet()", kink_chain(), (; x_boundary = Dirichlet()), [1.3, 0.2], 1),
+        ("Airy, Dirichlet()", airy_chain(), (; x_boundary = Dirichlet()),
+            [-1.2, 2.2, 0.3, -0.4, 0.5], 1),
+        ("periodic, Periodic()", periodic_chain(),
+            (; x_boundary = Periodic(), modes = (1, 3)),
+            [0.5, 0, 0, 0.5, 0.1, -0.2, 0.3, 0.05], 2),
+        ("polynomial and linear, Free()",
+            NestedSymbolicChain(PolynomialLayer(1, 2), Linear(2, 2)), (;
+                x_boundary = Free()),
+            [0.1, 0.2, -0.3, 0.4], 2),
+        ("one parameter, Free()", NestedSymbolicChain(Linear(1, 1)),
+            (; x_boundary = Free()),
+            [0.7], 1))
+    @testset "$name" for (name, chain, embedding, θ64, D) in cases
+        problem = SineGordon.problem(T = T, D = D, xspan = (T(0.5), T(2)))
+        θ = T.(θ64)
+        θ̇ = length(θ) == 1 ? T[-0.5] : collect(range(T(-0.5), T(0.6); length = length(θ)))
+        fd, sym = map((:forwarddiff, :symbolic)) do derivatives
+            ansatz = NestedSymbolicAnsatz(
+                chain; ncells = 4, nq = 4, derivatives, embedding...)
+            nodes = first(MSI.nested_quadrature(ansatz, problem))
+            @test length(nodes) == 16
+            node_states(MethodOfLines(ansatz, θ), problem, nodes, θ, θ̇)
+        end
+        @testset "$k" for k in (:u, :v, :w, :J)
+            @test maximum(abs, sym[k] .- fd[k]) ≤ 16 * eps(T) * maximum(abs, fd[k])
+            assert_no_upcast(sym[k], T)
+            assert_no_upcast(fd[k], T)
+        end
+    end
+end
+
+@testset "The symbolic kink at its overflow points, T = $T" for (T, points) in (
+    (Float64, [-1.3e8, -100, 100, 1.3e8, 1e300]), (Float32, [60, 100, 1.3e8, Inf]))
+    # exp(1.3x + 0.2) overflows above x ≈ 545.8 in Float64 and 68.1 in Float32, and underflows to 0
+    # at the negative points
+    problem = SineGordon.problem(T = T)
+    θ, θ̇ = T[1.3, 0.2], T[0.4, -0.7]
+    xs = T.(points)
+    fd, sym = map((:forwarddiff, :symbolic)) do derivatives
+        ansatz = NestedSymbolicAnsatz(kink_chain(); ncells = 4, derivatives)
+        node_states(MethodOfLines(ansatz, θ), problem, xs, θ, θ̇)
+    end
+    finite = T === Float64 ? (2:3) : (1:1)
+    @testset "$k" for k in (:u, :v, :w, :J)
+        @test isfinite.(sym[k]) == isfinite.(fd[k])
+        @test all(isfinite, k === :J ? sym[k][finite, :] : sym[k][finite])
+    end
+end
+
+@testset "The symbolic step equation against ForwardDiff, T = $T" for T in (Float64, Float32)
+    sine_gordon = SineGordon.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05))
+    γ = T(SineGordon.lorentz_factor(sine_gordon.params))
+    a = PeriodicVectorWave.default_parameters().a
+    cases = (
+        ("kink", sine_gordon, d -> kink_ansatz(; derivatives = d), [γ, 0], (;), true),
+        ("Airy layer",
+            LinearLayer.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05)),
+            d -> airy_ansatz(; derivatives = d), [-1.2, 2.2, 1, 1, 1],
+            (anchor = :kinetic, μ = 5e-2), false),
+        ("rotating wave", PeriodicVectorWave.problem(T = T, timestep = T(0.05)),
+            d -> periodic_ansatz(; derivatives = d), [a, 0, 0, a, 0, 0, 0, 0], (;), true))
+    @testset "$name" for (name, problem, make, θ⁰, kwargs, velocity) in cases
+        methods = map(d -> MethodOfLines(make(d), θ⁰; kwargs...), (:forwarddiff, :symbolic))
+        ints = map(m -> GeometricIntegrator(problem, m), methods)
+        fd, sym = map(cache, ints)
+        signs = [isodd(i) ? one(T) : -one(T) for i in eachindex(fd.θ0)]
+        x = fd.θ0 .+ problem.timestep .* fd.θ̇0 .+ T(1e-3) .* signs
+        (bfd, βfd), (bsym, βsym) = map(ints) do int
+            sol = current(solutionstep(int, GeometricSolution(problem)[0]))
+            ps = parameters(gproblem(int))
+            b = similar(x)
+            MSI.residual!(b, x, sol, ps, int)
+            (b, MSI.step_bound(x, sol, ps, int))
+        end
+        # each residual lies within its own bound u m of the exact one
+        @test maximum(abs, bsym .- bfd) ≤ βfd + βsym
+        assert_no_upcast(bsym, T)
+        assert_no_upcast(βsym, T)
+        if velocity
+            # a least-squares solve multiplies the relative error of the tangent map by up to the
+            # condition number κ of the weighted map
+            J = MSI.tangent_map(methods[1], problem, fd.nodes, fd.θ0)
+            κ = cond(repeat(sqrt.(fd.weights), components(problem)) .* J)
+            @test maximum(abs, sym.θ̇0 .- fd.θ̇0) ≤ 16 * eps(T) * κ * maximum(abs, fd.θ̇0)
+            @test maximum(abs, sym.p0 .- fd.p0) ≤ 16 * eps(T) * κ * maximum(abs, fd.p0)
+            assert_no_upcast(sym.θ̇0, T)
+            assert_no_upcast(sym.p0, T)
+        end
+    end
+end
+
+@testset "The kink with the symbolic derivatives, T = $T" for T in (Float64, Float32)
+    problem = SineGordon.problem(T = T, timespan = (zero(T), T(2)), timestep = T(0.05))
+    γ = T(SineGordon.lorentz_factor(problem.params))
+    method = MethodOfLines(kink_ansatz(; derivatives = :symbolic), [γ, zero(T)])
+    θ̇0 = cache(GeometricIntegrator(problem, method)).θ̇0
+    expected = [zero(T), -γ * problem.params.velocity]
+    @test norm(θ̇0 .- expected) ≤ 8 * eps(T) * norm(expected)
+    result = integrate(problem, method)
+    @test all(result.stats.converged)
+    @test relative_error(problem, result) < (T === Float64 ? 1e-11 : 1e-4)
+    energy = energy_error(problem, method, result.traces)
+    @test maximum(energy) < (T === Float64 ? 1e-11 : 1e-4)
+    assert_no_upcast(θ̇0, T)
+    assert_no_upcast(result.solution.u[end], T)
+    assert_no_upcast(result.solution.v[end], T)
+    assert_no_upcast(result.solution.w[end], T)
+    assert_no_upcast(result.traces[end], T)
+    assert_no_upcast(result.stats.residuals, T)
+    assert_no_upcast(energy, T)
+end
+
+@testset "The rotating wave with the symbolic derivatives, T = $T" for T in (Float64, Float32)
+    params = PeriodicVectorWave.default_parameters()
+    ω = PeriodicVectorWave.frequency(params)
+    a = params.a
+    h = 0.05
+    method = MethodOfLines(periodic_ansatz(; derivatives = :symbolic),
+        [a, 0, 0, a, 0, 0, 0, 0])
+    problem = PeriodicVectorWave.problem(T = T, timestep = T(h))
+    result = integrate(problem, method)
+    @test all(result.stats.converged)
+    @test relative_error(problem, result) < 2ω^3 * h^2 * 2 / 12
+    J = angular_momenta(momentum_history(problem, method))
+    @test maximum(abs, J .- J[1]) ≤ (T === Float64 ? 1e-12 : 1e-4) * abs(J[1])
+    assert_no_upcast(J, T)
+    assert_no_upcast(result.solution.u[end], T)
+    assert_no_upcast(result.traces[end], T)
+    assert_no_upcast(energy_error(problem, method, result.traces), T)
+end
+
+@testset "The Airy layer with the symbolic derivatives" begin
+    # Float64 only, as the Airy layer with ForwardDiff
+    problem = LinearLayer.problem(T = Float64, timespan = (0.0, 1.0), timestep = 0.05)
+    ansatz = airy_ansatz(; derivatives = :symbolic)
+    θ0 = fit_parameters(ansatz, problem, [-1.2, 2.2, 0, 0, 0])
+    method = MethodOfLines(ansatz, θ0; anchor = :kinetic, μ = 5e-2)
+    result = integrate(problem, method)
+    @test all(result.stats.converged)
+    @test relative_error(problem, result) < 5e-2
+    @test maximum(energy_error(problem, method, result.traces)) < 2e-2
+    @test all(u -> abs(first(u)) < 8eps() && abs(last(u)) < 8eps(), result.solution.u)
+end
+
+@testset "The round-off bound through the symbolic Airy chain, T = $T" for T in (
+    Float64, Float32)
+    # the generated code of the Airy chain calls NaNMath, which the bound evaluates in
+    # RunningError arithmetic
+    problem = LinearLayer.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05))
+    ansatz = airy_ansatz(; derivatives = :symbolic)
+    θ0 = fit_parameters(ansatz, problem, T[-1.2, 2.2, 0, 0, 0])
+    result = integrate(problem, MethodOfLines(ansatz, θ0; μ = 5e-2))
+    @test length(result.stats.bounds) == 2
+    @test all(β -> isfinite(β) && β > 0, result.stats.bounds)
+    @test all(result.stats.converged)
+    assert_no_upcast(result.stats.bounds, T)
+end
+
+@testset "The gauge check of the symbolic tangent map, T = $T" for T in (Float64, Float32)
+    layer = LinearLayer.problem(T = T, timespan = (zero(T), one(T)), timestep = T(0.05))
+    raw = NestedSymbolicAnsatz(raw_chain(); x_boundary = Free(), ncells = 16, nq = 4,
+        derivatives = :symbolic)
+    θraw = collect(range(0.3, 1.1; length = 8))
+    @test refuses(
+        () -> GeometricIntegrator(layer, MethodOfLines(raw, θraw)), ArgumentError,
+        r"^the tangent map ∂u/∂θ at the initial parameters has nullity 3 ")
+    @test cache(GeometricIntegrator(layer, MethodOfLines(raw, θraw; gauge_check = false))) isa
+          MSI.MethodOfLinesCache{T}
+end
+
+@testset "log at a negative pre-activation, T = $T" for T in (Float64, Float32)
+    # SNN's generated code calls NaNMath, which returns NaN outside a function's domain, and
+    # ForwardDiff calls Base's log, which throws
+    chain = NestedSymbolicChain(Affine(1, 1), DictionaryLayer(1, (log,)))
+    problem = SineGordon.problem(T = T)
+    θ, θ̇ = T[1, 0], T[0.5, 0.5]
+    u, v, w = zeros(T, 1), zeros(T, 1), zeros(T, 1)
+    state!(derivatives) = MSI.field_state!(u, v, w,
+        MethodOfLines(NestedSymbolicAnsatz(chain; ncells = 4, derivatives), θ), problem,
+        T[-0.5], θ, θ̇)
+    state!(:symbolic)
+    @test isnan(u[1])
+    # the error is Base's log at a negative argument; no guard of this package writes it
+    # ast-grep-ignore: test-throws-bare-type
+    @test_throws DomainError state!(:forwarddiff)
 end
