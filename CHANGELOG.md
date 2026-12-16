@@ -438,12 +438,12 @@ keeping.
   chain rule of the embedding, for the node state, the tangent map, the gauge check and the initial
   velocity. Every higher derivative stays ForwardDiff's over them, and the round-off bound of a step
   evaluates them in `RunningError` arithmetic. Any other value of `derivatives` throws an
-  `ArgumentError`, and a chain that SymbolicNeuralNetworks cannot trace, such as one that branches on
-  its input or calls `mod2pi`, throws its error from the constructor. The two selections agree to
-  round-off and never bit for bit: the node state and the tangent map agree within
-  `1.07 eps(T) max|fd|` on the chains of the tests, in `Float64` and `Float32` (SymbolicNeuralNetworks
-  0.11.0, Julia 1.13.5). Outside the domain of
-  a function of the chain the kernels return `NaN`, where ForwardDiff throws a `DomainError`. The
+  `ArgumentError`, and a chain that SymbolicNeuralNetworks cannot trace, such as one that branches
+  on its input or calls `mod2pi`, throws its error from the constructor. The two selections agree
+  to round-off and never bit for bit: the node state and the tangent map agree within
+  `1.07 eps(T) max|fd|` on the chains of the tests, in `Float64` and `Float32`
+  (SymbolicNeuralNetworks 0.11.0, Julia 1.13.5). Outside the domain of a function of the chain the
+  kernels return `NaN`, where ForwardDiff throws a `DomainError`. The
   kink, the rotating wave and the Airy layer run with `:symbolic` within the bounds of their
   ForwardDiff runs, and `QUALITY_METHODS` holds `"method of lines (symbolic)"`.
   `scripts/method_of_lines_derivatives.jl` measures, for each of the three cases and each selection,

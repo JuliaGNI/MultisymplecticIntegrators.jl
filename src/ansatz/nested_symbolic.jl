@@ -24,13 +24,13 @@ its derivative in the input and its derivative in the flat parameters at a node,
 ForwardDiff takes them. With `derivatives = :symbolic`, the constructor builds the three kernels of
 `SymbolicNeuralNetworks` from `SymbolicNeuralNetwork(chain)` once and stores them in the ansatz,
 and the method evaluates them and applies the chain rule of the embedding to them; every higher
-derivative is ForwardDiff's over either selection. A chain that SymbolicNeuralNetworks cannot trace, such as
-one that branches on its input or calls `mod2pi`, throws its error from the constructor. The two
-selections agree to round-off and never bit for bit, and two builds of one chain can generate sums
-whose terms differ in order, and so in their rounding (K59 in `KNOWN_ISSUES.md`). Outside the
-domain of a function of the chain they differ: the code of SymbolicNeuralNetworks calls `NaNMath`,
-whose functions return `NaN` there, and ForwardDiff calls those of `Base`, which throw a
-`DomainError`, as `log` does at a negative argument.
+derivative is ForwardDiff's over either selection. A chain that SymbolicNeuralNetworks cannot
+trace, such as one that branches on its input or calls `mod2pi`, throws its error from the
+constructor. The two selections agree to round-off and never bit for bit, and two builds of one
+chain can generate sums whose terms differ in order, and so in their rounding (K59 in
+`KNOWN_ISSUES.md`). Outside the domain of a function of the chain they differ: the code of
+SymbolicNeuralNetworks calls `NaNMath`, whose functions return `NaN` there, and ForwardDiff calls
+those of `Base`, which throw a `DomainError`, as `log` does at a negative argument.
 
 The constructor throws an `ArgumentError` for another boundary condition, for `modes` other than a
 non-empty tuple of positive integers, for `ncells < 1` or `nq < 1`, and for a `quadrature_span`
