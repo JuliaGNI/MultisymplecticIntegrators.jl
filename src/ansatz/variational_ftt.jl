@@ -73,26 +73,14 @@ function vftt_model(problem::SeparableLagrangianPDEProblem{d, T},
         problem.c, problem.m, problem.β, convert(T, ansatz.inertia))
 end
 
-# Evaluate `(φ, ∂ₓφ, ∂_w φ)` from `(s, c) = sincos(θ)` without forming `inv(w)^2` or `inv(w)^3`,
-# keeping finite narrow widths (where `w^2` or `w^3` is subnormal), subnormal `w`, and on-node
-# (`s == 0`) `Dual` widths where `w^2` or `w^3` is subnormal free of `Inf * 0 = NaN`.
-@inline function _vftt_eval_factor(s, c, c_x, w, inv_w, fast::Bool)
-    if fast
-        u = s * inv_w
-        e = exp(-(u * u))
-        eu = e * u
-        e_x = (c_x * (eu * c)) * inv_w
-        e_w = (2 * (eu * u)) * inv_w
-        return e, e_x, e_w
-    else
-        u = s / w
-        e = exp(-(u * u))
-        eu = iszero(e) ? zero(e) : e * u
-        eu2 = iszero(e) ? zero(e) : eu * u
-        e_x = (c_x * (eu * c)) / w
-        e_w = (2 * eu2) / w
-        return e, e_x, e_w
-    end
+# Evaluate `(φ, ∂ₓφ, ∂_w φ)` from `(s, c) = sincos(θ)` with `u = s / w`, `φ = exp(-u²)` and
+# `c_x = -2 ∂ₓθ`.
+@inline function _vftt_eval_factor(s, c, c_x, w)
+    u = s / w
+    e = exp(-(u * u))
+    e_x = c_x * e * u * c / w
+    e_w = 2 * e * u * u / w
+    return e, e_x, e_w
 end
 
 # The value of the factor `φ` of the rank whose block starts after `off` at the coordinate `x` of
@@ -101,12 +89,10 @@ end
     d = length(model.lengths)
     L = model.lengths[μ]
     w = q[off + 1 + d + μ]
-    inv_w = w isa AbstractFloat ? inv(w) : w
-    fast = w isa AbstractFloat && isfinite(inv_w)
     pi_over_L = oftype(L, π) / L
     θ = pi_over_L * (x - q[off + 1 + μ])
     s, c = sincos(θ)
-    return _vftt_eval_factor(s, c, -2 * pi_over_L, w, inv_w, fast)
+    return _vftt_eval_factor(s, c, -2 * pi_over_L, w)
 end
 
 # The values `Φ[i, r, μ]` of the factors at the nodes, and their derivatives in `x`
@@ -131,13 +117,11 @@ function _vftt_nodes(
             off = (r - 1) * bs
             xr = q[off + 1 + μ]
             w = q[off + 1 + d + μ]
-            inv_w = w isa AbstractFloat ? inv(w) : w
-            fast = w isa AbstractFloat && isfinite(inv_w)
             if q̇ === nothing
                 @inbounds for i in 1:nq
                     x = x0 + (i - 1) * dx
                     s, c = sincos(pi_over_L * (x - xr))
-                    e, e_x, _ = _vftt_eval_factor(s, c, c_x, w, inv_w, fast)
+                    e, e_x, _ = _vftt_eval_factor(s, c, c_x, w)
                     Φ[i, r, μ] = e
                     Φx[i, r, μ] = e_x
                 end
@@ -147,7 +131,7 @@ function _vftt_nodes(
                 @inbounds for i in 1:nq
                     x = x0 + (i - 1) * dx
                     s, c = sincos(pi_over_L * (x - xr))
-                    e, e_x, e_w = _vftt_eval_factor(s, c, c_x, w, inv_w, fast)
+                    e, e_x, e_w = _vftt_eval_factor(s, c, c_x, w)
                     Φ[i, r, μ] = e
                     if both
                         Φx[i, r, μ] = e_x

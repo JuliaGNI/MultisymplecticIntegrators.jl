@@ -756,6 +756,12 @@ residual_agrees(a, b, T, scale) = all(abs.(a .- b) .<= 8 * eps(T) * scale)
                 @test M._vm_step!(s, h) === true
                 direct_step!(s_ref, h)
             end
+            # Error source: the recurrence rounds harmonic m at most 3(m - 1)/2 eps from a
+            # correctly rounded `sincos`, and the reference's own phase `m k x` rounds by m π eps
+            # (`k L = 2π`), so a K-term field sum differs by at most about 5K eps on its coefficient
+            # scale. Four field evaluations per step and five steps add up to about 100K eps. The
+            # literal 32K eps sits below that worst case and above the measured maximum: 4e-4 eps
+            # at K = 1 and 5.4 eps (Float32) and 1.4 eps (Float64) at K = 8.
             tol = 32 * K * eps(T)
             @test all(isapprox.(s.x, s_ref.x; rtol = tol, atol = tol * s.L))
             @test all(isapprox.(s.vx, s_ref.vx; rtol = tol,

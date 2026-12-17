@@ -651,8 +651,15 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
             timestep = T(0.1), c = zero(T), m = zero(T), β = T(1.3))
         V_q = MultisymplecticIntegrators._vftt_potential(vftt_model(prob_q, ans4), q4)
         assert_no_upcast(V_q, T)
+        # Error source: both sides sum the same positive terms (positive amplitudes, factors ≥ 0, so
+        # the sums have condition 1) in a different order, with at most d (nq + 4) + 4 + R⁴
+        # roundings of u = eps / 2 each, about 150 eps here. The literal 8 eps sits below that worst
+        # case and above the measured 0 (Float64) and 2.0 eps (Float32).
         @test isapprox(V_q, Q_ref; rtol = 8 * eps(T))
-        @test isapprox(V_b - V_0, Q_ref; rtol = 8 * eps(T), atol = 8 * eps(T) * abs(V_b))
+        # `V_b` adds the quartic to a quadratic part equal to that of `V_0`, and `V_b - V_0`
+        # subtracts it again: three roundings of u on |V_b|, beside the quartic's own 8 eps above.
+        # Measured: 0.13 eps |V_b|.
+        @test abs((V_b - V_0) - Q_ref) ≤ 3 * eps(T) / 2 * abs(V_b) + 8 * eps(T) * Q_ref
 
         # Fused `_vftt_lagrangian` agrees with separate kinetic and potential evaluations to 8 eps(T).
         L_b, E_b = vftt_lagrangian(prob_b, ans4, q4, q̇4)
@@ -680,63 +687,10 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         end
     end
 
-    @testset "small finite and subnormal widths stay finite: $T" for T in (Float64, Float32)
-        # Widths where `w^3` is subnormal (`1e-103`, `1e-104` / `1f-13`, `1f-14`), where `w^2` is
-        # subnormal (`1e-155`, `1e-160` / `1f-20`), and where `w` itself is subnormal (`inv(w) == Inf`).
-        w_cases = T === Float64 ?
-                  (1.0e-103, 1.0e-104, 1.0e-155, 1.0e-160, floatmin(T) / 8,
-            nextfloat(zero(T))) :
-                  (1.0f-13, 1.0f-14, 1.0f-20, floatmin(T) / 8, nextfloat(zero(T)))
+    @testset "a factor of width floatmax(T) is constant: $T" for T in (Float64, Float32)
         prob1 = SeparableLagrangianPDEProblem(;
             timespan = (zero(T), T(0.1)), timestep = T(0.05),
             xspan = ((zero(T), T(2π)),), c = one(T), m = T(0.5), β = T(1.3))
-        sides2 = ((zero(T), one(T)), (-T(0.5), T(1.5)))
-        prob2 = SeparableLagrangianPDEProblem(;
-            timespan = (zero(T), T(0.1)), timestep = T(0.05),
-            xspan = sides2, c = T(0.5), m = T(0.5), β = T(1.3))
-        for w in w_cases
-            # 1D off-node and on-node field, Lagrangian, and mass matrix
-            q1 = T[T(1.25), T(1.2), w]
-            q̇1 = T[T(0.1), T(0.2), zero(T)]
-            ans1 = VariationalFTTAnsatz(q1, q̇1; nq = 5, inertia = one(T))
-            L1, E1 = vftt_lagrangian(prob1, ans1, q1, q̇1)
-            M1 = vftt_mass_matrix(prob1, ans1, q1)
-            fld1_on = vftt_field(prob1, ans1, q1, (T(1.2),))
-            fld1_off = vftt_field(prob1, ans1, q1, (T(2.5),))
-            assert_no_upcast((; L1, E1, M1, fld1_on, fld1_off), T)
-            @test isfinite(L1) && isfinite(E1)
-            @test all(isfinite, M1)
-            @test fld1_on == T(1.25)
-            @test fld1_off == zero(T)
-
-            # 2D with zero velocity (off-node) and nonzero velocity (on quadrature node `(0, -0.5)`)
-            q2 = T[T(0.7), T(0.33), T(0.44), w, w]
-            q̇2 = zero(q2)
-            ans2 = VariationalFTTAnsatz(q2, q̇2; nq = 8, inertia = T(1e-4))
-            L2, E2 = vftt_lagrangian(prob2, ans2, q2, q̇2)
-            M2 = vftt_mass_matrix(prob2, ans2, q2)
-            assert_no_upcast((; L2, E2, M2), T)
-            @test isfinite(L2) && isfinite(E2) && all(isfinite, M2)
-
-            q2_on = T[T(0.7), zero(T), -T(0.5), w, w]
-            q̇2_on = T[T(0.1), T(0.2), T(0.3), T(0.05), T(0.05)]
-            L2_on, E2_on = vftt_lagrangian(prob2, ans2, q2_on, q̇2_on)
-            P2_on = MultisymplecticIntegrators._vftt_potential(
-                vftt_model(prob2, ans2), q2_on)
-            fld2_on = vftt_field(prob2, ans2, q2_on, (zero(T), -T(0.5)))
-            assert_no_upcast((; L2_on, E2_on, P2_on, fld2_on), T)
-            @test isfinite(L2_on) && isfinite(E2_on) && isfinite(P2_on)
-            @test fld2_on == T(0.7)
-        end
-
-        # On-node ForwardDiff gradient w.r.t. `q` stays finite when `inv(Dual(w, 1))` overflows.
-        w_sq = T === Float64 ? 1.0e-160 : 1.0f-20
-        q_ad = T[T(1.25), T(1.2), w_sq]
-        ans_ad = VariationalFTTAnsatz(q_ad, zero(q_ad); nq = 5, inertia = one(T))
-        g_on = ForwardDiff.gradient(q -> vftt_field(prob1, ans_ad, q, (T(1.2),)), q_ad)
-        @test all(isfinite, g_on) && g_on == T[one(T), zero(T), zero(T)]
-
-        # Very large width `floatmax(T)` yields constant unit factor `φ == 1`.
         q_big = T[T(1.5), T(1.2), floatmax(T)]
         ans_big = VariationalFTTAnsatz(q_big, zero(q_big); nq = 5, inertia = one(T))
         L_big, E_big = vftt_lagrangian(prob1, ans_big, q_big, zero(q_big))

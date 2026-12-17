@@ -613,19 +613,26 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
         # Reference density modes directly from g = |χ|^2 without Dx * χ or χ * Dvᵀ.
         χ = M._kvh_chi(basis, z0)
         fhat_ref = (basis.F * abs2.(χ)) ./ basis.Nx
+        # Error source: both sides form the same Nv products in the same order; they differ in the
+        # rounding of the phase `kₘ vⱼ t` (|kₘ vⱼ t| eps) and in the roundings of the two sums
+        # (Nv + 4 of eps on each term), so mode m errs by at most `bound[m]`. Measured: 0.
         ρ_ref = zeros(Complex{T}, basis.Nx)
+        bound = zeros(T, basis.Nx)
         for m in 2:(basis.Nx)
             iseven(basis.Nx) && m == basis.Nx ÷ 2 + 1 && continue
             acc = zero(Complex{T})
             for j in 1:(basis.Nv)
                 acc += basis.window[j] * cis(-basis.kx[m] * basis.vs[j] * t) *
                        fhat_ref[m, j]
+                bound[m] += abs(basis.window[j] * fhat_ref[m, j]) *
+                            (abs(basis.kx[m] * basis.vs[j] * t) + basis.Nv + 4)
             end
             ρ_ref[m] = basis.wchi * acc
+            bound[m] *= basis.wchi * eps(T)
         end
         ρ = @inferred M.kvh_density_modes(basis, z0, t)
         @test eltype(ρ) === Complex{T}
-        @test maximum(abs, ρ .- ρ_ref) ≤ 8 * eps(T) * max(one(T), maximum(abs, ρ_ref))
+        @test all(abs.(ρ .- ρ_ref) .≤ bound)
         g = @inferred M.kvh_gradient!(similar(z0), basis, z0, t)
         g_ad = ForwardDiff.gradient(z -> M.kvh_hamiltonian(basis, z, t), z0)
         assert_no_upcast(g, T)

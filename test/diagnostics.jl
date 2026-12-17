@@ -1,5 +1,5 @@
 using GeometricBase: GeometricBase, ntime
-using LinearAlgebra: Diagonal, I, det, eigvals, norm, qr, svd, svdvals
+using LinearAlgebra: Diagonal, I, det, eigvals, norm, opnorm, qr, svd, svdvals
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: space_quadrature_nodes, space_quadrature_weights
 using Random: Xoshiro
@@ -1810,14 +1810,23 @@ GeometricBase.ntime(s::FakeDiagSolution) = s.nt
                 end
                 q0 = T.(randn(rng, d))
                 p0 = T.(randn(rng, d))
-                res = symplecticity_defect(lin_map, q0, p0; eps_fd = T(1e-2))
+                h_fd = T(1e-2)
+                res = symplecticity_defect(lin_map, q0, p0; eps_fd = h_fd)
                 assert_no_upcast(res, T)
                 J = dense_J(T, d)
                 def_ref = T(norm(transpose(M_lin) * J * M_lin - J, Inf))
                 det_ref = abs(T(det(M_lin)) - one(T))
-                tol_sd = T === Float64 ? 1e-10 : 5.0f-3
-                @test isapprox(res.defect, def_ref; rtol = tol_sd, atol = tol_sd)
-                @test isapprox(res.det_err, det_ref; rtol = tol_sd, atol = tol_sd)
+                # Error source: a linear map has no truncation error. Each sample `M_lin * z`
+                # rounds by 2d u ‖M_lin‖∞ z_max, the differences divide that by the steps
+                # 2δ and 4δ (δ ≥ eps_fd), and the Richardson combination scales it by 3/2, so
+                # an entry of DPhi errs by εD. `DPhiᵀ J DPhi` then moves by at most
+                # 2 (2d) ‖M_lin‖₁ εD in the ∞-norm, and `det` by |det M_lin| Σ|M_lin⁻¹| εD.
+                # Measured over 2000 draws: at most 0.10 (defect) and 0.22 (det) of each bound.
+                z_max = max(one(T), maximum(abs, vcat(q0, p0))) + 2 * h_fd
+                εD = 3 * (2d) * eps(T) / 4 * opnorm(M_lin, Inf) * z_max / h_fd
+                @test abs(res.defect - def_ref) ≤ 2 * (2d) * opnorm(M_lin, 1) * εD
+                @test abs(res.det_err - det_ref) ≤
+                      abs(det(M_lin)) * sum(abs, inv(M_lin)) * εD
             end
 
             # `saddle_inf_sup` with dense Z (length(idx) == n) and B == 0 (checking Af stays
@@ -1900,35 +1909,37 @@ GeometricBase.ntime(s::FakeDiagSolution) = s.nt
             @test isapprox(res_2p_alt.residual, one(T); rtol = eps(T) * t_2p)
         end
 
-        # 3. Allocation reduction ceilings (guarded for --check-bounds=auto).
-        alloc_2(f::F, a::A, b::B) where {F, A, B} = (f(a, b); @allocated f(a, b))
-        alloc_4(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D} = (f(a, b, c, d);
-            @allocated f(a, b, c, d))
-        alloc_1(f::F, a::A) where {F, A} = (f(a); @allocated f(a))
+        # 3. Allocation slopes (guarded for --check-bounds=auto). A call allocates c n² bytes
+        # plus lower-order workspaces; the difference between two sizes cancels the constant part,
+        # and its slope counts the Float64 matrices of the leading size. Measured slopes on Julia
+        # 1.13.5, here and on the base without the reductions: `caustic_margin` 4.24 and 9.04
+        # (n × n), `normal_manifold_residual` 2.36 and 5.67 (N × p, N doubled), `saddle_inf_sup`
+        # 5.03 and 6.97 ((n + m)²). Each bound is the measured slope plus one half, so one more
+        # temporary of the leading size fails it.
+        alloc(f::F, args...) where {F} = (f(args...);
+            minimum(@allocated(f(args...)) for _ in 1:3))
         if Base.JLOptions().check_bounds != 1
             rng = Xoshiro(77)
-            @test alloc_1(collect, ones(10)) > 0
+            @test alloc(collect, ones(10)) > 0
 
-            # `caustic_margin` (80×80): block sign/swap construction and in-place SVD keep
-            # allocations bounded by one n × n Jacobian plus LAPACK workspaces.
-            H_80 = randn(rng, 80, 80)
-            H_80 = 0.01 .* (H_80 .+ H_80')
-            @test alloc_2(caustic_margin, H_80, 0.1) < 550_000
+            sym(n) = (H = randn(rng, n, n); 0.01 .* (H .+ H'))
+            H_80, H_160 = sym(80), sym(160)
+            @test (alloc(caustic_margin, H_160, 0.1) - alloc(caustic_margin, H_80, 0.1)) /
+                  (8 * (160^2 - 80^2)) ≤ 4.24 + 0.5
 
-            # `normal_manifold_residual` (400×40): in-place scaling of Jf and `mul!` projection
-            # keep allocations bounded by one N × p matrix plus SVD workspaces.
-            J_400 = randn(rng, 400, 40)
-            ap_400 = randn(rng, 400)
-            ac_400 = randn(rng, 400)
-            w_400 = rand(rng, 400) .+ 0.1
-            @test alloc_4(normal_manifold_residual, ap_400, ac_400, J_400, w_400) < 650_000
+            nmr_args(N) = (
+                randn(rng, N), randn(rng, N), randn(rng, N, 40), rand(rng, N) .+ 0.1)
+            args_400, args_800 = nmr_args(400), nmr_args(800)
+            @test (alloc(normal_manifold_residual, args_800...) -
+                   alloc(normal_manifold_residual, args_400...)) / (8 * 400 * 40) ≤
+                  2.36 + 0.5
 
-            # `saddle_inf_sup` (60×60, 20×60): strided BLAS fast path and in-place SVD keep
-            # allocations bounded without redundant dense copies.
-            A_60 = randn(rng, 60, 60)
-            A_60 = A_60' * A_60 + Matrix{Float64}(I, 60, 60)
-            B_60 = randn(rng, 20, 60)
-            @test alloc_2(saddle_inf_sup, A_60, B_60) < 390_000
+            spd(n) = (A = randn(rng, n, n); A' * A + Matrix{Float64}(I, n, n))
+            A_60, B_60 = spd(60), randn(rng, 20, 60)
+            A_120, B_120 = spd(120), randn(rng, 40, 120)
+            @test (alloc(saddle_inf_sup, A_120, B_120) -
+                   alloc(saddle_inf_sup, A_60, B_60)) /
+                  (8 * (160^2 - 80^2)) ≤ 5.03 + 0.5
         end
 
         # 4. `multisymplectic_residual` names the failing trace in its error message.

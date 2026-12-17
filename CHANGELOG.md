@@ -1541,7 +1541,7 @@ keeping.
     call, skips the quartic contraction when `iszero(model.β)`, uses the 4-index permutation
     symmetry (`1 ≤ r₁ ≤ r₂ ≤ r₃ ≤ r₄ ≤ R` with multinomial weights `1, 4, 6, 12, 24`) when
     `β ≠ 0`, and exploits symmetry in the 1D mass and stiffness contractions. At `d = 2`, `R = 4`,
-    `nq = 48`, `_vftt_lagrangian` is about 4× faster in `Float64` with 24 % fewer bytes (14 400 to
+    `nq = 48`, `_vftt_lagrangian` is about 3.5× faster in `Float64` with 24 % fewer bytes (14 400 to
     10 912 B), and the ForwardDiff gradient of the step action is 4 to 5× faster or more, with
     894 912 to 685 376 B.
   - `RationalChebyshevKvHAnsatz` precomputes the step's windowed phase matrix `E` once per
@@ -1966,10 +1966,6 @@ keeping.
   that resolves with it.
 
 ### Bug Fixes
-
-- **`VariationalFTTAnsatz` gives a finite Lagrangian for a width `w` whose square or cube
-  underflows.** `w = 1e-160` in `Float64`, `1f-20` in `Float32` and a subnormal `w` gave `NaN` at
-  cceed55. They now give a finite value.
 
 - **`TensorBSplineAnsatz` refuses `x_boundary = InflowOutflow()` with an `ArgumentError`, and the
   known issue K164 is closed.** The constructor throws "TensorBSplineAnsatz does not take

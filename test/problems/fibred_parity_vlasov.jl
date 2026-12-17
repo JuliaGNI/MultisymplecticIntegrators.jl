@@ -414,8 +414,16 @@ end
             @test all(isfinite, r.free_energy)
             dFKO = maximum(abs.(r.free_energy .- r.free_energy[1])) /
                    abs(r.free_energy[1])
-            @test dFKO < (T === Float64 ? 1e-12 : 1.0f-4)
-            @test maximum(r.gauss_residual) < (T === Float64 ? 1e-13 : 1.0f-5)
+            # Error source: the scheme conserves the free energy and the Gauss law exactly, so
+            # only rounding moves them: per step, the r_dim-term products and solves of each
+            # mode, counted as r_dim roundings of eps on |F| and on S_p = max_m Σ|p̂_m|. A count
+            # with the condition number of the velocity mass matrix (about 4e6) is vacuous; the
+            # measured drift shows it does not enter: at most 5.6 eps (dFKO) and 17 eps S_p
+            # (Gauss) over 10 steps, against n r_dim = 60 and 110 eps.
+            nsteps = length(r.times) - 1
+            S_p = maximum(m -> sum(abs, view(r.momentum_coeffs, m, :)), axes(r.momentum_coeffs, 1))
+            @test dFKO ≤ nsteps * r_dim * eps(T)
+            @test maximum(r.gauss_residual) ≤ nsteps * r_dim * eps(T) * S_p
         end
     end
 end
