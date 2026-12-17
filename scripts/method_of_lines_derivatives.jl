@@ -48,9 +48,10 @@ const CASES = (
 const SELECTIONS = (:forwarddiff, :symbolic)
 
 # One run in this process: the label of the case and of the ansatz's selection, the number of
-# steps, whether every step of both integrations converged, and the three times in seconds. The
-# case's label is the module that defines the initial condition of the problem that the run
-# integrates.
+# steps, whether both integrations took every step and every step converged, and the three times
+# in seconds, the warm one `NaN` where the second integration ends before its last step. A step
+# whose solve returns `NONFINITE` or `SINGULAR` ends the run and records nothing. The case's label
+# is the module that defines the initial condition of the problem that the run integrates.
 function run_case(case::Integer, selection::Symbol)
     problem_of, ansatz_of, start, kwargs = CASES[case]
     problem = problem_of()
@@ -59,11 +60,12 @@ function run_case(case::Integer, selection::Symbol)
     first_call = @elapsed first_result = integrate(problem, method)
     second = @elapsed result = integrate(problem, method)
     steps = ntime(problem)
-    converged = all(first_result.stats.converged) && all(result.stats.converged)
+    complete(r) = length(r.stats.converged) == steps
+    converged = all(r -> complete(r) && all(r.stats.converged), (first_result, result))
     return (case = string(nameof(parentmodule(problem.ics_function))),
         derivatives = string(ansatz.derivatives),
         steps = steps, converged = converged, build = build, first_call = first_call,
-        warm = second / steps)
+        warm = complete(result) ? second / steps : NaN)
 end
 
 function main()

@@ -916,6 +916,18 @@ function node_states(method, problem, points, θ, θ̇)
     return (u = u, v = v, w = w, J = MSI.tangent_map(method, problem, points, θ))
 end
 
+# Whether `s` agrees with the reference `f` within `tol` times the largest magnitude of `f`: the
+# bound of a comparison and of its must-fail control alike.
+agrees(s, f, tol) = maximum(abs, s .- f) ≤ tol * maximum(abs, f)
+
+# `f` with its entry of largest magnitude moved by `factor` times that magnitude.
+function moved_largest(f, factor)
+    g = copy(f)
+    i = argmax(abs.(g))
+    g[i] += factor * abs(g[i])
+    return g
+end
+
 # A refusal whose shown message holds the phrase.
 function throws_showing(f, ::Type{E}, phrase::AbstractString) where {E}
     err = try
@@ -1016,8 +1028,12 @@ end
             @test length(nodes) == 16
             node_states(MethodOfLines(ansatz, θ), problem, nodes, θ, θ̇)
         end
+        # the two selections evaluate the same derivatives with their rounded operations in
+        # another order, so they differ by a few rounding errors of the largest term, within the
+        # few-ulp bound 8 eps(T) max|fd|; a move of the largest entry by 9 eps(T) fails it
         @testset "$k" for k in (:u, :v, :w, :J)
-            @test maximum(abs, sym[k] .- fd[k]) ≤ 16 * eps(T) * maximum(abs, fd[k])
+            @test agrees(sym[k], fd[k], 8 * eps(T))
+            @test !agrees(moved_largest(fd[k], 9 * eps(T)), fd[k], 8 * eps(T))
             assert_no_upcast(sym[k], T)
             assert_no_upcast(fd[k], T)
         end
@@ -1091,12 +1107,16 @@ end
         assert_no_upcast(bsym, T)
         assert_no_upcast(βsym, T)
         if velocity
-            # a least-squares solve multiplies the relative error of the tangent map by up to the
-            # condition number κ of the weighted map
+            # a least-squares solve multiplies the relative error of the tangent map, a few
+            # rounding errors as above, by up to the condition number κ of the weighted map
             J = MSI.tangent_map(methods[1], problem, fd.nodes, fd.θ0)
             κ = cond(repeat(sqrt.(fd.weights), components(problem)) .* J)
-            @test maximum(abs, sym.θ̇0 .- fd.θ̇0) ≤ 16 * eps(T) * κ * maximum(abs, fd.θ̇0)
-            @test maximum(abs, sym.p0 .- fd.p0) ≤ 16 * eps(T) * κ * maximum(abs, fd.p0)
+            @test agrees(sym.θ̇0, fd.θ̇0, 8 * eps(T) * κ)
+            @test !agrees(moved_largest(fd.θ̇0, 9 * eps(T) * κ), fd.θ̇0, 8 * eps(T) * κ)
+            # with the kinetic term c|v|²/2 of both densities, p0 = c Jᵀ W J θ̇0, which at the
+            # least-squares solution is c Jᵀ W v0: its error is that of the tangent map, without κ
+            @test agrees(sym.p0, fd.p0, 8 * eps(T))
+            @test !agrees(moved_largest(fd.p0, 9 * eps(T)), fd.p0, 8 * eps(T))
             assert_no_upcast(sym.θ̇0, T)
             assert_no_upcast(sym.p0, T)
         end
