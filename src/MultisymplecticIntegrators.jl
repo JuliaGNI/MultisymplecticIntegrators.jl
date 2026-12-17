@@ -228,6 +228,10 @@ export MovingAtomAnsatz
 include("core/method_of_lines.jl")
 export MethodOfLines
 
+# the slab of a nested symbolic chain with a tangent-space Legendre bubble
+include("core/tangent_bubble.jl")
+export TangentBubbleMethod
+
 # the diagnostics
 include("diagnostics.jl")
 export energy_density, energy_error, solution_error, solution_data, noether_charge,
