@@ -1547,8 +1547,9 @@ keeping.
     `guess_residual` allocates `0 B`, and the direct linear step (`linear_solver = true`) skips the
     redundant `slab_residual!` in `update!` after its final residual evaluation.
   - `TraceCallback` replaces `deepcopy(top_trace(c))` with a type-stable `copy_trace` helper. For a
-    `NamedTuple` trace it copies each array of numbers and deep-copies every other entry, a nested
-    array included, so no stored trace aliases the cache.
+    `NamedTuple` trace it copies each plain `Array` of numbers with `copy` and deep-copies every
+    other entry, a view or a nested array included. The stored trace keeps its type, so a
+    view-backed `top_trace` can still be stored, and no stored trace aliases the cache.
   - `src/core/roundoff.jl` removes the unused local `logtwo` and `logten` bindings from the
     generated 1-argument `RunningError` rules (`DiffRules` embeds `IrrationalConstants.logtwo` and
     `IrrationalConstants.logten` directly as values), clearing `fatou lint` `unused-binding`

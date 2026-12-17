@@ -434,6 +434,16 @@ end
         t5.u[1][1] = T(-1)
         @test c5.u[1][1] == T(1)
 
+        # A view-backed trace keeps its type, so it can be stored in a vector of that type
+        parent = T[1 2; 3 4]
+        t6 = (u = view(parent, :, 1), anchor = T(0.5))
+        c6 = @inferred MultisymplecticIntegrators.copy_trace(t6)
+        @test typeof(c6) === typeof(t6)
+        @test c6 == t6
+        parent[1, 1] = T(-1)
+        @test c6.u[1] == T(1)
+        @test length(push!(typeof(t6)[], c6)) == 1
+
         # Multi-step integration: stored traces never alias each other or the cache
         prob = Wave.problem(T = T, timespan = (zero(T), T(0.15)), timestep = T(0.05),
             xstep = T(0.1))

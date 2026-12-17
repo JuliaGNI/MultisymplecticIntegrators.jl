@@ -173,13 +173,14 @@ struct TraceCallback{C, V}
 end
 
 # A type-stable copy of a step's `top_trace`, so that stored traces never alias the cache. A
-# `NamedTuple` trace copies its arrays of numbers and keeps its numbers, without `deepcopy`'s
-# `IdDict` traversal; every other entry, and every other trace, is deep-copied.
+# `NamedTuple` trace copies its `Array`s of numbers and keeps its numbers, without `deepcopy`'s
+# `IdDict` traversal; every other entry, a view included, and every other trace is deep-copied,
+# which keeps its type.
 copy_trace(::Nothing) = nothing
 copy_trace(t::NamedTuple) = map(_copy_trace_entry, t)
 copy_trace(t) = deepcopy(t)
 
-_copy_trace_entry(x::AbstractArray{<:Number}) = copy(x)
+_copy_trace_entry(x::Array{<:Number}) = copy(x)
 _copy_trace_entry(x::Number) = x
 _copy_trace_entry(x) = deepcopy(x)
 
