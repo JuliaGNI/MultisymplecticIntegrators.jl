@@ -235,6 +235,13 @@ function fit_allocations(w, ansatz, sample, c)
     return @allocated M.fit!(w, OrthogonalGreedy(), ansatz, sample, c)
 end
 
+"""The allocations of one `fit_network!` call on a warmed workspace, through a function barrier."""
+function fit_network_allocations(
+        f, method, sample, tabulation, S, D, activation::Act) where {Act}
+    M.fit_network!(f, method, sample, tabulation, S, D, activation)
+    return @allocated M.fit_network!(f, method, sample, tabulation, S, D, activation)
+end
+
 @testset "Orthogonal greedy" begin
     @testset "G1 the fit reproduces the seed on the §A case" for T in (Float64, Float32)
         ansatz, c, problem = greedy_slab(T)
@@ -489,11 +496,47 @@ end
         scale_z1 = max(norm(view(f_unbal.residual, :, 2)),
             maximum(abs, view(direct_z1, :, 2)))
         @test err_z1 ≤ 8 * eps(T) * scale_z1
-        # zero allocations on warm repeat fit (with positive control)
+        # two consecutive >4x correlation drops: step 1 triggers the first refresh and updates
+        # f.corr_scale[1], so step 2 still triggers the second refresh and keeps f.correlations
+        # within 8 * eps(T) of the direct projection
+        og_2r = OrthogonalGreedy(bias_interval = (-0.5, 0.5), Nw = 2, Nb = 2)
+        f_2r = M.NetworkFit(T)
+        M.fit_network!(f_2r, og_2r, zeros(T, qt_u, qx_u, 1), tb_u, 2, 1, tanh)
+        tbl_2r, sw_2r = f_2r.table, f_2r.sqrt_weights
+        k1 = argmax([norm(view(tbl_2r, :, k)) for k in axes(tbl_2r, 2)])
+        q1 = tbl_2r[:, k1] ./ norm(view(tbl_2r, :, k1))
+        k2 = argmax([k == k1 ? -one(T) :
+                     norm(tbl_2r[:, k] .- dot(q1, view(tbl_2r, :, k)) .* q1)
+                     for k in axes(tbl_2r, 2)])
+        v2 = tbl_2r[:, k2] .- dot(q1, view(tbl_2r, :, k2)) .* q1
+        q2 = v2 ./ norm(v2)
+        k3 = argmax([k == k1 || k == k2 ? -one(T) :
+                     norm(tbl_2r[:, k] .- dot(q1, view(tbl_2r, :, k)) .* q1 .-
+                          dot(q2, view(tbl_2r, :, k)) .* q2)
+                     for k in axes(tbl_2r, 2)])
+        v3 = tbl_2r[:, k3] .- dot(q1, view(tbl_2r, :, k3)) .* q1 .-
+             dot(q2, view(tbl_2r, :, k3)) .* q2
+        q3 = v3 ./ norm(v3)
+        r_2r = T(1.3) .* q1 .+ T(1.7e-2) .* q2 .+ T(1.1e-5) .* q3
+        s_2r = Array{T, 3}(undef, qt_u, qx_u, 1)
+        for q in 1:qt_u, r in 1:qx_u
+
+            n_idx = (q - 1) * qx_u + r
+            s_2r[q, r, 1] = r_2r[n_idx] / sw_2r[n_idx]
+        end
+        n_2r = M.fit_network!(f_2r, og_2r, s_2r, tb_u, 2, 1, tanh)
+        @test n_2r == 2
+        direct_2r = transpose(f_2r.table) * f_2r.residual
+        @test maximum(abs, f_2r.correlations - direct_2r) ≤
+              8 * eps(T) * max(norm(f_2r.residual), maximum(abs, direct_2r))
+        # zero allocations on warm repeat fits (with positive control; skipped where a run
+        # forces `--check-bounds=yes`)
         if Base.JLOptions().check_bounds != 1
             alloc_ctrl(x) = (collect(x); @allocated collect(x))
             @test alloc_ctrl(w) > 0
             @test fit_allocations(w, ansatz, sample, c) == 0
+            og_alloc = fit_network_allocations(f_2r, og_2r, s_2r, tb_u, 2, 1, tanh)
+            @test og_alloc == 0
         end
     end
 end
