@@ -64,7 +64,7 @@ end
 
 # The discrete basis of a run: the Fourier nodes, wavenumbers and differentiation matrix in `ξ`, the
 # rational-Chebyshev nodes, weights and differentiation matrices in `y`, the window, the DFT matrix,
-# and the time step.
+# the time step, and precomputed transposed/scaled arrays for in-place workspace kernels.
 struct KvHBasis{T <: AbstractFloat}
     L::T
     Nx::Int
@@ -83,6 +83,13 @@ struct KvHBasis{T <: AbstractFloat}
     Dv::Matrix{T}
     F::Matrix{Complex{T}}
     vanhove::Bool
+    s2::Vector{T}
+    s2y::Vector{T}
+    DxT::Matrix{T}
+    DvT::Matrix{T}
+    DyT::Matrix{T}
+    FH::Matrix{Complex{T}}
+    inv_k2_scale::Vector{T}
 end
 
 """
@@ -119,10 +126,167 @@ function kvh_basis(problem::LowVlasovProblem{T},
     Vc = R(ansatz.Vc)
     window = isinf(Vc) ? ones(R, Nv) : exp.(.-(vs ./ Vc) .^ 6)
 
+    L_T = T(L)
+    wchi_T = T(Lv * R(π) / Nv)
+    kx_T = T.(kx)
+    Dx_T = T.(Dx)
+    ys_T = T.(ys)
+    s_T = T.(s)
+    Dy_T = T.(Dy)
+    Dv_T = T.(Dv)
+    F_T = Complex{T}.(F)
+    s2 = s_T .^ 2
+    s2y = s2 .* ys_T
+    DxT = Matrix(transpose(Dx_T))
+    DvT = Matrix(transpose(Dv_T))
+    DyT = Matrix(transpose(Dy_T))
+    FH = Matrix(F_T')
+    nyq = iseven(Nx) ? Nx ÷ 2 + 1 : 0
+    c_L = L_T * wchi_T
+    inv_k2_scale = Vector{T}(undef, Nx)
+    inv_k2_scale[1] = zero(T)
+    for m in 2:Nx
+        inv_k2_scale[m] = m == nyq ? zero(T) : c_L / kx_T[m]^2
+    end
+
     return KvHBasis{T}(
-        T(L), Nx, Nv, timestep(problem), T(L / Nx), T(Lv * R(π) / Nv), T.(xs),
-        T.(kx), T.(Dx), T.(ys), T.(s), T.(vs), T.(window), T.(Dy), T.(Dv), Complex{T}.(F),
-        ansatz.vanhove)
+        L_T, Nx, Nv, timestep(problem), T(L / Nx), wchi_T, T.(xs),
+        kx_T, Dx_T, ys_T, s_T, T.(vs), T.(window), Dy_T, Dv_T, F_T,
+        ansatz.vanhove, s2, s2y, DxT, DvT, DyT, FH, inv_k2_scale)
+end
+
+# Concrete typed scratch buffers for in-place `kvh_gradient!`, `_kvh_residual!` and `_kvh_record`.
+struct _KvHWorkspace{
+    S <: Real,
+    MC <: AbstractMatrix{Complex{S}},
+    MR <: AbstractMatrix{S},
+    VC <: AbstractVector{Complex{S}},
+    VR <: AbstractVector{S}
+}
+    χ::MC
+    g::MR
+    χξ::MC
+    χv::MC
+    dg::MR
+    f::MR
+    fhat::MC
+    Φhat::MC
+    Φ::MR
+    adj_dg::MR
+    G::MC
+    tmp_c::MC
+    tmp_r::MR
+    E::MC
+    ρ::VC
+    zm::VR
+    grad::VR
+end
+
+function _KvHWorkspace{S}(Nx::Int, Nv::Int) where {S <: Real}
+    n = Nx * Nv
+    return _KvHWorkspace{
+        S, Matrix{Complex{S}}, Matrix{S}, Vector{Complex{S}}, Vector{S}}(
+        Matrix{Complex{S}}(undef, Nx, Nv),
+        Matrix{S}(undef, Nx, Nv),
+        Matrix{Complex{S}}(undef, Nx, Nv),
+        Matrix{Complex{S}}(undef, Nx, Nv),
+        Matrix{S}(undef, Nx, Nv),
+        Matrix{S}(undef, Nx, Nv),
+        Matrix{Complex{S}}(undef, Nx, Nv),
+        Matrix{Complex{S}}(undef, Nx, Nv),
+        Matrix{S}(undef, Nx, Nv),
+        Matrix{S}(undef, Nx, Nv),
+        Matrix{Complex{S}}(undef, Nx, Nv),
+        Matrix{Complex{S}}(undef, Nx, Nv),
+        Matrix{S}(undef, Nx, Nv),
+        Matrix{Complex{S}}(undef, Nx, Nv),
+        Vector{Complex{S}}(undef, Nx),
+        Vector{S}(undef, 2n),
+        Vector{S}(undef, 2n))
+end
+
+# Scalar count of a flat `Vector{T}` backing a 1-partial `ForwardDiff.Dual` `_KvHWorkspace`.
+_kvh_jvp_buf_length(Nx::Int, Nv::Int) = 2 * (26 * Nx * Nv + 2 * Nx)
+
+# Build a zero-allocation `_KvHWorkspace{S}` over a flat `Vector{T}` when `sizeof(S) == 2 sizeof(T)`.
+@inline function _kvh_jvp_workspace(
+        buf::Vector{T}, ::Type{S}, Nx::Int, Nv::Int) where {T <: AbstractFloat, S <: Real}
+    n = Nx * Nv
+    nc = 4 * n
+    nr = 2 * n
+    nrho = 4 * Nx
+    nz = 4 * n
+    o0 = 0
+    o1 = o0 + nc
+    o2 = o1 + nc
+    o3 = o2 + nc
+    o4 = o3 + nc
+    o5 = o4 + nc
+    o6 = o5 + nc
+    o7 = o6 + nc
+    o8 = o7 + nc
+    o9 = o8 + nr
+    o10 = o9 + nr
+    o11 = o10 + nr
+    o12 = o11 + nr
+    o13 = o12 + nr
+    o14 = o13 + nr
+    o15 = o14 + nrho
+    o16 = o15 + nz
+    o17 = o16 + nz
+    χ = reshape(reinterpret(Complex{S}, view(buf, (o0 + 1):o1)), Nx, Nv)
+    χξ = reshape(reinterpret(Complex{S}, view(buf, (o1 + 1):o2)), Nx, Nv)
+    χv = reshape(reinterpret(Complex{S}, view(buf, (o2 + 1):o3)), Nx, Nv)
+    fhat = reshape(reinterpret(Complex{S}, view(buf, (o3 + 1):o4)), Nx, Nv)
+    Φhat = reshape(reinterpret(Complex{S}, view(buf, (o4 + 1):o5)), Nx, Nv)
+    G = reshape(reinterpret(Complex{S}, view(buf, (o5 + 1):o6)), Nx, Nv)
+    tmp_c = reshape(reinterpret(Complex{S}, view(buf, (o6 + 1):o7)), Nx, Nv)
+    E = reshape(reinterpret(Complex{S}, view(buf, (o7 + 1):o8)), Nx, Nv)
+    g = reshape(reinterpret(S, view(buf, (o8 + 1):o9)), Nx, Nv)
+    dg = reshape(reinterpret(S, view(buf, (o9 + 1):o10)), Nx, Nv)
+    f = reshape(reinterpret(S, view(buf, (o10 + 1):o11)), Nx, Nv)
+    Φ = reshape(reinterpret(S, view(buf, (o11 + 1):o12)), Nx, Nv)
+    adj_dg = reshape(reinterpret(S, view(buf, (o12 + 1):o13)), Nx, Nv)
+    tmp_r = reshape(reinterpret(S, view(buf, (o13 + 1):o14)), Nx, Nv)
+    ρ = reinterpret(Complex{S}, view(buf, (o14 + 1):o15))
+    zm = reinterpret(S, view(buf, (o15 + 1):o16))
+    grad = reinterpret(S, view(buf, (o16 + 1):o17))
+    return _KvHWorkspace{S, typeof(χ), typeof(g), typeof(ρ), typeof(zm)}(
+        χ, g, χξ, χv, dg, f, fhat, Φhat, Φ, adj_dg, G, tmp_c, tmp_r, E, ρ, zm, grad)
+end
+
+@inline function _kvh_get_workspace(p, ::Type{S}) where {S}
+    if hasfield(typeof(p), :work) && p.work isa _KvHWorkspace{S}
+        return p.work
+    elseif hasfield(typeof(p), :work_err) && p.work_err isa _KvHWorkspace{S}
+        return p.work_err
+    elseif hasfield(typeof(p), :jvp_buf) &&
+           S <: Dual{<:Any, eltype(p.jvp_buf), 1} &&
+           isbitstype(S) && sizeof(S) == 2 * sizeof(eltype(p.jvp_buf))
+        return _kvh_jvp_workspace(p.jvp_buf, S, p.basis.Nx, p.basis.Nv)
+    else
+        return _KvHWorkspace{S}(p.basis.Nx, p.basis.Nv)
+    end
+end
+
+function _kvh_step_params(basis::KvHBasis{T}, zn::AbstractVector{T}, t::T) where {T}
+    Nx, Nv = basis.Nx, basis.Nv
+    work = _KvHWorkspace{T}(Nx, Nv)
+    work_err = _KvHWorkspace{RunningError{T}}(Nx, Nv)
+    jvp_buf = Vector{T}(undef, _kvh_jvp_buf_length(Nx, Nv))
+    E = _kvh_phase_matrix(basis, t)
+    return (; basis, zn = copy(zn), E, work, work_err, jvp_buf)
+end
+
+# Write `χ = Q + iP` of a state `z = (vec Q, vec P)` into `χ`.
+function _kvh_chi!(χ::AbstractMatrix, basis::KvHBasis, z::AbstractVector)
+    n = basis.Nx * basis.Nv
+    length(z) == 2n || throw(DimensionMismatch(
+        "the state has length $(length(z)), not 2 Nx Nv = $(2n)"))
+    @inbounds for k in 1:n
+        χ[k] = Complex(z[k], z[n + k])
+    end
+    return χ
 end
 
 # The complex matrix `χ = Q + iP` of a state `z = (vec Q, vec P)`.
@@ -158,11 +322,39 @@ function _kvh_density(basis::KvHBasis, χ::AbstractMatrix)
     return f, χξ, χv
 end
 
-# Precomputed windowed phase matrix `E[m, j] = W(vⱼ) e^{-i kₘ vⱼ t}` for `m ≥ 2` (with zero at
-# `m = 1` and at the Nyquist mode `m = Nx ÷ 2 + 1` of an even `Nx`).
-function _kvh_phase_matrix(basis::KvHBasis{T}, t::T) where {T}
+# In-place density weight `work.f` (and `work.χξ`, `work.χv` when `basis.vanhove`) from `work.χ`.
+function _kvh_density!(work::_KvHWorkspace, basis::KvHBasis)
     Nx, Nv = basis.Nx, basis.Nv
-    E = Matrix{Complex{T}}(undef, Nx, Nv)
+    χ, g, f = work.χ, work.g, work.f
+    if !basis.vanhove
+        @inbounds for k in 1:(Nx * Nv)
+            f[k] = abs2(χ[k])
+        end
+        return nothing
+    end
+    @inbounds for k in 1:(Nx * Nv)
+        g[k] = abs2(χ[k])
+    end
+    mul!(work.χξ, basis.Dx, χ)
+    mul!(work.χv, χ, basis.DvT)
+    mul!(work.dg, g, basis.DyT)
+    χξ, χv, dg = work.χξ, work.χv, work.dg
+    @inbounds for j in 1:Nv
+        s2j = basis.s2[j]
+        yj = basis.ys[j]
+        for i in 1:Nx
+            f[i, j] = s2j * (2 * g[i, j] + yj * dg[i, j]) +
+                      2 * imag(conj(χξ[i, j]) * χv[i, j])
+        end
+    end
+    return nothing
+end
+
+# Write windowed phase matrix `E[m, j] = W(vⱼ) e^{-i kₘ vⱼ t}` for `m ≥ 2` (with zero at `m = 1`
+# and at the Nyquist mode `m = Nx ÷ 2 + 1` of an even `Nx`) into `E`.
+function _kvh_phase_matrix!(E::AbstractMatrix{Complex{T}}, basis::KvHBasis{T},
+        t::T) where {T}
+    Nx, Nv = basis.Nx, basis.Nv
     nyq = iseven(Nx) ? Nx ÷ 2 + 1 : 0
     @inbounds for j in 1:Nv
         wj = basis.window[j]
@@ -173,6 +365,35 @@ function _kvh_phase_matrix(basis::KvHBasis{T}, t::T) where {T}
         end
     end
     return E
+end
+
+# Precomputed windowed phase matrix `E[m, j] = W(vⱼ) e^{-i kₘ vⱼ t}` for `m ≥ 2` (with zero at
+# `m = 1` and at the Nyquist mode `m = Nx ÷ 2 + 1` of an even `Nx`).
+function _kvh_phase_matrix(basis::KvHBasis{T}, t::T) where {T}
+    E = Matrix{Complex{T}}(undef, basis.Nx, basis.Nv)
+    return _kvh_phase_matrix!(E, basis, t)
+end
+
+# In-place density modes `work.ρ` from `work.f` and precomputed phase matrix `E`.
+function _kvh_modes!(work::_KvHWorkspace{S}, basis::KvHBasis{T},
+        E::AbstractMatrix{Complex{T}}) where {S, T}
+    Nx, Nv = basis.Nx, basis.Nv
+    mul!(work.fhat, basis.F, work.f)
+    ρ = work.ρ
+    fhat = work.fhat
+    fill!(ρ, zero(Complex{S}))
+    nyq = iseven(Nx) ? Nx ÷ 2 + 1 : 0
+    @inbounds for j in 1:Nv
+        for m in 2:Nx
+            m == nyq && continue
+            ρ[m] += E[m, j] * fhat[m, j]
+        end
+    end
+    scale = basis.wchi / Nx
+    @inbounds for m in 2:Nx
+        ρ[m] *= scale
+    end
+    return ρ
 end
 
 # The density modes `ρ̂ₘ = w_χ ∑ⱼ E[m, j] f̂ₘⱼ` for `m ≥ 2`, and `ρ̂₁ = 0`; at an even `Nx`, also
@@ -245,37 +466,87 @@ function kvh_gradient!(g::AbstractVector, basis::KvHBasis{T}, z::AbstractVector,
 end
 
 function kvh_gradient!(g::AbstractVector, basis::KvHBasis{T}, z::AbstractVector,
+        t::Real, work::_KvHWorkspace{T}) where {T}
+    _kvh_phase_matrix!(work.E, basis, convert(T, t))
+    return kvh_gradient!(g, basis, z, work.E, work)
+end
+
+function kvh_gradient!(g::AbstractVector, basis::KvHBasis{T}, z::AbstractVector,
         E::AbstractMatrix{Complex{T}}) where {T}
+    S = promote_type(T, real(eltype(z)))
+    work = _KvHWorkspace{S}(basis.Nx, basis.Nv)
+    return kvh_gradient!(g, basis, z, E, work)
+end
+
+function kvh_gradient!(g::AbstractVector, basis::KvHBasis{T}, z::AbstractVector,
+        E::AbstractMatrix{Complex{T}}, work::_KvHWorkspace{S}) where {T, S}
     Nx, Nv = basis.Nx, basis.Nv
-    χ = _kvh_chi(basis, z)
-    f, χξ, χv = _kvh_density(basis, χ)
-    ρ = _kvh_modes(basis, f, E)
-    S = promote_type(T, real(eltype(χ)))
+    n = Nx * Nv
+    _kvh_chi!(work.χ, basis, z)
+    length(g) == 2n || throw(DimensionMismatch(
+        "the gradient buffer has length $(length(g)), not 2 Nx Nv = $(2n)"))
+    _kvh_density!(work, basis)
+    _kvh_modes!(work, basis, E)
     # dH̃ = Re ∑ₘ (L / kₘ²) conj(ρ̂ₘ) dρ̂ₘ = ∑ᵢⱼ Φᵢⱼ dfᵢⱼ
-    c_L = basis.L * basis.wchi
+    ρ = work.ρ
     @inbounds for m in 2:Nx
-        ρ[m] *= c_L / basis.kx[m]^2
+        ρ[m] *= basis.inv_k2_scale[m]
     end
-    Φhat = zeros(Complex{S}, Nx, Nv)
+    Φhat = work.Φhat
     @inbounds for j in 1:Nv
+        Φhat[1, j] = zero(Complex{S})
         for m in 2:Nx
             Φhat[m, j] = ρ[m] * conj(E[m, j])
         end
     end
-    Φ = real.(basis.F' * Φhat) ./ Nx
-    if basis.vanhove
-        s2 = basis.s .^ 2
-        adj_dg = (Φ .* transpose(s2 .* basis.ys)) * basis.Dy
-        G = (2 .* transpose(s2) .* Φ .+ adj_dg) .* χ
-        G .+= transpose(basis.Dx) * ((-im) .* Φ .* χv)
-        G .+= (im .* Φ .* χξ) * basis.Dv
-    else
-        G = Φ .* χ
-    end
-    n = Nx * Nv
+    mul!(work.tmp_c, basis.FH, Φhat)
+    inv_Nx = one(T) / Nx
+    Φ = work.Φ
+    tmp_c = work.tmp_c
     @inbounds for k in 1:n
-        g[k] = 2 * real(G[k])
-        g[n + k] = 2 * imag(G[k])
+        Φ[k] = real(tmp_c[k]) * inv_Nx
+    end
+    G = work.G
+    χ = work.χ
+    if basis.vanhove
+        tmp_r = work.tmp_r
+        @inbounds for j in 1:Nv
+            s2yj = basis.s2y[j]
+            for i in 1:Nx
+                tmp_r[i, j] = Φ[i, j] * s2yj
+            end
+        end
+        mul!(work.adj_dg, tmp_r, basis.Dy)
+        adj_dg = work.adj_dg
+        @inbounds for j in 1:Nv
+            two_s2j = 2 * basis.s2[j]
+            for i in 1:Nx
+                G[i, j] = (two_s2j * Φ[i, j] + adj_dg[i, j]) * χ[i, j]
+            end
+        end
+        χv = work.χv
+        @inbounds for k in 1:n
+            c = χv[k]
+            φ = Φ[k]
+            tmp_c[k] = Complex(imag(c) * φ, -real(c) * φ)
+        end
+        mul!(G, basis.DxT, tmp_c, one(T), one(T))
+        χξ = work.χξ
+        @inbounds for k in 1:n
+            c = χξ[k]
+            φ = Φ[k]
+            tmp_c[k] = Complex(-imag(c) * φ, real(c) * φ)
+        end
+        mul!(G, tmp_c, basis.Dv, one(T), one(T))
+    else
+        @inbounds for k in 1:n
+            G[k] = Φ[k] * χ[k]
+        end
+    end
+    @inbounds for k in 1:n
+        gk = G[k]
+        g[k] = 2 * real(gk)
+        g[n + k] = 2 * imag(gk)
     end
     return g
 end
@@ -284,8 +555,14 @@ end
 # `𝕁∇H̃ = (∂H̃/∂P, -∂H̃/∂Q)`.
 function _kvh_residual!(r::AbstractVector, z1::AbstractVector, p)
     (; basis, zn, E) = p
-    zm = (zn .+ z1) ./ 2
-    grad = kvh_gradient!(similar(zm), basis, zm, E)
+    S = promote_type(eltype(zn), eltype(z1))
+    work = _kvh_get_workspace(p, S)
+    zm = work.zm
+    grad = work.grad
+    @inbounds for k in eachindex(zm)
+        zm[k] = (zn[k] + z1[k]) / 2
+    end
+    kvh_gradient!(grad, basis, zm, E, work)
     c = basis.h / (2 * basis.wx * basis.wchi)
     n = length(zn) ÷ 2
     @inbounds for k in 1:n
@@ -316,8 +593,7 @@ where the stop `8 eps(T)` moves it by `3.3e-6`. The Hamiltonian is invariant und
 """
 function kvh_step(basis::KvHBasis{T}, zn::AbstractVector{T}, tn::Real) where {T}
     tm = convert(T, tn) + basis.h / 2
-    E = _kvh_phase_matrix(basis, tm)
-    p = (; basis, zn, E)
+    p = _kvh_step_params(basis, zn, tm)
     problem = GeometricSolvers.NonlinearProblem(_kvh_residual!)
     method = GeometricSolvers.Newton(; linsolve = GeometricSolvers.GMRES())
     options = GeometricSolvers.Options(T; f_abstol = 8 * eps(T), f_reltol = zero(T),
@@ -448,16 +724,22 @@ function kvh_initial_state(basis::KvHBasis{T}, problem::LowVlasovProblem{T}) whe
 end
 
 # The kinetic energy `w_tot ∑ᵢⱼ W(vⱼ) (vⱼ²/2) fᵢⱼ`, the electric energy and the norm of a state.
-function _kvh_record(basis::KvHBasis{T}, z::AbstractVector{T}, t::T) where {T}
-    f, _, _ = _kvh_density(basis, _kvh_chi(basis, z))
+function _kvh_record(basis::KvHBasis{T}, z::AbstractVector{T}, t::T,
+        work::_KvHWorkspace{T} = _KvHWorkspace{T}(basis.Nx, basis.Nv)) where {T}
+    _kvh_chi!(work.χ, basis, z)
+    _kvh_density!(work, basis)
+    _kvh_phase_matrix!(work.E, basis, t)
+    _kvh_modes!(work, basis, work.E)
     w_tot = basis.wx * basis.wchi
     kinetic = zero(T)
-    for j in 1:(basis.Nv), i in 1:(basis.Nx)
-
-        kinetic += basis.window[j] * basis.vs[j]^2 / 2 * f[i, j]
+    f = work.f
+    @inbounds for j in 1:(basis.Nv)
+        wj_v2 = basis.window[j] * basis.vs[j]^2 / 2
+        for i in 1:(basis.Nx)
+            kinetic += wj_v2 * f[i, j]
+        end
     end
-    return _kvh_energy(basis, _kvh_modes(basis, f, t)), w_tot * kinetic,
-    w_tot * sum(abs2, z)
+    return _kvh_energy(basis, work.ρ), w_tot * kinetic, w_tot * sum(abs2, z)
 end
 
 """
@@ -509,13 +791,46 @@ function _integrate_kvh(problem::LowVlasovProblem{T},
     residual = Vector{T}(undef, nsteps)
     converged = true
     times[1] = t0
-    electric_energy[1], kinetic_energy[1], norm[1] = _kvh_record(basis, z, zero(T))
-    for n in 1:nsteps
-        z, residual[n], ok = step(basis, z, convert(T, n - 1) * h)
-        converged &= ok
-        τ = convert(T, n) * h
-        times[n + 1] = t0 + τ
-        electric_energy[n + 1], kinetic_energy[n + 1], norm[n + 1] = _kvh_record(basis, z, τ)
+    if step === kvh_step
+        p = _kvh_step_params(basis, z, basis.h / 2)
+        electric_energy[1], kinetic_energy[1], norm[1] = _kvh_record(
+            basis, z, zero(T), p.work)
+        nlproblem = GeometricSolvers.NonlinearProblem(_kvh_residual!)
+        method = GeometricSolvers.Newton(; linsolve = GeometricSolvers.GMRES())
+        options = GeometricSolvers.Options(T; f_abstol = 8 * eps(T), f_reltol = zero(T),
+            norm = GeometricSolvers.MaxNorm())
+        x = copy(z)
+        solver = GeometricSolvers.init(nlproblem, x, method, p; options)
+        r_buf = similar(z)
+        rb_b = Vector{RunningError{T}}(undef, length(z))
+        rb_x = Vector{RunningError{T}}(undef, length(z))
+        for n in 1:nsteps
+            tm = convert(T, n - 1) * h + basis.h / 2
+            _kvh_phase_matrix!(p.E, basis, tm)
+            copyto!(p.zn, z)
+            copyto!(x, z)
+            bound = running_bound((b, zv) -> _kvh_residual!(b, zv, p), rb_b, rb_x, x, Inf)
+            x̂, _ = GeometricSolvers.solve!(solver, x, p; options)
+            copyto!(z, x̂)
+            _kvh_residual!(r_buf, z, p)
+            res = maximum(abs, r_buf)
+            residual[n] = res
+            converged &= step_converged(res, zero(T), bound, options)
+            τ = convert(T, n) * h
+            times[n + 1] = t0 + τ
+            electric_energy[n + 1], kinetic_energy[n + 1], norm[n + 1] = _kvh_record(
+                basis, z, τ, p.work)
+        end
+    else
+        electric_energy[1], kinetic_energy[1], norm[1] = _kvh_record(basis, z, zero(T))
+        for n in 1:nsteps
+            z, residual[n], ok = step(basis, z, convert(T, n - 1) * h)
+            converged &= ok
+            τ = convert(T, n) * h
+            times[n + 1] = t0 + τ
+            electric_energy[n + 1], kinetic_energy[n + 1], norm[n + 1] = _kvh_record(
+                basis, z, τ)
+        end
     end
     total_energy = kinetic_energy .+ electric_energy
     return (; times, electric_energy, kinetic_energy, total_energy, norm, residual,
