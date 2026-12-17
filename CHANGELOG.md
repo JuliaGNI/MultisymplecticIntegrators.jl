@@ -401,9 +401,10 @@ keeping.
   `TangentAdjoint()`, refuses the weak couplings and forced problems, and runs in `Float32` and
   `Float64`. `TangentAdjoint()` replaces the shift's test row by the dynamic-orthogonality gauge
   `∫∫ (∂_ξ û ψ₁) ∂_t̂ û = 0` for the doubled-field density of `LinearTransport`, on a `Periodic()`
-  warp with `nwarp = 0` and one time cell of degree 1: it tracks the shift `c t`, which the
-  restricted coupling leaves to the inertia (it freezes the shift at `ε_α > 0`) or to the solver
-  (at `ε_α = 0`, see K175).
+  warp with `nwarp = 0` and one time cell of degree 1: it tracks the shift `c t` of a transported
+  field whose slope does not vanish (on a constant field the gauge is zero for every shift), which
+  the restricted coupling leaves to the inertia (it freezes the shift at `ε_α > 0`) or to the
+  solver (at `ε_α = 0`, see K175).
 
 - **`SpatialELMAnsatz` and `InflowOutflow()` coverage in the Wave, Klein–Gordon, Transport &
   Separable PDE physics benchmark suite (`scripts/nonvlasov_benchmark.jl`,

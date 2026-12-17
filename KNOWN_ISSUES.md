@@ -1442,11 +1442,35 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - evidence: on the doubled-field density `L = ψ(v₁ + c w₁)` of `LinearTransport` with `c = 1`,
   `h = 0.1` and 20 steps, the case of `test/ansatz/comoving_spline.jl` at MSI `903f829`,
   every step converges with `s_top = 1.99419` against the exact shift `c t = 2`; a second
-  implementation of the same slab reaches `s_top = 1.99705`. The field error is `≈ 2e-2` in both.
-  With the adjoint restricted to the reference span, the shift's test row is empty, and the
-  truncated-SVD Newton step picks the shift by its minimum norm, so its value
+  implementation of the same slab, outside this repository, reaches `s_top = 1.99705`. The field
+  error is `≈ 2e-2` in both. With the adjoint restricted to the reference span, the shift's test
+  row is empty, and the truncated-SVD Newton step picks the shift by its minimum norm, so its value
   follows the solver and not the equation. `TangentAdjoint` on a `WarpedSplineAnsatz` with a
   `Periodic()` warp and `nwarp = 0` replaces that row by the dynamic-orthogonality gauge and tracks
   `c t`.
 - kind: defect
 - found: 2026-12-14
+
+### K176 · A problem of the doubled-field transport density accepts a component count other than 2.
+
+- location: `src/problems/lagrangian_problem.jl` `function LagrangianPDEProblem(density;`
+- evidence: `LagrangianPDEProblem(LinearTransport.density(); D = 1, …)` with one-component initial
+  data builds, and `integrate` with a `TensorBSplineAnsatz` and `CoefficientRestriction()` then
+  stops with `BoundsError: attempt to access Tuple{Float64} at index [2]`, because
+  `TransportDensity` reads `u[2]`. A `WarpedSplineAnsatz` with `TangentAdjoint()` stops the same
+  way. A check of `D == 2` for a `TransportDensity` when the problem is built would refuse it with
+  an `ArgumentError`.
+- kind: defect
+- found: #141
+
+### K177 · An integer `:x` placeholder in the parameters stops a space-dependent run with an `InexactError`.
+
+- location: `src/problems/lagrangian_density.jl` `@inline function point_parameters(params::NamedTuple{K}, x) where {K}`
+- evidence: `LinearLayer`'s parameters with `x = 0` in place of `x = 0.0` build a problem, and
+  `integrate` with a `TensorBSplineAnsatz` or a `WarpedSplineAnsatz` stops with
+  `InexactError: Int64(0.011571974033828952)`: `point_parameters` converts each quadrature node to
+  the type of the placeholder. The residual of a `WarpedSplineAnsatz` substitutes the node without
+  the conversion; its run stops in the momentum load of the first step. A check that `params.x`
+  is a floating-point number when the problem is built would refuse it with an `ArgumentError`.
+- kind: defect
+- found: #141

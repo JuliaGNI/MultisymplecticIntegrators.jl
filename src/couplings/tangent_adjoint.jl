@@ -2,7 +2,8 @@
     TangentAdjoint() <: SlabCoupling
 
 The tangent-adjoint coupling of a [`WarpedSplineAnsatz`](@ref) on the doubled-field density of
-`LinearTransport`, `L = ψ (v₁ + c w₁)`, which tracks the shift of the transported field.
+`LinearTransport`, `L = ψ (v₁ + c w₁)`, which tracks the shift of a transported field whose slope
+does not vanish; on a constant field the gauge below is zero for every shift.
 
 That density is linear in the velocity, so the action does not depend on the shift `s` of a rigid
 warp: under [`CoefficientRestriction`](@ref) the shift is frozen by the mesh inertia `ε_α > 0`, and
@@ -16,7 +17,8 @@ G = h \\sum_q \\sum_r ω_q ω_r \\, (∂_ξ û_1 \\, Ψ_1(ξ_r)) \\, ∂_{t̂} �
 
 with `Ψ_1 = 1` the shift and `û_1` the transported component in the co-moving frame: the field
 moves with the warp, so its co-moving time derivative is orthogonal to its slope. `eps_alpha` enters
-only the warp row, which the gauge replaces, so it has no effect under this coupling.
+only the warp row, which the gauge replaces, so the field and the shift do not depend on it; the mesh
+energy `½ ε_α ṡ²` of the trace, which [`energy_error`](@ref) adds, does.
 
 The coupling takes a `WarpedSplineAnsatz` with a `Periodic()` warp, `nwarp = 0` and one time cell of
 degree 1, on a problem whose density is a `LinearTransport.TransportDensity`; every other pairing is

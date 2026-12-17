@@ -59,7 +59,7 @@ The trace of a step (the `traces` of [`integrate`](@ref)) is `(u, v, w, J, mesh,
 `u`, `v` and `w` at the reference nodes `ξ_r` of [`space_quadrature_nodes`](@ref),
 component-major, the top Jacobian `J_r`, the mesh energy `½ ε_α ‖ġ‖²` at the top of the slab, and
 the physical points `x_r = Φ(ξ_r)`. [`energy_error`](@ref) weights node `r` by `ω_r J_r` and adds
-the mesh energy.
+the mesh energy, and [`noether_charge`](@ref) weights node `r` by `ω_r J_r` too.
 """
 struct WarpedSplineAnsatz{
     T, BT <: TensorProductBasis{T, 2}, QB <: TensorProductQuadrature,
@@ -353,7 +353,19 @@ function check_coupling(::LagrangianPDEProblem, ::CoefficientRestriction, ::Warp
     nothing
 end
 
-function check_coupling(::LagrangianPDEProblem, c::MultiplierCoupling, ::WarpedSplineAnsatz)
+function check_coupling(::LagrangianPDEProblem, c::SlabCoupling, ::WarpedSplineAnsatz)
+    return _refuse_warped_coupling(c)
+end
+
+function check_coupling(::LagrangianPDEProblem, c::HardConstraintLifting, ::WarpedSplineAnsatz)
+    return _refuse_warped_coupling(c)
+end
+
+function check_coupling(::LagrangianPDEProblem, c::FixedBoundary, ::WarpedSplineAnsatz)
+    return _refuse_warped_coupling(c)
+end
+
+function _refuse_warped_coupling(c::SlabCoupling)
     throw(ArgumentError(
         "$(nameof(typeof(c))) cannot pair with a WarpedSplineAnsatz; " *
         "a WarpedSplineAnsatz takes CoefficientRestriction or TangentAdjoint"))
@@ -723,15 +735,23 @@ end
         ntuple(d -> w[q, r, d], Val(D)), pr)
 end
 
+# The ForwardDiff tag of the slope `∂L/∂x`. Every ForwardDiff `Tag` is ordered before it, as every
+# tag is before a `MethodOfLinesTag`, so the slope's partial carries the duals of a Jacobian
+# whatever order ForwardDiff numbers its own tags in, which a precompiled package does not keep.
+struct WarpedSlopeTag end
+
+≺(::Type{<:Tag}, ::Type{WarpedSlopeTag}) = true
+≺(::Type{WarpedSlopeTag}, ::Type{<:Tag}) = false
+
 # The slope `∂L/∂x` of the density at node `(q, r)` and the physical point `x`, by a ForwardDiff
-# dual number of its own tag, which nests inside the duals of a Jacobian; zero for a density whose
-# parameters carry no key `:x`, or whose value does not depend on `x`. `D` is the component count,
-# or its `Val`.
+# dual number of the tag `WarpedSlopeTag`, which nests inside the duals of a Jacobian; zero for a
+# density whose parameters carry no key `:x`, or whose value does not depend on `x`. `D` is the
+# component count, or its `Val`.
 @inline function warped_density_slope(density, u, v, w, q, r, params::NamedTuple{K}, x,
         D) where {K}
     :x in K || return zero(x)
     f = y -> warped_density(density, u, v, w, q, r, warped_point_parameters(params, y), D)
-    S = typeof(Tag(f, typeof(x)))
+    S = WarpedSlopeTag
     lagrangian = f(Dual{S}(x, one(x)))
     return lagrangian isa Dual{S} ? dual_partials(S, lagrangian, 1) : zero(x)
 end
@@ -1110,6 +1130,20 @@ function warped_step_energies!(
             spatial ? trace.x : nothing) + trace.mesh
     end
     return energies
+end
+
+# The rotation charge of one stored trace of a warped slab, `u₁ v₂ − u₂ v₁` integrated over the
+# physical coordinate: the trace holds the field at the reference nodes, so node `j` weighs
+# `ω_j J_j`, as in the energy.
+function trace_charge(
+        ::SpaceTimeGalerkin{<:WarpedSplineAnsatz}, weights::AbstractVector, trace,
+        nq::Integer)
+    charge = zero(eltype(trace.u))
+    for j in 1:nq
+        charge += weights[j] * trace.J[j] *
+                  (trace.u[j] * trace.v[nq + j] - trace.u[nq + j] * trace.v[j])
+    end
+    return charge
 end
 
 function Base.show(io::IO, ansatz::WarpedSplineAnsatz{T}) where {T}

@@ -223,6 +223,12 @@ function step_map(int, problem, f_abstol)
             GeometricSolvers.NonlinearProblem(F!), copy(q), newton,
             nothing; options)
         x, _ = GeometricSolvers.solve!(solver, copy(q), nothing)
+        # a solve that stops above its tolerance is not a sample of the step map
+        y = similar(x)
+        F!(y, x, nothing)
+        maximum(abs, y) ≤ f_abstol ||
+            error("the step map's solve stopped at a residual of " *
+                  "$(maximum(abs, y)), above f_abstol = $f_abstol")
         MSI.slab_residual!(c, x, problem, nt - 1, nothing)
         return (
             Vector{T}(x), [vec(c.ansatz.residual_c[nt, :, :]); c.ansatz.residual_g[nt, :]])
@@ -310,6 +316,21 @@ end
             degree = (1, 3), ncells = (1, 0), xspan = span, warp = Dirichlet())
         @test_throws r"^ArgumentError: xmesh must have ≥ 4 cells for periodic splines, got 3$" WarpedSplineAnsatz(
             degree = (1, 3), xmesh = UniformMesh(3, zero(T) .. one(T)))
+        @test_throws r"^ArgumentError: ncells must be given when xmesh is not provided$" WarpedSplineAnsatz(
+            degree = (1, 3), xspan = span)
+        @test_throws r"^ArgumentError: xspan must be given when xmesh is not provided$" WarpedSplineAnsatz(
+            degree = (1, 3), ncells = (1, 8))
+        mesh8 = graded_periodic_mesh(T, 8, T(π))
+        O = T === Float64 ? Float32 : Float64
+        @test_throws r"^ArgumentError: xmesh element type .* does not match xspan type .*$" WarpedSplineAnsatz(
+            degree = (1, 3), xmesh = mesh8, xspan = (zero(O), O(2π)))
+        @test_throws r"^ArgumentError: xmesh span .* does not match xspan .*$" WarpedSplineAnsatz(
+            degree = (1, 3), xmesh = mesh8, xspan = (zero(T), T(π)))
+        @test_throws r"^ArgumentError: ncells\[2\] \(6\) does not match ncells\(xmesh\) \(8\)$" WarpedSplineAnsatz(
+            degree = (1, 3), xmesh = mesh8, ncells = (2, 6))
+        a_both = WarpedSplineAnsatz(
+            degree = (1, 3), xmesh = mesh8, xspan = (zero(T), T(2π)), ncells = (2, 8))
+        @test ncells(a_both) == (2, 8) && xspan(a_both) === (zero(T), T(2π))
 
         @test build(eps_alpha = 0).eps_alpha === zero(T)
         @test build(eps_alpha = 1e12).eps_alpha === T(1e12)
@@ -350,14 +371,14 @@ end
             zero(T), T(π)))
         @test_throws r"^ArgumentError: the ansatz xspan .* does not match the problem's .*$" GeometricIntegrator(
             prob, SpaceTimeGalerkin(a_half))
-        for bad_c in (WeakInitialCondition(), WeakInitialAndBoundaryConditions())
-            @test_throws r"^ArgumentError: .* cannot pair with a WarpedSplineAnsatz; a WarpedSplineAnsatz takes CoefficientRestriction or TangentAdjoint$" GeometricIntegrator(
+        for bad_c in (WeakInitialCondition(), WeakInitialAndBoundaryConditions(),
+            HardConstraintLifting(), FixedBoundary(), MSI.LowVariationalCoupling(),
+            MSI.FibredSchurCoupling())
+            name = nameof(typeof(bad_c))
+            @test_throws Regex("^ArgumentError: $name cannot pair with a WarpedSplineAnsatz; " *
+                               "a WarpedSplineAnsatz takes CoefficientRestriction or TangentAdjoint\$") GeometricIntegrator(
                 prob, SpaceTimeGalerkin(a, bad_c))
         end
-        @test_throws r"^ArgumentError: HardConstraintLifting cannot pair with a WarpedSplineAnsatz.*$" GeometricIntegrator(
-            prob, SpaceTimeGalerkin(a, HardConstraintLifting()))
-        @test_throws r"^ArgumentError: FixedBoundary takes a FixedBoundaryNetwork, got WarpedSplineAnsatz$" GeometricIntegrator(
-            prob, SpaceTimeGalerkin(a, FixedBoundary()))
         @test_throws r"^ArgumentError: linear_solver = true needs an ansatz whose step is affine in its unknowns; WarpedSplineAnsatz is not$" GeometricIntegrator(
             prob, SpaceTimeGalerkin(a, CoefficientRestriction(); linear_solver = true))
         int = GeometricIntegrator(ll_problem(T), SpaceTimeGalerkin(ll_ansatz(T; nwarp = 2)))
@@ -797,6 +818,57 @@ end
         @test p.flag === true && p.n === 3
         @test p.ω isa typeof(x) && ForwardDiff.value(p.ω) == T(4)
         @test MSI.warped_point_parameters((c = one(T),), x) === (c = one(T),)
+    end
+
+    @testset "The slope in x inside the duals of a Jacobian" for T in (Float64, Float32)
+        # ∂L/∂x = -a³u²/2 for the density of LinearLayer, and its derivative along u is -a³u. The
+        # second tag is not numbered before the call, as the tag of a Jacobian in a precompiled
+        # package need not be; a slope tag that ForwardDiff numbers nests outside it and gives
+        # zero for both. The bound is a few rounding errors of the density's own arithmetic.
+        params = map(T, LinearLayer.default_parameters())
+        dens = LinearLayer.density(params = params)
+        a, u0 = params.a, T(0.3)
+        slope = T(-big(a)^3 * big(u0)^2 / 2)
+        dslope = T(-big(a)^3 * big(u0))
+        cell(z) = fill(z, 1, 1, 1)
+        numbered = typeof(ForwardDiff.Tag(y -> y + 1, T))
+        unnumbered = ForwardDiff.Tag{typeof(y -> y + 2), T}
+        for S in (numbered, unnumbered)
+            u = cell(ForwardDiff.Dual{S}(u0, one(T)))
+            v = cell(ForwardDiff.Dual{S}(T(-0.2), zero(T)))
+            w = cell(ForwardDiff.Dual{S}(T(0.7), zero(T)))
+            s = MSI.warped_density_slope(
+                dens, u, v, w, 1, 1, params, ForwardDiff.Dual{S}(T(0.4), zero(T)), 1)
+            @test s isa ForwardDiff.Dual{S}
+            @test isapprox(ForwardDiff.value(s), slope; rtol = 8 * eps(T))
+            @test isapprox(ForwardDiff.partials(s)[1], dslope; rtol = 8 * eps(T))
+        end
+        s = MSI.warped_density_slope(
+            dens, cell(u0), cell(T(-0.2)), cell(T(0.7)), 1, 1, params, T(0.4), 1)
+        @test s isa T && isapprox(s, slope; rtol = 8 * eps(T))
+    end
+
+    @testset "The rotation charge over the physical coordinate" for T in (Float64, Float32)
+        # the charge of the rotation-invariant two-component density is ∫ (u₁v₂ − u₂v₁) dx, which
+        # is Σ_j ω_j J_j (u₁v₂ − u₂v₁)_j at the reference nodes of the trace; the bound is a few
+        # rounding errors of that sum, and the charge with the reference weights ω_j alone, which
+        # integrates over ξ, lies outside it
+        prob = vw_problem(T, 2)
+        a = vw_ansatz(T; eps_alpha = 1e-2)
+        method = SpaceTimeGalerkin(a)
+        r = integrate(prob, method)
+        @test all(r.stats.converged)
+        charge = noether_charge(prob, method, r.traces)
+        @test eltype(charge) === T && length(charge) == length(r.traces)
+        ω = MSI.space_quadrature_weights(a)
+        nq = length(ω)
+        rot(tr, j) = tr.u[j] * tr.v[nq + j] - tr.u[nq + j] * tr.v[j]
+        for (n, tr) in enumerate(r.traces)
+            @test any(!=(one(T)), tr.J)
+            bound = 8 * eps(T) * sum(j -> abs(ω[j] * tr.J[j] * rot(tr, j)), 1:nq)
+            @test abs(charge[n] - sum(j -> ω[j] * tr.J[j] * rot(tr, j), 1:nq)) ≤ bound
+            @test abs(charge[n] - sum(j -> ω[j] * rot(tr, j), 1:nq)) > bound
+        end
     end
 
     @testset "The Pareto record" for T in (Float64, Float32)
