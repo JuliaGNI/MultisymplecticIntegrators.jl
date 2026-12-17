@@ -1,12 +1,12 @@
 using ForwardDiff
 using GeometricBase: parameters, timestep
 using JET
-using LinearAlgebra: norm, svdvals
+using LinearAlgebra: I, norm, opnorm, svdvals
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: zoom_lagrangian, zoom_mass_matrix, zoom_step, zoom_map,
                                   zoom_inverse, zoom_field, vftt_run, vftt_step!,
                                   vftt_field, vftt_lagrangian, vftt_mass_matrix,
-                                  vftt_step
+                                  vftt_step, vftt_cond
 using SimpleSplines: Dirichlet, Periodic
 using Test
 
@@ -22,7 +22,9 @@ end
 
 # The pullback sum of the density of the problem, point by point on the `nq^d` midpoint nodes, in
 # Float64: `x`, `J = ∂x/∂ξ` and `ẋ` by ForwardDiff of `test_warp`, the field from its sine series,
-# and the inertia of the warp entries. Returns `(L, E)`.
+# and the inertia of the warp entries. Returns `(L, E, scale)`, with `scale` the same sum over the
+# absolute values of every term, each series summed in absolute values: the scale of the rounding
+# of `L` and `E`.
 function pullback_sum(problem, M, nq, σ, zoom_max, inertia, q, q̇)
     sides = xspan(problem)
     d = length(sides)
@@ -41,31 +43,66 @@ function pullback_sum(problem, M, nq, σ, zoom_max, inertia, q, q̇)
     φ(μ, k, ξ) = sqrt(2 / L[μ]) * sin(k * π * (ξ - a[μ]) / L[μ])
     φ′(μ, k, ξ) = sqrt(2 / L[μ]) * (k * π / L[μ]) * cos(k * π * (ξ - a[μ]) / L[μ])
     w = prod(L) / nq^d
-    kinetic, potential = 0.0, 0.0
+    kinetic, potential, scale = 0.0, 0.0, 0.0
     for I in CartesianIndices(ntuple(_ -> nq, d))
         ξ = [a[μ] + (I[μ] - 0.5) * L[μ] / nq for μ in 1:d]
         x = [warp(μ, ξ[μ], 0.0) for μ in 1:d]
         J = [ForwardDiff.derivative(s -> warp(μ, s, 0.0), ξ[μ]) for μ in 1:d]
         ẋ = [ForwardDiff.derivative(t -> warp(μ, ξ[μ], t), 0.0) for μ in 1:d]
-        U, Ut = 0.0, 0.0
-        Uξ = zeros(d)
+        U, Ut, U_abs, Ut_abs = 0.0, 0.0, 0.0, 0.0
+        Uξ, Uξ_abs = zeros(d), zeros(d)
         for K in CartesianIndices(C)
             basis = prod(φ(μ, K[μ], ξ[μ]) for μ in 1:d)
             U += C[K] * basis
             Ut += Ċ[K] * basis
+            U_abs += abs(C[K] * basis)
+            Ut_abs += abs(Ċ[K] * basis)
             for ν in 1:d
-                Uξ[ν] += C[K] *
-                         prod(μ == ν ? φ′(μ, K[μ], ξ[μ]) : φ(μ, K[μ], ξ[μ]) for μ in 1:d)
+                term = C[K] *
+                       prod(μ == ν ? φ′(μ, K[μ], ξ[μ]) : φ(μ, K[μ], ξ[μ]) for μ in 1:d)
+                Uξ[ν] += term
+                Uξ_abs[ν] += abs(term)
             end
         end
         ut = Ut - sum(ẋ[ν] / J[ν] * Uξ[ν] for ν in 1:d)
         ux = Uξ ./ J
-        V = m^2 + sum(trap[μ]^2 * (x[μ] - (a[μ] + b[μ]) / 2)^2 - c * trap[μ] for μ in 1:d)
+        offsets = [x[μ] - (a[μ] + b[μ]) / 2 for μ in 1:d]
+        V = m^2 + sum(trap[μ]^2 * offsets[μ]^2 - c * trap[μ] for μ in 1:d)
+        V_abs = m^2 + sum(trap[μ]^2 * offsets[μ]^2 + c * trap[μ] for μ in 1:d)
         kinetic += w * prod(J) * ut^2 / 2
         potential += w * prod(J) * (c^2 * sum(abs2, ux) / 2 + V * U^2 / 2 + β * U^4 / 4)
+        ut_abs = Ut_abs + sum(abs(ẋ[ν] / J[ν]) * Uξ_abs[ν] for ν in 1:d)
+        scale += w * prod(J) *
+                 (ut_abs^2 / 2 + c^2 * sum(abs2, Uξ_abs ./ J) / 2 + V_abs * U_abs^2 / 2 +
+                  abs(β) * U_abs^4 / 4)
     end
     kinetic += Float64(inertia) * sum(abs2, q̇[1:(2d)]) / 2
-    return kinetic - potential, kinetic + potential
+    scale += Float64(inertia) * sum(abs2, q̇[1:(2d)]) / 2
+    return kinetic - potential, kinetic + potential, scale
+end
+
+# The relative rounding of a value summed in `T` from terms whose absolute values add up to
+# `scale`, with `n` rounded operations on the path of each term: `√n u scale / |value|`, `u =
+# eps(T) / 2`, for rounding errors that are independent. The worst case `n u scale / |value|` is
+# up to `√n ≈ 96` times larger here, 0.12 for the static form at d = 2 in Float32, above every
+# mutant of the testsets.
+sum_roundoff(T, n, scale, value) = sqrt(n) * eps(T) / 2 * scale / abs(value)
+
+# The order that an error `e_h` at the step `h` and `e_half` at `h / 2` show. The midpoint rule is
+# of second order; the window `[1.5, 2.5]` keeps half an order on each side, so an error of first
+# order, or one that does not shrink with `h`, falls outside.
+observed_order(e_h, e_half) = log2(e_h / e_half)
+second_order(e_h, e_half) = 1.5 ≤ observed_order(e_h, e_half) ≤ 2.5
+
+# The symplecticity defect of the step whose momentum is multiplied by `1 + ε`, from the Jacobian
+# `DPhi` of an audit of the step: its symplectic form is `(1 + ε) J`, so its defect is `ε` up to
+# the error of `DPhi`.
+function conformal_defect(DPhi, ε)
+    n = size(DPhi, 1) ÷ 2
+    D = copy(DPhi)
+    D[(n + 1):end, :] .*= 1 + ε
+    J = [zeros(n, n) I; -I zeros(n, n)]
+    return norm(D' * J * D - J, Inf)
 end
 
 # The centre `c₀` of the warp whose image of `c₀` is `target`: eight damped fixed-point steps.
@@ -152,24 +189,28 @@ const REFERENCE_1D = spectral_reference(1, 2π, 0.008, 175; N = 96, c = 1.0, m²
     β = 0.75)
 const REFERENCE_2D = spectral_reference(2, 2π, 0.01, 100; N = 32, c = 1.0, m² = 0.15,
     β = 0.75, ω = 4.0)
+# the 2+1D reference at t = 0.4, the end of the first 10 steps of `h = 0.04`
+const REFERENCE_2D_WINDOW = spectral_reference(2, 2π, 0.01, 40; N = 32, c = 1.0, m² = 0.15,
+    β = 0.75, ω = 4.0)
 
-# The relative L² error of the final field of a run against the reference on its nodes.
-function final_error(problem, ansatz, result, (xs, U))
-    q = result.q[:, end]
+# The relative L² error of the field of a run against the reference on its nodes, at the last
+# stored state or at the state of the column `column`.
+function final_error(problem, ansatz, result, (xs, U); column = size(result.q, 2))
+    q = result.q[:, column]
     u = length(xspan(problem)) == 1 ? [zoom_field(problem, ansatz, q, (x,)) for x in xs] :
         [zoom_field(problem, ansatz, q, (x, y)) for x in xs, y in xs]
     return norm(u .- U) / norm(U)
 end
 
-function problem_1d(::Type{T}; steps = 35, s = 1) where {T}
+function problem_1d(::Type{T}; steps = 35, s = 1, h = 0.04) where {T}
     return SeparableLagrangianPDEProblem(; xspan = ((zero(T), T(2π * s)),),
-        timespan = (zero(T), T(steps * 0.04)), timestep = T(0.04), c = s, m = sqrt(0.15),
+        timespan = (zero(T), T(steps * h)), timestep = T(h), c = s, m = sqrt(0.15),
         β = 0.75, x_boundary = Dirichlet())
 end
 
-function problem_2d(::Type{T}; steps = 25) where {T}
+function problem_2d(::Type{T}; steps = 25, h = 0.04) where {T}
     return SeparableLagrangianPDEProblem(; xspan = ((zero(T), T(2π)), (zero(T), T(2π))),
-        timespan = (zero(T), T(steps * 0.04)), timestep = T(0.04), c = 1, m = sqrt(0.15),
+        timespan = (zero(T), T(steps * h)), timestep = T(h), c = 1, m = sqrt(0.15),
         β = 0.75, x_boundary = Dirichlet(), trap = (0, 4))
 end
 
@@ -199,9 +240,9 @@ function fail_at(j)
     end
 end
 
-function step_defect(problem, ansatz, result, eps_fd)
+function step_audit(problem, ansatz, result, eps_fd)
     symplecticity_defect(
-        (q, p) -> zoom_step(problem, ansatz, q, p), result.q[:, 1], result.p[:, 1]; eps_fd).defect
+        (q, p) -> zoom_step(problem, ansatz, q, p), result.q[:, 1], result.p[:, 1]; eps_fd)
 end
 
 runs_1d = Dict(T => integrate(problem_1d(T), ansatz_1d(T)) for T in (Float64, Float32))
@@ -225,12 +266,23 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         q̇ = T.([warp_rate; vec(Ċ)])
         ansatz = ZoomComposedAnsatz(q, q̇; nq = 16, width = T(0.9), inertia = T(2e-3))
         L, E = zoom_lagrangian(problem, ansatz, q, q̇)
-        L_ref, E_ref = pullback_sum(problem, 4, 16, T(0.9), T(0.82), T(2e-3), q, q̇)
-        # The Float32 bound is the Float64 bound times eps(Float32) / eps(Float64), 5.4e-4,
-        # rounded down to one digit.
-        rtol = T === Float64 ? 1e-12 : 5e-4
-        @test L ≈ L_ref rtol=rtol
-        @test E ≈ E_ref rtol=rtol
+        L_ref, E_ref, scale = pullback_sum(problem, 4, 16, T(0.9), T(0.82), T(2e-3), q, q̇)
+        # The rounding of the sum over the 16^d nodes and of the at most 4d + 60 operations of a
+        # node, on both sides in Float64 and on the side of `T` alone in Float32, where the
+        # reference runs in Float64 on the same rounded inputs: rtol 7.4e-15 and 7.8e-14 at
+        # d = 1, 2 in Float64, measured 1.0e-15 and 5.3e-16; 2.0e-6 and 2.1e-5 in Float32,
+        # measured 1.8e-7 and 6.2e-8.
+        n = 16^d + 4d + 60
+        copies = T === Float64 ? 2 : 1
+        rtol_L = copies * sum_roundoff(T, n, scale, L_ref)
+        rtol_E = copies * sum_roundoff(T, n, scale, E_ref)
+        @test L ≈ L_ref rtol=rtol_L
+        @test E ≈ E_ref rtol=rtol_E
+        # must fail: the sum without the inertia of the warp entries, 3.7e-4 and 7.8e-4 of L
+        # away at d = 1, 2
+        L_bare, E_bare, _ = pullback_sum(problem, 4, 16, T(0.9), T(0.82), zero(T), q, q̇)
+        @test !isapprox(L, L_bare; rtol = rtol_L)
+        @test !isapprox(E, E_bare; rtol = rtol_E)
         assert_no_upcast(L, T)
         assert_no_upcast(E, T)
     end
@@ -255,10 +307,23 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         L, _ = zoom_lagrangian(problem, ansatz, q, q̇)
         k² = [sum((K[μ] * π / Float64(sides[μ][2] - sides[μ][1]))^2 for μ in 1:d)
               for K in CartesianIndices(C)]
+        # the closed form in Float64 from the inputs rounded to `T`
         C64, Ċ64, α̇64 = Float64.(T.(C)), Float64.(T.(Ċ)), Float64.(T.(α̇))
-        L_closed = sum(abs2, Ċ64) / 2 + 2e-3 * sum(abs2, α̇64) / 2 -
-                   0.8^2 * sum(k² .* C64 .^ 2) / 2 - 0.4^2 * sum(abs2, C64) / 2
-        @test L ≈ L_closed rtol=(T === Float64 ? 1e-12 : 5e-4)
+        c64, m64, inertia64 = Float64(T(0.8)), Float64(T(0.4)), Float64(T(2e-3))
+        inertia_term = inertia64 * sum(abs2, α̇64) / 2
+        L_closed = sum(abs2, Ċ64) / 2 + inertia_term - c64^2 * sum(k² .* C64 .^ 2) / 2 -
+                   m64^2 * sum(abs2, C64) / 2
+        # The midpoint sine series of M < nq modes is orthogonal on the nodes, so the gap is the
+        # rounding of the sum over the 96^d nodes and of the at most 10d + 60 operations of a
+        # node, with the scale of the point-by-point sum: rtol 1.1e-13 and 2.3e-12 at d = 1, 2
+        # in Float64, measured 2.0e-15 and 1.3e-14; 5.9e-5 and 1.2e-3 in Float32, measured
+        # 1.7e-6 and 1.5e-5.
+        _, _, scale = pullback_sum(problem, M, 96, T(0.9), zero(T), T(2e-3), q, q̇)
+        rtol = sum_roundoff(T, 96^d + 10d + 60, scale, L_closed)
+        @test L ≈ L_closed rtol=rtol
+        # must fail: the closed form without the inertia of the warp entries, 4.2e-2 and 3.2e-3
+        # of L away at d = 1, 2
+        @test !isapprox(L, L_closed - inertia_term; rtol)
         assert_no_upcast(L, T)
     end
 
@@ -355,8 +420,21 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         end
         audit = gauge_nullity_audit(J_u)
         @test audit.nullity == 0
-        # measured 2.05e-2 in Float64 and Float32; the bound is that divided by 10
-        @test audit.normalized_spectrum[end] > 2.0e-3
+        # A null direction shows as a normalised singular value at the error of the differences:
+        # `δ² |∂³u| / 6`, with `|∂³u| / |∂u| ≈ 1 / w²` for the width `w = 0.2` of the packet, plus
+        # `eps(T) / δ`, at the largest step `δ` of a warp entry, carried to the spectrum by
+        # `√(2 · 96)` for the two columns that are not linear in the state: 1.4e-8 in Float64
+        # and 9.4e-3 in Float32. Measured 2.05e-2 in both.
+        δ_warp = cbrt(eps(T)) * maximum(abs, q[1:2])
+        resolution = sqrt(2 * 96) * (δ_warp^2 / (6 * T(0.2)^2) + eps(T) / δ_warp)
+        @test audit.normalized_spectrum[end] > resolution
+        # must fail: the column of the centre once more, with twice its step, a null direction
+        # at the error of the differences, measured 3.7e-9 in Float64 and 2.4e-3 in Float32
+        δ = 2 * cbrt(eps(T)) * max(1, abs(q[1]))
+        e = zero(q)
+        e[1] = δ
+        twice = hcat(J_u, (field(q .+ e) .- field(q .- e)) ./ (2δ))
+        @test !(gauge_nullity_audit(twice).normalized_spectrum[end] > resolution)
         # The periodic Fourier basis of K = 4 modes with a rigid shift: the shift's tangent
         # `-U_ξ` lies in the span of the basis, so the tangent matrix has one null direction.
         L, K, Nq = T(2π), 4, 64
@@ -388,8 +466,20 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         M_bare = zoom_mass_matrix(problem, bare, T.(q₀))
         M_held = zoom_mass_matrix(problem, held, T.(q₀))
         assert_no_upcast(M_held, T)
-        @test minimum(svdvals(M_bare)) < (T === Float64 ? 1e-15 : 5e-7)
-        @test minimum(svdvals(M_held)) ≥ 0.9 * 2e-3
+        # With the field zero the warp rows of the kinetic energy vanish: the bare matrix is
+        # singular, and the held one is `inertia I₂ ⊕ M_C`, whose smallest singular value is the
+        # inertia 2e-3 (that of `M_C` is 0.44). The computed singular values carry the backward
+        # error of the SVD, at most `n eps(T) ‖M‖₂`: 3.3e-15 in Float64, 1.8e-6 in Float32.
+        # Measured 0 and a gap of 0 in Float64, 0 and 2.3e-10 in Float32.
+        n = size(M_held, 1)
+        tol_bare = n * eps(T) * opnorm(M_bare)
+        tol_held = n * eps(T) * opnorm(M_held)
+        @test minimum(svdvals(M_bare)) ≤ tol_bare
+        @test minimum(svdvals(M_held)) ≈ T(2e-3) atol=tol_held
+        # must fail: the held matrix is not singular, and the inertia 1e-3 misses 2e-3
+        @test !(minimum(svdvals(M_held)) ≤ tol_bare)
+        M_half = zoom_mass_matrix(problem, ansatz_1d(T, (q₀, q̇₀); inertia = T(1e-3)), T.(q₀))
+        @test !isapprox(minimum(svdvals(M_half)), T(2e-3); atol = tol_held)
         @test_throws r"^ArgumentError: integrate: the mass matrix at the start is degenerate" integrate(
             problem, bare)
         result = integrate(problem, held)
@@ -414,10 +504,28 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         @test result.q[:, 1] == T.(START_1D[1])
         @test result.q[:, 2] != result.q[:, 1]
         @test all(result.residual .≤ 8 * eps(T) .+ result.bound)
-        @test maximum(energy_error(problem, ansatz, result)) < 5e-3
+        # The energy error of the midpoint rule is of second order: against the run of 70 steps
+        # of h / 2 it shows order 1.95 in Float64 and 1.93 in Float32. Must fail: the final
+        # error, which the truncation of the ansatz dominates, shows order 0.01 (0.0848 and
+        # 0.0843).
+        half = integrate(problem_1d(T; steps = 70, h = 0.02), ansatz)
+        @test half.converged
+        @test second_order(maximum(energy_error(problem, ansatz, result)),
+            maximum(energy_error(problem, ansatz, half)))
+        error = final_error(problem, ansatz, result, REFERENCE_1D)
+        @test !second_order(error, final_error(problem, ansatz, half, REFERENCE_1D))
         @test all(isfinite, result.cond_M)
-        @test maximum(result.cond_M) < 2e3
-        @test final_error(problem, ansatz, result, REFERENCE_1D) < 0.12
+        # The conditioning of the pullback mass matrix follows the trajectory and has no
+        # a-priori bound. Regression bound 1.15e3, the geometric mean of the measured 842 and
+        # the 1573 at the start of the same data with a tenth of the inertia, which must fail.
+        @test maximum(result.cond_M) < 1.15e3
+        weak = zoom_mass_matrix(problem, ansatz_1d(T; inertia = T(2e-4)), T.(START_1D[1]))
+        @test !(vftt_cond(weak) < 1.15e3)
+        # The projection error of the ansatz has no a-priori bound. Regression bound 0.12, near
+        # the geometric mean 0.119 of the measured 0.0848 and the 0.166 of the state one step
+        # early, which must fail.
+        @test error < 0.12
+        @test !(final_error(problem, ansatz, result, REFERENCE_1D; column = 35) < 0.12)
         # measured 7.9e-6, and 7.3e-5 with a single Newton step allowed per solve: the bound
         # lies between the two
         @test trace_deviation(result.energy, runs_1d[Float64].energy) < 3e-5
@@ -427,8 +535,15 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         assert_no_upcast(typed_fields(result), T)
         @test result.converged isa Bool
         if T === Float64
-            # measured 1.1e-10 at eps_fd = 1e-4
-            @test step_defect(problem, ansatz, result, 1e-4) < 1e-9
+            # The defect of a symplectic step is the error of the audit's differences, of order
+            # δ⁴ in truncation and 1/δ in rounding: measured 5.1e-8, 1.1e-10 and 9.0e-10 at
+            # δ = 1e-3, 1e-4 and 1e-5. At δ = 1e-4 it is the rounding of the solves, which has
+            # no a-priori bound. Regression bound 1e-9, near the geometric mean 1.05e-9 of the
+            # measured 1.1e-10 and the defect 1e-8 of the step with its momentum scaled by
+            # 1 + 1e-8, which must fail.
+            audit = step_audit(problem, ansatz, result, 1e-4)
+            @test audit.defect < 1e-9
+            @test !(conformal_defect(audit.DPhi, 1e-8) < 1e-9)
         end
     end
 
@@ -440,10 +555,28 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         @test result.converged
         @test result.q[:, 2] != result.q[:, 1]
         @test all(result.residual .≤ 8 * eps(T) .+ result.bound)
-        @test maximum(energy_error(problem, ansatz, result)) < 1e-2
+        # The second order of the energy error, on the first 10 steps against 20 steps of
+        # h / 2: order 1.98 in Float64 and 1.90 in Float32. Must fail: the error of the field at
+        # t = 0.4, which the truncation of the ansatz dominates, shows order 0.00 (0.1241 and
+        # 0.1242).
+        half = integrate(problem_2d(T; steps = 20, h = 0.02), ansatz)
+        @test half.converged
+        @test second_order(maximum(energy_error(problem, ansatz, result)[1:11]),
+            maximum(energy_error(problem, ansatz, half)))
+        @test !second_order(
+            final_error(problem, ansatz, result, REFERENCE_2D_WINDOW; column = 11),
+            final_error(problem, ansatz, half, REFERENCE_2D_WINDOW))
         @test all(isfinite, result.cond_M)
-        @test maximum(result.cond_M) < 2e3
-        @test final_error(problem, ansatz, result, REFERENCE_2D) < 0.25
+        # No a-priori bound, as in 1+1D. Regression bound 1.9e3, near the geometric mean 1889
+        # of the measured 718 and the 4969 at the start of the same data with a tenth of the
+        # inertia, which must fail.
+        @test maximum(result.cond_M) < 1.9e3
+        weak = zoom_mass_matrix(problem, ansatz_2d(T; inertia = T(2e-4)), T.(START_2D[1]))
+        @test !(vftt_cond(weak) < 1.9e3)
+        # Regression bound 0.19, near the geometric mean 0.190 of the measured 0.1803 and the
+        # 0.2003 of the state one step early, which must fail.
+        @test final_error(problem, ansatz, result, REFERENCE_2D) < 0.19
+        @test !(final_error(problem, ansatz, result, REFERENCE_2D; column = 25) < 0.19)
         # measured 3.5e-6, and 1.2e-4 with a single Newton step allowed per solve: the bound
         # lies between the two
         @test trace_deviation(result.energy, runs_2d[Float64].energy) < 3e-5
@@ -451,7 +584,11 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         @test all(≥(0), result.R_perp)
         assert_no_upcast(typed_fields(result), T)
         if T === Float64
-            @test step_defect(problem, ansatz, result, 1e-4) < 1e-9
+            # The regression bound of 1+1D: measured 5.9e-11; the momentum scaled by 1 + 1e-8
+            # must fail.
+            audit = step_audit(problem, ansatz, result, 1e-4)
+            @test audit.defect < 1e-9
+            @test !(conformal_defect(audit.DPhi, 1e-8) < 1e-9)
         end
     end
 
@@ -485,7 +622,8 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         end
         R = normal_manifold_residual(a_pde, a_curv, J_u, weights).residual
         # The differences are of second order in δ: the gap to `R_perp` measured 7.7e-3, 6.9e-4,
-        # 7.7e-5 and 7.0e-6 at δ = 1e-2, 3e-3, 1e-3 and 3e-4.
+        # 7.7e-5 and 7.0e-6 at δ = 1e-2, 3e-3, 1e-3 and 3e-4 at the Float64 state, and 2.2e-6 at
+        # δ = 3e-4 at the Float32 state.
         @test result.R_perp[end] ≈ R rtol=5e-5
         assert_no_upcast(result.R_perp[end], T)
     end
@@ -543,14 +681,19 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
                     error = final_error(problem, ansatz, result, reference),
                     rel_dE = maximum(energy_error(problem, ansatz, result)),
                     cond_M = maximum(result.cond_M), R_perp = maximum(result.R_perp),
-                    symp_defect = d == 1 ? step_defect(problem, ansatz, result, 1e-4) : NaN))
+                    symp_defect = d == 1 ?
+                                  step_audit(problem, ansatz, result, 1e-4).defect :
+                                  NaN))
         end
-        # The static sine series: the same ansatz at zoom_max = 0 with no warp rate. Each run
-        # meets the bounds of its own measurement, rel_dE and the final error rounded up:
-        # 7.7e-3 and 0.281 at d = 1, M = 12; 9.5e-3 and 0.207 at M = 14; 3.9e-3 and 0.360 at
-        # d = 2, M = 8.
-        for (d, M, dE_bound, error_bound) in ((1, 12, 1e-2, 0.3), (1, 14, 1.2e-2, 0.22),
-            (2, 8, 5e-3, 0.4))
+        # The static sine series: the same ansatz at zoom_max = 0 with no warp rate. The energy
+        # error is of second order against the run at h / 2, over the whole run at d = 1 and
+        # over the first 10 steps at d = 2: order 1.99, 1.99 and 1.99 at d = 1, M = 12; M = 14;
+        # d = 2, M = 8; the field error, which the truncation of the series dominates, shows
+        # order 0.00 and must fail. The final error has no a-priori bound: each regression bound
+        # lies near the geometric mean of the measured error and that of the state one step
+        # early, which must fail: 0.281 and 0.319 with the bound 0.3; 0.207 and 0.261 with
+        # 0.23; 0.3604 and 0.3690 with 0.365.
+        for (d, M, error_bound) in ((1, 12, 0.3), (1, 14, 0.23), (2, 8, 0.365))
             problem = d == 1 ? problem_1d(Float64) : problem_2d(Float64)
             α₀ = d == 1 ? (C0_1D, 1.8) : (C0_2D, 1.8, π, 1.2)
             q₀, q̇₀ = start_state(d, M, d == 1 ? 96 : 28; α₀, α̇₀ = map(_ -> 0.0, α₀),
@@ -561,15 +704,31 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
             @test result.converged
             @test all(result.residual .≤ 8 * eps() .+ result.bound)
             rel_dE = maximum(energy_error(problem, ansatz, result))
-            error = final_error(problem, ansatz, result, d == 1 ? REFERENCE_1D :
-                                                         REFERENCE_2D)
-            @test rel_dE < dE_bound
+            reference = d == 1 ? REFERENCE_1D : REFERENCE_2D
+            error = final_error(problem, ansatz, result, reference)
+            half = d == 1 ? integrate(problem_1d(Float64; steps = 70, h = 0.02), ansatz) :
+                   integrate(problem_2d(Float64; steps = 20, h = 0.02), ansatz)
+            @test half.converged
+            window = d == 1 ? length(result.times) : 11
+            @test second_order(maximum(energy_error(problem, ansatz, result)[1:window]),
+                maximum(energy_error(problem, ansatz, half)))
+            field_errors = d == 1 ?
+                           (error, final_error(problem, ansatz, half, reference)) :
+                           (
+                final_error(problem, ansatz, result, REFERENCE_2D_WINDOW;
+                    column = 11),
+                final_error(problem, ansatz, half, REFERENCE_2D_WINDOW))
+            @test !second_order(field_errors...)
             @test error < error_bound
+            @test !(final_error(problem, ansatz, result, reference;
+                column = length(result.times) - 1) < error_bound)
             @test all(isfinite, result.R_perp)
             push!(records,
                 (label = "static sine, d = $d, M = $M", dof = M^d, error, rel_dE,
                     cond_M = maximum(result.cond_M), R_perp = maximum(result.R_perp),
-                    symp_defect = d == 1 ? step_defect(problem, ansatz, result, 1e-4) : NaN))
+                    symp_defect = d == 1 ?
+                                  step_audit(problem, ansatz, result, 1e-4).defect :
+                                  NaN))
         end
         # the 3-DOF Gaussian control on the periodic twin of the 1+1D problem
         periodic = SeparableLagrangianPDEProblem(; xspan = ((0.0, 2π),),
@@ -578,12 +737,26 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         result = integrate(periodic, gaussian)
         @test result.converged
         xs, U = REFERENCE_1D
-        error = norm([vftt_field(periodic, gaussian, result.q[:, end], (x,)) for x in xs] .-
-                     U) /
-                norm(U)
-        # measured rel_dE 7.4e-6 and final error 0.308
-        @test maximum(energy_error(periodic, gaussian, result)) < 1e-5
+        gaussian_error(r, column) = norm(
+            [vftt_field(periodic, gaussian, r.q[:, column], (x,)) for x in xs] .- U) /
+                                    norm(U)
+        error = gaussian_error(result, 36)
+        # The energy error is of second order against 70 steps of h / 2 (order 1.88); the final
+        # error, which the single Gaussian dominates, shows order 0.00 and must fail (0.3084 and
+        # 0.3085). The final error has no a-priori bound: regression bound 0.33, near the
+        # geometric mean 0.327 of the measured 0.308 and the 0.347 of the state one step early,
+        # which must fail.
+        half = integrate(
+            SeparableLagrangianPDEProblem(;
+                xspan = ((0.0, 2π),), timespan = (0.0, 70 * h / 2),
+                timestep = h / 2, c = 1, m = sqrt(0.15), β = 0.75),
+            gaussian)
+        @test half.converged
+        @test second_order(maximum(energy_error(periodic, gaussian, result)),
+            maximum(energy_error(periodic, gaussian, half)))
+        @test !second_order(error, gaussian_error(half, 71))
         @test error < 0.33
+        @test !(gaussian_error(result, 35) < 0.33)
         push!(records,
             (label = "Gaussian, R = 1", dof = 3, error,
                 rel_dE = maximum(energy_error(periodic, gaussian, result)),
@@ -829,7 +1002,17 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         result = integrate(problem, ansatz)
         @test result.converged
         @test all(result.residual .≤ 8 * eps(T) .+ result.bound)
-        @test maximum(energy_error(problem, ansatz, result)) < 5e-3
+        # The energy error is of second order against 70 steps of h / 2: order 1.97 and 1.94 at
+        # s = 30, 1.98 and 1.78 at s = 1/30, in Float64 and Float32. Must fail: the final error
+        # against the reference in box units, which the truncation of the ansatz dominates,
+        # shows order 0.05 and 0.00.
+        half = integrate(problem_1d(T; s, steps = 70, h = 0.02), ansatz)
+        @test half.converged
+        @test second_order(maximum(energy_error(problem, ansatz, result)),
+            maximum(energy_error(problem, ansatz, half)))
+        xs, U = REFERENCE_1D
+        @test !second_order(final_error(problem, ansatz, result, (s .* xs, U)),
+            final_error(problem, ansatz, half, (s .* xs, U)))
     end
 
     @testset "inference, JET and the type, $T" for T in (Float64, Float32)
