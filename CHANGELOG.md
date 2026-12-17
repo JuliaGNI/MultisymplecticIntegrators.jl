@@ -28,12 +28,13 @@ keeping.
 
 - **The package runs on SimpleSplines 0.9.** The bound is `SimpleSplines = "0.9"`, in
   `Project.toml` and in `scripts/Project.toml`; 0.4, 0.5 and 0.6 are no longer accepted. The
-  breaking changes of SimpleSplines 0.7, 0.8 and 0.9 touch nothing the package, its tests, its docs
-  or its scripts use: it builds no `CirculantMass` or `SpectralOperator`, takes no derivative basis
-  or lazy `b'`, calls no `grid`, and asks a 1D basis for `nbasis` and never for its `length`,
-  `size` or `axes`. `nbasis` is now GeometricBase's generic function, which SimpleSplines 0.9
-  extends; the package imports it and adds no method. No source changes, and results do not
-  change.
+  `GeometricBase` floor rises from `"0.15.5"` to `"0.15.7"` in both, because SimpleSplines 0.9
+  requires 0.15.7, and the floors 0.15.5 and 0.9.0 do not resolve together. The breaking changes
+  of SimpleSplines 0.7, 0.8 and 0.9 touch nothing the package, its tests, its docs or its scripts
+  use: it builds no `CirculantMass` or `SpectralOperator`, takes no derivative basis or lazy `b'`,
+  calls no `grid`, and asks a 1D basis for `nbasis` and never for its `length`, `size` or `axes`.
+  `nbasis` is now GeometricBase's generic function, which SimpleSplines 0.9 extends; the package
+  imports it and adds no method. No source changes, and results do not change.
 
 - **The package runs on GeometricIntegratorsBase 0.8, and SimpleSolvers is no longer a
   dependency.** The bounds are `GeometricIntegratorsBase = "0.8"`, `GeometricSolutions = "0.7.4"`,
