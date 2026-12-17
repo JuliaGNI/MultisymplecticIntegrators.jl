@@ -1061,8 +1061,9 @@ include("../helpers/nonlinear_vp_reference.jl")
         s3 = sqrt(T(3))
         c1_b = T(0.5) - s3 / T(6)
         c2_b = T(0.5) + s3 / T(6)
-        gl_xi_b = T[c1_b, c2_b]
-        gl_w_b = T[T(0.5), T(0.5)]
+        # Two-point Gauss–Legendre rule on [-1, 1], the reference rule of the production stepper
+        gl_xi_b = T[-one(T) / s3, one(T) / s3]
+        gl_w_b = T[one(T), one(T)]
 
         # Midpoint stage (Xb, Yb, Zb)
         let

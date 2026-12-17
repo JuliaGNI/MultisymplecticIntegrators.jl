@@ -711,8 +711,9 @@ include("../helpers/low_landau_reference.jl")
         s3 = sqrt(T(3))
         c1_b = T(0.5) - s3 / T(6)
         c2_b = T(0.5) + s3 / T(6)
-        gl_xi_b = T[c1_b, c2_b]
-        gl_w_b = T[T(0.5), T(0.5)]
+        # Two-point Gauss–Legendre rule on [-1, 1], the reference rule of the production stepper
+        gl_xi_b = T[-one(T) / s3, one(T) / s3]
+        gl_w_b = T[one(T), one(T)]
 
         function indep_gauss_1d_b(phi_v, X_v, w_v)
             rho_l = zeros(T, nx_b)

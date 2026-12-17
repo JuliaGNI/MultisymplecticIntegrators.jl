@@ -700,8 +700,9 @@ include("../helpers/nonlinear_vp_reference.jl")
         s3 = sqrt(T(3))
         c1_b = T(0.5) - s3 / T(6)
         c2_b = T(0.5) + s3 / T(6)
-        gl_xi_b = T[c1_b, c2_b]
-        gl_w_b = T[T(0.5), T(0.5)]
+        # Two-point Gauss–Legendre rule on [-1, 1], the reference rule of the production stepper
+        gl_xi_b = T[-one(T) / s3, one(T) / s3]
+        gl_w_b = T[one(T), one(T)]
 
         function indep_gauss_2d_b(Phi_m, Xv, Yv, wv)
             R_l = zeros(T, nx_b, ny_b)
@@ -746,11 +747,14 @@ include("../helpers/nonlinear_vp_reference.jl")
             g_mid = indep_gauss_2d_b(Phi_mid, Xbm, Ybm, w_b)
             g_post = indep_gauss_2d_b(Phi_m, Xm, Ym, w_b)
             @test cv
+            # The perturbed solve leaves an O(1) residual, far above the round-off that the
+            # 8 eps(T) pass bound assumes. The residual that a mutant would report instead lies
+            # outside that same pass bound.
             if tag === :mid
-                @test g_mid > T(1e-2) && g_mid > T(1.5) * g_post
+                @test g_mid > T(1e-2) && g_post < (1 - 8 * eps(T)) * g_mid
                 @test isapprox(sg, g_mid; rtol = 8 * eps(T))
             else
-                @test g_post > T(1e-2) && g_post > T(1.5) * g_mid
+                @test g_post > T(1e-2) && g_mid < (1 - 8 * eps(T)) * g_post
                 @test isapprox(sg, g_post; rtol = 8 * eps(T))
             end
         end
@@ -780,7 +784,7 @@ include("../helpers/nonlinear_vp_reference.jl")
             @test isapprox(sg_e, g_ec; rtol = 8 * eps(T))
         end
 
-        # Gauss-4 stage 1, stage 2, and post-step across both B0 = 0 (real) and B0 = 0.5 (complex)
+        # Gauss-4 stage 1, stage 2, and post-step at B0 = 0 and B0 = 0.5
         for B0_b in (zero(T), T(0.5))
             ω_b = -B0_b
             for (tag, tstar) in ((:g1, c1_b * h_b), (:g2, c2_b * h_b), (:post, h_b))
@@ -807,14 +811,16 @@ include("../helpers/nonlinear_vp_reference.jl")
                 g2_v = indep_gauss_2d_b(Phi2_g, X2g, Y2g, w_b)
                 gp_v = indep_gauss_2d_b(Phi_g, Xg, Yg, w_b)
                 @test cv_g
+                # The step reports the maximum of the three residuals: the one that the fixture
+                # isolates dominates, and the maximum of the other two lies outside the pass bound.
                 if tag === :g1
-                    @test g1_v > T(1e-2) && g1_v > T(1.2) * max(g2_v, gp_v)
+                    @test g1_v > T(1e-2) && max(g2_v, gp_v) < (1 - 8 * eps(T)) * g1_v
                     @test isapprox(sg_g, g1_v; rtol = 8 * eps(T))
                 elseif tag === :g2
-                    @test g2_v > T(1e-2) && g2_v > T(1.2) * max(g1_v, gp_v)
+                    @test g2_v > T(1e-2) && max(g1_v, gp_v) < (1 - 8 * eps(T)) * g2_v
                     @test isapprox(sg_g, g2_v; rtol = 8 * eps(T))
                 else
-                    @test gp_v > T(1e-2) && gp_v > T(1.2) * max(g1_v, g2_v)
+                    @test gp_v > T(1e-2) && max(g1_v, g2_v) < (1 - 8 * eps(T)) * gp_v
                     @test isapprox(sg_g, gp_v; rtol = 8 * eps(T))
                 end
             end
@@ -840,8 +846,7 @@ include("../helpers/nonlinear_vp_reference.jl")
         end
     end
 
-    @testset "2D Gauss-4 real fast path: B0 = 0 vs small B0 and cyclotron, $T" for T in (Float32,
-        Float64)
+    @testset "2D Gauss-4 at B0 = 0 vs small B0 and cyclotron, $T" for T in (Float32, Float64)
         ans = LowFlowMap2DAnsatz(; degree = (3, 3), ncells = (6, 6),
             xspan = ((zero(T), T(4) * T(π)), (zero(T), T(4) * T(π))),
             vspan = ((-T(5.5), T(5.5)), (-T(5.5), T(5.5))),
@@ -872,7 +877,10 @@ include("../helpers/nonlinear_vp_reference.jl")
         @test res_0.converged && res_neg0.converged && res_tiny.converged &&
               res_1e12.converged
 
-        # Real path for +0 and -0 agree identically; real path agrees with complex path at B0 = eps(T)/16
+        # B0 = +0 and B0 = -0 agree. At B0 = eps(T)/16 the rotation angle B0 * t_end = 0.0375 eps(T)
+        # changes no result by more than flipped roundings (measured: bitwise for -0, at most
+        # 0.1 eps(T) relative for eps(T)/16, Float32 and Float64, Julia 1.13.5), so the pass bound
+        # is the round-off allowance 8 eps(T).
         @test isapprox(res_0.electric_energy, res_neg0.electric_energy; rtol = 8 * eps(T))
         @test isapprox(res_0.velocities_x, res_neg0.velocities_x; rtol = 8 * eps(T))
         @test isapprox(res_0.velocities_y, res_neg0.velocities_y; rtol = 8 * eps(T))
@@ -887,18 +895,25 @@ include("../helpers/nonlinear_vp_reference.jl")
         @test isapprox(res_0.phi_coeffs, res_tiny.phi_coeffs;
             rtol = 8 * eps(T), atol = 8 * eps(T))
 
-        # Small-field limit B0 = 1e-12 matches B0 = 0 within O(h * B0) + 8 * eps(T)
-        tol_1e12 = T === Float64 ? 1e-10 : 8 * eps(Float32)
+        # Small-field limit: B0 = 1e-12 rotates every velocity by the angle B0 * t_end, which
+        # moves the velocity vector by B0 * t_end of its norm; the field feedback of the moved
+        # positions adds a higher-order term. The factor 2 covers that term (measured in Float64:
+        # 1.07 B0 * t_end for the velocities, 3.5e-14 for the electric energy; Float32 rounds
+        # B0 * h below eps and agrees bitwise), and 8 eps(T) is the round-off allowance.
+        tol_1e12 = 2 * T(1e-12) * last(timespan(prob_1e12)) + 8 * eps(T)
         @test isapprox(res_0.electric_energy, res_1e12.electric_energy; rtol = tol_1e12)
         @test isapprox(res_0.velocities_x, res_1e12.velocities_x;
             rtol = tol_1e12, atol = tol_1e12)
         @test isapprox(res_0.velocities_y, res_1e12.velocities_y;
             rtol = tol_1e12, atol = tol_1e12)
 
-        # Energy conservation at B0 = 0 verifies the real-arithmetic velocity update
+        # Energy drift at B0 = 0. The Gauss-4 energy error is an O(h⁴) truncation error whose
+        # constant has no a-priori bound, so the bound is empirical: measured 6.5e-6 in Float32
+        # and Float64 (Julia 1.13.5), the same in both precisions because truncation, not
+        # round-off, dominates. The bound 1e-4 keeps a factor of 15 above it.
         dE_0 = maximum(abs.(res_0.total_energy .- res_0.total_energy[1])) /
                abs(res_0.total_energy[1])
-        @test dE_0 < (T === Float64 ? 1e-4 : 1.0f-3)
+        @test dE_0 < T(1e-4)
 
         # Direct 2-stage Gauss-4 stage equations at B0 = 0
         xbasis, ybasis = ans.xbasis, ans.ybasis
@@ -956,6 +971,9 @@ include("../helpers/nonlinear_vp_reference.jl")
                     mod(X0[p] + h_s * Vx0[p] + h_s^2 * (ba1 * fx1 + ba2 * fx2) - xa, Lx_s)
             y_exp = ya +
                     mod(Y0[p] + h_s * Vy0[p] + h_s^2 * (ba1 * fy1 + ba2 * fy2) - ya, Ly_s)
+            # The step wraps each position into its period; the periodic distance then accepts
+            # a result and its expectation at opposite ends of the interval.
+            @test xa <= Xs[p] <= xa + Lx_s && ya <= Ys[p] <= ya + Ly_s
             dx_p = min(abs(Xs[p] - x_exp), Lx_s - abs(Xs[p] - x_exp))
             dy_p = min(abs(Ys[p] - y_exp), Ly_s - abs(Ys[p] - y_exp))
             r_vx = abs(Vxs[p] - (Vx0[p] + T(0.5) * h_s * (fx1 + fx2)))
@@ -964,10 +982,17 @@ include("../helpers/nonlinear_vp_reference.jl")
             max_pos_res = max(max_pos_res, dx_p, dy_p)
             max_vel_res = max(max_vel_res, r_vx, r_vy)
         end
-        @test max_stage_res <= T(200) * eps(T) * max(Lx_s, Ly_s)
-        @test max_pos_res <= T(200) * eps(T) * max(Lx_s, Ly_s)
+        # The stored stage positions use the force of the previous Picard iterate, so their
+        # residual is the next displacement change, below the Picard stop tolerance for a
+        # contracting iteration, plus the round-off of the positions, 8 eps(T) * max(L). The
+        # position and velocity updates evaluate the same Gauss-4 update in another association,
+        # so their residuals are round-off of |X| ≤ L and of |V| alone (measured: 1 ulp of the
+        # positions for all three position residuals, 0 for the velocities, Float32 and Float64).
+        x_scale = max(Lx_s, Ly_s)
+        @test max_stage_res <= T(100) * eps(T) + 8 * eps(T) * x_scale
+        @test max_pos_res <= 8 * eps(T) * x_scale
         @test max_vel_res <=
-              T(64) * eps(T) * max(maximum(abs, Vx0), maximum(abs, Vy0), one(T))
+              8 * eps(T) * max(maximum(abs, Vx0), maximum(abs, Vy0), one(T))
 
         # Non-zero B0 cyclotron energy conservation and rotation in both precisions
         f0_drift(x, y, vx, vy, ::Any) = exp(-T(0.5) *
@@ -985,17 +1010,27 @@ include("../helpers/nonlinear_vp_reference.jl")
         res_cyc = integrate(prob_cyc, SpaceTimeGalerkin(ans_cyc, c_g4))
         @test eltype(res_cyc.total_energy) === T
         @test res_cyc.converged
+        # The uniform density keeps the potential at round-off, and the Gauss collocation
+        # conserves the quadratic invariant |v|² exactly, so the energy error is round-off: at
+        # most 8 eps(T) per step, plus 8 eps(T) for each of the two 256-term energy sums
+        # (measured: 0.6 eps(T) in Float32, 1.1 eps(T) in Float64).
+        h_cyc = timestep(prob_cyc)
+        n_cyc = round(Int, T_cyc / h_cyc)
+        roundoff_cyc = 8 * (n_cyc + 2) * eps(T)
         dE_cyc = maximum(abs.(res_cyc.total_energy .- res_cyc.total_energy[1])) /
                  abs(res_cyc.total_energy[1])
-        @test dE_cyc < (T === Float64 ? 1e-13 : 1.0f-5)
+        @test dE_cyc < roundoff_cyc
         θ = B0_cyc * T_cyc
         px_ex = res_cyc.momentum_x[1] * cos(θ) - res_cyc.momentum_y[1] * sin(θ)
         py_ex = res_cyc.momentum_x[1] * sin(θ) + res_cyc.momentum_y[1] * cos(θ)
-        # (2,2)-Padé phase error per step is (h*B0)^5 / 720 ≈ 5.2e-8; over 4 steps ≈ 2.1e-7.
+        # The (2,2)-Padé phase error per step is (h B0)^5 / 720, 2.1e-7 over the 4 steps; the
+        # next term is smaller by (h B0)², so twice the leading term plus the round-off bounds
+        # it (measured: 2.06e-7 in Float64, 4.6e-7 in Float32).
+        rot_bound = 2 * n_cyc * (h_cyc * B0_cyc)^5 / 720 + roundoff_cyc
         @test hypot(res_cyc.momentum_x[end] - px_ex, res_cyc.momentum_y[end] - py_ex) /
-              hypot(px_ex, py_ex) < (T === Float64 ? 1e-6 : 1.0f-4)
+              hypot(px_ex, py_ex) < rot_bound
 
-        # Edge cases on _low2d_step_gauss4! real fast path: empty, 1-particle scales, -0, NaN/Inf
+        # Edge cases on _low2d_step_gauss4! at B0 = ±0: empty, 1-particle scales, -0, NaN/Inf
         for B0_e in (zero(T), -zero(T))
             ep_em, ek_em, px_em, py_em, g_em, it_em, cv_em = M._low2d_step_gauss4!(
                 T[], T[], T[], T[], T[], T[], T[], T[], T[], T[], T[], T[],
