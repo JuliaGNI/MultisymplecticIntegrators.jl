@@ -824,7 +824,9 @@ end
         Δ_expected = [sum(xq.weight[r] * (expected_lb[r, 1] - stale_lb[r, 1]) *
                           s_sym.bottom_J[r, 1, i]
                       for r in 1:M.nquadrature(xq)) for i in 1:a_sym.num_params]
-        @test maximum(abs, Δ_expected) > T(1e-3)
+        # a cache that kept the stale bottom multiplier would give a difference of 0, which the
+        # check below must reject: Δ exceeds its pass bound
+        @test maximum(abs, Δ_expected) > 32 * eps(T) * max(one(T), maximum(abs, Δ_expected))
         # Re-evaluate via oracle or direct recomputation using step1_top
         int_sym_ref = GeometricIntegrator(prob,
             SpaceTimeGalerkin(a_sym, WeakInitialAndBoundaryConditions()))
@@ -847,6 +849,11 @@ end
         M.slab_bottom!(c_stale, c_stale.coupling, prob, a_sym, current(ss_sym))
         b_stale = zeros(T, length(θ_sym))
         M.residual!(b_stale, θ_sym, nothing, parameters(prob), int_sym_stale)
+        # The two residuals differ only in the bottom term of each parameter row's running sum
+        # of the 2(qx + qt) surface loads. Their difference then misses Δ (summed here in another
+        # order) by ≤ 2(qx + qt) eps of the loads plus one rounding of each row. That bound needs
+        # the loads' size, which the test does not compute; the difference measures ≤ 4 eps of
+        # max(1, |Δ|) in both precisions, and the literal keeps a margin of 8 over it.
         @test maximum(abs, (b_step2[1:a_sym.num_params] .- b_stale[1:a_sym.num_params]) .-
                            Δ_expected) ≤
               32 * eps(T) * max(one(T), maximum(abs, Δ_expected))
@@ -921,6 +928,9 @@ end
         M.slab_bottom!(c_nn_stale, c_nn_stale.coupling, prob, a_nn, current(ss_nn))
         b_nn_stale = zeros(T, length(θ_nn))
         M.residual!(b_nn_stale, θ_nn, nothing, parameters(prob), int_nn_stale)
+        # the derivation of the symbolic case above; the difference measures ≤ 2 eps of
+        # max(1, |Δ|), and a stale bottom multiplier gives 0, which Δ's size rejects
+        @test maximum(abs, Δ_nn) > 32 * eps(T) * max(one(T), maximum(abs, Δ_nn))
         @test maximum(abs, (b_nn2[1:M.nfree(a_nn)] .- b_nn_stale[1:M.nfree(a_nn)]) .-
                            Δ_nn) ≤
               32 * eps(T) * max(one(T), maximum(abs, Δ_nn))

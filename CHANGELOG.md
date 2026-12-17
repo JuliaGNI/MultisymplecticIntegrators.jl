@@ -384,6 +384,15 @@ keeping.
   - The tests that read SimpleSolvers' Jacobian of a default-built solver take `jacobian_of`, and
     the unused imports of `jacobian!` and `jacobianmatrix` go, which removes K103.
 
+- **`transform_field!` of `SpatialELMAnsatz` lifts its field only at tabulated times, and
+  `SymbolicSlab` and `NetworkSlab` lose their field `lambda_bottom`.** Under `Dirichlet` and
+  `InflowOutflow`, a normalised time other than 0, 1 and the time nodes of the ansatz's rule now
+  raises an `ArgumentError`, where `main` called `bcs_function` at that time. The integrator
+  evaluates only at the tabulated times, so a run is unchanged; a direct call at another time is
+  the one that sees it. `HardConstraintLifting` keeps its `bcs_function` path off the tabulated
+  times. `lambda_bottom` of the two slabs, which nothing read, is gone; the weak-multiplier coupling
+  keeps its own in its work buffers. Both are internal API.
+
 ### New Features
 
 - **`SpatialELMAnsatz` and `InflowOutflow()` coverage in the Wave, Klein–Gordon, Transport &
@@ -1527,15 +1536,15 @@ keeping.
   BLAS thread, over two runs per tree, against `main` at `cceed55`, on a loaded machine (load
   average 32–46); so the times are stated as directions, with no ratio.
   `HardConstraintLifting` stores its six coefficient-slab reduction buffers (`a`, `b`, `ca_u`,
-  `cb_u`, `cu`, `cw`) and the slab boundary values, tabulated at `[0; tnodes; 1]`, in
+  `cb_u`, `cu`, `cw`) and its slab boundary values, a `SideTable` tabulated at `[0; tnodes; 1]`, in
   `HardConstraintLiftingData`, refreshed in `slab_bottom!` and copied across caches in
   `copy_coupling_data!`; `lifting_datum` takes an `O(1)` direct index on quadrature nodes and
   `searchsortedlast` off them, and `lifting_end_value` leaves the spatial loop. Its warm
   `residual!` on `TensorBSplineAnsatz` allocates `0 B`, from `5440 B` at `ncells = (2, 5)` and
   `7168 B` at `(2, 40)` in `Float64` (`5312 B` and `6208 B` in `Float32`), and takes less time at
   both sizes; on `NetworkAnsatz(mode = :all)` it allocates `0 B`, from `6048 B` in both element
-  types, with no measurable change in time. `SpatialELMAnsatz` tabulates its slab boundary values at
-  `[0; tnodes; 1]` in `slab_bottom!`, copies them in `copy_ansatz_data!`, runs `_lift!` in
+  types, with no measurable change in time. `SpatialELMAnsatz` tabulates the same `SideTable` in
+  `slab_bottom!`, copies it in `copy_ansatz_data!`, runs `_lift!` in
   column-major order and reuses `a.Φ`/`a.Φx` (and `a.Φ2`/`a.Φx2`) for the trace; its warm `residual!`
   allocates `0 B` under `Dirichlet()`, from `672 B`, and under `InflowOutflow()`, from `768 B` in
   `Float64` and `672 B` in `Float32`, with no measurable change in time.
@@ -1545,7 +1554,9 @@ keeping.
   so that `coupling_term!` computes edge values without the unused edge slopes (`end_slopes!` runs in
   `coupling_guess!` alone), compute `lambda_bottom` once per step in `slab_bottom!` and not once per
   residual for `SymbolicAnsatz` and `NetworkAnsatz`, drop the unused `bottom_load` work for
-  `NetworkAnsatz`, and loop in column-major order. `CoMovingSplineAnsatz` loops in column-major order
+  `NetworkAnsatz`, and loop in column-major order; the weak-multiplier `slab_bottom!` of
+  `SymbolicAnsatz` is the method of `TensorBSplineAnsatz`, and `HardConstraintLifting` sizes its
+  reduction buffers by dispatch. `CoMovingSplineAnsatz` loops in column-major order
   with hoisted time factors in `slab_weak_form!`, and `top_values!` hoists the top time derivatives
   out of the output-point loop and evaluates only the active periodic basis functions through
   `evaluate_all!` and `basis_index`; `top_values!` takes an order of magnitude or more less time, at

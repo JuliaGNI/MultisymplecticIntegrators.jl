@@ -440,12 +440,37 @@ function coupling_guess!(data::MultiplierData{ST}, c::SpaceTimeGalerkinCache{ST}
     end
     return nothing
 end
+
+# The B-spline basis whose quadrature the coupling's rows live on: the ansatz's own, or the trace
+# basis of a symbolic ansatz.
+multiplier_space_basis(ansatz::TensorBSplineAnsatz) = ansatz
+multiplier_space_basis(ansatz::SymbolicAnsatz) = ansatz.trace
+
+# What the bottom multiplier contributes once per slab: its load on the coefficient rows of a
+# B-spline ansatz, and its values at the space nodes for a symbolic ansatz, whose rows are its
+# parameters.
+function bottom_multiplier!(data::MultiplierData{ST}, c::SpaceTimeGalerkinCache{ST},
+        ::TensorBSplineAnsatz) where {ST}
+    xq = c.ansatz.tabulation.space
+    for d in axes(data.initial_multiplier, 2)
+        basis_load!(view(data.bottom_load, :, d), data.initial_multiplier,
+            data.multiplier_basis, xq, one(ST), d)
+    end
+    return nothing
+end
+function bottom_multiplier!(data::MultiplierData, ::SpaceTimeGalerkinCache, ::SymbolicAnsatz)
+    multiplier_values!(data.work.lambda_bottom, data.initial_multiplier, data.multiplier_basis)
+    return nothing
+end
+
 function slab_bottom!(c::SpaceTimeGalerkinCache{ST}, data::MultiplierData{ST},
-        problem::LagrangianPDEProblem, ansatz::TensorBSplineAnsatz, sol) where {ST}
+        problem::LagrangianPDEProblem, ansatz::Union{TensorBSplineAnsatz, SymbolicAnsatz},
+        sol) where {ST}
     tr, w = data.traces, data.work
     if c.steps == 0
-        w.target .= initial_condition_sample(ST, problem, ansatz)
-        ics = problem.ics_function(collect(space_quadrature_nodes(ansatz)), parameters(problem))
+        basis = multiplier_space_basis(ansatz)
+        w.target .= initial_condition_sample(ST, problem, basis)
+        ics = problem.ics_function(collect(space_quadrature_nodes(basis)), parameters(problem))
         tr.x_u .= ics.u
         tr.x_v .= ics.v
         tr.x_w .= ics.w
@@ -455,11 +480,7 @@ function slab_bottom!(c::SpaceTimeGalerkinCache{ST}, data::MultiplierData{ST},
         w.target .= c.trace_u
         copyto!(data.initial_multiplier, data.top_multiplier)
     end
-    xq = c.ansatz.tabulation.space
-    for d in axes(data.initial_multiplier, 2)
-        basis_load!(view(data.bottom_load, :, d), data.initial_multiplier,
-            data.multiplier_basis, xq, one(ST), d)
-    end
+    bottom_multiplier!(data, c, ansatz)
     size(data.boundary_basis, 1) == 0 && return nothing
     tq, h = c.ansatz.tabulation.time, timestep(problem)
     qt, D, t₀ = nquadrature(tq), size(w.boundary_target, 2), slab_start(problem, sol)
@@ -554,36 +575,6 @@ end
 function coupling_internal(c::MultiplierCoupling, a::SymbolicAnsatz,
         p::LagrangianPDEProblem)
     return coupling_internal(c, a.trace, p)
-end
-
-function slab_bottom!(c::SpaceTimeGalerkinCache{ST}, data::MultiplierData{ST},
-        problem::LagrangianPDEProblem, ansatz::SymbolicAnsatz, sol) where {ST}
-    tr, w = data.traces, data.work
-    tb = ansatz.trace
-    if c.steps == 0
-        w.target .= initial_condition_sample(ST, problem, tb)
-        ics = problem.ics_function(collect(space_quadrature_nodes(tb)), parameters(problem))
-        tr.x_u .= ics.u
-        tr.x_v .= ics.v
-        tr.x_w .= ics.w
-        project_momentum!(data.initial_multiplier, data, problem,
-            c.ansatz.tabulation.space.node)
-    else
-        w.target .= c.trace_u
-        copyto!(data.initial_multiplier, data.top_multiplier)
-    end
-    multiplier_values!(w.lambda_bottom, data.initial_multiplier, data.multiplier_basis)
-    size(data.boundary_basis, 1) == 0 && return nothing
-    tq, h = c.ansatz.tabulation.time, timestep(problem)
-    qt, D, t₀ = nquadrature(tq), size(w.boundary_target, 2), slab_start(problem, sol)
-    for rt in 1:qt
-        bcs = problem.bcs_function(t₀ + h * tq.node[rt], parameters(problem))
-        for d in 1:D
-            w.boundary_target[rt, d] = ST(bcs.left.u[d])
-            w.boundary_target[qt + rt, d] = ST(bcs.right.u[d])
-        end
-    end
-    return nothing
 end
 
 # The multiplier's value at each node of a rule, from its coefficients in the coupling's basis.

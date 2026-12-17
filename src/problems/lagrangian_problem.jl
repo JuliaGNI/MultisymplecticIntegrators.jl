@@ -226,6 +226,91 @@ function field_side_data(solutions, t, params, D::Integer, xspan)
         right = (u = side(u, right), v = side(v, right), w = side(w, right)))
 end
 
+"""
+    SideTable{T}(tnodes, D)
+
+The side values `u` and `v` of a problem's `bcs_function` at both ends of `xspan`, for `D`
+components, at the normalised times `t = [0; tnodes; 1]` of one slab, in the element type `T`.
+[`tabulate_sides!`](@ref) fills it once per slab, so that an evaluation at these times reads the
+table and does not call `bcs_function`.
+"""
+struct SideTable{T}
+    t::Vector{T}
+    left_u::Matrix{T}
+    left_v::Matrix{T}
+    right_u::Matrix{T}
+    right_v::Matrix{T}
+end
+
+function SideTable{T}(tnodes::AbstractVector, D::Integer) where {T}
+    t = T[zero(T); convert.(T, tnodes); one(T)]
+    n = length(t)
+    return SideTable{T}(t, zeros(T, n, D), zeros(T, n, D), zeros(T, n, D), zeros(T, n, D))
+end
+
+"""
+    tabulate_sides!(table, problem, t₀)
+
+Fill `table` with the side values of `problem` for the slab that starts at `t₀`: row `i` holds them
+at the time `t₀ + h t[i]`.
+"""
+function tabulate_sides!(s::SideTable{T}, problem::LagrangianPDEProblem, t₀) where {T}
+    params = parameters(problem)
+    t0 = convert(T, t₀)
+    h = convert(T, timestep(problem))
+    for i in eachindex(s.t)
+        sides = problem.bcs_function(t0 + h * s.t[i], params)
+        for d in axes(s.left_u, 2)
+            s.left_u[i, d] = convert(T, sides.left.u[d])
+            s.left_v[i, d] = convert(T, sides.left.v[d])
+            s.right_u[i, d] = convert(T, sides.right.u[d])
+            s.right_v[i, d] = convert(T, sides.right.v[d])
+        end
+    end
+    return nothing
+end
+
+"""
+    side_index(table, t̂, q)
+
+The row of `table` at the normalised time `t̂`, or `0` where `t̂` is none of its times. `q` is the
+index of `t̂` in the slab's rule, whose time node is row `q + 1`, which is checked first.
+"""
+@inline function side_index(s::SideTable, t̂, q::Integer)
+    n = length(s.t)
+    1 ≤ q && q + 1 < n && t̂ == s.t[q + 1] && return q + 1
+    t̂ == s.t[n] && return n
+    t̂ == s.t[1] && return 1
+    for i in 2:(n - 1)
+        t̂ == s.t[i] && return i
+    end
+    return 0
+end
+
+"""
+    side_row(table, i)
+
+Row `i` of `table` in the layout of a `bcs_function` result, `left` and `right`, each `(u = …,
+v = …)` of `D` entries, as views into the table.
+"""
+@inline function side_row(s::SideTable, i::Integer)
+    return (left = (u = view(s.left_u, i, :), v = view(s.left_v, i, :)),
+        right = (u = view(s.right_u, i, :), v = view(s.right_v, i, :)))
+end
+
+"""
+    copy_sides!(table, source)
+
+Copy the side values of `source` into `table`, which has the same times and size.
+"""
+function copy_sides!(c::SideTable, d::SideTable)
+    copyto!(c.left_u, d.left_u)
+    copyto!(c.left_v, d.left_v)
+    copyto!(c.right_u, d.right_u)
+    copyto!(c.right_v, d.right_v)
+    return nothing
+end
+
 datatype(::LagrangianPDEProblem{T}) where {T} = T
 timetype(::LagrangianPDEProblem{T}) where {T} = T
 equation(::LagrangianPDEProblem{<:Any, PT}) where {PT} = LagrangianEquation{PT}()

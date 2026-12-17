@@ -494,22 +494,33 @@ end
         @test all(isconcretetype, fieldtypes(typeof(a)))
         block = M.ansatz_data(a, transport, T)
         @test block isa M.ansatz_data_type(a, transport, T)
-        for x in (block, block.output, first(block.tabulations))
+        for x in (block, block.output, first(block.tabulations), block.sides)
             @test all(isconcretetype, fieldtypes(typeof(x)))
         end
-        # the start time and pre-tabulated BCs of the slab are carried over on copy
+        # the start time and the side table of the slab are carried over on copy
         other = M.ansatz_data(a, transport, T)
         block.start[1] = T(0.7)
-        fill!(block.bc_left_u, T(1.25))
-        fill!(block.bc_left_v, T(-0.5))
-        fill!(block.bc_right_u, T(2.5))
-        fill!(block.bc_right_v, T(-1.75))
+        fill!(block.sides.left_u, T(1.25))
+        fill!(block.sides.left_v, T(-0.5))
+        fill!(block.sides.right_u, T(2.5))
+        fill!(block.sides.right_v, T(-1.75))
         @test M.copy_ansatz_data!(other, block) === nothing
         @test other.start[1] === T(0.7)
-        @test other.bc_left_u == block.bc_left_u
-        @test other.bc_left_v == block.bc_left_v
-        @test other.bc_right_u == block.bc_right_u
-        @test other.bc_right_v == block.bc_right_v
+        @test other.sides.left_u == block.sides.left_u
+        @test other.sides.left_v == block.sides.left_v
+        @test other.sides.right_u == block.sides.right_u
+        @test other.sides.right_v == block.sides.right_v
+        # the lift reads the side table only at its times; any other time is refused
+        restriction = M.coupling_data(CoefficientRestriction(), a, transport, T)
+        nx = length(block.output.points)
+        fu, fv, fw = zeros(T, 1, nx, 2), zeros(T, 1, nx, 2), zeros(T, 1, nx, 2)
+        @test M.transform_field!(fu, fv, fw, restriction, block, (one(T),),
+            block.output.points, T(0.025), transport) === nothing
+        inflow_u = block.inflow_left ? block.sides.left_u : block.sides.right_u
+        @test fu[1, :, 1] == fill(inflow_u[end, 1], nx)
+        @test_throws r"^ArgumentError: SpatialELMAnsatz lifts its field only at the slab times" M.transform_field!(
+            fu, fv, fw, restriction, block, (T(0.3),), block.output.points, T(0.025),
+            transport)
     end
 
     @testset "pre-tabulated BCs and zero-allocation residual!, $T" for T in (Float64, Float32)
@@ -563,12 +574,18 @@ end
             res = integrate(td_prob, SpaceTimeGalerkin(a, CoefficientRestriction()))
             @test all(res.stats.converged)
             @test length(res.traces) == 3
+            # The Dirichlet envelope 4s(1 − s) vanishes exactly at s = 0 and s = 1, and the lift
+            # (1 − s) g_a + s g_b is exact there, so the end value is g at t₀ + h exactly. It
+            # differs from g(n h) only by the rounding of g at the two times (≤ 3 eps each on
+            # terms ≤ max(1, |g|)) and by |g′| · |t₀ + h − n h| ≤ 4 · 2 eps · 0.15: ≤ 8 eps.
+            # Step-0 tables give g(h) at every step, which misses by more than the bound.
             for n in 1:3
                 tn = n * h
                 @test abs(res.solution.u[n][1] - ga(tn)) ≤
-                      32 * eps(T) * max(one(T), abs(ga(tn)))
+                      8 * eps(T) * max(one(T), abs(ga(tn)))
                 @test abs(res.solution.u[n][end] - gb(tn)) ≤
-                      32 * eps(T) * max(one(T), abs(gb(tn)))
+                      8 * eps(T) * max(one(T), abs(gb(tn)))
+                n > 1 && @test abs(ga(h) - ga(tn)) > 8 * eps(T) * max(one(T), abs(ga(tn)))
             end
         end
 
@@ -614,10 +631,15 @@ end
         end
         res_io = integrate(io_prob, SpaceTimeGalerkin(a_io, CoefficientRestriction()))
         @test length(res_io.traces) == 3
+        # The inflow basis vanishes exactly at the inflow end and the lift there is the side
+        # value, so the end value is gin(t₀ + h) exactly: two roundings of gin at each of the two
+        # times and |gin′| · |t₀ + h − n h| ≤ 3 · 2 eps · 0.15, ≤ 8 eps. Step-0 tables give
+        # gin(h) at every step, which misses by more than the bound.
         for n in 1:3
             tn = n * h
             @test abs(res_io.solution.u[n][1] - gin(tn)) ≤
-                  32 * eps(T) * max(one(T), abs(gin(tn)))
+                  8 * eps(T) * max(one(T), abs(gin(tn)))
+            n > 1 && @test abs(gin(h) - gin(tn)) > 8 * eps(T) * max(one(T), abs(gin(tn)))
         end
         # Negative-speed InflowOutflow exercises side-2 trace evaluation (a.Φ2, a.Φx2) on component 1
         neg_prob = LinearTransport.problem(

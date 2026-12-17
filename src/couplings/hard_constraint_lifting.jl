@@ -92,13 +92,12 @@ end
 
 The block of the lifting: the coupling, the slab's start time `start`, the datum's `u` and its
 space derivative `w` at the nodes of the rule the residual reads, one scratch vector `work`, the
-coefficient-slab reduction buffers (`a`, `b`, `ca_u`, `cb_u`, `cu`, `cw`), and the slab boundary
-values (`bc_left_u`, `bc_left_v`, `bc_right_u`, `bc_right_v`) tabulated at `bc_t = [0; tnodes; 1]`
-in the problem's element type `T`.
+coefficient-slab reduction buffers (`a`, `b`, `ca_u`, `cb_u`, `cu`, `cw`), empty for a network, and
+`sides`, the [`SideTable`](@ref) of the slab's side values at `[0; tnodes; 1]` in the problem's
+element type `T`.
 
 `start` is the physical time of the slab's bottom, so that a side value is read at `start + h t̂`,
-and it moves with the slab; the datum's two arrays and the tabulated boundary values move with it
-too.
+and it moves with the slab; the datum's two arrays and the side table move with it too.
 
 `work` is laid out in four parts, the last empty where the ansatz carries no basis of its own:
 
@@ -122,11 +121,7 @@ mutable struct HardConstraintLiftingData{ST, T, C <: SlabCoupling} <: CouplingDa
     cb_u::Vector{ST}
     cu::Matrix{ST}
     cw::Matrix{ST}
-    bc_t::Vector{T}
-    bc_left_u::Matrix{T}
-    bc_left_v::Matrix{T}
-    bc_right_u::Matrix{T}
-    bc_right_v::Matrix{T}
+    sides::SideTable{T}
 end
 
 # The space nodes of the rule the ansatz's field is evaluated on, which is where the bottom datum
@@ -242,38 +237,12 @@ function lifting_corner_check(problem::LagrangianPDEProblem{T}) where {T}
     return nothing
 end
 
-# Tabulate the problem's boundary values at `[0; tnodes; 1]` for a slab starting at `t₀`.
-function _tabulate_lifting_bcs!(data::HardConstraintLiftingData{ST, T},
-        problem::LagrangianPDEProblem, t₀) where {ST, T}
-    params = parameters(problem)
-    t0 = convert(T, t₀)
-    h = convert(T, timestep(problem))
-    D = size(data.bc_left_u, 2)
-    for i in eachindex(data.bc_t)
-        sides = problem.bcs_function(t0 + h * data.bc_t[i], params)
-        for d in 1:D
-            data.bc_left_u[i, d] = convert(T, sides.left.u[d])
-            data.bc_left_v[i, d] = convert(T, sides.left.v[d])
-            data.bc_right_u[i, d] = convert(T, sides.right.u[d])
-            data.bc_right_v[i, d] = convert(T, sides.right.v[d])
-        end
-    end
-    return nothing
+# The sizes of the coefficient-slab reduction buffers `a`, `b` (`Nt × D`), `ca_u`, `cb_u` (`D`) and
+# `cu`, `cw` (`Nx × D`): a coefficient ansatz reduces its coefficients, a network uses none.
+function lifting_reduction_sizes(a::TensorBSplineAnsatz, nx::Integer, D::Integer)
+    (ntime_functions(a), nx, D)
 end
-
-# Look up `tq` in the pre-tabulated `[0; tnodes; 1]` array; returns 0 if uncached.
-@inline function _lifting_bc_index(bc_t::Vector{T}, tq, q::Integer) where {T}
-    n = length(bc_t)
-    if 1 ≤ q && q + 1 < n && tq == bc_t[q + 1]
-        return q + 1
-    end
-    tq == bc_t[n] && return n
-    tq == bc_t[1] && return 1
-    for i in 2:(n - 1)
-        tq == bc_t[i] && return i
-    end
-    return 0
-end
+lifting_reduction_sizes(::SpaceTimeAnsatz, ::Integer, ::Integer) = (0, 0, 0)
 
 """
     coupling_data(c::HardConstraintLifting, ansatz, problem::LagrangianPDEProblem{T}, ST)
@@ -298,28 +267,16 @@ function coupling_data(c::HardConstraintLifting, ansatz::SpaceTimeAnsatz,
     D = components(problem)
     nf = free_rows(c, ansatz)
     tables = 6D + 6D * nf
-    tnodes = lifting_time_nodes(ansatz)
-    nbc = length(tnodes) + 2
-    bc_t = Vector{T}(undef, nbc)
-    bc_t[1] = zero(T)
-    for i in eachindex(tnodes)
-        bc_t[i + 1] = convert(T, tnodes[i])
-    end
-    bc_t[nbc] = one(T)
-    is_bspline = ansatz isa TensorBSplineAnsatz
-    nt_buf = is_bspline ? ntime_functions(ansatz) : 0
-    d_buf = is_bspline ? D : 0
-    nn_buf = is_bspline ? nx : 0
+    nt_r, nx_r, D_r = lifting_reduction_sizes(ansatz, nx, D)
     data = HardConstraintLiftingData{ST, T, typeof(c)}(
         c, convert(ST, timespan(problem)[1]),
         zeros(ST, nx, D), zeros(ST, nx, D),
         zeros(ST, tables + lifting_tail_count(ansatz, nx)),
-        zeros(ST, nt_buf, d_buf), zeros(ST, nt_buf, d_buf),
-        zeros(ST, d_buf), zeros(ST, d_buf),
-        zeros(ST, nn_buf, d_buf), zeros(ST, nn_buf, d_buf),
-        bc_t, zeros(T, nbc, D), zeros(T, nbc, D), zeros(T, nbc, D), zeros(T, nbc, D))
+        zeros(ST, nt_r, D_r), zeros(ST, nt_r, D_r), zeros(ST, D_r), zeros(ST, D_r),
+        zeros(ST, nx_r, D_r), zeros(ST, nx_r, D_r),
+        SideTable{T}(lifting_time_nodes(ansatz), D))
     lifting_tables!(data, ansatz, tables, ST)
-    _tabulate_lifting_bcs!(data, problem, timespan(problem)[1])
+    tabulate_sides!(data.sides, problem, timespan(problem)[1])
     return data
 end
 
@@ -349,7 +306,7 @@ function slab_bottom!(c::SpaceTimeGalerkinCache{ST}, data::HardConstraintLifting
         copyto!(data.bottom_u, c.trace_u)
         copyto!(data.bottom_w, c.trace_w)
     end
-    _tabulate_lifting_bcs!(data, problem, t₀)
+    tabulate_sides!(data.sides, problem, t₀)
     return nothing
 end
 
@@ -365,10 +322,7 @@ function copy_coupling_data!(c::HardConstraintLiftingData{ST},
     c.start = convert(ST, data.start)
     copyto!(c.bottom_u, data.bottom_u)
     copyto!(c.bottom_w, data.bottom_w)
-    copyto!(c.bc_left_u, data.bc_left_u)
-    copyto!(c.bc_left_v, data.bc_left_v)
-    copyto!(c.bc_right_u, data.bc_right_u)
-    copyto!(c.bc_right_v, data.bc_right_v)
+    copy_sides!(c.sides, data.sides)
     return nothing
 end
 
@@ -463,17 +417,16 @@ function lifting_corners!(data::HardConstraintLiftingData{ST}, block::NetworkSla
     return nothing
 end
 
-# Fallback side update for a network slab at an uncached normalised time `tq`.
-@noinline function _network_end_fallback!(
+# The side terms of a network slab at the time node `q`, `t̂ = tq`: the projection's value at each
+# end less the side value there, `sides` in the layout of a `bcs_function` result, blended linearly
+# across `xspan`, and the same for the parameter derivative where `project_J`.
+function lifting_network_ends!(
         u::AbstractArray{ST, 3}, v::AbstractArray{ST, 3}, w::AbstractArray{ST, 3},
-        Ju, Jv, Jw, data::HardConstraintLiftingData{ST}, block::NetworkSlab{ST},
-        q::Integer, tq, x, xa, xb, span::ST, hh::ST, problem::LagrangianPDEProblem,
-        project_J::Bool) where {ST}
+        Ju, Jv, Jw, block::NetworkSlab{ST}, q::Integer, tq, x, xaST::ST, xbST::ST, span::ST,
+        hh::ST, project_J::Bool, sides) where {ST}
     a = block.ansatz
     D, nf = a.D, a.nfree
     oneST = one(ST)
-    xaST, xbST = convert(ST, xa), convert(ST, xb)
-    sides = problem.bcs_function(data.start + hh * convert(ST, tq), parameters(problem))
     for (corner, point) in ((1, xaST), (2, xbST))
         ψ′ = (corner == 1 ? -oneST : oneST) / span
         values = corner == 1 ? sides.left : sides.right
@@ -556,9 +509,9 @@ function transform_field!(
             # the projection's bottom value and its space derivative, corner-corrected
             bu = block.values[d] - ψL * work[d] - ψR * work[3D + d]
             bw = block.values[2D + d] + work[d] / span - work[3D + d] / span
-            # and the datum, less the sides' values at the slab's start (bc index 1 is t̂ = 0)
-            ga₀ = convert(ST, data.bc_left_u[1, d])
-            gb₀ = convert(ST, data.bc_right_u[1, d])
+            # and the datum, less the sides' values at the slab's start (row 1 of the side table)
+            ga₀ = convert(ST, data.sides.left_u[1, d])
+            gb₀ = convert(ST, data.sides.right_u[1, d])
             datum_u = direct ? data.bottom_u[r, d] :
                       lifting_datum(view(data.bottom_u, :, d), nodes, xr, ga₀, gb₀)
             datum_w = direct ? data.bottom_w[r, d] :
@@ -589,48 +542,20 @@ function transform_field!(
         end
     end
     # ---- the two ends: the projection's term there, and the side values the lift puts beside it
+    # off the tabulated times, as where a test evaluates the field at any `t̂`, the sides come from
+    # `bcs_function`
     for q in axes(u, 1)
         tq = t̂[q]
-        idx = _lifting_bc_index(data.bc_t, tq, q)
+        idx = side_index(data.sides, tq, q)
         if idx == 0
-            _network_end_fallback!(
-                u, v, w, Ju, Jv, Jw, data, block, q, tq, x, xa, xb, span,
-                hh, problem, project_J)
-            continue
-        end
-        for (corner, point) in ((1, xaST), (2, xbST))
-            ψ′ = (corner == 1 ? -oneST : oneST) / span
-            evaluate_at!(block, tq, point)
-            for d in 1:D
-                gu = convert(ST, corner == 1 ? data.bc_left_u[idx, d] :
-                                 data.bc_right_u[idx, d])
-                gv = convert(ST, corner == 1 ? data.bc_left_v[idx, d] :
-                                 data.bc_right_v[idx, d])
-                δu = block.values[d] - gu
-                δv = block.values[D + d] / hh - gv
-                for r in axes(u, 2)
-                    xr = convert(ST, x[r])
-                    ψ = corner == 1 ? (xbST - xr) / span : (xr - xaST) / span
-                    u[q, r, d] -= ψ * δu
-                    v[q, r, d] -= ψ * δv
-                    w[q, r, d] -= ψ′ * δu
-                end
-            end
-            project_J || continue
-            for k in 1:nf
-                p = a.first_free + k - 1
-                for d in 1:D
-                    gu_k = block.gradient[d, p]
-                    gv_k = block.gradient[D + d, p] / hh
-                    for r in axes(u, 2)
-                        xr = convert(ST, x[r])
-                        ψ = corner == 1 ? (xbST - xr) / span : (xr - xaST) / span
-                        Ju[q, r, d, k] -= ψ * gu_k
-                        Jv[q, r, d, k] -= ψ * gv_k
-                        Jw[q, r, d, k] -= ψ′ * gu_k
-                    end
-                end
-            end
+            sides = problem.bcs_function(data.start + hh * convert(ST, tq), parameters(problem))
+            lifting_network_ends!(
+                u, v, w, Ju, Jv, Jw, block, q, tq, x, xaST, xbST, span, hh,
+                project_J, sides)
+        else
+            lifting_network_ends!(
+                u, v, w, Ju, Jv, Jw, block, q, tq, x, xaST, xbST, span, hh,
+                project_J, side_row(data.sides, idx))
         end
     end
     return nothing
@@ -696,23 +621,21 @@ function lifting_bottom_value(tabulation::SlabTabulation, coeffs::Array{ST, 3},
     return u, w
 end
 
-# Fallback side update for a coefficient slab at an uncached normalised time `tq`.
-@noinline function _bspline_end_fallback!(
+# The side terms of a coefficient slab at the time node `q`: the field at each end, from the
+# reductions `data.a` and `data.b`, less the side value there, `sides` in the layout of a
+# `bcs_function` result, blended linearly across `xspan`.
+function lifting_bspline_ends!(
         u::AbstractArray{ST, 3}, v::AbstractArray{ST, 3}, w::AbstractArray{ST, 3},
         data::HardConstraintLiftingData{ST}, tabulation::SlabTabulation,
-        q::Integer, tq, x, xaST::ST, xbST::ST, span::ST, hh::ST,
-        problem::LagrangianPDEProblem) where {ST}
-    D = size(u, 3)
-    inv_span = one(ST) / span
-    sides = problem.bcs_function(data.start + hh * convert(ST, tq), parameters(problem))
-    for d in 1:D
+        q::Integer, x, xaST::ST, xbST::ST, span::ST, hh::ST, sides) where {ST}
+    for d in axes(u, 3)
         eu_l, ev_l = lifting_end_value(tabulation, data.a, q, d)
         δu_l = eu_l - convert(ST, sides.left.u[d])
         δv_l = ev_l / hh - convert(ST, sides.left.v[d])
         eu_r, ev_r = lifting_end_value(tabulation, data.b, q, d)
         δu_r = eu_r - convert(ST, sides.right.u[d])
         δv_r = ev_r / hh - convert(ST, sides.right.v[d])
-        dw = (δu_l - δu_r) * inv_span
+        dw = δu_l / span - δu_r / span
         for r in axes(u, 2)
             xr = convert(ST, x[r])
             ψL = (xbST - xr) / span
@@ -795,8 +718,8 @@ function transform_field!(
     # ---- the bottom: the projection's corner-corrected value at t̂ = 0, and the datum it carries
     same_len = length(x) == nn
     for d in 1:D
-        ga₀ = convert(ST, data.bc_left_u[1, d])
-        gb₀ = convert(ST, data.bc_right_u[1, d])
+        ga₀ = convert(ST, data.sides.left_u[1, d])
+        gb₀ = convert(ST, data.sides.right_u[1, d])
         dw_g = -ga₀ / span + gb₀ / span
         for r in axes(u, 2)
             xr = convert(ST, x[r])
@@ -821,31 +744,18 @@ function transform_field!(
             end
         end
     end
-    # ---- the two ends: the end values once per time node, the side values from the tabulated BCs
+    # ---- the two ends: the side values from the side table, and off its times, as where a test
+    # evaluates the field at any `t̂`, from `bcs_function`
     for q in axes(u, 1)
         tq = t̂[q]
-        idx = _lifting_bc_index(data.bc_t, tq, q)
+        idx = side_index(data.sides, tq, q)
         if idx == 0
-            _bspline_end_fallback!(u, v, w, data, tabulation, q, tq, x, xaST, xbST, span,
-                hh, problem)
-            continue
-        end
-        for d in 1:D
-            eu_l, ev_l = lifting_end_value(tabulation, a, q, d)
-            δu_l = eu_l - convert(ST, data.bc_left_u[idx, d])
-            δv_l = ev_l / hh - convert(ST, data.bc_left_v[idx, d])
-            eu_r, ev_r = lifting_end_value(tabulation, b, q, d)
-            δu_r = eu_r - convert(ST, data.bc_right_u[idx, d])
-            δv_r = ev_r / hh - convert(ST, data.bc_right_v[idx, d])
-            dw = δu_l / span - δu_r / span
-            for r in axes(u, 2)
-                xr = convert(ST, x[r])
-                ψL = (xbST - xr) / span
-                ψR = (xr - xaST) / span
-                u[q, r, d] -= ψL * δu_l + ψR * δu_r
-                v[q, r, d] -= ψL * δv_l + ψR * δv_r
-                w[q, r, d] += dw
-            end
+            sides = problem.bcs_function(data.start + hh * convert(ST, tq), parameters(problem))
+            lifting_bspline_ends!(
+                u, v, w, data, tabulation, q, x, xaST, xbST, span, hh, sides)
+        else
+            lifting_bspline_ends!(u, v, w, data, tabulation, q, x, xaST, xbST, span, hh,
+                side_row(data.sides, idx))
         end
     end
     return nothing

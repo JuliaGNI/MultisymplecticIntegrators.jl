@@ -720,6 +720,11 @@ end
         t₀_step2 = M.slab_start(td_prob, current(ss))
         t̂_bs, _ = M.quadrature_points(bs_c.ansatz)
         bc_calls[] = 0
+        # The end value is the spline's u less (u at the end − g): the test's spline evaluation
+        # and the reduction's each sum the three time functions that do not vanish at tq (|c| ≤ 1,
+        # a partition of unity), ≤ 3 eps each, and the side term rounds twice on magnitudes
+        # ≤ max(1, |g|): ≲ 9 eps · max(1, |g|). Step-0 tables miss g by |g(t₀ + h t̂) − g(h t̂)|,
+        # far above the bound, which the last check asserts with the pass bound.
         for (which, point) in ((:left, xa), (:right, xb))
             for tq in t̂_bs
                 field = spline_point(bs_c, td_prob, bs_ansatz, T, tq, point, h)
@@ -727,10 +732,14 @@ end
                 @test abs(field.u[1] - want) ≤ 16 * eps(T) * max(one(T), abs(want))
             end
         end
+        stale = ga(h * T(t̂_bs[1]))
+        want_1 = ga(t₀_step2 + h * T(t̂_bs[1]))
+        @test abs(stale - want_1) > 16 * eps(T) * max(one(T), abs(want_1))
         @test bc_calls[] == 0
         # Top of slab (t̂ = 1) at output grid (off-node) must match step 2's BCs at t₀ + h with 0 BC calls
         M.assign!(current(ss).u, current(ss).v, current(ss).w, bs_c, td_prob)
         @test bc_calls[] == 0
+        # the same sums as above at t̂ = 1 on the output grid: ≲ 9 eps · max(1, |g|)
         @test abs(current(ss).u[1] - ga(t₀_step2 + h)) ≤
               16 * eps(T) * max(one(T), abs(ga(t₀_step2 + h)))
         @test abs(current(ss).u[end] - gb(t₀_step2 + h)) ≤
@@ -744,6 +753,9 @@ end
             tq = t₀_step2 + h * T(t̂_bs[q])
             dw_q = (gb(tq) - ga(tq)) / span_bs
             want_w = φ_q .* (bs_c.coupling.bottom_w[:, 1] .- dw0) .+ dw_q
+            # the transform and want_w round the same three-term formula in a different order,
+            # with the slopes from (g_b − g_a) / span on the two sides: about six roundings on
+            # operands within a small factor of max(1, |want_w|), ≲ 12 eps
             @test maximum(abs, bs_c.w[q, :, 1] .- want_w) ≤
                   16 * eps(T) * max(one(T), maximum(abs, want_w))
         end
@@ -752,10 +764,10 @@ end
         DType = ForwardDiff.Dual{Nothing, T, 1}
         bs_dual_c = cache(bs_int, DType)
         M.copy_coupling_data!(bs_dual_c.coupling, bs_c.coupling)
-        @test bs_dual_c.coupling.bc_left_u == bs_c.coupling.bc_left_u
-        @test bs_dual_c.coupling.bc_left_v == bs_c.coupling.bc_left_v
-        @test bs_dual_c.coupling.bc_right_u == bs_c.coupling.bc_right_u
-        @test bs_dual_c.coupling.bc_right_v == bs_c.coupling.bc_right_v
+        @test bs_dual_c.coupling.sides.left_u == bs_c.coupling.sides.left_u
+        @test bs_dual_c.coupling.sides.left_v == bs_c.coupling.sides.left_v
+        @test bs_dual_c.coupling.sides.right_u == bs_c.coupling.sides.right_u
+        @test bs_dual_c.coupling.sides.right_v == bs_c.coupling.sides.right_v
         # ForwardDiff Jacobian at step 2 agrees with finite differences (Dual cache copies BCs)
         J_ad = ForwardDiff.jacobian(
             z -> begin
@@ -794,13 +806,22 @@ end
         M.residual!(b_nn, θ_nn, nothing, parameters(td_prob), nn_int)
         t̂_nn, _ = M.quadrature_points(nn_c.ansatz)
         bc_calls[] = 0
+        # The transform evaluates the network at the same point as lifting_point, so the end
+        # value is own − (own − g) with ψ = 1 exact: two roundings on magnitudes
+        # ≤ |own| + |g|, ≤ 3 eps · max(1, |g|, |own|).
         for (which, point) in ((:left, xa), (:right, xb))
             for tq in t̂_nn
                 field = lifting_point(nn_c, td_prob, T, tq, point, h)
                 want = which === :left ? ga(t₀_step2 + h * T(tq)) : gb(t₀_step2 + h * T(tq))
-                @test abs(field.u[1] - want) ≤ 16 * eps(T) * max(one(T), abs(want))
+                @test abs(field.u[1] - want) ≤
+                      4 * eps(T) * max(one(T), abs(want), abs(field.own[1]))
             end
         end
+        field_1 = lifting_point(nn_c, td_prob, T, t̂_nn[1], xa, h)
+        stale_nn = ga(h * T(t̂_nn[1]))
+        want_nn = ga(t₀_step2 + h * T(t̂_nn[1]))
+        @test abs(stale_nn - want_nn) >
+              4 * eps(T) * max(one(T), abs(want_nn), abs(field_1.own[1]))
         @test bc_calls[] == 0
 
         # 3. Off-node lifting_datum interpolation (empty, below, on-node, midpoint, above, -0.0, ±Inf, NaN)
@@ -862,6 +883,11 @@ end
             M.residual!(b_sc, scale .* θ_bs, nothing, parameters(p_sc), int_sc)
             @test eltype(b_sc) === T
             @test all(isfinite, b_sc)
+            # The residual is linear in θ and in the data. Neither the scale nor 0.8 · scale is a
+            # power of two, so the two runs round each entry's quadrature sum independently, by
+            # ≤ 2 n eps of the sum of its n terms. That worst case, with tens of terms, is above
+            # the literal; the difference measures ≤ 3 eps of the largest entry in both
+            # precisions, and the literal keeps a margin of 10 over it.
             @test maximum(abs, b_sc .- scale .* b_unit) ≤
                   32 * eps(T) * maximum(abs, scale .* b_unit)
         end

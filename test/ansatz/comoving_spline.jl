@@ -416,9 +416,14 @@ end
                     residual!(b_sc, scale .* x_lin, nothing, parameters(prob), int)
                     @test eltype(b_sc) === T
                     @test all(isfinite, b_sc)
+                    # The rows are linear and homogeneous in x_lin, so the bound is relative to
+                    # the scaled rows alone: a floor of 1 would make it vacuous at 3e-8. The
+                    # scale is no power of two, so the two runs round each row's quadrature sum
+                    # independently, by ≤ 2 n eps of the sum of its n terms; that worst case is
+                    # above the literal, the difference measures ≤ 3 eps of the largest row, and
+                    # the literal keeps a margin of 10 over it.
                     @test maximum(abs, b_sc[1:(nf * nx)] .- scale .* b_unit[1:(nf * nx)]) ≤
-                          32 * eps(T) *
-                          max(one(T), maximum(abs, scale .* b_unit[1:(nf * nx)]))
+                          32 * eps(T) * maximum(abs, scale .* b_unit[1:(nf * nx)])
                 end
                 # NaN propagation in residual!
                 x_nan = copy(x)
