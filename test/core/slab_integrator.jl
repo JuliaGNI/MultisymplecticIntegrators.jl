@@ -31,6 +31,9 @@ struct Lifted <: SlabCoupling end
 
 M.free_rows(::Lifted, a::SpaceTimeAnsatz) = M.ntime_functions(a) - 1
 
+"""An ansatz that declares no direct linear method, so that its slab holds no linear solver."""
+struct NoDirect <: SpaceTimeAnsatz end
+
 function M.coupling_data(c::Lifted, a::TensorBSplineAnsatz, p::LagrangianPDEProblem,
         ::Type{ST}) where {ST}
     return M.RestrictionData{ST}(c, M.nspace_functions(a), components(p))
@@ -570,18 +573,17 @@ _cache_at(int, ::Val{T}) where {T} = cache(int, T)
             rtol = 128 * eps(T))
     end
 
-    @testset "direct_solver_type is the type factorise_held builds" begin
-        # The type is computed from GeometricSolvers' internal parameters; every pair of element
-        # type and factorisation, mixed precision included, is compared with a built solver.
-        GS = M.GeometricSolvers
-        for (T, dm) in ((Float64, GS.LUFactorization()), (Float32, GS.LUFactorization()),
-            (BigFloat, GS.LUFactorization()), (Float64, GS.SVDFactorization()),
-            (Float32, GS.SVDFactorization()), (Float64, GS.LUFactorization(Float32)),
-            (Float64, GS.SVDFactorization(Float32)))
-            J = [T(i == j) + T(i + 4(j - 1)) / 32 for i in 1:4, j in 1:4]
-            @test M.direct_solver_type(dm, T) === typeof(M.factorise_held(nothing, J, dm))
-        end
-        @test M.direct_solver_type(nothing, Float64) === Nothing
+    @testset "linear_solver_type of the slab cache, $T" for T in (Float64, Float32)
+        # The held solver's type is the type that `factorise_held` builds with the ansatz's direct
+        # method in the cache of the problem's element type, and `Nothing` in every other cache
+        # and for an ansatz without a direct method.
+        problem = wave_problem(T)
+        a = wave_ansatz(T; ncells = (2, 10))
+        J = [T(i == j) + T(i + 4(j - 1)) / 32 for i in 1:4, j in 1:4]
+        @test (@inferred M.linear_solver_type(a, problem, T)) ===
+              typeof(M.factorise_held(nothing, J, M.direct_method(a, T)))
+        @test M.linear_solver_type(a, problem, M.RunningError{T}) === Nothing
+        @test M.linear_solver_type(NoDirect(), problem, T) === Nothing
     end
 
     @testset "SpaceTimeGalerkinCache has no unbound constructor parameters" begin

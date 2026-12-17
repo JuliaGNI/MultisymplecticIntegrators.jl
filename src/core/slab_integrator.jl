@@ -1,6 +1,3 @@
-import GeometricSolvers: DenseLU, DenseSVD
-import LinearAlgebra: BlasInt
-
 """
     SpaceTimeGalerkin{A, C, G} <: SpaceTimeMethod
 
@@ -452,32 +449,14 @@ function slab_bottom! end
 # Default fallback for ansätze that declare no direct linear method.
 direct_method(::SpaceTimeAnsatz, ::Type) = nothing
 
-# Concrete `GeometricSolvers.LinearSolver` type returned by `factorise_held(nothing, J, lm)` on a
-# square `n × n` Jacobian `J::Matrix{T}`, computed purely at the type level so `CacheType` folds
-# without allocating. The type parameters are GeometricSolvers' internals, so a test compares this
-# type with the type that `factorise_held` builds.
-@inline direct_solver_type(::Nothing, ::Type) = Nothing
-@inline function direct_solver_type(
-        ::GeometricSolvers.LUFactorization{TF}, ::Type{T}) where {TF, T}
-    F = TF === Nothing ? T : TF
-    RHS = F === T ? Nothing : Vector{F}
-    return GeometricSolvers.LinearSolver{T, false, GeometricSolvers.LUFactorization{TF},
-        DenseLU{Matrix{F}, Vector{BlasInt}, RHS}, Vector{T}, Nothing}
-end
-@inline function direct_solver_type(
-        ::GeometricSolvers.SVDFactorization{TF, RT}, ::Type{T}) where {TF, RT, T}
-    F = TF === Nothing ? T : TF
-    R = real(F)
-    RHS = F === T ? Nothing : Vector{F}
-    return GeometricSolvers.LinearSolver{
-        T, false, GeometricSolvers.SVDFactorization{TF, RT},
-        DenseSVD{Matrix{F}, Vector{R}, Vector{F}, Vector{R}, Vector{F}, RHS}, Vector{T}, Nothing}
-end
-
+# The type of the slab's held `GeometricSolvers.LinearSolver`: the type that `factorise_held`
+# builds on the square Jacobian `J::Matrix{T}` with the ansatz's direct method, in the cache of the
+# problem's element type `T`, and `Nothing` in every other cache and for an ansatz without one.
 @inline function linear_solver_type(
         a::SpaceTimeAnsatz, ::LagrangianPDEProblem{T}, ::Type{ST}) where {T, ST}
     ST === T || return Nothing
-    return direct_solver_type(direct_method(a, T), T)
+    dm = direct_method(a, T)
+    return dm === nothing ? Nothing : GeometricSolvers.linear_solver_type(dm, T)
 end
 
 """
