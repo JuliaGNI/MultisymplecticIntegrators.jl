@@ -250,8 +250,8 @@ function _seed_low_3d_particles(problem::LowVlasov3DProblem{T},
     return X, Y, Z, Vx, Vy, Vz, w
 end
 
-@noinline function _kronecker_3d_dim_error(name::Symbol, got::Tuple{Int, Int, Int},
-        expected::Tuple{Int, Int, Int})
+@noinline function _kronecker_3d_dim_error(name::Symbol, got::NTuple{N, Int},
+        expected::NTuple{N, Int}) where {N}
     throw(DimensionMismatch(
         "_apply_kronecker_3d!: $name has size $got, expected $expected"))
 end
@@ -266,6 +266,9 @@ function _apply_kronecker_3d!(Out::Array{T, 3}, Tmp1::Array{T, 3}, Tmp2::Array{T
     size(Tmp1) == dims || _kronecker_3d_dim_error(:Tmp1, size(Tmp1), dims)
     size(Tmp2) == dims || _kronecker_3d_dim_error(:Tmp2, size(Tmp2), dims)
     nx, ny, nz = dims
+    size(A) == (nx, nx) || _kronecker_3d_dim_error(:A, size(A), (nx, nx))
+    size(B) == (ny, ny) || _kronecker_3d_dim_error(:B, size(B), (ny, ny))
+    size(C) == (nz, nz) || _kronecker_3d_dim_error(:C, size(C), (nz, nz))
     mul!(reshape(Tmp1, nx, ny * nz), A, reshape(In, nx, ny * nz))
     Bt = transpose(B)
     @inbounds for k in 1:nz

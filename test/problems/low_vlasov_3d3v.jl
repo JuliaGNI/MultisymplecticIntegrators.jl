@@ -840,6 +840,19 @@ include("../helpers/nonlinear_vp_reference.jl")
         @test_throws r"^DimensionMismatch: _apply_kronecker_3d!: Tmp2 has size \(4, 3, 2\), expected \(2, 3, 4\)$" M._apply_kronecker_3d!(
             Out_ok, T1_ok, zeros(Float64, 4, 3, 2), A_g, B_g, C_g, In_g, false)
         @test all(==(7.0), Out_ok)
+
+        # Mismatched factor sizes are refused before any buffer is written
+        T1_s = fill(5.0, 2, 3, 4)
+        T2_s = fill(6.0, 2, 3, 4)
+        @test_throws r"^DimensionMismatch: _apply_kronecker_3d!: A has size \(3, 3\), expected \(2, 2\)$" M._apply_kronecker_3d!(
+            Out_ok, T1_s, T2_s, B_g, B_g, C_g, In_g, false)
+        @test_throws r"^DimensionMismatch: _apply_kronecker_3d!: B has size \(2, 2\), expected \(3, 3\)$" M._apply_kronecker_3d!(
+            Out_ok, T1_s, T2_s, A_g, A_g, C_g, In_g, false)
+        @test_throws r"^DimensionMismatch: _apply_kronecker_3d!: C has size \(3, 3\), expected \(4, 4\)$" M._apply_kronecker_3d!(
+            Out_ok, T1_s, T2_s, A_g, B_g, B_g, In_g, true)
+        @test all(==(7.0), Out_ok)
+        @test all(==(5.0), T1_s)
+        @test all(==(6.0), T2_s)
     end
 
     @testset "Gated Gauss residual in 3D3V, $T" for T in (Float32, Float64)
