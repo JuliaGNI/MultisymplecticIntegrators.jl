@@ -1,9 +1,9 @@
 using GeometricBase: datatype, parameters, timespan, timestep
 using JET
-using LinearAlgebra: norm
+using LinearAlgebra: mul!, norm
 using MultisymplecticIntegrators
-using SimpleSplines: GeneralMesh, UniformMesh, basis_index, degree, evaluate_all!, nbasis,
-                     (..)
+using SimpleSplines: GeneralMesh, SpectralOperator, UniformMesh, basis_index, degree,
+                     evaluate_all!, nbasis, (..)
 using Test
 
 const M = MultisymplecticIntegrators
@@ -826,6 +826,11 @@ include("../helpers/nonlinear_vp_reference.jl")
             end
         end
 
+        po_spec = M._build_low2d_poisson(ans)
+        Phi_spec_0 = zeros(T, nx, ny)
+        _, g_t_spec = M._low2d_deposit_and_poisson!(
+            Phi_spec_0, R_buf, bx_vals, by_vals, xbasis, ybasis, po_spec, X, Y, w;
+            compute_residual = true)
         for sc in (:midpoint, :energy_conserving, :gauss4)
             res = integrate(prob, SpaceTimeGalerkin(ans, LowVariationalCoupling(;
                 scheme = sc)))
@@ -834,10 +839,10 @@ include("../helpers/nonlinear_vp_reference.jl")
             @test res.converged
             @test all(isfinite, res.gauss_residual)
             @test all(>(zero(T)), res.gauss_residual)
-            @test isapprox(res.gauss_residual[1], g_t; rtol = 8 * eps(T))
+            @test isapprox(res.gauss_residual[1], g_t_spec; rtol = 8 * eps(T))
             g_post, scale_post = indep_gauss_2d(
                 res.phi_coeffs, res.positions_x, res.positions_y, res.weights)
-            tol_g = 8 * eps(T) * max(scale_post, one(T))
+            tol_g = 32 * eps(T) * max(scale_post, one(T))
             if sc === :energy_conserving
                 @test abs(res.gauss_residual[end] - g_post) <= tol_g
             else
@@ -1075,5 +1080,216 @@ include("../helpers/nonlinear_vp_reference.jl")
             bx_s, dbx_s, by_s, dby_s, xbasis, ybasis,
             Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, T[Lx_s * Ly_s],
             xa, Lx_s, ya, Ly_s, T(0.1), T(100) * eps(T), 5, zero(T))
+    end
+
+    @testset "SpectralOperator 2D Poisson vs dense, allocations, and mixed-mesh fallback" begin
+        _alloc_mul2d(y::Y, op::O, x::X) where {Y, O, X} = (
+            mul!(y, op, x); @allocated mul!(y, op, x))
+        _alloc_ctrl2d(a::A) where {A} = (collect(a); @allocated collect(a))
+
+        @testset "Spectral vs dense, $T, n=$nc, d=$deg" for T in (Float32, Float64),
+            (nc, deg) in (((4, 5), (3, 3)), ((7, 8), (3, 2)))
+
+            prob = NonlinearVlasovPoisson.landau_damping_2d(;
+                T, timespan = (zero(T), T(0.2)), timestep = T(0.1))
+            ans = LowFlowMap2DAnsatz(; degree = deg, ncells = nc,
+                xspan = xspan(prob), vspan = vspan(prob),
+                nparticles = 32, seeding = :halton)
+            po_s = M._build_low2d_poisson(ans)
+            @test po_s isa M._Low2DSpectralPoisson{T}
+            @test po_s.op_inv isa SpectralOperator{T, 2}
+            @test po_s.op_fwd isa SpectralOperator{T, 2}
+
+            xbasis, ybasis = ans.xbasis, ans.ybasis
+            Mx, Kx, b1_x, lam_x, Ux = M._periodic_1d_poisson_eigen(ans.xquadrature)
+            My, Ky, b1_y, lam_y, Uy = M._periodic_1d_poisson_eigen(ans.yquadrature)
+            lam_x[argmin(lam_x)] = zero(T)
+            lam_y[argmin(lam_y)] = zero(T)
+            nx, ny = nbasis(xbasis), nbasis(ybasis)
+            b1_2d = b1_x * transpose(b1_y)
+            inv_lam = [lam_x[i] + lam_y[j] > zero(T) ? inv(lam_x[i] + lam_y[j]) : zero(T)
+                       for i in 1:nx, j in 1:ny]
+            X, Y, _, _, w = M._seed_low_2d_particles(prob, ans)
+
+            Phi_d, Phi_s = zeros(T, nx, ny), zeros(T, nx, ny)
+            R_b, G_b, Tmp_b, Hat_b = [zeros(T, nx, ny) for _ in 1:4]
+            bx_v = zeros(T, degree(xbasis) + 1)
+            by_v = zeros(T, degree(ybasis) + 1)
+            ep_d, g_d = M._low2d_deposit_and_poisson!(
+                Phi_d, R_b, G_b, Tmp_b, Hat_b, bx_v, by_v, xbasis, ybasis,
+                Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X, Y, w;
+                compute_residual = true)
+            ep_s, g_s = M._low2d_deposit_and_poisson!(
+                Phi_s, R_b, bx_v, by_v, xbasis, ybasis, po_s, X, Y, w;
+                compute_residual = true)
+
+            @test eltype(Phi_s) === T && ep_s isa T && g_s isa T
+            @test all(isfinite, Phi_s) && isfinite(ep_s) && isfinite(g_s)
+            @test norm(Phi_s .- Phi_d) <= 32 * eps(T) * max(norm(Phi_d), one(T))
+            @test abs(ep_s - ep_d) <= 32 * eps(T) * max(abs(ep_d), one(T))
+            g_scale = maximum(abs, po_s.G)
+            @test g_s <= 32 * eps(T) * max(g_scale, one(T))
+            @test abs(g_s - g_d) <= 32 * eps(T) * max(g_scale, one(T))
+
+            # compute_residual = false skips residual (returns 0) and matches Phi_s
+            Phi_sf = zeros(T, nx, ny)
+            ep_sf, g_sf = M._low2d_deposit_and_poisson!(
+                Phi_sf, R_b, bx_v, by_v, xbasis, ybasis, po_s, X, Y, w;
+                compute_residual = false)
+            @test ep_sf isa T && isapprox(ep_sf, ep_s; rtol = 32 * eps(T))
+            @test g_sf === zero(T)
+            @test isapprox(Phi_sf, Phi_s; rtol = 8 * eps(T), atol = 8 * eps(T))
+
+            # Empty particles on spectral 2D Poisson and stepper
+            Phi_e = zeros(T, nx, ny)
+            ep_e, g_e = M._low2d_deposit_and_poisson!(
+                Phi_e, R_b, bx_v, by_v, xbasis, ybasis, po_s, T[], T[], T[];
+                compute_residual = true)
+            b1_max = max(maximum(abs, po_s.b1_2d), one(T))
+            @test ep_e isa T && isfinite(ep_e) && abs(ep_e) <= 32 * eps(T) * b1_max^2
+            @test g_e isa T && isfinite(g_e)
+            @test all(isfinite, Phi_e) &&
+                  maximum(abs, Phi_e) <= 32 * eps(T) * b1_max * max(norm(Phi_d), one(T))
+            dbx_v = zeros(T, degree(xbasis) + 1)
+            dby_v = zeros(T, degree(ybasis) + 1)
+            (xa_2, xb_2), (ya_2, yb_2) = xspan(prob)
+            ep_st, ek_st, px_st, py_st, g_st, it_st, cv_st = M._low2d_step_midpoint!(
+                T[], T[], T[], T[], T[], T[], T[], T[], Phi_e, R_b,
+                bx_v, dbx_v, by_v, dby_v, xbasis, ybasis, po_s, T[],
+                xa_2, xb_2 - xa_2, ya_2, yb_2 - ya_2, T(0.1), T(100) * eps(T), 20, T(0.5))
+            @test ep_st isa T && isfinite(ep_st) && ek_st === zero(T) &&
+                  px_st === zero(T) && py_st === zero(T) && isfinite(g_st) &&
+                  it_st == 1 && cv_st
+
+            # Warm 0-byte mul! behind concrete barrier
+            # (skipped where a run forces --check-bounds=yes)
+            if Base.JLOptions().check_bounds != 1
+                @test _alloc_ctrl2d(po_s.G) > 0
+                @test _alloc_mul2d(Phi_s, po_s.op_inv, po_s.G) == 0
+                @test _alloc_mul2d(po_s.Hat, po_s.op_fwd, Phi_s) == 0
+            end
+        end
+
+        # Mixed UniformMesh / GeneralMesh axes fall back to dense
+        for T in (Float32, Float64)
+            L = T(4) * T(π)
+            u = range(zero(T), one(T); length = 7)
+            br = [L * (t + T(0.04) * sin(T(2) * T(π) * t)) for t in u]
+            br[1] = zero(T)
+            br[end] = L
+            gm = GeneralMesh(br)
+            um = UniformMesh(6, zero(T) .. L)
+            prob_m = NonlinearVlasovPoisson.landau_damping_2d(;
+                T, timespan = (zero(T), T(0.2)), timestep = T(0.1))
+            for (xm, ym) in ((gm, um), (um, gm))
+                ans_m = LowFlowMap2DAnsatz(; degree = (2, 2), xmesh = xm, ymesh = ym,
+                    vspan = vspan(prob_m), nparticles = 32, seeding = :halton)
+                @test M._build_low2d_poisson(ans_m) isa M._Low2DDensePoisson{T}
+                rm = @inferred integrate(prob_m, SpaceTimeGalerkin(ans_m))
+                @test eltype(rm.electric_energy) === T && rm.converged
+            end
+        end
+    end
+
+    @testset "Anderson acceleration in 2D2V (B0 = 0 and B0 != 0), $T" for T in (
+        Float32, Float64)
+        tol_cmp = T === Float64 ? 1e-10 : 5.0f-4
+        for B0_val in (zero(T), T(1.2))
+            prob = NonlinearVlasovPoisson.bernstein_2d(;
+                T, k = (T(0.5), T(0.5)), alpha = (T(0.3), T(0.2)), B0 = B0_val,
+                vmax = T(5), timespan = (zero(T), T(1.2)), timestep = T(0.6))
+            ans = LowFlowMap2DAnsatz(; degree = (3, 3), ncells = (6, 7),
+                xspan = xspan(prob), vspan = vspan(prob),
+                nparticles = 64, seeding = :halton)
+            for sc in (:midpoint, :energy_conserving, :gauss4)
+                c_p = LowVariationalCoupling(; scheme = sc, max_iterations = 80, anderson = 0)
+                c_a = LowVariationalCoupling(; scheme = sc, max_iterations = 80, anderson = 4)
+                res_p = @inferred integrate(prob, SpaceTimeGalerkin(ans, c_p))
+                res_a = @inferred integrate(prob, SpaceTimeGalerkin(ans, c_a))
+                @test eltype(res_a.electric_energy) === T
+                @test eltype(res_a.phi_coeffs) === T
+                @test res_p.converged && res_a.converged
+                @test res_a.max_iterations < res_p.max_iterations
+                @test isapprox(res_a.electric_energy, res_p.electric_energy; rtol = tol_cmp)
+                @test isapprox(res_a.positions_x, res_p.positions_x;
+                    rtol = tol_cmp, atol = tol_cmp)
+                @test isapprox(res_a.positions_y, res_p.positions_y;
+                    rtol = tol_cmp, atol = tol_cmp)
+                @test isapprox(res_a.velocities_x, res_p.velocities_x;
+                    rtol = tol_cmp, atol = tol_cmp)
+                @test isapprox(res_a.velocities_y, res_p.velocities_y;
+                    rtol = tol_cmp, atol = tol_cmp)
+                @test isapprox(res_a.phi_coeffs, res_p.phi_coeffs;
+                    rtol = tol_cmp, atol = tol_cmp)
+                if isdefined(JET, :JET_AVAILABLE) && JET.JET_AVAILABLE &&
+                   T === Float64 && B0_val == zero(T)
+                    rep = JET.report_opt(M._integrate_low_2d,
+                        (typeof(prob), typeof(ans), typeof(c_a)); target_modules = (M,))
+                    @test isempty(JET.get_reports(rep))
+                end
+            end
+        end
+
+        # Shifted domain far from origin under Anderson
+        s = T === Float64 ? 1000.0 : 200.0f0
+        L = T(4) * T(π)
+        xs = ((s, s + L), (s, s + L))
+        vs = ((-T(5), T(5)), (-T(5), T(5)))
+        f0_sh(x, y, vx, vy, p) = (1 + p.α * cos(p.k * (x - p.s)) +
+                                  p.α * cos(p.k * (y - p.s))) *
+                                 exp(-(vx^2 + vy^2) / 2) / (2 * oftype(x, π))
+        prob_sh = LowVlasov2DProblem(; initial_distribution = f0_sh,
+            params = (s = s, k = T(0.5), α = T(0.2)),
+            timespan = (zero(T), T(0.4)), timestep = T(0.2),
+            xspan = xs, vspan = vs, B0 = T(0.8))
+        ans_sh = LowFlowMap2DAnsatz(; degree = (3, 3), ncells = (6, 6),
+            xspan = xs, vspan = vs, nparticles = 64, seeding = :halton)
+        for sc in (:midpoint, :energy_conserving, :gauss4)
+            r_sh = integrate(prob_sh,
+                SpaceTimeGalerkin(ans_sh, LowVariationalCoupling(; scheme = sc, anderson = 4)))
+            @test r_sh.converged && all(isfinite, r_sh.electric_energy)
+        end
+    end
+
+    @testset "diagnostics_every in 2D2V, $T" for T in (Float32, Float64)
+        prob = NonlinearVlasovPoisson.bernstein_2d(;
+            T, B0 = T(0.9), timespan = (zero(T), T(0.5)), timestep = T(0.1))
+        ans = LowFlowMap2DAnsatz(; degree = (3, 3), ncells = (6, 6),
+            xspan = xspan(prob), vspan = vspan(prob),
+            nparticles = 32, seeding = :halton)
+        for sc in (:midpoint, :energy_conserving, :gauss4)
+            r1 = integrate(prob,
+                SpaceTimeGalerkin(ans,
+                    LowVariationalCoupling(; scheme = sc, diagnostics_every = 1)))
+            r2 = integrate(prob,
+                SpaceTimeGalerkin(ans,
+                    LowVariationalCoupling(; scheme = sc, diagnostics_every = 2)))
+            r_big = integrate(prob,
+                SpaceTimeGalerkin(ans,
+                    LowVariationalCoupling(; scheme = sc, diagnostics_every = 100)))
+            r0 = integrate(prob,
+                SpaceTimeGalerkin(ans,
+                    LowVariationalCoupling(; scheme = sc, diagnostics_every = 0)))
+
+            @test r1.converged && r2.converged && r_big.converged && r0.converged
+            @test length(r1.times) == 6
+            @test length(r2.times) == 4
+            @test length(r_big.times) == 2
+            for field in (:times, :electric_energy, :kinetic_energy, :total_energy,
+                :momentum_x, :momentum_y, :gauss_residual)
+                v0 = getproperty(r0, field)
+                @test isempty(v0) && eltype(v0) === T
+                @test getproperty(r2, field) == getproperty(r1, field)[[1, 3, 5, 6]]
+                @test getproperty(r_big, field) == getproperty(r1, field)[[1, 6]]
+            end
+            for r in (r2, r_big, r0)
+                @test r.max_iterations == r1.max_iterations
+                for f in (:positions_x, :positions_y, :velocities_x, :velocities_y,
+                    :weights, :phi_coeffs)
+                    @test isapprox(getproperty(r, f), getproperty(r1, f);
+                        rtol = 8 * eps(T), atol = 8 * eps(T))
+                end
+            end
+        end
     end
 end

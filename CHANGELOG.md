@@ -397,6 +397,33 @@ keeping.
 
 ### New Features
 
+- **`LowVariationalCoupling` gains `SpectralOperator` FFT Poisson solves, optional `Anderson`
+  acceleration, and strided `diagnostics_every` in 1D1V, 2D2V, and 3D3V; `[compat]` `SimpleSplines`
+  is raised to `"0.7, 0.8"`.**
+  - `Project.toml` updates `[compat]` `SimpleSplines` to `"0.7, 0.8"` (superseding `"0.4, 0.5, 0.6"`
+    in the earlier `SimpleSplines` 0.4 entry) and `MultisymplecticIntegrators` imports
+    `SpectralOperator` from `SimpleSplines`.
+  - On uniform periodic grids (`UniformMesh` on every spatial axis) with `Float32` or `Float64`,
+    the 1D, 2D, and 3D Low variational Poisson solves and Gauss-residual evaluations dispatch to
+    zero-allocation `SimpleSplines.SpectralOperator` RFFT operators built from exact real symmetric
+    circulant DFT eigenvalues over the full periodic first column (setting each axis's constant
+    stiffness mode to zero per axis so high-aspect-ratio boxes retain long-axis physical modes).
+    Non-uniform `GeneralMesh` axes (including mixed uniform/non-uniform 2D/3D meshes) and 1D
+    `BigFloat` continue to use the dense Bunch–Kaufman and Kronecker eigenbasis solvers.
+  - `LowVariationalCoupling` accepts `anderson::Integer = 0` and `diagnostics_every::Integer = 1`
+    (refusing `Bool`, negative integers, and values above `typemax(Int)` with `ArgumentError`),
+    while existing 3-argument positional and keyword calls keep defaults `anderson = 0` and
+    `diagnostics_every = 1`.
+  - `anderson = 0` runs the existing plain Picard loop unchanged; `anderson ≥ 1` accelerates the
+    displacement fixed-point system across all three dimensions (including `B0 ≠ 0` in 2D) and all
+    three schemes (`:midpoint`, `:energy_conserving`, `:gauss4`) using a `GeometricSolvers.Anderson`
+    solver initialized once per `integrate` call and reused across steps.
+  - `diagnostics_every = k ≥ 1` records step `0`, every multiple of `k`, and the final step
+    `nsteps`, skipping residual products, post-step diagnostic Poisson solves in `:midpoint` and
+    `:gauss4`, and kinetic/momentum reductions on non-diagnostic steps. `diagnostics_every = 0`
+    returns empty `Vector{T}()` histories while keeping the final particle state and `phi_coeffs`
+    identical to `diagnostics_every = 1`.
+
 - **`WarpedSplineAnsatz`, a spline slab on a moving coordinate warp, and its coupling
   `TangentAdjoint`.** The field is `u(t̂, Φ(t̂, ξ)) = ∑ c_{k,j} φ_k(t̂) B_j(ξ)` on the reference
   B-spline basis of `CoMovingSplineAnsatz`, with the warp `Φ(t̂, ξ) = ξ + ∑ g_m(t̂) ψ_m(ξ)`: a

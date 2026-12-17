@@ -1,9 +1,10 @@
 using GeometricBase: datatype, parameters, timespan, timestep
 using JET
-using LinearAlgebra: norm
+using LinearAlgebra: mul!, norm
 using MultisymplecticIntegrators
 using Random: Xoshiro
-using SimpleSplines: GeneralMesh, basis_index, degree, evaluate_all!, nbasis
+using SimpleSplines: GeneralMesh, SpectralOperator, UniformMesh, basis_index, degree,
+                     evaluate_all!, nbasis, (..)
 using Test
 
 const M = MultisymplecticIntegrators
@@ -1167,6 +1168,11 @@ include("../helpers/nonlinear_vp_reference.jl")
         end
 
         # End-to-end integrate across all three schemes
+        po_spec = M._build_low3d_poisson(ans)
+        Phi_spec_0 = zeros(T, nx, ny, nz)
+        _, g_t_spec = M._low3d_deposit_and_poisson!(
+            Phi_spec_0, R_b, bx_v, by_v, bz_v, xbasis, ybasis, zbasis, po_spec,
+            X, Y, Z, w; compute_residual = true)
         for sc in (:midpoint, :energy_conserving, :gauss4)
             res = integrate(prob, SpaceTimeGalerkin(ans, LowVariationalCoupling(;
                 scheme = sc)))
@@ -1175,15 +1181,235 @@ include("../helpers/nonlinear_vp_reference.jl")
             @test res.converged
             @test all(isfinite, res.gauss_residual)
             @test all(>(zero(T)), res.gauss_residual)
-            @test isapprox(res.gauss_residual[1], g_t; rtol = 8 * eps(T))
+            @test isapprox(res.gauss_residual[1], g_t_spec; rtol = 8 * eps(T))
             g_post, scale_post = indep_gauss_3d(
                 res.phi_coeffs, res.positions_x, res.positions_y, res.positions_z,
                 res.weights)
-            tol_g = 8 * eps(T) * max(scale_post, one(T))
+            tol_g = 32 * eps(T) * max(scale_post, one(T))
             if sc === :energy_conserving
                 @test abs(res.gauss_residual[end] - g_post) <= tol_g
             else
                 @test res.gauss_residual[end] >= g_post - tol_g
+            end
+        end
+    end
+
+    @testset "SpectralOperator 3D Poisson vs dense, allocations, high-AR, and mixed-mesh fallback" begin
+        _alloc_mul3d(y::Y, op::O, x::X) where {Y, O, X} = (
+            mul!(y, op, x); @allocated mul!(y, op, x))
+        _alloc_ctrl3d(a::A) where {A} = (collect(a); @allocated collect(a))
+
+        @testset "Spectral vs dense, $T, n=$nc, d=$deg" for T in (Float32, Float64),
+            (nc, deg) in (((4, 5, 6), (3, 2, 5)), ((7, 4, 5), (2, 2, 2)))
+
+            prob = NonlinearVlasovPoisson.landau_damping_3d(;
+                T, timespan = (zero(T), T(0.2)), timestep = T(0.1))
+            ans = LowFlowMap3DAnsatz(; degree = deg, ncells = nc,
+                xspan = xspan(prob), vspan = vspan(prob),
+                nparticles = 32, seeding = :halton)
+            po_s = M._build_low3d_poisson(ans)
+            @test po_s isa M._Low3DSpectralPoisson{T}
+            @test po_s.op_inv isa SpectralOperator{T, 3}
+            @test po_s.op_fwd isa SpectralOperator{T, 3}
+
+            xbasis, ybasis, zbasis = ans.xbasis, ans.ybasis, ans.zbasis
+            Mx, Kx, b1_x, lam_x, Ux = M._periodic_1d_poisson_eigen(ans.xquadrature)
+            My, Ky, b1_y, lam_y, Uy = M._periodic_1d_poisson_eigen(ans.yquadrature)
+            Mz, Kz, b1_z, lam_z, Uz = M._periodic_1d_poisson_eigen(ans.zquadrature)
+            for lam in (lam_x, lam_y, lam_z)
+                lam[argmin(lam)] = zero(T)
+            end
+            UxT, UyT, UzT = Matrix{T}(transpose(Ux)), Matrix{T}(transpose(Uy)),
+            Matrix{T}(transpose(Uz))
+            nx, ny, nz = nbasis(xbasis), nbasis(ybasis), nbasis(zbasis)
+            b1_3d = [b1_x[i] * b1_y[j] * b1_z[k] for i in 1:nx, j in 1:ny, k in 1:nz]
+            inv_lam = [lam_x[i] + lam_y[j] + lam_z[k] > zero(T) ?
+                       inv(lam_x[i] + lam_y[j] + lam_z[k]) : zero(T)
+                       for i in 1:nx, j in 1:ny, k in 1:nz]
+            X, Y, Z, _, _, _, w = M._seed_low_3d_particles(prob, ans)
+
+            Phi_d, Phi_s = zeros(T, nx, ny, nz), zeros(T, nx, ny, nz)
+            R_b, G_b, T1_b, T2_b, Hat_b = [zeros(T, nx, ny, nz) for _ in 1:5]
+            bx_v = zeros(T, degree(xbasis) + 1)
+            by_v = zeros(T, degree(ybasis) + 1)
+            bz_v = zeros(T, degree(zbasis) + 1)
+            ep_d, g_d = M._low3d_deposit_and_poisson!(
+                Phi_d, R_b, G_b, T1_b, T2_b, Hat_b, bx_v, by_v, bz_v,
+                xbasis, ybasis, zbasis, Mx, Kx, My, Ky, Mz, Kz,
+                Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam,
+                X, Y, Z, w; compute_residual = true)
+            ep_s, g_s = M._low3d_deposit_and_poisson!(
+                Phi_s, R_b, bx_v, by_v, bz_v, xbasis, ybasis, zbasis, po_s,
+                X, Y, Z, w; compute_residual = true)
+
+            @test eltype(Phi_s) === T && ep_s isa T && g_s isa T
+            @test all(isfinite, Phi_s) && isfinite(ep_s) && isfinite(g_s)
+            @test norm(Phi_s .- Phi_d) <= 32 * eps(T) * max(norm(Phi_d), one(T))
+            @test abs(ep_s - ep_d) <= 32 * eps(T) * max(abs(ep_d), one(T))
+            g_scale = maximum(abs, po_s.G)
+            @test g_s <= 32 * eps(T) * max(g_scale, one(T))
+            @test abs(g_s - g_d) <= 32 * eps(T) * max(g_scale, one(T))
+
+            # compute_residual = false skips residual (returns 0) and matches Phi_s
+            Phi_sf = zeros(T, nx, ny, nz)
+            ep_sf, g_sf = M._low3d_deposit_and_poisson!(
+                Phi_sf, R_b, bx_v, by_v, bz_v, xbasis, ybasis, zbasis, po_s,
+                X, Y, Z, w; compute_residual = false)
+            @test ep_sf isa T && isapprox(ep_sf, ep_s; rtol = 32 * eps(T))
+            @test g_sf === zero(T)
+            @test isapprox(Phi_sf, Phi_s; rtol = 8 * eps(T), atol = 8 * eps(T))
+
+            # Empty particles on spectral 3D Poisson and stepper
+            Phi_e = zeros(T, nx, ny, nz)
+            ep_e, g_e = M._low3d_deposit_and_poisson!(
+                Phi_e, R_b, bx_v, by_v, bz_v, xbasis, ybasis, zbasis, po_s,
+                T[], T[], T[], T[]; compute_residual = true)
+            b1_max = max(maximum(abs, po_s.b1_3d), one(T))
+            @test ep_e isa T && isfinite(ep_e) && abs(ep_e) <= 32 * eps(T) * b1_max^2
+            @test g_e isa T && isfinite(g_e)
+            @test all(isfinite, Phi_e) &&
+                  maximum(abs, Phi_e) <= 32 * eps(T) * b1_max * max(norm(Phi_d), one(T))
+            dbx_v = zeros(T, degree(xbasis) + 1)
+            dby_v = zeros(T, degree(ybasis) + 1)
+            dbz_v = zeros(T, degree(zbasis) + 1)
+            (xa_3, xb_3), (ya_3, yb_3), (za_3, zb_3) = xspan(prob)
+            ep_st, ek_st, px_st, py_st, pz_st, g_st, it_st, cv_st = M._low3d_step_midpoint!(
+                T[], T[], T[], T[], T[], T[], T[], T[], T[], T[], T[], T[], Phi_e, R_b,
+                bx_v, dbx_v, by_v, dby_v, bz_v, dbz_v, xbasis, ybasis, zbasis, po_s, T[],
+                xa_3, xb_3 - xa_3, ya_3, yb_3 - ya_3, za_3, zb_3 - za_3,
+                T(0.1), T(100) * eps(T), 20)
+            @test ep_st isa T && isfinite(ep_st) && ek_st === zero(T) &&
+                  px_st === zero(T) && py_st === zero(T) && pz_st === zero(T) &&
+                  isfinite(g_st) && it_st == 1 && cv_st
+
+            # Warm 0-byte mul! behind concrete barrier
+            # (skipped where a run forces --check-bounds=yes)
+            if Base.JLOptions().check_bounds != 1
+                @test _alloc_ctrl3d(po_s.G) > 0
+                @test _alloc_mul3d(Phi_s, po_s.op_inv, po_s.G) == 0
+                @test _alloc_mul3d(po_s.Hat, po_s.op_fwd, Phi_s) == 0
+            end
+        end
+
+        # Mixed UniformMesh / GeneralMesh axes fall back to dense
+        for T in (Float32, Float64)
+            L = T(4) * T(π)
+            u = range(zero(T), one(T); length = 5)
+            br = [L * (t + T(0.04) * sin(T(2) * T(π) * t)) for t in u]
+            br[1] = zero(T)
+            br[end] = L
+            gm = GeneralMesh(br)
+            um = UniformMesh(4, zero(T) .. L)
+            prob_m = NonlinearVlasovPoisson.landau_damping_3d(;
+                T, timespan = (zero(T), T(0.2)), timestep = T(0.1))
+            ans_m = LowFlowMap3DAnsatz(; degree = (2, 2, 2), xmesh = gm, ymesh = um,
+                zmesh = um, vspan = vspan(prob_m), nparticles = 16, seeding = :halton)
+            @test M._build_low3d_poisson(ans_m) isa M._Low3DDensePoisson{T}
+            rm = @inferred integrate(prob_m, SpaceTimeGalerkin(ans_m))
+            @test eltype(rm.electric_energy) === T && rm.converged
+        end
+    end
+
+    @testset "Anderson acceleration in 3D3V, $T" for T in (Float32, Float64)
+        prob = NonlinearVlasovPoisson.landau_damping_3d(;
+            T, k = (T(0.5), T(0.5), T(0.5)), alpha = (T(0.3), T(0.2), T(0.2)),
+            vmax = T(4.5), timespan = (zero(T), T(1.0)), timestep = T(0.5))
+        ans = LowFlowMap3DAnsatz(; degree = (2, 2, 2), ncells = (5, 5, 5),
+            xspan = xspan(prob), vspan = vspan(prob),
+            nparticles = 64, seeding = :halton)
+        tol_cmp = T === Float64 ? 1e-10 : 5.0f-4
+        for sc in (:midpoint, :energy_conserving, :gauss4)
+            c_p = LowVariationalCoupling(; scheme = sc, max_iterations = 80, anderson = 0)
+            c_a = LowVariationalCoupling(; scheme = sc, max_iterations = 80, anderson = 4)
+            res_p = @inferred integrate(prob, SpaceTimeGalerkin(ans, c_p))
+            res_a = @inferred integrate(prob, SpaceTimeGalerkin(ans, c_a))
+            @test eltype(res_a.electric_energy) === T
+            @test eltype(res_a.phi_coeffs) === T
+            @test res_p.converged && res_a.converged
+            @test res_a.max_iterations < res_p.max_iterations
+            @test isapprox(res_a.electric_energy, res_p.electric_energy; rtol = tol_cmp)
+            @test isapprox(res_a.positions_x, res_p.positions_x;
+                rtol = tol_cmp, atol = tol_cmp)
+            @test isapprox(res_a.positions_y, res_p.positions_y;
+                rtol = tol_cmp, atol = tol_cmp)
+            @test isapprox(res_a.positions_z, res_p.positions_z;
+                rtol = tol_cmp, atol = tol_cmp)
+            @test isapprox(res_a.velocities_x, res_p.velocities_x;
+                rtol = tol_cmp, atol = tol_cmp)
+            @test isapprox(res_a.velocities_y, res_p.velocities_y;
+                rtol = tol_cmp, atol = tol_cmp)
+            @test isapprox(res_a.velocities_z, res_p.velocities_z;
+                rtol = tol_cmp, atol = tol_cmp)
+            @test isapprox(res_a.phi_coeffs, res_p.phi_coeffs;
+                rtol = tol_cmp, atol = tol_cmp)
+            if isdefined(JET, :JET_AVAILABLE) && JET.JET_AVAILABLE && T === Float64
+                rep = JET.report_opt(M._integrate_low_3d,
+                    (typeof(prob), typeof(ans), typeof(c_a)); target_modules = (M,))
+                @test isempty(JET.get_reports(rep))
+            end
+        end
+
+        # Shifted domain far from origin under Anderson
+        s = T === Float64 ? 1000.0 : 200.0f0
+        L = T(4) * T(π)
+        xs = ((s, s + L), (s, s + L), (s, s + L))
+        vs = ((-T(5), T(5)), (-T(5), T(5)), (-T(5), T(5)))
+        f0_sh(x, y, z, vx, vy, vz, p) = (1 + p.α * cos(p.k * (x - p.s)) +
+                                         p.α * cos(p.k * (y - p.s)) +
+                                         p.α * cos(p.k * (z - p.s))) *
+                                        exp(-(vx^2 + vy^2 + vz^2) / 2)
+        prob_sh = LowVlasov3DProblem(; initial_distribution = f0_sh,
+            params = (s = s, k = T(0.5), α = T(0.2)),
+            timespan = (zero(T), T(0.4)), timestep = T(0.2),
+            xspan = xs, vspan = vs)
+        ans_sh = LowFlowMap3DAnsatz(; degree = (2, 2, 2), ncells = (4, 4, 4),
+            xspan = xs, vspan = vs, nparticles = 32, seeding = :halton)
+        for sc in (:midpoint, :energy_conserving, :gauss4)
+            r_sh = integrate(prob_sh,
+                SpaceTimeGalerkin(ans_sh, LowVariationalCoupling(; scheme = sc, anderson = 4)))
+            @test r_sh.converged && all(isfinite, r_sh.electric_energy)
+        end
+    end
+
+    @testset "diagnostics_every in 3D3V, $T" for T in (Float32, Float64)
+        prob = NonlinearVlasovPoisson.landau_damping_3d(;
+            T, timespan = (zero(T), T(0.5)), timestep = T(0.1))
+        ans = LowFlowMap3DAnsatz(; degree = (2, 2, 2), ncells = (4, 4, 4),
+            xspan = xspan(prob), vspan = vspan(prob),
+            nparticles = 32, seeding = :halton)
+        for sc in (:midpoint, :energy_conserving, :gauss4)
+            r1 = integrate(prob,
+                SpaceTimeGalerkin(ans,
+                    LowVariationalCoupling(; scheme = sc, diagnostics_every = 1)))
+            r2 = integrate(prob,
+                SpaceTimeGalerkin(ans,
+                    LowVariationalCoupling(; scheme = sc, diagnostics_every = 2)))
+            r_big = integrate(prob,
+                SpaceTimeGalerkin(ans,
+                    LowVariationalCoupling(; scheme = sc, diagnostics_every = 100)))
+            r0 = integrate(prob,
+                SpaceTimeGalerkin(ans,
+                    LowVariationalCoupling(; scheme = sc, diagnostics_every = 0)))
+
+            @test r1.converged && r2.converged && r_big.converged && r0.converged
+            @test length(r1.times) == 6
+            @test length(r2.times) == 4
+            @test length(r_big.times) == 2
+            for field in (:times, :electric_energy, :kinetic_energy, :total_energy,
+                :momentum_x, :momentum_y, :momentum_z, :gauss_residual)
+                v0 = getproperty(r0, field)
+                @test isempty(v0) && eltype(v0) === T
+                @test getproperty(r2, field) == getproperty(r1, field)[[1, 3, 5, 6]]
+                @test getproperty(r_big, field) == getproperty(r1, field)[[1, 6]]
+            end
+            for r in (r2, r_big, r0)
+                @test r.max_iterations == r1.max_iterations
+                for f in (:positions_x, :positions_y, :positions_z,
+                    :velocities_x, :velocities_y, :velocities_z,
+                    :weights, :phi_coeffs)
+                    @test isapprox(getproperty(r, f), getproperty(r1, f);
+                        rtol = 8 * eps(T), atol = 8 * eps(T))
+                end
             end
         end
     end

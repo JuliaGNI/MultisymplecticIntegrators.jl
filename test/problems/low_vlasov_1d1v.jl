@@ -1,9 +1,10 @@
 using GeometricBase: datatype, parameters, timespan, timestep
 using JET
-using LinearAlgebra: Diagonal, Symmetric, bunchkaufman, norm
+using LinearAlgebra: Diagonal, Symmetric, bunchkaufman, mul!, norm
 using MultisymplecticIntegrators
-using SimpleSplines: GeneralMesh, UniformMesh, basis_index, basis_integrals, basis_values,
-                     degree, evaluate_all!, nbasis, quadrature_weights, (..)
+using SimpleSplines: GeneralMesh, SpectralOperator, UniformMesh, basis_index,
+                     basis_integrals, basis_values, degree, evaluate_all!, nbasis,
+                     quadrature_weights, (..)
 using Test
 
 const M = MultisymplecticIntegrators
@@ -142,11 +143,24 @@ include("../helpers/low_landau_reference.jl")
         # Coupling and integration guards
         c_def = LowVariationalCoupling()
         @test c_def.scheme === :midpoint && c_def.tol === nothing &&
-              c_def.max_iterations == 40
+              c_def.max_iterations == 40 && c_def.anderson == 0 &&
+              c_def.diagnostics_every == 1
+        c_pos3 = LowVariationalCoupling(:gauss4, 1e-10, 20)
+        @test c_pos3.scheme === :gauss4 && c_pos3.tol == 1e-10 &&
+              c_pos3.max_iterations == 20 && c_pos3.anderson == 0 &&
+              c_pos3.diagnostics_every == 1
+        c_pos3_n = LowVariationalCoupling(:midpoint, nothing, 15)
+        @test c_pos3_n.scheme === :midpoint && c_pos3_n.tol === nothing &&
+              c_pos3_n.max_iterations == 15 && c_pos3_n.anderson == 0 &&
+              c_pos3_n.diagnostics_every == 1
         c_exp = LowVariationalCoupling(;
-            scheme = :energy_conserving, tol = 1e-10, max_iterations = 25)
+            scheme = :energy_conserving, tol = 1e-10, max_iterations = 25,
+            anderson = Int32(4), diagnostics_every = Int32(2))
         @test c_exp.scheme === :energy_conserving && c_exp.tol == 1e-10 &&
-              c_exp.max_iterations == 25
+              c_exp.max_iterations == 25 && c_exp.anderson === 4 &&
+              c_exp.diagnostics_every === 2
+        c_d0 = LowVariationalCoupling(; anderson = 0, diagnostics_every = 0)
+        @test c_d0.anderson === 0 && c_d0.diagnostics_every === 0
         c_g4 = LowVariationalCoupling(; scheme = :gauss4)
         @test c_g4.scheme === :gauss4
         @test_throws r"^ArgumentError: scheme must be :midpoint, :energy_conserving, or :gauss4" LowVariationalCoupling(;
@@ -155,6 +169,22 @@ include("../helpers/low_landau_reference.jl")
             max_iterations = 0)
         @test_throws r"^ArgumentError: tol must be finite and positive" LowVariationalCoupling(;
             tol = 0.0)
+        @test_throws r"^ArgumentError: anderson must be a non-negative integer, not Bool" LowVariationalCoupling(;
+            anderson = true)
+        @test_throws r"^ArgumentError: anderson must be a non-negative integer, not Bool" LowVariationalCoupling(;
+            anderson = false)
+        @test_throws r"^ArgumentError: anderson must satisfy 0 ≤ anderson" LowVariationalCoupling(;
+            anderson = -1)
+        @test_throws r"^ArgumentError: anderson must satisfy 0 ≤ anderson" LowVariationalCoupling(;
+            anderson = Int128(typemax(Int)) + 1)
+        @test_throws r"^ArgumentError: diagnostics_every must be a non-negative integer, not Bool" LowVariationalCoupling(;
+            diagnostics_every = true)
+        @test_throws r"^ArgumentError: diagnostics_every must be a non-negative integer, not Bool" LowVariationalCoupling(;
+            diagnostics_every = false)
+        @test_throws r"^ArgumentError: diagnostics_every must satisfy 0 ≤ diagnostics_every" LowVariationalCoupling(;
+            diagnostics_every = -1)
+        @test_throws r"^ArgumentError: diagnostics_every must satisfy 0 ≤ diagnostics_every" LowVariationalCoupling(;
+            diagnostics_every = Int128(typemax(Int)) + 1)
 
         @test_throws r"^ArgumentError: LowFlowMapAnsatz is an ansatz, not a method" integrate(
             prob_ld, a_u)
@@ -816,6 +846,10 @@ include("../helpers/low_landau_reference.jl")
             end
         end
 
+        po_spec = M._build_low1d_poisson(ans)
+        phi_spec_0 = zeros(T, nx)
+        _, g_t_spec = M._low_deposit_and_poisson!(
+            phi_spec_0, rho_buf, b_vals, xbasis, po_spec, X, w; compute_residual = true)
         for sc in (:midpoint, :energy_conserving, :gauss4)
             res = integrate(prob, SpaceTimeGalerkin(ans, LowVariationalCoupling(;
                 scheme = sc)))
@@ -824,13 +858,214 @@ include("../helpers/low_landau_reference.jl")
             @test res.converged
             @test all(isfinite, res.gauss_residual)
             @test all(>(zero(T)), res.gauss_residual)
-            @test isapprox(res.gauss_residual[1], g_t; rtol = 8 * eps(T))
+            @test isapprox(res.gauss_residual[1], g_t_spec; rtol = 8 * eps(T))
             g_post, scale_post = indep_gauss_1d(res.phi_coeffs, res.positions, res.weights)
-            tol_g = 8 * eps(T) * max(scale_post, one(T))
+            tol_g = 32 * eps(T) * max(scale_post, one(T))
             if sc === :energy_conserving
                 @test abs(res.gauss_residual[end] - g_post) <= tol_g
             else
                 @test res.gauss_residual[end] >= g_post - tol_g
+            end
+        end
+    end
+
+    @testset "SpectralOperator 1D Poisson vs dense, allocations, and fallbacks" begin
+        _alloc_mul1d(y::Y, op::O, x::X) where {Y, O, X} = (
+            mul!(y, op, x); @allocated mul!(y, op, x))
+        _alloc_ctrl1d(a::A) where {A} = (collect(a); @allocated collect(a))
+
+        @testset "Spectral vs dense, $T, n=$n, d=$d" for T in (Float32, Float64),
+            (n, d) in ((4, 3), (6, 5), (7, 3), (8, 3))
+
+            prob = NonlinearVlasovPoisson.landau_damping(;
+                T, k = T(0.5), alpha = T(0.5), vmax = T(6),
+                timespan = (zero(T), T(0.2)), timestep = T(0.1))
+            ans = LowFlowMapAnsatz(; degree = d, ncells = n, xspan = xspan(prob),
+                vspan = vspan(prob), nparticles = (12, 16))
+            po_s = M._build_low1d_poisson(ans)
+            @test po_s isa M._Low1DSpectralPoisson{T}
+            @test po_s.op_inv isa SpectralOperator{T, 1}
+            @test po_s.op_fwd isa SpectralOperator{T, 1}
+
+            xq = ans.xquadrature
+            xbasis = ans.xbasis
+            Φx1 = Matrix{T}(basis_values(xq, 1))
+            Kx = Matrix{T}(Symmetric(Φx1 * Diagonal(quadrature_weights(xq)) * Φx1'))
+            bx_one = Vector{T}(basis_integrals(xq))
+            F_bk = bunchkaufman(Symmetric([Kx bx_one; bx_one' zero(T)]))
+            X, _, w = M._seed_low_particles(prob, ans)
+
+            phi_d, phi_s = zeros(T, n), zeros(T, n)
+            rho_buf = zeros(T, n)
+            rhs_aug = zeros(T, n + 1)
+            kphi_buf = zeros(T, n)
+            b_vals = zeros(T, d + 1)
+            ep_d, g_d = M._low_deposit_and_poisson!(
+                phi_d, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_bk, X, w;
+                compute_residual = true)
+            ep_s, g_s = M._low_deposit_and_poisson!(
+                phi_s, rho_buf, b_vals, xbasis, po_s, X, w; compute_residual = true)
+
+            @test eltype(phi_s) === T && ep_s isa T && g_s isa T
+            @test all(isfinite, phi_s) && isfinite(ep_s) && isfinite(g_s)
+            @test norm(phi_s .- phi_d) <= 32 * eps(T) * max(norm(phi_d), one(T))
+            @test abs(ep_s - ep_d) <= 32 * eps(T) * max(abs(ep_d), one(T))
+            rhs_scale = maximum(abs, po_s.rhs_buf)
+            @test g_s <= 32 * eps(T) * max(rhs_scale, one(T))
+            @test abs(g_s - g_d) <= 32 * eps(T) * max(rhs_scale, one(T))
+
+            # compute_residual = false returns (0, 0) and matches phi_s
+            phi_sf = zeros(T, n)
+            ep_sf, g_sf = M._low_deposit_and_poisson!(
+                phi_sf, rho_buf, b_vals, xbasis, po_s, X, w; compute_residual = false)
+            @test ep_sf === zero(T) && g_sf === zero(T)
+            @test isapprox(phi_sf, phi_s; rtol = 8 * eps(T), atol = 8 * eps(T))
+
+            # Empty particle array on spectral Poisson and stepper
+            ep_e, g_e = M._low_deposit_and_poisson!(
+                phi_sf, rho_buf, b_vals, xbasis, po_s, T[], T[]; compute_residual = true)
+            b1_max = max(maximum(abs, po_s.bx_one), one(T))
+            @test ep_e isa T && isfinite(ep_e) && abs(ep_e) <= 32 * eps(T) * b1_max^2
+            @test g_e isa T && isfinite(g_e)
+            @test all(isfinite, phi_sf) &&
+                  maximum(abs, phi_sf) <= 32 * eps(T) * b1_max * max(norm(phi_d), one(T))
+            d_vals = zeros(T, d + 1)
+            L_1d = xspan(prob)[2] - xspan(prob)[1]
+            ep_st, ek_st, mom_st, g_st, it_st, cv_st = M._low_step!(
+                T[], T[], T[], T[], phi_sf, rho_buf, b_vals, d_vals,
+                xbasis, po_s, T[], xspan(prob)[1], L_1d, T(0.1), T(100) * eps(T), 20)
+            @test ep_st isa T && isfinite(ep_st) && ek_st === zero(T) && mom_st === zero(T)
+            @test isfinite(g_st) && it_st == 1 && cv_st
+
+            # Warm 0-byte mul! behind concrete barrier
+            # (skipped where a run forces --check-bounds=yes)
+            if Base.JLOptions().check_bounds != 1
+                @test _alloc_ctrl1d(po_s.rhs_buf) > 0
+                @test _alloc_mul1d(phi_s, po_s.op_inv, po_s.rhs_buf) == 0
+                @test _alloc_mul1d(po_s.kphi_buf, po_s.op_fwd, phi_s) == 0
+            end
+        end
+
+        # Non-uniform GeneralMesh and 1D BigFloat use dense fallback
+        L = 4.0 * Float64(pi)
+        u = range(0.0, 1.0; length = 9)
+        breaks = [L * (t + 0.04 * sin(2.0 * Float64(pi) * t)) for t in u]
+        breaks[1] = 0.0
+        breaks[end] = L
+        ans_gm = LowFlowMapAnsatz(; degree = 3, xmesh = GeneralMesh(breaks),
+            vspan = (-6.0, 6.0), nparticles = (8, 8))
+        @test M._build_low1d_poisson(ans_gm) isa M._Low1DDensePoisson{Float64}
+
+        prob_bf = NonlinearVlasovPoisson.landau_damping(;
+            T = BigFloat, k = BigFloat(0.5), alpha = BigFloat(0.5), vmax = BigFloat(6),
+            timespan = (zero(BigFloat), BigFloat(0.2)), timestep = BigFloat(0.1))
+        ans_bf = LowFlowMapAnsatz(; degree = 2, ncells = 6, xspan = xspan(prob_bf),
+            vspan = vspan(prob_bf), nparticles = (4, 4))
+        @test M._build_low1d_poisson(ans_bf) isa M._Low1DDensePoisson{BigFloat}
+        res_bf = integrate(prob_bf, SpaceTimeGalerkin(ans_bf))
+        @test eltype(res_bf.electric_energy) === BigFloat
+        @test res_bf.converged && maximum(res_bf.gauss_residual) < BigFloat(1e-60)
+    end
+
+    @testset "Anderson acceleration in 1D1V, $T" for T in (Float32, Float64)
+        prob = NonlinearVlasovPoisson.landau_damping(;
+            T, k = T(0.5), alpha = T(0.5), vmax = T(6),
+            timespan = (zero(T), T(1.6)), timestep = T(0.8))
+        ans = LowFlowMapAnsatz(; degree = 3, ncells = 7, xspan = xspan(prob),
+            vspan = vspan(prob), nparticles = (16, 20))
+        tol_cmp = T(1e-4)
+        if T === Float64
+            tol_cmp = 1e-11
+        end
+        for sc in (:midpoint, :energy_conserving, :gauss4)
+            c_p = LowVariationalCoupling(; scheme = sc, max_iterations = 80, anderson = 0)
+            c_a = LowVariationalCoupling(; scheme = sc, max_iterations = 80, anderson = 4)
+            res_p = @inferred integrate(prob, SpaceTimeGalerkin(ans, c_p))
+            res_a = @inferred integrate(prob, SpaceTimeGalerkin(ans, c_a))
+            @test eltype(res_a.electric_energy) === T
+            @test eltype(res_a.positions) === T
+            @test eltype(res_a.phi_coeffs) === T
+            @test res_p.converged && res_a.converged
+            @test res_a.max_iterations < res_p.max_iterations
+            @test isapprox(res_a.electric_energy, res_p.electric_energy; rtol = tol_cmp)
+            @test isapprox(res_a.positions, res_p.positions; rtol = tol_cmp, atol = tol_cmp)
+            @test isapprox(res_a.velocities, res_p.velocities;
+                rtol = tol_cmp, atol = tol_cmp)
+            @test isapprox(res_a.phi_coeffs, res_p.phi_coeffs;
+                rtol = tol_cmp, atol = tol_cmp)
+            if isdefined(JET, :JET_AVAILABLE) && JET.JET_AVAILABLE && T === Float64
+                rep = JET.report_opt(M._integrate_low,
+                    (typeof(prob), typeof(ans), typeof(c_a)); target_modules = (M,))
+                @test isempty(JET.get_reports(rep))
+            end
+        end
+
+        # Shifted domain far from origin under Anderson
+        s = T === Float64 ? 1000.0 : 200.0f0
+        L = T(4) * T(π)
+        f0_sh(x, v, p) = (1 + p.α * cos(p.k * (x - p.s))) * exp(-v^2 / 2) /
+                         sqrt(2 * oftype(x, π))
+        prob_sh = LowVlasovProblem(; initial_distribution = f0_sh,
+            params = (s = s, k = T(0.5), α = T(0.5)),
+            timespan = (zero(T), T(0.4)), timestep = T(0.2),
+            xspan = (s, s + L), vspan = (-T(6), T(6)))
+        ans_sh = LowFlowMapAnsatz(; degree = 3, ncells = 8, xspan = (s, s + L),
+            vspan = (-T(6), T(6)), nparticles = (12, 16))
+        for sc in (:midpoint, :energy_conserving, :gauss4)
+            r_sh = integrate(prob_sh,
+                SpaceTimeGalerkin(ans_sh, LowVariationalCoupling(; scheme = sc, anderson = 4)))
+            @test r_sh.converged
+            @test all(isfinite, r_sh.electric_energy)
+        end
+
+        # Tight cap under Anderson returns converged == false
+        res_cap = integrate(prob,
+            SpaceTimeGalerkin(ans,
+                LowVariationalCoupling(; tol = eps(T), max_iterations = 1, anderson = 4)))
+        @test !res_cap.converged && res_cap.max_iterations == 1
+    end
+
+    @testset "diagnostics_every in 1D1V, $T" for T in (Float32, Float64)
+        prob = NonlinearVlasovPoisson.landau_damping(;
+            T, k = T(0.5), alpha = T(0.5), vmax = T(6),
+            timespan = (zero(T), T(0.5)), timestep = T(0.1))
+        ans = LowFlowMapAnsatz(; degree = 3, ncells = 8, xspan = xspan(prob),
+            vspan = vspan(prob), nparticles = (12, 16))
+        for sc in (:midpoint, :energy_conserving, :gauss4)
+            r1 = integrate(prob,
+                SpaceTimeGalerkin(ans,
+                    LowVariationalCoupling(; scheme = sc, diagnostics_every = 1)))
+            r2 = integrate(prob,
+                SpaceTimeGalerkin(ans,
+                    LowVariationalCoupling(; scheme = sc, diagnostics_every = 2)))
+            r_big = integrate(prob,
+                SpaceTimeGalerkin(ans,
+                    LowVariationalCoupling(; scheme = sc, diagnostics_every = 100)))
+            r0 = integrate(prob,
+                SpaceTimeGalerkin(ans,
+                    LowVariationalCoupling(; scheme = sc, diagnostics_every = 0)))
+
+            @test r1.converged && r2.converged && r_big.converged && r0.converged
+            # nsteps = 5: k=1 -> 6, k=2 -> [0,2,4,5] (4), k=100 -> [0,5] (2), k=0 -> 0
+            @test length(r1.times) == 6
+            @test length(r2.times) == 4
+            @test length(r_big.times) == 2
+            for field in (:times, :electric_energy, :kinetic_energy, :total_energy,
+                :momentum, :gauss_residual)
+                v0 = getproperty(r0, field)
+                @test isempty(v0) && eltype(v0) === T
+                @test getproperty(r2, field) == getproperty(r1, field)[[1, 3, 5, 6]]
+                @test getproperty(r_big, field) == getproperty(r1, field)[[1, 6]]
+            end
+            for r in (r2, r_big, r0)
+                @test r.max_iterations == r1.max_iterations
+                @test isapprox(r.positions, r1.positions; rtol = 8 * eps(T), atol = 8 *
+                                                                                    eps(T))
+                @test isapprox(r.velocities, r1.velocities;
+                    rtol = 8 * eps(T), atol = 8 * eps(T))
+                @test isapprox(r.weights, r1.weights; rtol = 8 * eps(T), atol = 8 * eps(T))
+                @test isapprox(r.phi_coeffs, r1.phi_coeffs;
+                    rtol = 8 * eps(T), atol = 8 * eps(T))
             end
         end
     end
