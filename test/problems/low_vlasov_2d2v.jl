@@ -1222,7 +1222,7 @@ include("../helpers/nonlinear_vp_reference.jl")
                 @test isapprox(res_a.phi_coeffs, res_p.phi_coeffs;
                     rtol = tol_cmp, atol = tol_cmp)
                 if isdefined(JET, :JET_AVAILABLE) && JET.JET_AVAILABLE &&
-                   T === Float64 && B0_val == zero(T)
+                   B0_val == zero(T)
                     rep = JET.report_opt(M._integrate_low_2d,
                         (typeof(prob), typeof(ans), typeof(c_a)); target_modules = (M,))
                     @test isempty(JET.get_reports(rep))
@@ -1249,6 +1249,12 @@ include("../helpers/nonlinear_vp_reference.jl")
                 SpaceTimeGalerkin(ans_sh, LowVariationalCoupling(; scheme = sc, anderson = 4)))
             @test r_sh.converged && all(isfinite, r_sh.electric_energy)
         end
+
+        # Tight cap under Anderson returns converged == false
+        res_cap = integrate(prob_sh,
+            SpaceTimeGalerkin(ans_sh,
+                LowVariationalCoupling(; tol = eps(T), max_iterations = 1, anderson = 4)))
+        @test !res_cap.converged && res_cap.max_iterations == 1
     end
 
     @testset "diagnostics_every in 2D2V, $T" for T in (Float32, Float64)
@@ -1287,6 +1293,35 @@ include("../helpers/nonlinear_vp_reference.jl")
                 for f in (:positions_x, :positions_y, :velocities_x, :velocities_y,
                     :weights, :phi_coeffs)
                     @test isapprox(getproperty(r, f), getproperty(r1, f);
+                        rtol = 8 * eps(T), atol = 8 * eps(T))
+                end
+            end
+
+            # Combined anderson >= 1 with diagnostics_every in (0, 2)
+            ra1 = integrate(prob,
+                SpaceTimeGalerkin(ans,
+                    LowVariationalCoupling(; scheme = sc, anderson = 4,
+                        diagnostics_every = 1)))
+            ra2 = integrate(prob,
+                SpaceTimeGalerkin(ans,
+                    LowVariationalCoupling(; scheme = sc, anderson = 4,
+                        diagnostics_every = 2)))
+            ra0 = integrate(prob,
+                SpaceTimeGalerkin(ans,
+                    LowVariationalCoupling(; scheme = sc, anderson = 4,
+                        diagnostics_every = 0)))
+            @test ra1.converged && ra2.converged && ra0.converged
+            @test length(ra2.times) == 4 && isempty(ra0.times) && eltype(ra0.times) === T
+            for field in (:times, :electric_energy, :kinetic_energy, :total_energy,
+                :momentum_x, :momentum_y, :gauss_residual)
+                @test isempty(getproperty(ra0, field)) &&
+                      eltype(getproperty(ra0, field)) === T
+                @test getproperty(ra2, field) == getproperty(ra1, field)[[1, 3, 5, 6]]
+            end
+            for r in (ra2, ra0)
+                for f in (:positions_x, :positions_y, :velocities_x, :velocities_y,
+                    :phi_coeffs)
+                    @test isapprox(getproperty(r, f), getproperty(ra1, f);
                         rtol = 8 * eps(T), atol = 8 * eps(T))
                 end
             end

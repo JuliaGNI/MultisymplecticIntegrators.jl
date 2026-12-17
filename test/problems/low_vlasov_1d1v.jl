@@ -153,6 +153,18 @@ include("../helpers/low_landau_reference.jl")
         @test c_pos3_n.scheme === :midpoint && c_pos3_n.tol === nothing &&
               c_pos3_n.max_iterations == 15 && c_pos3_n.anderson == 0 &&
               c_pos3_n.diagnostics_every == 1
+        c_pos5 = LowVariationalCoupling(:gauss4, 1e-10, 20, Int32(4), Int32(2))
+        @test c_pos5.scheme === :gauss4 && c_pos5.tol === 1e-10 &&
+              c_pos5.max_iterations == 20 && c_pos5.anderson === 4 &&
+              c_pos5.diagnostics_every === 2
+        c_pos5_n = LowVariationalCoupling(:midpoint, nothing, 15, 0, 0)
+        @test c_pos5_n.scheme === :midpoint && c_pos5_n.tol === nothing &&
+              c_pos5_n.max_iterations == 15 && c_pos5_n.anderson === 0 &&
+              c_pos5_n.diagnostics_every === 0
+        @test_throws r"^ArgumentError: anderson must satisfy 0 ≤ anderson" LowVariationalCoupling(
+            :midpoint, nothing, 15, -1, 1)
+        @test_throws r"^ArgumentError: diagnostics_every must satisfy 0 ≤ diagnostics_every" LowVariationalCoupling(
+            :midpoint, nothing, 15, 0, -1)
         c_exp = LowVariationalCoupling(;
             scheme = :energy_conserving, tol = 1e-10, max_iterations = 25,
             anderson = Int32(4), diagnostics_every = Int32(2))
@@ -165,8 +177,22 @@ include("../helpers/low_landau_reference.jl")
         @test c_g4.scheme === :gauss4
         @test_throws r"^ArgumentError: scheme must be :midpoint, :energy_conserving, or :gauss4" LowVariationalCoupling(;
             scheme = :rk4)
+        @test_throws r"^ArgumentError: max_iterations must be a positive integer, not Bool" LowVariationalCoupling(;
+            max_iterations = true)
+        @test_throws r"^ArgumentError: max_iterations must be a positive integer, not Bool" LowVariationalCoupling(;
+            max_iterations = false)
         @test_throws r"^ArgumentError: max_iterations must be ≥ 1" LowVariationalCoupling(;
             max_iterations = 0)
+        @test_throws r"^ArgumentError: max_iterations must be ≥ 1" LowVariationalCoupling(;
+            max_iterations = Int128(typemax(Int)) + 1)
+        for T in (Float32, Float64)
+            o1 = M._low_anderson_options(T, T(1e-5), 1)
+            @test o1.max_iterations == Int32(1)
+            o_max32 = M._low_anderson_options(T, T(1e-5), Int(typemax(Int32)))
+            @test o_max32.max_iterations == typemax(Int32)
+            o_over = M._low_anderson_options(T, T(1e-5), Int(typemax(Int32)) + 1)
+            @test o_over.max_iterations == typemax(Int32)
+        end
         @test_throws r"^ArgumentError: tol must be finite and positive" LowVariationalCoupling(;
             tol = 0.0)
         @test_throws r"^ArgumentError: anderson must be a non-negative integer, not Bool" LowVariationalCoupling(;
@@ -946,6 +972,20 @@ include("../helpers/low_landau_reference.jl")
             end
         end
 
+        # Float32 circulant DFT eigenvalues at larger grids stay accurate to Float64 truth
+        for nx in (64, 128)
+            ans32 = LowFlowMapAnsatz(; degree = 2, ncells = nx,
+                xspan = (0.0f0, Float32(4π)), vspan = (-6.0f0, 6.0f0), nparticles = (2, 2))
+            ans64 = LowFlowMapAnsatz(; degree = 2, ncells = nx,
+                xspan = (0.0, 4.0 * Float64(π)), vspan = (-6.0, 6.0), nparticles = (2, 2))
+            Mh32, Kh32, _ = M._periodic_1d_circulant_eigen(ans32.xquadrature)
+            Mh64, Kh64, _ = M._periodic_1d_circulant_eigen(ans64.xquadrature)
+            @test eltype(Mh32) === Float32 && eltype(Kh32) === Float32
+            @test isapprox(Float64(Kh32[2]), Kh64[2]; rtol = 8 * eps(Float32))
+            @test maximum(abs.(Float64.(Mh32) .- Mh64)) <=
+                  8 * eps(Float32) * maximum(abs, Mh64)
+        end
+
         # Non-uniform GeneralMesh and 1D BigFloat use dense fallback
         L = 4.0 * Float64(pi)
         u = range(0.0, 1.0; length = 9)
@@ -993,7 +1033,7 @@ include("../helpers/low_landau_reference.jl")
                 rtol = tol_cmp, atol = tol_cmp)
             @test isapprox(res_a.phi_coeffs, res_p.phi_coeffs;
                 rtol = tol_cmp, atol = tol_cmp)
-            if isdefined(JET, :JET_AVAILABLE) && JET.JET_AVAILABLE && T === Float64
+            if isdefined(JET, :JET_AVAILABLE) && JET.JET_AVAILABLE
                 rep = JET.report_opt(M._integrate_low,
                     (typeof(prob), typeof(ans), typeof(c_a)); target_modules = (M,))
                 @test isempty(JET.get_reports(rep))
@@ -1065,6 +1105,36 @@ include("../helpers/low_landau_reference.jl")
                     rtol = 8 * eps(T), atol = 8 * eps(T))
                 @test isapprox(r.weights, r1.weights; rtol = 8 * eps(T), atol = 8 * eps(T))
                 @test isapprox(r.phi_coeffs, r1.phi_coeffs;
+                    rtol = 8 * eps(T), atol = 8 * eps(T))
+            end
+
+            # Combined anderson >= 1 with diagnostics_every in (0, 2)
+            ra1 = integrate(prob,
+                SpaceTimeGalerkin(ans,
+                    LowVariationalCoupling(; scheme = sc, anderson = 4,
+                        diagnostics_every = 1)))
+            ra2 = integrate(prob,
+                SpaceTimeGalerkin(ans,
+                    LowVariationalCoupling(; scheme = sc, anderson = 4,
+                        diagnostics_every = 2)))
+            ra0 = integrate(prob,
+                SpaceTimeGalerkin(ans,
+                    LowVariationalCoupling(; scheme = sc, anderson = 4,
+                        diagnostics_every = 0)))
+            @test ra1.converged && ra2.converged && ra0.converged
+            @test length(ra2.times) == 4 && isempty(ra0.times) && eltype(ra0.times) === T
+            for field in (:times, :electric_energy, :kinetic_energy, :total_energy,
+                :momentum, :gauss_residual)
+                @test isempty(getproperty(ra0, field)) &&
+                      eltype(getproperty(ra0, field)) === T
+                @test getproperty(ra2, field) == getproperty(ra1, field)[[1, 3, 5, 6]]
+            end
+            for r in (ra2, ra0)
+                @test isapprox(r.positions, ra1.positions;
+                    rtol = 8 * eps(T), atol = 8 * eps(T))
+                @test isapprox(r.velocities, ra1.velocities;
+                    rtol = 8 * eps(T), atol = 8 * eps(T))
+                @test isapprox(r.phi_coeffs, ra1.phi_coeffs;
                     rtol = 8 * eps(T), atol = 8 * eps(T))
             end
         end

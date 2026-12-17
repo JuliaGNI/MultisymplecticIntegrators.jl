@@ -297,32 +297,9 @@ function _low2d_deposit_and_poisson!(
             end
         end
     end
-    G = poisson.G
-    b1_2d = poisson.b1_2d
-    @inbounds for idx in eachindex(G, b1_2d, R)
-        G[idx] = b1_2d[idx] - R[idx]
-    end
-    mul!(Phi, poisson.op_inv, G)
-    if !compute_residual
-        ep = zero(T)
-        @inbounds for idx in eachindex(Phi, G)
-            ep += Phi[idx] * G[idx]
-        end
-        return T(0.5) * ep, zero(T)
-    end
-    Hat = poisson.Hat
-    mul!(Hat, poisson.op_fwd, Phi)
-    ep = zero(T)
-    g_res = zero(T)
-    @inbounds for idx in eachindex(Phi, Hat, G)
-        hval = Hat[idx]
-        r = abs(hval - G[idx])
-        if r > g_res
-            g_res = r
-        end
-        ep += Phi[idx] * hval
-    end
-    return T(0.5) * ep, g_res
+    return _low_nd_spectral_poisson_solve!(
+        Phi, R, poisson.b1_2d, poisson.G, poisson.Hat,
+        poisson.op_inv, poisson.op_fwd, compute_residual)
 end
 
 # Evaluate `∇ϕ(x, y) = (∂ₓϕ, ∂_yϕ)` at a single point with zero heap allocations.
@@ -1097,6 +1074,24 @@ function _integrate_low_2d(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DAnsatz
         problem, a, poisson, t0, h, nsteps, tol, max_iters, scheme, diag_ev, Val(M))
 end
 
+@inline function _low2d_record_diag!(
+        times::Vector{T}, electric_energy::Vector{T}, kinetic_energy::Vector{T},
+        total_energy::Vector{T}, momentum_x::Vector{T}, momentum_y::Vector{T},
+        gauss_residual::Vector{T}, rec_idx::Int, t::T, ep::T, ek::T,
+        px::T, py::T, step_g::T) where {T <: AbstractFloat}
+    idx = rec_idx + 1
+    @inbounds begin
+        times[idx] = t
+        electric_energy[idx] = ep
+        kinetic_energy[idx] = ek
+        total_energy[idx] = ek + ep
+        momentum_x[idx] = px
+        momentum_y[idx] = py
+        gauss_residual[idx] = step_g
+    end
+    return idx
+end
+
 function _integrate_low_2d_run!(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DAnsatz{T},
         poisson::PO, t0::T, h::T, nsteps::Int, tol::T, max_iters::Int,
         scheme::Symbol, diag_ev::Int, ::Val{M}) where {T <: AbstractFloat, PO, M}
@@ -1162,19 +1157,12 @@ function _integrate_low_2d_run!(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DA
                     X, Y, Vx, Vy, Xb, Yb, Fx, Fy, Phi, R,
                     bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, poisson, w,
                     xa, Lx, ya, Ly, h, tol, max_iters, B0, record_step, need_final_phi)
-                if iters > max_it_used
-                    max_it_used = iters
-                end
+                max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
                 if record_step
-                    rec_idx += 1
-                    times[rec_idx] = t0 + convert(T, step) * h
-                    electric_energy[rec_idx] = ep
-                    kinetic_energy[rec_idx] = ek
-                    total_energy[rec_idx] = ek + ep
-                    momentum_x[rec_idx] = px
-                    momentum_y[rec_idx] = py
-                    gauss_residual[rec_idx] = step_g
+                    rec_idx = _low2d_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum_x, momentum_y, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, px, py, step_g)
                 end
             end
         else
@@ -1210,19 +1198,12 @@ function _integrate_low_2d_run!(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DA
                     X, Y, Vx, Vy, Xb, Yb, Phi, R, bx_vals, dbx_vals, by_vals, dby_vals,
                     xbasis, ybasis, poisson, w, xa, Lx, ya, Ly, h, half_h, α, c_rot,
                     iters, step_conv, record_step, need_final_phi)
-                if iters > max_it_used
-                    max_it_used = iters
-                end
+                max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
                 if record_step
-                    rec_idx += 1
-                    times[rec_idx] = t0 + convert(T, step) * h
-                    electric_energy[rec_idx] = ep
-                    kinetic_energy[rec_idx] = ek
-                    total_energy[rec_idx] = ek + ep
-                    momentum_x[rec_idx] = px
-                    momentum_y[rec_idx] = py
-                    gauss_residual[rec_idx] = step_g
+                    rec_idx = _low2d_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum_x, momentum_y, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, px, py, step_g)
                 end
             end
         end
@@ -1248,19 +1229,12 @@ function _integrate_low_2d_run!(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DA
                     bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis,
                     breaks_x, breaks_y, gl_xi, gl_w, poisson, w,
                     xa, xb, Lx, ya, yb, Ly, h, tol, max_iters, B0, record_step)
-                if iters > max_it_used
-                    max_it_used = iters
-                end
+                max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
                 if record_step
-                    rec_idx += 1
-                    times[rec_idx] = t0 + convert(T, step) * h
-                    electric_energy[rec_idx] = ep
-                    kinetic_energy[rec_idx] = ek
-                    total_energy[rec_idx] = ek + ep
-                    momentum_x[rec_idx] = px
-                    momentum_y[rec_idx] = py
-                    gauss_residual[rec_idx] = step_g
+                    rec_idx = _low2d_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum_x, momentum_y, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, px, py, step_g)
                 end
             end
         else
@@ -1302,19 +1276,12 @@ function _integrate_low_2d_run!(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DA
                     breaks_x, breaks_y, gl_xi, gl_w, poisson, w,
                     xa, xb, Lx, ya, yb, Ly, half_h, α, c_rot,
                     iters, step_conv, record_step)
-                if iters > max_it_used
-                    max_it_used = iters
-                end
+                max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
                 if record_step
-                    rec_idx += 1
-                    times[rec_idx] = t0 + convert(T, step) * h
-                    electric_energy[rec_idx] = ep
-                    kinetic_energy[rec_idx] = ek
-                    total_energy[rec_idx] = ek + ep
-                    momentum_x[rec_idx] = px
-                    momentum_y[rec_idx] = py
-                    gauss_residual[rec_idx] = step_g
+                    rec_idx = _low2d_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum_x, momentum_y, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, px, py, step_g)
                 end
             end
         end
@@ -1338,19 +1305,12 @@ function _integrate_low_2d_run!(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DA
                     Phi, Phi1, Phi2, R, bx_vals, dbx_vals, by_vals, dby_vals,
                     xbasis, ybasis, poisson, w, xa, Lx, ya, Ly, h, tol, max_iters, B0,
                     record_step, need_final_phi)
-                if iters > max_it_used
-                    max_it_used = iters
-                end
+                max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
                 if record_step
-                    rec_idx += 1
-                    times[rec_idx] = t0 + convert(T, step) * h
-                    electric_energy[rec_idx] = ep
-                    kinetic_energy[rec_idx] = ek
-                    total_energy[rec_idx] = ek + ep
-                    momentum_x[rec_idx] = px
-                    momentum_y[rec_idx] = py
-                    gauss_residual[rec_idx] = step_g
+                    rec_idx = _low2d_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum_x, momentum_y, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, px, py, step_g)
                 end
             end
         else
@@ -1411,19 +1371,12 @@ function _integrate_low_2d_run!(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DA
                     bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, poisson, w,
                     xa, Lx, ya, Ly, half_h, ω, ha11, ha12, ha21, ha22, m11, m12, m21, m22,
                     iters, step_conv, record_step, need_final_phi)
-                if iters > max_it_used
-                    max_it_used = iters
-                end
+                max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
                 if record_step
-                    rec_idx += 1
-                    times[rec_idx] = t0 + convert(T, step) * h
-                    electric_energy[rec_idx] = ep
-                    kinetic_energy[rec_idx] = ek
-                    total_energy[rec_idx] = ek + ep
-                    momentum_x[rec_idx] = px
-                    momentum_y[rec_idx] = py
-                    gauss_residual[rec_idx] = step_g
+                    rec_idx = _low2d_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum_x, momentum_y, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, px, py, step_g)
                 end
             end
         end

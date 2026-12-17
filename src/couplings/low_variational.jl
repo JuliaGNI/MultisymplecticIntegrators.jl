@@ -262,17 +262,19 @@ function _seed_low_particles(problem::LowVlasovProblem{T},
 end
 
 # Exact real DFT eigenvalues of a symmetric circulant matrix from its full periodic first column:
-# `λ[k+1] = ∑_{j=0}^{n-1} c[j+1] cos(2π k j / n)`, exact for all `n` and degrees (including 2d ≥ n).
+# `λ[k+1] = ∑_{j=0}^{n-1} c[j+1] cos(2π k j / n)`, accumulated in at least Float64 and rounded to
+# `T`, exact for all `n` and degrees (including 2d ≥ n).
 function _circulant_real_eigenvalues(c::AbstractVector{T}) where {T <: AbstractFloat}
     n = length(c)
     λ = Vector{T}(undef, n)
-    two_over_n = T(2) / convert(T, n)
+    R = promote_type(Float64, T)
+    two_over_n = R(2) / convert(R, n)
     @inbounds for k in 0:(n - 1)
-        s = zero(T)
+        s = zero(R)
         for j in 0:(n - 1)
-            s += c[j + 1] * cospi(convert(T, mod(k * j, n)) * two_over_n)
+            s += convert(R, c[j + 1]) * cospi(convert(R, mod(k * j, n)) * two_over_n)
         end
-        λ[k + 1] = s
+        λ[k + 1] = convert(T, s)
     end
     return λ
 end
@@ -301,9 +303,71 @@ end
 _low_anderson_noop_jacobian!(J, x, p) = J
 
 function _low_anderson_options(::Type{T}, tol::T, max_iters::Int) where {T <: AbstractFloat}
+    # GeometricSolvers.Options stores `max_iterations::Int32`; clamp larger Int caps cleanly.
+    mi32 = min(max_iters, Int(typemax(Int32)))
     return GeometricSolvers.Options(T;
         f_abstol = tol, f_reltol = zero(T), x_abstol = zero(T), x_reltol = zero(T),
-        max_iterations = max_iters, norm = GeometricSolvers.MaxNorm())
+        max_iterations = mi32, norm = GeometricSolvers.MaxNorm())
+end
+
+# Post-deposition 2D/3D spectral Poisson solve and optional Gauss-residual reduction.
+@inline function _low_nd_spectral_poisson_solve!(
+        Phi::AbstractArray{T}, R::AbstractArray{T}, b1::AbstractArray{T},
+        G::AbstractArray{T}, Hat::AbstractArray{T}, op_inv, op_fwd,
+        compute_residual::Bool) where {T <: AbstractFloat}
+    @inbounds for idx in eachindex(G, b1, R)
+        G[idx] = b1[idx] - R[idx]
+    end
+    mul!(Phi, op_inv, G)
+    if !compute_residual
+        ep = zero(T)
+        @inbounds for idx in eachindex(Phi, G)
+            ep += Phi[idx] * G[idx]
+        end
+        return T(0.5) * ep, zero(T)
+    end
+    mul!(Hat, op_fwd, Phi)
+    ep = zero(T)
+    g_res = zero(T)
+    @inbounds for idx in eachindex(Phi, Hat, G)
+        hval = Hat[idx]
+        r = abs(hval - G[idx])
+        if r > g_res
+            g_res = r
+        end
+        ep += Phi[idx] * hval
+    end
+    return T(0.5) * ep, g_res
+end
+
+# 2-stage Gauss–Legendre RKN coefficients for electrostatic 1D and 3D steps.
+@inline function _low_gauss4_rkn_coeffs(::Type{T}, h::T) where {T <: AbstractFloat}
+    s3 = sqrt(T(3))
+    c1h = (T(0.5) - s3 / T(6)) * h
+    c2h = (T(0.5) + s3 / T(6)) * h
+    a2_11 = one(T) / T(24)
+    a2_12 = one(T) / T(8) - s3 / T(12)
+    a2_21 = one(T) / T(8) + s3 / T(12)
+    a2_22 = a2_11
+    ba1 = T(0.25) + s3 / T(12)
+    ba2 = T(0.25) - s3 / T(12)
+    return c1h, c2h, a2_11, a2_12, a2_21, a2_22, ba1, ba2, h * h, T(0.5) * h
+end
+
+@inline function _low_record_diag!(
+        times::Vector{T}, electric_energy::Vector{T}, kinetic_energy::Vector{T},
+        total_energy::Vector{T}, momentum::Vector{T}, gauss_residual::Vector{T},
+        rec_idx::Int, t::T, ep::T, ek::T, mom::T, step_g::T) where {T <: AbstractFloat}
+    idx = rec_idx + 1
+    @inbounds begin
+        times[idx] = t
+        electric_energy[idx] = ep
+        kinetic_energy[idx] = ek
+        total_energy[idx] = ek + ep
+        momentum[idx] = mom
+        gauss_residual[idx] = step_g
+    end
+    return idx
 end
 
 struct _Low1DSpectralPoisson{T <: AbstractFloat, OPINV, OPFWD}
@@ -951,18 +1015,12 @@ function _integrate_low_run!(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T
                     X, V, X_bar, dphi_bar, phi, rho_buf, b_vals, d_vals,
                     xbasis, poisson, w, x_a, L, h, tol, max_iters,
                     record_step, need_final_phi)
-                if iters > max_it_used
-                    max_it_used = iters
-                end
+                max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
                 if record_step
-                    rec_idx += 1
-                    times[rec_idx] = t0 + convert(T, step) * h
-                    electric_energy[rec_idx] = ep
-                    kinetic_energy[rec_idx] = ek
-                    total_energy[rec_idx] = ek + ep
-                    momentum[rec_idx] = mom
-                    gauss_residual[rec_idx] = step_g
+                    rec_idx = _low_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, mom, step_g)
                 end
             end
         else
@@ -992,18 +1050,12 @@ function _integrate_low_run!(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T
                     X, V, X_bar, dphi_bar, phi, rho_buf, b_vals, d_vals,
                     xbasis, poisson, w, x_a, L, h, half_h, iters, step_conv,
                     record_step, need_final_phi)
-                if iters > max_it_used
-                    max_it_used = iters
-                end
+                max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
                 if record_step
-                    rec_idx += 1
-                    times[rec_idx] = t0 + convert(T, step) * h
-                    electric_energy[rec_idx] = ep
-                    kinetic_energy[rec_idx] = ek
-                    total_energy[rec_idx] = ek + ep
-                    momentum[rec_idx] = mom
-                    gauss_residual[rec_idx] = step_g
+                    rec_idx = _low_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, mom, step_g)
                 end
             end
         end
@@ -1025,18 +1077,12 @@ function _integrate_low_run!(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T
                     X, V, X1, F_avg, phi, phi1, phi_avg, rho_buf,
                     b_vals, d_vals, xbasis, breaks, gl_xi, gl_w, poisson, w,
                     x_a, x_b, L, h, tol, max_iters, record_step)
-                if iters > max_it_used
-                    max_it_used = iters
-                end
+                max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
                 if record_step
-                    rec_idx += 1
-                    times[rec_idx] = t0 + convert(T, step) * h
-                    electric_energy[rec_idx] = ep
-                    kinetic_energy[rec_idx] = ek
-                    total_energy[rec_idx] = ek + ep
-                    momentum[rec_idx] = mom
-                    gauss_residual[rec_idx] = step_g
+                    rec_idx = _low_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, mom, step_g)
                 end
             end
         else
@@ -1065,18 +1111,12 @@ function _integrate_low_run!(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T
                     X, V, X1, phi, phi1, phi_avg, rho_buf, b_vals, d_vals,
                     xbasis, breaks, gl_xi, gl_w, poisson, w, x_a, x_b, L, h,
                     iters, step_conv, record_step)
-                if iters > max_it_used
-                    max_it_used = iters
-                end
+                max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
                 if record_step
-                    rec_idx += 1
-                    times[rec_idx] = t0 + convert(T, step) * h
-                    electric_energy[rec_idx] = ep
-                    kinetic_energy[rec_idx] = ek
-                    total_energy[rec_idx] = ek + ep
-                    momentum[rec_idx] = mom
-                    gauss_residual[rec_idx] = step_g
+                    rec_idx = _low_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, mom, step_g)
                 end
             end
         end
@@ -1095,32 +1135,17 @@ function _integrate_low_run!(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T
                     X, V, X1, X2, F1, F2, phi, phi1, phi2, rho_buf,
                     b_vals, d_vals, xbasis, poisson, w, x_a, L, h, tol, max_iters,
                     record_step, need_final_phi)
-                if iters > max_it_used
-                    max_it_used = iters
-                end
+                max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
                 if record_step
-                    rec_idx += 1
-                    times[rec_idx] = t0 + convert(T, step) * h
-                    electric_energy[rec_idx] = ep
-                    kinetic_energy[rec_idx] = ek
-                    total_energy[rec_idx] = ek + ep
-                    momentum[rec_idx] = mom
-                    gauss_residual[rec_idx] = step_g
+                    rec_idx = _low_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, mom, step_g)
                 end
             end
         else
-            s3 = sqrt(T(3))
-            c1h = (T(0.5) - s3 / T(6)) * h
-            c2h = (T(0.5) + s3 / T(6)) * h
-            a2_11 = one(T) / T(24)
-            a2_12 = one(T) / T(8) - s3 / T(12)
-            a2_21 = one(T) / T(8) + s3 / T(12)
-            a2_22 = a2_11
-            ba1 = T(0.25) + s3 / T(12)
-            ba2 = T(0.25) - s3 / T(12)
-            h2 = h * h
-            half_h = T(0.5) * h
+            c1h, c2h, a2_11, a2_12, a2_21, a2_22, ba1, ba2, h2,
+            half_h = _low_gauss4_rkn_coeffs(T, h)
             np = length(X)
             δ = Vector{T}(undef, 2 * np)
             F! = _make_low1d_gauss4_residual!(
@@ -1149,18 +1174,12 @@ function _integrate_low_run!(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T
                     X, V, X1, X2, F1, F2, phi, phi1, phi2, rho_buf,
                     b_vals, d_vals, xbasis, poisson, w, x_a, L, h, h2, half_h,
                     ba1, ba2, iters, step_conv, record_step, need_final_phi)
-                if iters > max_it_used
-                    max_it_used = iters
-                end
+                max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
                 if record_step
-                    rec_idx += 1
-                    times[rec_idx] = t0 + convert(T, step) * h
-                    electric_energy[rec_idx] = ep
-                    kinetic_energy[rec_idx] = ek
-                    total_energy[rec_idx] = ek + ep
-                    momentum[rec_idx] = mom
-                    gauss_residual[rec_idx] = step_g
+                    rec_idx = _low_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, mom, step_g)
                 end
             end
         end

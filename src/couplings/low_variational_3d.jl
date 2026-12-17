@@ -488,32 +488,9 @@ function _low3d_deposit_and_poisson!(
             end
         end
     end
-    G = poisson.G
-    b1_3d = poisson.b1_3d
-    @inbounds for idx in eachindex(G, b1_3d, R)
-        G[idx] = b1_3d[idx] - R[idx]
-    end
-    mul!(Phi, poisson.op_inv, G)
-    if !compute_residual
-        ep = zero(T)
-        @inbounds for idx in eachindex(Phi, G)
-            ep += Phi[idx] * G[idx]
-        end
-        return T(0.5) * ep, zero(T)
-    end
-    Hat = poisson.Hat
-    mul!(Hat, poisson.op_fwd, Phi)
-    ep = zero(T)
-    g_res = zero(T)
-    @inbounds for idx in eachindex(Phi, Hat, G)
-        hval = Hat[idx]
-        r = abs(hval - G[idx])
-        if r > g_res
-            g_res = r
-        end
-        ep += Phi[idx] * hval
-    end
-    return T(0.5) * ep, g_res
+    return _low_nd_spectral_poisson_solve!(
+        Phi, R, poisson.b1_3d, poisson.G, poisson.Hat,
+        poisson.op_inv, poisson.op_fwd, compute_residual)
 end
 
 # Evaluate `∇ϕ(x, y, z) = (∂ₓϕ, ∂_yϕ, ∂_zϕ)` at a single point with zero heap allocations.
@@ -1339,6 +1316,25 @@ function _integrate_low_3d(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DAnsatz
         problem, a, poisson, t0, h, nsteps, tol, max_iters, scheme, diag_ev, Val(M))
 end
 
+@inline function _low3d_record_diag!(
+        times::Vector{T}, electric_energy::Vector{T}, kinetic_energy::Vector{T},
+        total_energy::Vector{T}, momentum_x::Vector{T}, momentum_y::Vector{T},
+        momentum_z::Vector{T}, gauss_residual::Vector{T}, rec_idx::Int, t::T,
+        ep::T, ek::T, px::T, py::T, pz::T, step_g::T) where {T <: AbstractFloat}
+    idx = rec_idx + 1
+    @inbounds begin
+        times[idx] = t
+        electric_energy[idx] = ep
+        kinetic_energy[idx] = ek
+        total_energy[idx] = ek + ep
+        momentum_x[idx] = px
+        momentum_y[idx] = py
+        momentum_z[idx] = pz
+        gauss_residual[idx] = step_g
+    end
+    return idx
+end
+
 function _integrate_low_3d_run!(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DAnsatz{T},
         poisson::PO, t0::T, h::T, nsteps::Int, tol::T, max_iters::Int,
         scheme::Symbol, diag_ev::Int, ::Val{M}) where {T <: AbstractFloat, PO, M}
@@ -1413,20 +1409,12 @@ function _integrate_low_3d_run!(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DA
                     bx_vals, dbx_vals, by_vals, dby_vals, bz_vals, dbz_vals,
                     xbasis, ybasis, zbasis, poisson, w, xa, Lx, ya, Ly, za, Lz,
                     h, tol, max_iters, record_step, need_final_phi)
-                if iters > max_it_used
-                    max_it_used = iters
-                end
+                max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
                 if record_step
-                    rec_idx += 1
-                    times[rec_idx] = t0 + convert(T, step) * h
-                    electric_energy[rec_idx] = ep
-                    kinetic_energy[rec_idx] = ek
-                    total_energy[rec_idx] = ek + ep
-                    momentum_x[rec_idx] = px
-                    momentum_y[rec_idx] = py
-                    momentum_z[rec_idx] = pz
-                    gauss_residual[rec_idx] = step_g
+                    rec_idx = _low3d_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum_x, momentum_y, momentum_z, gauss_residual,
+                        rec_idx, t0 + convert(T, step) * h, ep, ek, px, py, pz, step_g)
                 end
             end
         else
@@ -1463,20 +1451,12 @@ function _integrate_low_3d_run!(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DA
                     bx_vals, dbx_vals, by_vals, dby_vals, bz_vals, dbz_vals,
                     xbasis, ybasis, zbasis, poisson, w, xa, Lx, ya, Ly, za, Lz, h, half_h,
                     iters, step_conv, record_step, need_final_phi)
-                if iters > max_it_used
-                    max_it_used = iters
-                end
+                max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
                 if record_step
-                    rec_idx += 1
-                    times[rec_idx] = t0 + convert(T, step) * h
-                    electric_energy[rec_idx] = ep
-                    kinetic_energy[rec_idx] = ek
-                    total_energy[rec_idx] = ek + ep
-                    momentum_x[rec_idx] = px
-                    momentum_y[rec_idx] = py
-                    momentum_z[rec_idx] = pz
-                    gauss_residual[rec_idx] = step_g
+                    rec_idx = _low3d_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum_x, momentum_y, momentum_z, gauss_residual,
+                        rec_idx, t0 + convert(T, step) * h, ep, ek, px, py, pz, step_g)
                 end
             end
         end
@@ -1507,20 +1487,12 @@ function _integrate_low_3d_run!(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DA
                     xbasis, ybasis, zbasis, breaks_x, breaks_y, breaks_z, gl_xi, gl_w,
                     poisson, w, xa, xb, Lx, ya, yb, Ly, za, zb, Lz, h, tol, max_iters,
                     record_step)
-                if iters > max_it_used
-                    max_it_used = iters
-                end
+                max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
                 if record_step
-                    rec_idx += 1
-                    times[rec_idx] = t0 + convert(T, step) * h
-                    electric_energy[rec_idx] = ep
-                    kinetic_energy[rec_idx] = ek
-                    total_energy[rec_idx] = ek + ep
-                    momentum_x[rec_idx] = px
-                    momentum_y[rec_idx] = py
-                    momentum_z[rec_idx] = pz
-                    gauss_residual[rec_idx] = step_g
+                    rec_idx = _low3d_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum_x, momentum_y, momentum_z, gauss_residual,
+                        rec_idx, t0 + convert(T, step) * h, ep, ek, px, py, pz, step_g)
                 end
             end
         else
@@ -1561,20 +1533,12 @@ function _integrate_low_3d_run!(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DA
                     xbasis, ybasis, zbasis, breaks_x, breaks_y, breaks_z, gl_xi, gl_w,
                     poisson, w, xa, xb, Lx, ya, yb, Ly, za, zb, Lz, h,
                     iters, step_conv, record_step)
-                if iters > max_it_used
-                    max_it_used = iters
-                end
+                max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
                 if record_step
-                    rec_idx += 1
-                    times[rec_idx] = t0 + convert(T, step) * h
-                    electric_energy[rec_idx] = ep
-                    kinetic_energy[rec_idx] = ek
-                    total_energy[rec_idx] = ek + ep
-                    momentum_x[rec_idx] = px
-                    momentum_y[rec_idx] = py
-                    momentum_z[rec_idx] = pz
-                    gauss_residual[rec_idx] = step_g
+                    rec_idx = _low3d_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum_x, momentum_y, momentum_z, gauss_residual,
+                        rec_idx, t0 + convert(T, step) * h, ep, ek, px, py, pz, step_g)
                 end
             end
         end
@@ -1603,34 +1567,17 @@ function _integrate_low_3d_run!(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DA
                     bx_vals, dbx_vals, by_vals, dby_vals, bz_vals, dbz_vals,
                     xbasis, ybasis, zbasis, poisson, w, xa, Lx, ya, Ly, za, Lz,
                     h, tol, max_iters, record_step, need_final_phi)
-                if iters > max_it_used
-                    max_it_used = iters
-                end
+                max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
                 if record_step
-                    rec_idx += 1
-                    times[rec_idx] = t0 + convert(T, step) * h
-                    electric_energy[rec_idx] = ep
-                    kinetic_energy[rec_idx] = ek
-                    total_energy[rec_idx] = ek + ep
-                    momentum_x[rec_idx] = px
-                    momentum_y[rec_idx] = py
-                    momentum_z[rec_idx] = pz
-                    gauss_residual[rec_idx] = step_g
+                    rec_idx = _low3d_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum_x, momentum_y, momentum_z, gauss_residual,
+                        rec_idx, t0 + convert(T, step) * h, ep, ek, px, py, pz, step_g)
                 end
             end
         else
-            s3 = sqrt(T(3))
-            c1h = (T(0.5) - s3 / T(6)) * h
-            c2h = (T(0.5) + s3 / T(6)) * h
-            a2_11 = one(T) / T(24)
-            a2_12 = one(T) / T(8) - s3 / T(12)
-            a2_21 = one(T) / T(8) + s3 / T(12)
-            a2_22 = a2_11
-            ba1 = T(0.25) + s3 / T(12)
-            ba2 = T(0.25) - s3 / T(12)
-            h2 = h * h
-            half_h = T(0.5) * h
+            c1h, c2h, a2_11, a2_12, a2_21, a2_22, ba1, ba2, h2,
+            half_h = _low_gauss4_rkn_coeffs(T, h)
             np = length(X)
             δ = Vector{T}(undef, 6 * np)
             F! = _make_low3d_gauss4_residual!(
@@ -1672,20 +1619,12 @@ function _integrate_low_3d_run!(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DA
                     bx_vals, dbx_vals, by_vals, dby_vals, bz_vals, dbz_vals,
                     xbasis, ybasis, zbasis, poisson, w, xa, Lx, ya, Ly, za, Lz,
                     h, h2, half_h, ba1, ba2, iters, step_conv, record_step, need_final_phi)
-                if iters > max_it_used
-                    max_it_used = iters
-                end
+                max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
                 if record_step
-                    rec_idx += 1
-                    times[rec_idx] = t0 + convert(T, step) * h
-                    electric_energy[rec_idx] = ep
-                    kinetic_energy[rec_idx] = ek
-                    total_energy[rec_idx] = ek + ep
-                    momentum_x[rec_idx] = px
-                    momentum_y[rec_idx] = py
-                    momentum_z[rec_idx] = pz
-                    gauss_residual[rec_idx] = step_g
+                    rec_idx = _low3d_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum_x, momentum_y, momentum_z, gauss_residual,
+                        rec_idx, t0 + convert(T, step) * h, ep, ek, px, py, pz, step_g)
                 end
             end
         end
