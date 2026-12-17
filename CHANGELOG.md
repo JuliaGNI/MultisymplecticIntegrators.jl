@@ -408,9 +408,9 @@ keeping.
 
 - **Every trace of a `MethodOfLines` run carries its midpoint parameters `θₘ` as `θ`.**
   `top_trace` returns `(u, v, w, anchor, θ)`, with `θ` zero in a new or reset cache. It monitors
-  the overlap of moving atoms: the singular values of their equilibrated mass at `θ`, each nonzero
-  column of `diag(√w) ∂u/∂θ` scaled to unit norm, which `legendre_nondegeneracy` reads. The
-  equilibration makes the monitor independent of the amplitudes.
+  the overlap of moving atoms: the singular values of their equilibrated mass at `θ`, `atom_mass`,
+  each nonzero column of `diag(√w) ∂u/∂θ` scaled to unit norm, which `legendre_nondegeneracy`
+  reads. The equilibration makes the monitor independent of the amplitudes.
 
 - **`SpatialELMAnsatz` and `InflowOutflow()` coverage in the Wave, Klein–Gordon, Transport &
   Separable PDE physics benchmark suite (`scripts/nonvlasov_benchmark.jl`,

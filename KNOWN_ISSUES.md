@@ -1400,7 +1400,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: #127, the critic
 
-### K169 · `fit_parameters` throws on a `NestedSymbolicAnsatz` whose chain has only linear parameters.
+### K173 · `fit_parameters` throws on a `NestedSymbolicAnsatz` whose chain has only linear parameters.
 
 - location: `src/ansatz/nested_symbolic.jl` `function fit_parameters(ansatz::NestedSymbolicAnsatz`
 - evidence: the fit passes the chain's linear block to GeometricSolvers' `VariableProjection`

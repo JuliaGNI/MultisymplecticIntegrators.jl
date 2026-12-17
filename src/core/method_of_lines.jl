@@ -62,7 +62,8 @@ step's midpoint state `(u, v, w)` of `(θₘ, θ̇)` at the nodes of the rule, w
 anchor as `anchor`: `½ μ Σ_{j∈J} θ̇ⱼ²` for the kinetic anchor and `½ μ Σ_{j∈J} (θⱼ − θ⁰ⱼ)²` for the
 positional one, at the midpoint, and the midpoint parameters `θₘ` as `θ`.
 [`energy_error`](@ref) reads it. The overlap of moving atoms is monitored from `θ`: the singular
-values of their equilibrated mass at `θₘ`, which [`legendre_nondegeneracy`](@ref) gives.
+values of their equilibrated mass at `θₘ`, [`atom_mass`](@ref), which
+[`legendre_nondegeneracy`](@ref) gives.
 
 # The checks
 
@@ -439,7 +440,8 @@ end
 
 The checks of the problem against the method that the cache runs, before it reads the initial
 data: the chain's dimensions, the span of a periodic rule and the side data of a Dirichlet ansatz
-at every time of the run.
+at every time of the run; for a moving-atom ansatz, its one component and its parameters in the
+element type of the problem.
 """
 function check_method_of_lines(problem::LagrangianPDEProblem{T},
         method::MethodOfLines{<:NestedSymbolicAnsatz}) where {T}
