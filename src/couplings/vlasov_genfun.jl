@@ -5,9 +5,10 @@
 # keywords.
 const _GENFUN_FIELD_DOC = """
 The potential is the Fourier series `φ(x) = Σ_m a_m cos(k_m (x - x_a)) + b_m sin(k_m (x - x_a))`
-of the ansatz's `K` modes, `k_m = 2πm / L` for the modes `m = 1, …, nmodes`, with coefficients
-`θ = (a_1, …, a_K, b_1, …, b_K)` in the order of the modes. The Poisson map `P` of the weights
-`w_p` at the positions `X_p` is `a_m = (2/L) C_m / k_m²` and `b_m = (2/L) S_m / k_m²`, with
+of the ansatz's `K` integer modes `m`, `1, …, nmodes` or the entries of the 1-tuples of `modes`,
+with `k_m = 2πm / L` and coefficients `θ = (a_1, …, a_K, b_1, …, b_K)` in the order of the modes.
+The Poisson map `P` of the weights `w_p` at the positions `X_p` is `a_m = (2/L) C_m / k_m²` and
+`b_m = (2/L) S_m / k_m²`, with
 `C_m = Σ_p w_p cos(k_m (X_p - x_a))` and `S_m = Σ_p w_p sin(k_m (X_p - x_a))`, so that
 `-φ'' = ρ - 1` on the `K` modes; the electric energy is `Σ_m (C_m² + S_m²) / (k_m² L)`. The
 particle Hamiltonian is `G = ½v² + φ(x)` and the force is `E = -φ'`. This `φ` is `-ϕ` of the

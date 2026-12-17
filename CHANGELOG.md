@@ -724,10 +724,11 @@ keeping.
   `positions` and `velocities` are `d × N` matrices and `momentum` a `d × (nsteps + 1)` matrix. A
   2D problem with `B0 != 0`, `order = 4`, `nmodes` in `d > 1`, modes of the wrong length, a zero,
   repeated or opposite mode, both keywords together and a `QuietStartSampler` in `d > 1` are
-  refused with an `ArgumentError`; `Type2GeneratingVlasov` has no method there. On oblique Landau damping with
-  `|k| = 0.5` and `alpha = 0.25`, the electric energy per unit volume is within `0.039` (2D, 6000
-  particles, default modes, to `t = 12`) and `0.066` (3D, 8640 particles, 8 modes, to `t = 10`) of
-  the 1D Strang-splitting reference. The particle-independent memory of one 3D step stays below
+  refused with an `ArgumentError`; `Type2GeneratingVlasov` has no method there. On oblique Landau
+  damping with `|k| = 0.5` and `alpha = 0.25`, the electric energy per unit volume is within
+  `0.039` (2D, 6000 particles, default modes, to `t = 12`) and `0.066` (3D, 8640 particles, 8
+  modes, to `t = 10`) (relative 2-norm) of the 1D Strang-splitting reference. The
+  particle-independent memory of one 3D step stays below
   the 64 KiB that a test allows, where a grid of 8 points per phase-space dimension takes 2 MiB.
 - **2+1D (`t + x + v`) fibred variational slab for linearised split-parity Vlasov–Poisson
   (`FibredLagrangianProblem`, `LinearisedParityVlasov`, `FibredSpaceTimeAnsatz`,
