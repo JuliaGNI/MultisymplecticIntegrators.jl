@@ -56,8 +56,8 @@ each coupling's docstring defines, `det(I - (h/2) J H_G)` for the Poincaré gene
 step across a caustic is reported, not refused. The potential `φ` of these couplings is `-ϕ` of
 the Low problems. `ComposedFlowMapVlasov` and `PoincareGeneratingVlasov` with `order = 2` also run
 on a `LowVlasov2DProblem` with `B0 == 0` and on a `LowVlasov3DProblem`, with the ansatz's `modes`
-as integer wavevector tuples and a `HaltonSampler` with `2^d` velocity reflections; the step holds
-no phase-space grid, so its memory does not grow with the phase-space dimension.
+as integer wavevector tuples and a `HaltonSampler` with `2^d` velocity reflections. The step holds
+no phase-space grid: besides the particles, its memory is that of the modes.
 
 ```@autodocs
 Modules = [MultisymplecticIntegrators]

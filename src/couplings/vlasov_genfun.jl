@@ -12,9 +12,11 @@ of the ansatz's `K` modes, `k_m = 2πm / L` for the modes `m = 1, …, nmodes`, 
 `-φ'' = ρ - 1` on the `K` modes; the electric energy is `Σ_m (C_m² + S_m²) / (k_m² L)`. The
 particle Hamiltonian is `G = ½v² + φ(x)` and the force is `E = -φ'`. This `φ` is `-ϕ` of the
 [`LowVlasovProblem`](@ref) docstring, so this `E` is `-E` there, and the `coefficients` of the
-result are those of `φ`. In `d > 1` dimensions, on a box of volume `V`, the phase is
-`k_m · (x - x_a)`, the Poisson map is `a_m = 2 C_m / (V |k_m|²)` and `b_m = 2 S_m / (V |k_m|²)`,
-the electric energy is `Σ_m (C_m² + S_m²) / (|k_m|² V)`, `G = ½|v|² + φ(x)` and `E = -∇φ`.
+result are those of `φ`. On a [`LowVlasov2DProblem`](@ref) or a [`LowVlasov3DProblem`](@ref),
+where `ComposedFlowMapVlasov` and `PoincareGeneratingVlasov(order = 2)` run, the box has volume
+`V` and the phase is `k_m · (x - x_a)`; the Poisson map is `a_m = 2 C_m / (V |k_m|²)` and
+`b_m = 2 S_m / (V |k_m|²)`, the electric energy is `Σ_m (C_m² + S_m²) / (|k_m|² V)`,
+`G = ½|v|² + φ(x)`, `E = -∇φ`, and the wrap below acts on each coordinate.
 
 One step from `(X_n, V_n)` with `h = timestep(problem)` solves the slab coefficients
 `θ_n = P(X_m(θ_n))`, with `X_m` the particles' midpoints below, by GeometricSolvers' `Newton`
@@ -34,7 +36,8 @@ there. `max_iterations ≥ 1` caps the Newton steps of each field solve.
     ComposedFlowMapVlasov(; tol = nothing, max_iterations::Integer = 40)
 
 The composed symplectic flow-map slab coupling of a [`GeneratingFunctionVlasovAnsatz`](@ref) on a
-[`LowVlasovProblem`](@ref): each particle moves by kick-drift-kick on the slab field,
+[`LowVlasovProblem`](@ref), a [`LowVlasov2DProblem`](@ref) with `B0 == 0` or a
+[`LowVlasov3DProblem`](@ref): each particle moves by kick-drift-kick on the slab field,
 
 `v' = v_n + (h/2) E(x_n)`, `x_{n+1} = x_n + h v'`, `v_{n+1} = v' + (h/2) E(x_{n+1})`,
 
