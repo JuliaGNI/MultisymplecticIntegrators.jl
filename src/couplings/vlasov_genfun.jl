@@ -317,14 +317,16 @@ end
 
 # Turn the mode sums `y = (C, S)` into the coefficients `a_m = 2 C_m / (V |k_m|²)` and
 # `b_m = 2 S_m / (V |k_m|²)` in place, and return the electric energy
-# `Σ_m (C_m² + S_m²) / (|k_m|² V)`.
+# `Σ_m (C_m² + S_m²) / (|k_m|² V)`. The energy squares `C_m / V` and `S_m / V`, which are at most
+# 1 in magnitude for non-negative weights that sum to `V`, so that a large box, where `C_m²`
+# overflows, still has a finite energy.
 function _modes_to_coefficients!(y::AbstractVector, f::_FourierFieldND)
     K = _nmodes(f)
     V = f.volume
     ep = zero(eltype(y))
     for m in 1:K
         k2 = sum(abs2, f.wavevectors[m])
-        ep += (y[m]^2 + y[K + m]^2) / (k2 * V)
+        ep += V * ((y[m] / V)^2 + (y[K + m] / V)^2) / k2
         y[m] = 2 * y[m] / (V * k2)
         y[K + m] = 2 * y[K + m] / (V * k2)
     end
@@ -624,7 +626,10 @@ end
 function _store_particle!(X::Matrix, V::Matrix, p::Int, x1::NTuple{D}, v1::NTuple{D},
         f::_FourierFieldND{D}) where {D}
     for j in 1:D
-        X[j, p] = f.x_a[j] + mod(x1[j] - f.x_a[j], f.L[j])
+        # A wrapped position that rounds to `x_a + L_j`, such as that of an offset a hair below
+        # zero, goes to `x_a`, so that it stays in the half-open box.
+        y = f.x_a[j] + mod(x1[j] - f.x_a[j], f.L[j])
+        X[j, p] = y < f.x_a[j] + f.L[j] ? y : f.x_a[j]
         V[j, p] = v1[j]
     end
     return nothing
@@ -723,19 +728,17 @@ function _genfun_particles(::LowVlasovProblem{T}, particles, sampler) where {T}
 end
 
 function _genfun_particles(problem::_LowVlasovMultiD{T}, particles, sampler) where {T}
-    D = _dims(_vlasov_dims(problem))
-    X = Matrix{T}(particles.positions)
-    V = Matrix{T}(particles.velocities)
+    D = length(xspan(problem))
+    P = particles.positions
+    U = particles.velocities
     w = Vector{T}(particles.weights)
     N = length(w)
-    (N ≥ 1 && size(X) == (D, N) && size(V) == (D, N)) || throw(ArgumentError(
+    (N ≥ 1 && size(P) == (D, N) && size(U) == (D, N)) || throw(ArgumentError(
         "sample_particles of $(nameof(typeof(sampler))) returns positions of size " *
-        "$(size(X)), velocities of size $(size(V)) and $N weights; it must return at least " *
+        "$(size(P)), velocities of size $(size(U)) and $N weights; it must return at least " *
         "one particle, two $D × N matrices and N weights"))
-    return X, V, w
+    return Matrix{T}(P), Matrix{T}(U), w
 end
-
-_dims(::Val{D}) where {D} = D
 
 """
     integrate(problem::LowVlasovProblem,
@@ -788,7 +791,8 @@ the fields of the 1D1V result, with `positions` and `velocities` as `d × N` mat
 
 Besides the refusals of the 1D1V method, an `ArgumentError` refuses, before sampling, a 2D problem
 with `B0 != 0`, `PoincareGeneratingVlasov(order = 4)`, an ansatz with `nmodes`, and modes whose
-length is not `d`. No method pairs [`Type2GeneratingVlasov`](@ref) with these problems.
+length is not `d`; after sampling, it refuses sampled positions or velocities that are not
+`d × N` matrices for `N ≥ 1` weights. No method pairs [`Type2GeneratingVlasov`](@ref) with these problems.
 """
 function integrate(problem::_LowVlasovMultiD,
         method::SpaceTimeGalerkin{<:GeneratingFunctionVlasovAnsatz,

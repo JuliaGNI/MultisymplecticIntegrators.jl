@@ -1435,3 +1435,14 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `isfinite(max_diff) && max_diff ≤ tol` closes the early-exit path.
 - kind: defect
 - found: 2026-12-16
+
+### K176 · The 1D generating-function couplings can store a particle at `x_b`, outside the half-open `xspan`.
+
+- location: `src/couplings/vlasov_genfun.jl` `X[p] = f.x_a + mod(x1 - f.x_a, f.L)`
+- evidence: `mod(-1e-20, 1.0) == 1.0`, so a step that ends a hair left of `x_a` stores
+  `x_a + L == x_b`, and the docstring of `integrate` says the positions are wrapped into `xspan`.
+  On a field with `x_a = 0`, `L = 17`, `M._store_particle!` of the 1D method gives `x = 17.0` for
+  `x1 = -1e-18`. The 2D and 3D method of the same name maps such a position to `x_a`; the same
+  guard, `y < f.x_a + f.L ? y : f.x_a`, closes the 1D line.
+- kind: found late
+- found: 2026-12-17

@@ -1,6 +1,7 @@
 using ForwardDiff: ForwardDiff
 using LinearAlgebra: I, det, norm
 using MultisymplecticIntegrators
+using SpecialFunctions: erfcinv
 using Test
 
 const M = MultisymplecticIntegrators
@@ -74,6 +75,17 @@ function M.sample_particles(s::DoubledSampler, problem::LowVlasov3DProblem)
         weights = repeat(p.weights ./ 2; inner = 2))
 end
 
+# The radical inverse of `i` in base `b`, in Float64.
+function radical_inverse(i, b)
+    r, f = 0.0, 1.0 / b
+    while i > 0
+        r += f * (i % b)
+        i ÷= b
+        f /= b
+    end
+    return r
+end
+
 # The bytes that a warm `integrate` allocates.
 function allocated_run(problem, method)
     (integrate(problem, method); @allocated integrate(problem, method))
@@ -138,6 +150,47 @@ end
         end
     end
 
+    @testset "The Halton sampler in 3D3V, $T" for T in (Float64, Float32)
+        # A shifted box whose sides differ, and velocity intervals with the centre `(1, 0, -1)`.
+        f0(x, y, z, vx, vy, vz, p) = (1 + 0.25 * cos(0.3 * x + 0.4 * y + 0.5 * z)) *
+                                     exp(-(vx^2 + vy^2 + vz^2) / 2) / (2π)^1.5
+        problem = LowVlasov3DProblem(; initial_distribution = f0,
+            timespan = (zero(T), T(0.2)), timestep = T(0.1),
+            xspan = ((T(-1.5), T(2.5)), (T(0.5), T(3.5)), (T(2), T(7))),
+            vspan = ((T(-5), T(7)), (T(-6), T(6)), (T(-6), T(4))))
+        a, b = first.(xspan(problem)), last.(xspan(problem))
+        vc = (1.0, 0.0, -1.0)
+        V3 = prod(b .- a)
+        σ = 1.2
+        p = sample_particles(HaltonSampler(npairs = 3, sigma = σ), problem)
+        @test size(p.positions) == size(p.velocities) == (3, 24)
+        @test length(p.weights) == 24
+        assert_no_upcast(p, T)
+        @test isapprox(sum(p.weights), V3; rtol = 16 * eps(T))
+        g(v) = prod(exp(-((v[j] - vc[j]) / σ)^2 / 2) / (sqrt(2π) * σ) for j in 1:3)
+        ratios = Float64[]
+        for i in 1:3
+            # The positions take the bases 2, 3, 5 and the velocities 7, 11, 13.
+            x = ntuple(j -> a[j] + (b[j] - a[j]) * radical_inverse(i, (2, 3, 5)[j]), 3)
+            u = ntuple(j -> σ * -sqrt(2) * erfcinv(2 * radical_inverse(i, (7, 11, 13)[j])), 3)
+            # The sign patterns `(+, +, +)` first, then the binary count: bit `j - 1` flips `v_j`.
+            for bits in 0:7
+                s = ntuple(j -> isodd(bits >> (j - 1)) ? -1 : 1, 3)
+                v = vc .+ s .* u
+                n = 8 * (i - 1) + bits + 1
+                @test isapprox(p.positions[:, n], collect(x); rtol = 4 * eps(T))
+                @test isapprox(p.velocities[:, n], collect(v); rtol = 8 * eps(T))
+                push!(ratios, f0(x..., v..., nothing) / g(v))
+            end
+        end
+        @test isapprox(p.weights, V3 .* ratios ./ sum(ratios); rtol = 64 * eps(T))
+        # A small normal `σ`: the weights still sum to the volume.
+        @test floatmin(T) ≤ T(1e-20)
+        p_small = sample_particles(HaltonSampler(npairs = 5, sigma = 1e-20), problem)
+        @test all(isfinite, p_small.weights)
+        @test isapprox(sum(p_small.weights), V3; rtol = 16 * eps(T))
+    end
+
     @testset "The small determinant and solve, $T" for T in (Float64, Float32)
         A2 = ((T(1.3), T(-0.4)), (T(0.7), T(2.1)))
         A3 = (
@@ -152,8 +205,9 @@ end
         end
     end
 
-    @testset "The guards in 3D3V" begin
-        problem = NonlinearVlasovPoisson.oblique_landau_3d(; timespan = (0, 0.2))
+    @testset "The guards in 3D3V, $T" for T in (Float64, Float32)
+        problem = NonlinearVlasovPoisson.oblique_landau_3d(; T, timespan = (
+            zero(T), T(0.2)))
         halton = HaltonSampler(npairs = 20)
         run(c; kwargs...) = () -> integrate(problem,
             SpaceTimeGalerkin(
@@ -173,9 +227,36 @@ end
                     GeneratingFunctionVlasovAnsatz(;
                         sampler = QuietStartSampler(nx = 4, nv = 4)),
                     ComposedFlowMapVlasov())))
-        # The default modes of a 3D problem.
-        r = run(ComposedFlowMapVlasov())()
-        @test r.converged
-        @test size(r.coefficients, 1) == 32
+        # A node inside vspan[1] and vspan[2] but outside the narrower vspan[3].
+        @test throws_argument(
+            r"^HaltonSampler places a node at v_3 = .* outside vspan\[3\]",
+            () -> sample_particles(HaltonSampler(npairs = 1500),
+                NonlinearVlasovPoisson.oblique_landau_3d(; T, vmax = (T(6), T(6), T(2)))))
+        # The default modes of a 3D problem, in a short run at round-off.
+        p0 = sample_particles(halton, problem)
+        for (_, c) in ND_COUPLINGS
+            r = run(c)()
+            @test r.converged
+            @test size(r.coefficients, 1) == 32
+            for field_name in FLOAT_FIELDS
+                assert_no_upcast(getfield(r, field_name), T)
+            end
+            @test r.positions != p0.positions
+            # The 3D bound of the Gauss residual, scaled by `eps(T) / eps(Float64)`.
+            @test maximum(r.gauss_residual) < 1e-13 * eps(T) / eps(Float64)
+            for j in 1:3
+                @test abs(r.momentum[j, 1]) ≤
+                      16 * eps(T) * sum(p0.weights .* abs.(p0.velocities[j, :]))
+            end
+        end
+        # A box of side about 1e6, where `C_m²` overflows in Float32 and the energy does not.
+        big_box = NonlinearVlasovPoisson.oblique_landau_3d(; T,
+            k = (T(1 / 6) / T(1e6), T(1 / 3) / T(1e6), T(1 / 3) / T(1e6)),
+            alpha = T(0.25), timespan = (zero(T), T(0.2)))
+        r_big = integrate(big_box,
+            SpaceTimeGalerkin(GeneratingFunctionVlasovAnsatz(; sampler = halton),
+                ComposedFlowMapVlasov()))
+        @test r_big.converged
+        @test all(isfinite, r_big.electric_energy) && all(>(0), r_big.electric_energy)
     end
 end

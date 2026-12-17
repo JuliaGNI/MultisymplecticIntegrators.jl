@@ -94,9 +94,10 @@ first two on a [`LowVlasov2DProblem`](@ref) with `B0 == 0` and a [`LowVlasov3DPr
 On the spatial box `x_a + [0, L_1) × … × [0, L_d)` of the problem, a mode is an integer `d`-tuple
 `m` with wavevector `k_m = 2π (m_1/L_1, …, m_d/L_d)`, and the potential is
 `φ(x) = Σ_m a_m cos(k_m · (x - x_a)) + b_m sin(k_m · (x - x_a))`. `modes` is a non-empty vector of
-`d`-tuples of integers, not `Bool`s, each non-zero, with no mode twice and no pair `m`, `-m`; its
-order is the order of the coefficients. `nmodes`, an integer `≥ 1` that is not a `Bool`, gives the
-modes `(1,), …, (nmodes,)` of a 1D problem and is refused in `d > 1`. With neither, a 1D problem
+`d`-tuples of integers, not `Bool`s, of magnitude at most `typemax(Int)`, each non-zero, with no
+mode twice and no pair `m`, `-m`; its order is the order of the coefficients. `nmodes`, an integer
+`≥ 1` that is not a `Bool`, gives the modes `(1,), …, (nmodes,)` of a 1D problem and is refused in
+`d > 1`. With neither, a 1D problem
 takes `nmodes = 6`, and a problem in `d > 1` the modes with `|m|² ≤ 4` whose last non-zero entry is
 positive, in lexicographic order: in 2D `(-1, 1), (0, 1), (0, 2), (1, 0), (1, 1), (2, 0)`, and 16
 modes in 3D. The ansatz refuses both keywords together, and `integrate` refuses modes whose length
@@ -135,10 +136,13 @@ function GeneratingFunctionVlasovAnsatz(;
     return GeneratingFunctionVlasovAnsatz(sampler, nmodes, modes)
 end
 
-# The length of a mode: a non-empty tuple of integers that are not `Bool`s.
+# The length of a mode: a non-empty tuple of integers that are not `Bool`s, each of magnitude at
+# most `typemax(Int)`, so that the mode and its negative are `Int` tuples.
 function _mode_length(m)
     (m isa Tuple && !isempty(m) && all(e -> e isa Integer && !(e isa Bool), m)) ||
         throw(ArgumentError("modes must hold tuples of integers, not Bools, got $(repr(m))"))
+    all(e -> -typemax(Int) ≤ e ≤ typemax(Int), m) || throw(ArgumentError(
+        "modes must hold integers of magnitude at most typemax(Int), got $(repr(m))"))
     return length(m)
 end
 
@@ -310,13 +314,14 @@ function _node_density(problem::_LowVlasovMultiD{T}, x::NTuple{D, T},
     return fT
 end
 
-# The weight `f₀(x, v) / g(v)` of a node in d > 1 before its measure, `g` the product of the
-# normal densities of mean `v_{c,j}` and standard deviation `σ`.
+# The weight of a node in d > 1 before its measure: `f₀(x, v) exp(|z|²/2)` for
+# `z = (v - v_c) / σ`. That is `f₀ / g` for the product `g` of the normal densities of mean
+# `v_{c,j}` and standard deviation `σ`, times the constant `(√(2π) σ)^d`, which the normalisation
+# to the volume cancels and which underflows for a small normal `σ`.
 function _proposal_ratio(problem::_LowVlasovMultiD{T}, x::NTuple{D, T}, v::NTuple{D, T},
         v_c::NTuple{D, T}, σ::T) where {T, D}
     z2 = sum(ntuple(j -> ((v[j] - v_c[j]) / σ)^2, Val(D)))
-    g = exp(-z2 / 2) / (sqrt(T(2) * T(π)) * σ)^D
-    return _node_density(problem, x, v) / g
+    return _node_density(problem, x, v) * exp(z2 / 2)
 end
 
 # A node of a sampler must lie in each interval of `vspan`, on which `f₀` is defined.

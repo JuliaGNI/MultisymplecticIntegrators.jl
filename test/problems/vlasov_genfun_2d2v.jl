@@ -193,20 +193,21 @@ end
     end
 
     # The fixed potential of the derivative and caustic testsets: the modes `(1, 0)`, `(0, 1)`,
-    # `(1, 1)` and `(-1, 1)`, with sine and cosine parts.
+    # `(1, 1)` and `(-1, 1)`, with sine and cosine parts, on the shifted box
+    # `(-3.1, 4.8) × (1.3, 20.2)`, whose sides differ, so that each axis has its own origin and
+    # length.
     fixed_modes = [(1, 0), (0, 1), (1, 1), (-1, 1)]
+    fixed_field(T, modes) = M._FourierFieldND{2, T}((T(-3.1), T(1.3)), (T(7.9), T(18.9)), modes)
 
     @testset "Hand-coded derivatives against ForwardDiff, $T" for T in (Float64, Float32)
-        problem = NonlinearVlasovPoisson.oblique_landau_2d(; T, k = (T(k0), T(k0)))
-        f = field_of(problem, fixed_modes)
+        f = fixed_field(T, fixed_modes)
         θ = T[0.8, 0.5, 0.3, -0.2, 0.1, -0.4, 0.25, 0.15]
-        (xa, _), (ya, _) = xspan(problem)
-        ks = [T(2π) .* m ./ (last.(xspan(problem)) .- first.(xspan(problem)))
-              for m in fixed_modes]
+        xa, ya = T(-3.1), T(1.3)
+        ks = [T(2π) .* m ./ (T(7.9), T(18.9)) for m in fixed_modes]
         φ(x) = sum(θ[m] * cos(ks[m][1] * (x[1] - xa) + ks[m][2] * (x[2] - ya)) +
                    θ[4 + m] * sin(ks[m][1] * (x[1] - xa) + ks[m][2] * (x[2] - ya))
         for m in 1:4)
-        for x in ((T(0.3), T(0.2)), (T(5.1), T(11.7)), (T(16.9), T(3.4)))
+        for x in ((T(-2.8), T(1.5)), (T(2.0), T(11.7)), (T(4.6), T(19.9)))
             g, H = M._phi_derivatives(f, θ, x, (zero(T), zero(T)))
             gref = ForwardDiff.gradient(φ, collect(x))
             Href = ForwardDiff.hessian(φ, collect(x))
@@ -222,21 +223,30 @@ end
         end
     end
 
-    @testset "The caustic margin in 2D, $T" for T in (Float64, Float32)
-        problem = NonlinearVlasovPoisson.oblique_landau_2d(; T, k = (T(k0), T(k0)))
-        f = field_of(problem, [(1, 0), (0, 1), (1, 1)])
+    # The box of the clause, `(0, 2π/k0)²`, and the shifted box of the derivative testset.
+    caustic_boxes(T) = (((zero(T), zero(T)), (T(2π / k0), T(2π / k0))),
+        ((T(-3.1), T(1.3)), (T(7.9), T(18.9))))
+
+    @testset "The caustic margin in 2D, $T, box $ibox" for T in (Float64, Float32),
+        ibox in 1:2
+
+        xa, L = caustic_boxes(T)[ibox]
+        modes = [(1, 0), (0, 1), (1, 1)]
+        f = M._FourierFieldND{2, T}(xa, L, modes)
         θ = T[0.8, 0.5, 0.3, 0, 0, 0]
         h = T(0.4)
-        x0, v0 = (T(0.3), T(0.2)), (zero(T), zero(T))
+        # The particle `(0.3, 0.2)` of the clause, at that offset from `x_a`.
+        x0, v0 = xa .+ (T(0.3), T(0.2)), (zero(T), zero(T))
         x1, v1, dm, caustic, converged = M._particle_step(
             PoincareGeneratingVlasov(), f, θ, x0, v0, h)
         @test converged
         @test x1 != x0
         @test v1 != v0
         @test typeof(caustic) === T
-        ks = [T(2π) .* m ./ (last.(xspan(problem)) .- first.(xspan(problem)))
-              for m in ((1, 0), (0, 1), (1, 1))]
-        φ(x) = sum(θ[m] * cos(ks[m][1] * x[1] + ks[m][2] * x[2]) for m in 1:3)
+        @test typeof(x1) === typeof(v1) === typeof(dm) === NTuple{2, T}
+        ks = [T(2π) .* m ./ L for m in modes]
+        φ(x) = sum(θ[m] * cos(ks[m][1] * (x[1] - xa[1]) + ks[m][2] * (x[2] - xa[2]))
+        for m in 1:3)
         x̄ = collect(x0 .+ dm)
         # The midpoint is the average of the two ends of the step.
         @test isapprox(x̄, collect((x0 .+ x1) ./ 2); rtol = 4 * eps(T))
@@ -247,9 +257,13 @@ end
         @test abs(caustic - (1 + h^2 / 4 * A[1, 1])) > 1e3 * eps(T)
     end
 
-    @testset "The order of modes is the order of the coefficients' rows" begin
+    @testset "The order of modes is the order of the coefficients' rows, $T" for T in (
+        Float64, Float32)
+        # The Float64 bound `1e-12`, scaled by `eps(T) / eps(Float64)` as the Float32 bounds of
+        # the clauses are.
+        rtol = 1e-12 * eps(T) / eps(Float64)
         short = NonlinearVlasovPoisson.landau_damping(;
-            k = 0.5, alpha = 0.25, timespan = (0, 0.3), timestep = 0.1)
+            T, k = T(0.5), alpha = T(0.25), timespan = (zero(T), T(0.3)), timestep = T(0.1))
         one_d(; kwargs...) = integrate(short,
             SpaceTimeGalerkin(
                 GeneratingFunctionVlasovAnsatz(; sampler = HaltonSampler(npairs = 100),
@@ -259,24 +273,32 @@ end
         r_d = one_d()
         r_m = one_d(modes = [(3,), (1,), (2,)])
         r_neg = one_d(modes = [(1,), (-2,)])
-        @test r_n.converged && r_m.converged && r_neg.converged
+        @test r_n.converged && r_d.converged && r_m.converged && r_neg.converged
+        for r in (r_n, r_d, r_m, r_neg), field_name in FLOAT_FIELDS
+
+            assert_no_upcast(getfield(r, field_name), T)
+        end
         @test size(r_d.coefficients, 1) == 12
-        @test isapprox(r_m.coefficients, r_n.coefficients[[3, 1, 2, 6, 4, 5], :];
-            rtol = 1e-12)
-        @test isapprox(r_m.electric_energy, r_n.electric_energy; rtol = 1e-12)
+        @test isapprox(r_m.coefficients, r_n.coefficients[[3, 1, 2, 6, 4, 5], :]; rtol)
+        @test isapprox(r_m.electric_energy, r_n.electric_energy; rtol)
         # The mode `-2` has the cosine coefficient of `2` and the negated sine coefficient.
         r_2 = one_d(nmodes = 2)
-        @test isapprox(r_neg.coefficients, r_2.coefficients .* [1, 1, 1, -1]; rtol = 1e-12)
+        @test isapprox(r_neg.coefficients, r_2.coefficients .* [1, 1, 1, -1]; rtol)
 
-        problem = NonlinearVlasovPoisson.oblique_landau_2d(; timespan = (0, 0.2))
+        problem = NonlinearVlasovPoisson.oblique_landau_2d(; T, timespan = (
+            zero(T), T(0.2)))
         two_d(modes) = integrate(problem,
             SpaceTimeGalerkin(
                 GeneratingFunctionVlasovAnsatz(; sampler = HaltonSampler(npairs = 50), modes),
                 ComposedFlowMapVlasov()))
         r_a = two_d([(1, 0), (1, 1), (0, 1)])
         r_b = two_d([(0, 1), (1, 0), (1, 1)])
-        @test isapprox(r_b.coefficients, r_a.coefficients[[3, 1, 2, 6, 4, 5], :];
-            rtol = 1e-12)
+        @test r_a.converged && r_b.converged
+        for r in (r_a, r_b), field_name in FLOAT_FIELDS
+
+            assert_no_upcast(getfield(r, field_name), T)
+        end
+        @test isapprox(r_b.coefficients, r_a.coefficients[[3, 1, 2, 6, 4, 5], :]; rtol)
     end
 
     @testset "The guards, $T" for T in (Float64, Float32)
@@ -314,6 +336,14 @@ end
                     GeneratingFunctionVlasovAnsatz(;
                         sampler = HaltonSampler(npairs = 1500)),
                     ComposedFlowMapVlasov())))
+        # A node inside vspan[1] but outside the narrower vspan[2].
+        @test throws_argument(
+            r"^HaltonSampler places a node at v_2 = .* outside vspan\[2\]",
+            () -> integrate(short(vmax = (T(6), T(2))),
+                SpaceTimeGalerkin(
+                    GeneratingFunctionVlasovAnsatz(;
+                        sampler = HaltonSampler(npairs = 1500)),
+                    ComposedFlowMapVlasov())))
         # No method pairs the type-2 coupling with a problem in d > 1.
         # ast-grep-ignore: test-throws-bare-type
         @test_throws MethodError integrate(problem,
@@ -335,6 +365,13 @@ end
             make([(1.0, 0)]))
         @test throws_argument(r"^modes must hold tuples of one length",
             make([(1, 0), (1,)]))
+        # An entry whose magnitude exceeds `typemax(Int)`, so that it or its negative is no `Int`.
+        for e in (typemax(UInt), big(2)^70, typemin(Int))
+            @test throws_argument(
+                r"^modes must hold integers of magnitude at most typemax\(Int\)",
+                make([(e, 0)]))
+        end
+        @test make([(-typemax(Int), 1)])().modes == [(-typemax(Int), 1)]
         @test throws_argument(r"^give nmodes or modes, not both",
             () -> GeneratingFunctionVlasovAnsatz(; sampler = halton, nmodes = 2,
                 modes = [(1, 0)]))
@@ -376,10 +413,50 @@ end
         @test throws_argument(
             r"^sample_particles of StoredSampler returns positions of size",
             () -> integrate(problem, stored(ones(T, 2, 2), zeros(T, 2, 2), [V])))
+        @test throws_argument(
+            r"^sample_particles of StoredSampler returns positions of size \(2, 0\)",
+            () -> integrate(problem, stored(zeros(T, 2, 0), zeros(T, 2, 0), T[])))
+        @test throws_argument(
+            r"^sample_particles of StoredSampler returns positions of size \(2,\)",
+            () -> integrate(problem, stored(ones(T, 2), zeros(T, 2), [V])))
+        # The run works on copies: the caller's arrays keep their values.
+        X0 = T[a1+1 a1+2; a2+3 a2+4]
+        U0 = T[0.5 -0.25; 0.75 -1.5]
+        w0 = T[V / 3, 2V / 3]
+        Xc, Uc, wc = copy(X0), copy(U0), copy(w0)
+        r_copy = integrate(problem,
+            SpaceTimeGalerkin(
+                GeneratingFunctionVlasovAnsatz(;
+                    sampler = StoredSampler((;
+                        positions = X0, velocities = U0, weights = w0)),
+                    modes = [(1, 0), (0, 1)]),
+                ComposedFlowMapVlasov()))
+        @test r_copy.positions != Xc
+        @test X0 == Xc && U0 == Uc && w0 == wc
         # A phase that overflows gives a non-finite state, which the step refuses.
         @test throws_argument(r"^step 1 of timestep .* leaves a non-finite state",
             () -> integrate(problem,
                 stored(ones(T, 2, 1), reshape([floatmax(T) / 2, zero(T)], 2, 1), [V])))
+    end
+
+    @testset "The wrap into the box, $T" for T in (Float64, Float32)
+        f = fixed_field(T, fixed_modes)
+        X, U = zeros(T, 2, 3), zeros(T, 2, 3)
+        # Each coordinate wraps by its own origin and length: one period to the right in x and
+        # two to the left in y, a hair below `x_a`, and a hair below `x_a + L`.
+        M._store_particle!(X, U, 1, (T(-3.1 + 7.9 + 1.25), T(1.3 - 2 * 18.9 + 5.5)),
+            (T(0.5), T(-0.5)), f)
+        M._store_particle!(X, U, 2, (prevfloat(T(-3.1)), prevfloat(T(1.3))),
+            (zero(T), zero(T)), f)
+        M._store_particle!(
+            X, U, 3, (prevfloat(T(-3.1) + T(7.9)), prevfloat(T(1.3) + T(18.9))),
+            (zero(T), zero(T)), f)
+        @test isapprox(X[:, 1], [T(-3.1 + 1.25), T(1.3 + 5.5)]; rtol = 64 * eps(T))
+        @test U[:, 1] == [T(0.5), T(-0.5)]
+        for p in 1:3
+            @test T(-3.1) ≤ X[1, p] < T(-3.1) + T(7.9)
+            @test T(1.3) ≤ X[2, p] < T(1.3) + T(18.9)
+        end
     end
 
     @testset "Float32 and the element type, $name" for (name, c) in ND_COUPLINGS
@@ -414,8 +491,8 @@ end
     @testset "The same run far from the origin: $name" for (name, c) in ND_COUPLINGS
         f0_s(x, y, vx, vy, p) = (1 + p.α * cos(p.k * (x - p.s[1]) + p.k * (y - p.s[2]))) *
                                 exp(-(vx^2 + vy^2) / 2) / (2π)
+        L = 2π / k0
         function shifted_run(s)
-            L = 2π / k0
             prob = LowVlasov2DProblem(; initial_distribution = f0_s,
                 params = (s = s, k = k0, α = 0.25), timespan = (0.0, 2.0), timestep = 0.1,
                 xspan = ((s[1], s[1] + L), (s[2], s[2] + L)),
@@ -430,5 +507,8 @@ end
         @test isapprox(res_s.electric_energy, res_0.electric_energy; rtol = 1e-10)
         # The coefficients take the phase `k_m · (x - x_a)`, so the shift leaves them unchanged.
         @test isapprox(res_s.coefficients, res_0.coefficients; rtol = 1e-10)
+        # Each coordinate wraps into its own interval of the shifted box.
+        @test all(1000.0 .≤ res_s.positions[1, :] .< 1000.0 + L)
+        @test all(-1000.0 .≤ res_s.positions[2, :] .< -1000.0 + L)
     end
 end
