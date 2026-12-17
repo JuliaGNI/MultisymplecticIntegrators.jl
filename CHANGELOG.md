@@ -1497,38 +1497,40 @@ keeping.
 
 ### Changed
 
-- **Preallocated in-place Jacobians in Levenberg–Marquardt, zero-allocation `BoxScheme` `residual!`,
-  concrete `SpaceTimeGalerkinCache.linear_solver`, and core slab/weak-form/trace/roundoff
-  cleanups (closes K61 and K102).**
-  - `jacobian_of(f!, x, n)` now writes into a concrete `Matrix{eltype(x)}` via `ForwardDiff.jacobian!`
-    and `JacobianConfig`, inferring `Matrix{T}` in `Float32` and `Float64` (closing K102). A new
-    `lm_functions(f!, x, n, N = n)` overload (preserving the 2/3-argument `lm_functions(f!, n, N = n)`
-    signature) and `initsolver(::LevenbergMarquardt, ...)` preallocate their residual buffer and
-    `JacobianConfig` once and reuse them in place across Jacobian evaluations.
-  - `box_residual!`, `box_tangent_steps` and `check_box_density` dispatch statically for `D ∈ (1, 2, 3)`
-    via literal `Val(1)`, `Val(2)` and `Val(3)` (with a scalar `LagrangianDensity` fallback and a
-    coupled `Val(D)` fallback for `D > 3`). `BoxSchemeCache{ST, T}` caches `grid`, `nx`, `inv_2h` and
-    `residual_scratch`; `residual!` guards its six `copyto!` calls with `c !== data`; `box_residual!`
-    hoists corner means and coupled `derivatives` calls out of the component loop; and
-    `box_potential_hessian!` batches all `D` partials into one `D`-partial `Dual` evaluation for
-    coupled densities. Warm `BoxScheme` `residual!` allocates `0 B` for `D = 1, 2, 3` in `Float32`
-    and `Float64`, `test/quality/jet.jl` passes all box-scheme `residual!` checks without
-    `@test_broken`, and `test/core/roundoff.jl` asserts `0 B` for the box-scheme `RunningError`
-    residual and `roundoff_bound` (closing K61). K61 and K102 are removed from `KNOWN_ISSUES.md`.
-  - `SpaceTimeGalerkinCache{ST, AD, CD, LS}` types `linear_solver::Union{Nothing, LS}` concretely from
-    `direct_method`, leaving 0 non-concrete struct fields across the package. `SpaceTimeGalerkinCache`
-    and `BoxSchemeCache` preallocate `residual_scratch` so warm `guess_residual` allocates `0 B`, and
-    the direct linear step (`linear_solver = true`) skips the redundant `slab_residual!` in `update!`
-    after its final residual evaluation.
+- **Preallocated in-place Jacobians in Levenberg–Marquardt, zero-allocation `BoxScheme`
+  `residual!`, concrete `SpaceTimeGalerkinCache.linear_solver`, and core slab/weak-form/trace/
+  roundoff cleanups (closes K61 and K102).**
+  - `jacobian_of(f!, x, n)` now writes into a concrete `Matrix{eltype(x)}` via
+    `ForwardDiff.jacobian!` and `JacobianConfig`, inferring `Matrix{T}` in `Float32` and `Float64`
+    (closing K102). A new `lm_functions(f!, x, n, N = n)` overload (preserving the 2/3-argument
+    `lm_functions(f!, n, N = n)` signature) and `initsolver(::LevenbergMarquardt, ...)` preallocate
+    their residual buffer and `JacobianConfig` once and reuse them in place across Jacobian
+    evaluations.
+  - `box_residual!`, `box_tangent_steps` and `check_box_density` dispatch statically for
+    `D ∈ (1, 2, 3)` via literal `Val(1)`, `Val(2)` and `Val(3)` (with `Val(D)` fallbacks for
+    `D > 3`, and a `Val`-free scalar `LagrangianDensity` fallback in `box_residual!`).
+    `BoxSchemeCache{ST, T}` caches `grid`, `nx`, `inv_2h` and `residual_scratch`; `residual!`
+    guards its six `copyto!` calls with `c !== data`; `box_residual!` hoists corner means and
+    coupled `derivatives` calls out of the component loop; and `box_potential_hessian!` batches all
+    `D` partials into one `D`-partial `Dual` evaluation for coupled densities. Warm `BoxScheme`
+    `residual!` allocates `0 B` for `D = 1, 2, 3` in `Float32` and `Float64`, `test/quality/jet.jl`
+    passes all box-scheme `residual!` checks without `@test_broken`, and `test/core/roundoff.jl`
+    asserts `0 B` for the box-scheme `RunningError` residual and `roundoff_bound` (closing K61).
+    K61 and K102 are removed from `KNOWN_ISSUES.md`.
+  - `SpaceTimeGalerkinCache{ST, AD, CD, LS}` types `linear_solver::Union{Nothing, LS}` concretely
+    from `direct_method`, leaving 0 non-concrete struct fields across the package.
+    `SpaceTimeGalerkinCache` and `BoxSchemeCache` preallocate `residual_scratch` so warm
+    `guess_residual` allocates `0 B`, and the direct linear step (`linear_solver = true`) skips the
+    redundant `slab_residual!` in `update!` after its final residual evaluation.
   - `slab_values!` drops three redundant `fill!` calls before overwriting `u`, `v` and `w`, and
     `slab_values!` and `interior_weak_form!` iterate with `q` innermost (`d` outer, `r` middle, `q`
     inner) while keeping `AxisTabulation`'s `q × width` layout.
   - `TraceCallback` replaces `deepcopy(top_trace(c))` with a type-stable shallow `copy_trace` helper
     that copies array leaves without aliasing the cache.
-  - `src/core/roundoff.jl` removes the unused local `logtwo` and `logten` bindings from the generated
-    1-argument `RunningError` rules (`DiffRules` embeds `IrrationalConstants.logtwo` and
-    `IrrationalConstants.logten` directly as values), clearing `fatou lint` `unused-binding` warnings
-    and unnecessary `BigFloat` `log` evaluations.
+  - `src/core/roundoff.jl` removes the unused local `logtwo` and `logten` bindings from the
+    generated 1-argument `RunningError` rules (`DiffRules` embeds `IrrationalConstants.logtwo` and
+    `IrrationalConstants.logten` directly as values), clearing `fatou lint` `unused-binding`
+    warnings and unnecessary `BigFloat` `log` evaluations.
 
 - **The network ansatz runs on AbstractNeuralNetworks 0.11 and SymbolicNeuralNetworks 0.11.** The
   bounds rise from `AbstractNeuralNetworks = "0.10"` and `SymbolicNeuralNetworks = "0.10"` to

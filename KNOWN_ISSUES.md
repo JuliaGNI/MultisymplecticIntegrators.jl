@@ -771,13 +771,14 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   439.5 kB (`Float64`, `VectorWave`, `WeakInitialAndBoundaryConditions()`, `(2, 12)`, 152 unknowns)
   more than at `b6369c2`. `jacobian_of` of a linear function of the same size allocates all but
   7.6 kB to 12.0 kB of it (2768 B and 428240 B in those two configurations), and
-  `GeometricSolvers.refactorize!!` 80 B. The held solver's field is concretely typed
-  (`src/core/slab_integrator.jl` `linear_solver::Union{Nothing, LS}`), so `direct_solve!` incurs no
-  run-time dispatch. Each figure is the smallest `@allocated` of three runs on a built integrator
-  after a first run (Julia 1.13.4, GeometricSolvers 0.1.4, 1 BLAS thread, `--check-bounds=auto`,
-  MultisymplecticIntegrators `b6369c2` against `8863349`). A network direct step allocates less than
-  at `b6369c2` on E3b and E3c of `test/initial_guess/trained_hidden_layer.jl` and on the run of
-  `docs/src/elm.md`, measured on `96a4880`, before the barrier moved to the two solves.
+  `GeometricSolvers.refactorize!!` 80 B. The held solver's field `linear_solver::Union{Nothing, LS}`
+  (`src/core/slab_integrator.jl` `mutable struct SpaceTimeGalerkinCache{`) is concretely typed, so
+  `direct_solve!` incurs no run-time dispatch. Each figure is the smallest `@allocated` of three
+  runs on a built integrator after a first run (Julia 1.13.4, GeometricSolvers 0.1.4, 1 BLAS thread,
+  `--check-bounds=auto`, MultisymplecticIntegrators `b6369c2` against `8863349`). A network direct
+  step allocates less than at `b6369c2` on E3b and E3c of
+  `test/initial_guess/trained_hidden_layer.jl` and on the run of `docs/src/elm.md`, measured on
+  `96a4880`, before the barrier moved to the two solves.
 - kind: defect
 - found: 2026-12-04; a limit of the chosen form: the direct step's Jacobian comes from `jacobian_of`
   by the decision of the direct mode's port to GeometricSolvers
