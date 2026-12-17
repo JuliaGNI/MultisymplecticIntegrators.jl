@@ -1474,3 +1474,18 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   is a floating-point number when the problem is built would refuse it with an `ArgumentError`.
 - kind: defect
 - found: #141
+
+### K178 · `WarpedSplineAnsatz` repeats the constructor of `CoMovingSplineAnsatz`, and its rigid warp is a second implementation of that ansatz.
+
+- location: `src/ansatz/warped_spline.jl` `function WarpedSplineAnsatz(; degree, ncells = nothing, xspan = nothing,`
+- evidence: the argument handling of `degree`, `ncells`, `xspan`, `xmesh` and `n` repeats that of
+  `src/ansatz/comoving_spline.jl` `function CoMovingSplineAnsatz(; degree, ncells = nothing, xspan = nothing,`
+  in about 55 lines, and the two copies already differ: only the warped one refuses a span whose
+  length `xspan[2] - xspan[1]` is not finite. A `WarpedSplineAnsatz` with `warp = Periodic()`,
+  `nwarp = 0` and `eps_alpha = 0` is the shift of a `CoMovingSplineAnsatz` on the same mesh: the
+  test "The rigid warp is the sibling" finds the slab residuals equal to 64 eps(T) and the fields
+  after 20 steps equal to 62 eps(T) in Float64 and 45 eps(T) in Float32. A shared constructor
+  helper would remove the copy, and the rigid warp could replace `CoMovingSplineAnsatz`; either
+  is a change of the sibling, outside #141.
+- kind: defect
+- found: #141

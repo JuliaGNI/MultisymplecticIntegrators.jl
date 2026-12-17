@@ -153,7 +153,8 @@ end
 
 # The test's own slab action: the warp from `test_psi`, the field from
 # SimpleSplines' basis of the ansatz, the density at `x = Φ(ξ_r)` by `merge`, and the mesh inertia.
-function oracle_action(a, problem, zb, zt)
+# `jacobian = false` drops the factor `J` of the measure, the mutant of the oracle test.
+function oracle_action(a, problem, zb, zt; jacobian = true)
     tb = MSI.time_basis(a)
     xb = MSI.space_basis(a)
     trule, xrule = MSI.quadratures(MSI.quadrature(a))
@@ -191,7 +192,7 @@ function oracle_action(a, problem, zb, zt)
             ℓ = problem.density isa MSI.LagrangianDensity ?
                 sum(d -> problem.density(u[d], v[d], w[d], pr), 1:D) :
                 problem.density(u, v, w, pr)
-            S += h * tw[q] * xw[r] * J * ℓ
+            S += h * tw[q] * xw[r] * (jacobian ? J : one(J)) * ℓ
         end
         S += h * tw[q] * a.eps_alpha / 2 * sum(abs2, gτ ./ h)
     end
@@ -563,8 +564,16 @@ end
             b = slab_residual(int, prob, x)
             oracle = ForwardDiff.gradient(z -> oracle_action(a, prob, z, x), zb) .+
                      entering_momentum(c)
-            tol = T === Float64 ? 1e-12 : 1e-12 * 2^29
-            @test maximum(abs, b .- oracle) ≤ tol * maximum(abs, oracle)
+            # Both sides sum the same quadrature terms in another order, so they differ by the
+            # rounding of those sums, a few eps(T) of the largest entry: at most 4.1 eps(T) over
+            # the twelve cases in either precision. The oracle without the factor J of the
+            # measure lies outside the bound.
+            tol = 64 * eps(T) * maximum(abs, oracle)
+            @test maximum(abs, b .- oracle) ≤ tol
+            mutant = ForwardDiff.gradient(
+                z -> oracle_action(a, prob, z, x; jacobian = false), zb) .+
+                     entering_momentum(c)
+            @test maximum(abs, b .- mutant) > tol
             @test eltype(b) === T
         end
     end
@@ -590,8 +599,13 @@ end
         rc = integrate(prob, mc)
         @test length(rw.stats.converged) == 20 && all(rw.stats.converged)
         @test length(rc.stats.converged) == 20 && all(rc.stats.converged)
+        # The two residuals agree to 64 eps(T) (above), and the solves take the same iterates, so
+        # the solutions differ by the rounding of 20 such steps, 20 · 64 eps(T): 62 eps(T) in
+        # Float64 and 45 eps(T) in Float32. The solution one step earlier lies outside the bound.
         uw, uc = rw.solution.u[end], rc.solution.u[end]
-        @test maximum(abs, uw .- uc) ≤ (T === Float64 ? 1e-8 : 1e-3) * maximum(abs, uc)
+        tol = 20 * 64 * eps(T) * maximum(abs, uc)
+        @test maximum(abs, uw .- uc) ≤ tol
+        @test maximum(abs, rw.solution.u[end - 1] .- uc) > tol
         assert_no_upcast(uw, T)
     end
 
@@ -626,37 +640,77 @@ end
         end
         rt, gt, et = run(lt_ansatz(T; nwarp = 0), TangentAdjoint())
         @test length(rt.stats.converged) == 20 && all(rt.stats.converged)
-        @test abs(gt[1] - 2) < (T === Float64 ? 1e-12 : 1e-5)
+        # The gauge moves the shift by c h = 0.1 a step, so after 20 steps it is c t = 2 up to
+        # one rounding of |s| ≤ 2 a step, 20 · 2 eps(T); it measures one ulp of 2 in either
+        # precision.
+        shift_tol = 20 * 2 * eps(T)
+        @test abs(gt[1] - 2) ≤ shift_tol
         assert_no_upcast(rt.solution.u[end], T)
-        # the physical v and w of component 1 on the grid, against the exact -c f′(x - c t) and
-        # f′(x - c t); both measure 0.114 in either precision, and v without the warp velocity
-        # term -Φ_t w measures 1.0
+        # With the shift exact, the co-moving field is the projection of the initial pulse onto
+        # the 18 cubic cells, carried by c t: u and w on the grid are that spline at x - c t, and
+        # v = -c w. The density is linear, so each step is one linear solve, and the only error
+        # is the rounding of 20 solves, taken as 8 eps(T) of the largest value each; u measures
+        # 6 eps(T) and w 33 eps(T) in either precision. The truncation error is the projection's
+        # own (0.0199 in u and 0.114 in w against the exact pulse), which this
+        # comparison takes out.
         grid = collect(xgrid(prob))
         n = length(grid) - 1
-        w_ex = [ForwardDiff.derivative(transport_pulse, x - 2 * one(T)) for x in grid[1:n]]
+        a0 = lt_ansatz(T; nwarp = 0)
+        _, c0 = first_slab(prob, SpaceTimeGalerkin(a0, TangentAdjoint()))
+        xb = MSI.space_basis(a0)
+        cb = c0.coupling.bottom_c[:, 1]
+        ξ = [mod(x - 2, T(2π)) for x in grid[1:n]]
+        u_proj = [sum(cb[j] * SimpleSplines.evaluate(xb, j, s) for j in eachindex(cb))
+                  for s in ξ]
+        w_proj = [sum(cb[j] * SimpleSplines.evaluate(xb, j, s, 1) for j in eachindex(cb))
+                  for s in ξ]
+        u_tol = 20 * 8 * eps(T) * maximum(abs, u_proj)
+        w_tol = 20 * 8 * eps(T) * maximum(abs, w_proj)
         vt, wt = rt.solution.v[end], rt.solution.w[end]
         assert_no_upcast(vt, T)
         assert_no_upcast(wt, T)
-        @test norm(vt[1:n] .+ w_ex) / norm(w_ex) < 0.15
-        @test norm(wt[1:n] .- w_ex) / norm(w_ex) < 0.15
+        @test maximum(abs, rt.solution.u[end][1:n] .- u_proj) ≤ u_tol
+        @test maximum(abs, wt[1:n] .- w_proj) ≤ w_tol
+        @test maximum(abs, vt[1:n] .+ w_proj) ≤ w_tol
+        # v without the warp velocity term -Φ_t w = -c w lies outside the bound
+        @test maximum(abs, vt[1:n] .+ wt[1:n] .+ w_proj) > w_tol
+        frozen_errors = T[]
         for nwarp in (0, 1)
             rr, gr, er = run(lt_ansatz(T; nwarp, eps_alpha = 1e-2), CoefficientRestriction())
+            push!(frozen_errors, er)
             @test length(rr.stats.converged) == 20 && all(rr.stats.converged)
-            @test abs(gr[1]) < (T === Float64 ? 1e-8 : 1e-3)
-            @test er > 0.2
-            @test et < 0.1 * er
+            # The inertia freezes the shift at 0, and only the rounding of the linear solves moves
+            # it: an error r in the warp row, whose coefficient is ε_α/h = 0.1, moves the shift
+            # by 10 r. With r taken as 8 eps(T) a step, the bound is 20 · 10 · 8 eps(T) after 20
+            # steps; it measures 340 eps(T) in Float64 and 256 eps(T) in Float32. The shift of the
+            # gauge lies outside the bound.
+            frozen_tol = 20 * 10 * 8 * eps(T)
+            @test abs(gr[1]) ≤ frozen_tol
+            @test abs(gt[1]) > frozen_tol
+            # with the shift frozen the field is not carried: outside the bound of the gauge
+            @test maximum(abs, rr.solution.u[end][1:n] .- u_proj) > u_tol
         end
-        # at ε_α = 0 the shift of the restriction is a gauge direction that the solver chooses
+        # At ε_α = 0 the shift of the restriction is a gauge direction that the solver chooses
+        # (1.99419 at nwarp = 0, 0.747 at nwarp = 1), so its field error has no derivable bound:
+        # this is a regression bound, 1.25 times the measured 0.0196 (nwarp = 0) and 0.0155
+        # (nwarp = 1) in either precision. The field of the frozen shift, 0.268, lies outside it.
+        e0_tol = 2.5e-2
+        chosen_shifts = T[]
         for nwarp in (0, 1)
-            r0, _, e0 = run(lt_ansatz(T; nwarp, eps_alpha = 0), CoefficientRestriction())
+            r0, g0, e0 = run(lt_ansatz(T; nwarp, eps_alpha = 0), CoefficientRestriction())
+            push!(chosen_shifts, g0[1])
             @test length(r0.stats.converged) == 20 && all(r0.stats.converged)
-            @test e0 < 5e-2
+            @test e0 ≤ e0_tol
         end
-        # ε_α enters only the warp row, which the gauge replaces
+        @test all(>(e0_tol), frozen_errors)
+        # ε_α enters only the warp row, which the gauge replaces, so the run at ε_α = 0 takes the
+        # same steps: its shift agrees to a few rounding errors of |s| = 2. The shifts the solver
+        # chooses for the restriction at ε_α = 0 lie outside that bound.
         rt0, gt0, et0 = run(lt_ansatz(T; nwarp = 0, eps_alpha = 0), TangentAdjoint())
         @test length(rt0.stats.converged) == 20 && all(rt0.stats.converged)
-        @test et0 < 5e-2 && et < 5e-2
-        @test abs(gt0[1] - gt[1]) < (T === Float64 ? 1e-12 : 1e-5)
+        @test abs(gt0[1] - gt[1]) ≤ 8 * 2 * eps(T)
+        @test isapprox(et0, et; rtol = 8 * eps(T))
+        @test all(s -> abs(s - gt[1]) > 8 * 2 * eps(T), chosen_shifts)
     end
 
     @testset "Periodic SineGordon pulse with a stretching warp" for T in (Float64, Float32)
@@ -666,13 +720,38 @@ end
         int = GeometricIntegrator(prob, method)
         r = integrate(int)
         @test length(r.stats.converged) == 20 && all(r.stats.converged)
+        # The three bounds below are regression bounds: the truncation error of the slab, of
+        # order Δx⁴ + h², has no constant that the test can derive. Each one sits about 20 %
+        # above its measurement, which agrees to 1e-3 between the precisions, and a mutant of
+        # the quantity lies outside it.
+        # The warp stretches the pulse: its first harmonic measures 0.302 in either precision.
+        # The identity warp, the mutant, has g = 0.
         g = MSI.top_warp(cache(int))
-        @test max(abs(g[2]), abs(g[3])) > 1e-3
+        @test max(abs(g[2]), abs(g[3])) > 0.25
+        # The relative energy error measures 0.0440 in either precision; the energy without
+        # the Jacobian J of the measure gives 0.165.
         eerr = energy_error(prob, a, r.traces)
-        @test maximum(eerr) < 6.6e-2
-        error_ref = norm(r.solution.u[end][1:(end - 1)] .- T.(SG_REFERENCE.u)) /
-                    norm(T.(SG_REFERENCE.u))
-        @test error_ref < 0.12
+        energy_tol = 0.055
+        @test maximum(eerr) ≤ energy_tol
+        ω = MSI.space_quadrature_weights(a)
+        E_noJ = map(r.traces) do trace
+            sum(ω[i] * energy_density(
+                    prob.density, trace.u[i], trace.v[i], trace.w[i], prob.params)
+            for i in eachindex(ω)) + trace.mesh
+        end
+        @test maximum(abs, (E_noJ .- E_noJ[1]) ./ E_noJ[1]) > energy_tol
+        # The error against the fine reference measures 0.0820 in Float64 and 0.0822 in
+        # Float32; the top field read at ξ = x, without the inversion of the warp, gives 0.98.
+        u_ref = T.(SG_REFERENCE.u)
+        error_ref = norm(r.solution.u[end][1:(end - 1)] .- u_ref) / norm(u_ref)
+        error_tol = 0.1
+        @test error_ref ≤ error_tol
+        s = cache(int).ansatz
+        xb = MSI.space_basis(a)
+        u_noinv = [sum(s.coeffs[end, j, 1] * SimpleSplines.evaluate(xb, j, x)
+                   for j in 1:MSI.nspace_functions(a))
+                   for x in collect(xgrid(prob))[1:(end - 1)]]
+        @test norm(u_noinv .- u_ref) / norm(u_ref) > error_tol
 
         @testset "the mesh energy of the trace" begin
             # degree 1 in time: ġ = (g_top - g_bottom) / h, so the mesh energy is ½ ε ‖ġ‖²
@@ -748,20 +827,53 @@ end
         @test length(r.stats.converged) == 20 && all(r.stats.converged)
         grid = collect(xgrid(prob))
         u_ex = [LinearLayer.solution_u(T(0.5), x, parameters(prob)) for x in grid]
+        # The bounds on u, v, w and the energy are regression bounds: the truncation error of
+        # the slab, of order Δx⁴ + h², has no constant that the test can derive. Each one sits
+        # 15 to 25 % above its measurement, which agrees to 1.5 % between the precisions. The
+        # mutant of the field bounds is the exact solution one step h off in time.
+        h = timestep(prob)
+        relerr(x, y) = norm(x .- y) / norm(y)
         u = r.solution.u[end]
-        @test norm(u .- u_ex) / norm(u_ex) < 3e-3
-        @test maximum(energy_error(prob, a, r.traces)) < 6.5e-2
+        # u measures 1.82e-3 in Float64 and 1.80e-3 in Float32; against u(t - h) it gives 0.285
+        u_lag = [LinearLayer.solution_u(T(0.5) - h, x, parameters(prob)) for x in grid]
+        u_tol = 2.3e-3
+        @test relerr(u, u_ex) ≤ u_tol
+        @test relerr(u, u_lag) > u_tol
+        # The relative energy error measures 0.0435 in either precision; the energy with the
+        # parameter x held at 0, not at the physical point, gives 0.216.
+        energy_tol = 0.055
+        @test maximum(energy_error(prob, a, r.traces)) ≤ energy_tol
+        ω = MSI.space_quadrature_weights(a)
+        E_x0 = map(r.traces) do tr
+            sum(ω[i] * tr.J[i] *
+                energy_density(prob.density, tr.u[i], tr.v[i], tr.w[i],
+                    merge(prob.params, (; x = zero(T))))
+            for i in eachindex(ω)) + tr.mesh
+        end
+        @test maximum(abs, (E_x0 .- E_x0[1]) ./ E_x0[1]) > energy_tol
         @test abs(first(u)) ≤ 10 * eps(T) && abs(last(u)) ≤ 10 * eps(T)
         assert_no_upcast(u, T)
-        # the physical v and w on the grid against the exact standing wave: they measure 2.11e-2
-        # and 2.06e-3 in either precision, and w without the factor 1/J measures 2.85e-3
-        v_ex = [LinearLayer.solution_v(T(0.5), x, parameters(prob)) for x in grid]
-        w_ex = [LinearLayer.solution_w(T(0.5), x, parameters(prob)) for x in grid]
+        # The physical v and w on the grid against the exact standing wave: v measures 2.11e-2
+        # and w 2.06e-3 in either precision. Against v(t + h), v gives 0.0756, and against
+        # w(t - h), w gives 0.285. w without the factor 1/J measures 2.85e-3 in Float64 and
+        # 3.86e-3 in Float32; it moves with the warp, which is weakly determined (below), so
+        # it is no stable mutant.
+        P = parameters(prob)
+        v_ex = [LinearLayer.solution_v(T(0.5), x, P) for x in grid]
+        w_ex = [LinearLayer.solution_w(T(0.5), x, P) for x in grid]
+        v_lead = [LinearLayer.solution_v(T(0.5) + h, x, P) for x in grid]
+        w_lag = [LinearLayer.solution_w(T(0.5) - h, x, P) for x in grid]
         v, w = r.solution.v[end], r.solution.w[end]
         assert_no_upcast(v, T)
         assert_no_upcast(w, T)
-        @test norm(v .- v_ex) / norm(v_ex) < 2.5e-2
-        @test norm(w .- w_ex) / norm(w_ex) < 2.4e-3
+        v_tol, w_tol = 2.5e-2, 2.4e-3
+        @test relerr(v, v_ex) ≤ v_tol
+        @test relerr(v, v_lead) > v_tol
+        @test relerr(w, w_ex) ≤ w_tol
+        @test relerr(w, w_lag) > w_tol
+        # The warp moves off the identity, whose g = 0 is the mutant. Its amplitude is weakly
+        # determined: it measures 1.5e-3 in Float64 and 3.1e-3 in Float32, so the bound only
+        # asserts the move.
         g = MSI.top_warp(cache(int))
         @test maximum(abs, g) > 1e-4
         @testset "the inversion round trip" begin
