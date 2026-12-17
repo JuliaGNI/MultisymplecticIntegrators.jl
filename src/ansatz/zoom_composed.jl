@@ -104,7 +104,7 @@ function _zoom_modes(d::Int, n::Int)
     k = n - 2d
     M = d == 1 ? k : isqrt(max(k, 0))
     (k ≥ 1 && M^d == k) || throw(DimensionMismatch(
-        "integrate: a state on a $d-dimensional box has 2d + M^d entries for an integer " *
+        "a state on a $d-dimensional box has 2d + M^d entries for an integer " *
         "M ≥ 1, got $n"))
     return M
 end
@@ -125,9 +125,10 @@ function vftt_model(problem::SeparableLagrangianPDEProblem{d, T},
     # sin(m π (ξ_i - a) / L) with (ξ_i - a) / L = (2i - 1) / (2nq), exactly
     θ(i, m) = T(m * (2i - 1)) / (2nq)
     Φ = map(L -> [sqrt(2 / L) * sinpi(θ(i, m)) for i in 1:nq, m in 1:M], lengths)
-    dΦ = map(L -> [sqrt(2 / L) * (m * π / L) * cospi(θ(i, m)) for i in 1:nq, m in 1:M],
+    dΦ = map(L -> [sqrt(2 / L) * (m * T(π) / L) * cospi(θ(i, m)) for i in 1:nq, m in 1:M],
         lengths)
-    ddΦ = map(L -> [-sqrt(2 / L) * (m * π / L)^2 * sinpi(θ(i, m)) for i in 1:nq, m in 1:M],
+    ddΦ = map(
+        L -> [-sqrt(2 / L) * (m * T(π) / L)^2 * sinpi(θ(i, m)) for i in 1:nq, m in 1:M],
         lengths)
     return ZoomModel{d, T}(lower, upper, lengths, M, nq, problem.c, problem.m, problem.β,
         problem.trap, convert(T, ansatz.width), convert(T, ansatz.zoom_max),
@@ -300,10 +301,10 @@ function _zoom_inverse(model::ZoomModel{d, T}, μ::Int, c::T, β::T, x::T) where
     a = model.lower[μ]
     b = model.upper[μ]
     a ≤ x ≤ b ||
-        throw(ArgumentError("zoom_field: x must lie in the box, got $x on side $μ, [$a, $b]"))
+        throw(ArgumentError("x must lie in the box, got $x on side $μ, [$a, $b]"))
     # a comparison with NaN is false, so the bisection would walk a NaN warp to the side `a`
     (isfinite(c) && isfinite(β)) || throw(ArgumentError(
-        "zoom_field: the warp entries must be finite, got c = $c and β = $β on side $μ"))
+        "the warp entries must be finite, got c = $c and β = $β on side $μ"))
     lo, hi = a, b
     tol = 4 * eps(T) * max(abs(a), abs(b))
     while hi - lo > tol

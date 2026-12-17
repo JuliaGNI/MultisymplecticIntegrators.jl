@@ -298,14 +298,14 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         end
         q = T[2, 3, 0.4, -0.2]
         ansatz = ZoomComposedAnsatz(q, zero(q); nq = 16, width = T(0.9))
-        @test_throws r"^ArgumentError: zoom_field: x must lie in the box, got" zoom_field(
+        @test_throws r"^ArgumentError: x must lie in the box, got" zoom_field(
             problem, ansatz, q, (b + 1,))
         for (j, value) in Iterators.product(1:2, (T(NaN), T(Inf), -T(Inf)))
             bad = copy(q)
             bad[j] = value
-            @test_throws r"^ArgumentError: zoom_field: the warp entries must be finite, got" zoom_field(
+            @test_throws r"^ArgumentError: the warp entries must be finite, got" zoom_field(
                 problem, ansatz, bad, (T(3),))
-            @test_throws r"^ArgumentError: zoom_field: the warp entries must be finite, got" zoom_inverse(
+            @test_throws r"^ArgumentError: the warp entries must be finite, got" zoom_inverse(
                 problem, ansatz, bad, 1, T(3))
         end
         # The first and second derivatives of the warp in β at β = +0 and -0, where the logistic
@@ -455,13 +455,15 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         end
     end
 
-    @testset "R_perp against finite differences of the field" begin
+    # The differences run in Float64 at the last state of the run of each precision.
+    @testset "R_perp against finite differences of the field, $T" for T in (Float64, Float32)
         problem = problem_1d(Float64)
         ansatz = ansatz_1d(Float64)
-        result = runs_1d[Float64]
+        result = runs_1d[T]
         h = timestep(problem)
-        q = (result.q[:, end - 1] .+ result.q[:, end]) ./ 2
-        q̇ = (result.q[:, end] .- result.q[:, end - 1]) ./ h
+        q_n, q_next = Float64.(result.q[:, end - 1]), Float64.(result.q[:, end])
+        q = (q_n .+ q_next) ./ 2
+        q̇ = (q_next .- q_n) ./ h
         (; c, m, β) = parameters(problem)
         ξ = [(2i - 1) * 2π / 192 for i in 1:96]
         points = [zoom_map(problem, ansatz, q, 1, ξi)[1] for ξi in ξ]
@@ -485,6 +487,7 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         # The differences are of second order in δ: the gap to `R_perp` measured 7.7e-3, 6.9e-4,
         # 7.7e-5 and 7.0e-6 at δ = 1e-2, 3e-3, 1e-3 and 3e-4.
         @test result.R_perp[end] ≈ R rtol=5e-5
+        assert_no_upcast(result.R_perp[end], T)
     end
 
     # The differences run in Float64 at the last state of the run of each precision.
@@ -696,11 +699,11 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         # The start, where the dimension of the box is known.
         problem = problem_1d(Float64; steps = 1)
         dm(
-            r"^DimensionMismatch: integrate: a state on a 1-dimensional box has 2d \+ M\^d entries for an integer M ≥ 1, got 2",
+            r"^DimensionMismatch: a state on a 1-dimensional box has 2d \+ M\^d entries for an integer M ≥ 1, got 2",
             () -> integrate(problem, ZoomComposedAnsatz(q[1:2], q̇[1:2]; nq = 8, width = 0.9)))
         square = problem_2d(Float64; steps = 1)
         dm(
-            r"^DimensionMismatch: integrate: a state on a 2-dimensional box has 2d \+ M\^d entries for an integer M ≥ 1, got 9",
+            r"^DimensionMismatch: a state on a 2-dimensional box has 2d \+ M\^d entries for an integer M ≥ 1, got 9",
             () -> integrate(square,
                 ZoomComposedAnsatz(START_2D[1][1:9], START_2D[2][1:9];
                     nq = 8, width = 0.9)))

@@ -16,7 +16,8 @@ boundary condition `x_boundary` on every side and the density
 SimpleSplines' `Periodic()` and `Dirichlet()`, and [`VariationalFTTAnsatz`](@ref) takes the
 periodic box, [`ZoomComposedAnsatz`](@ref) the Dirichlet one. `trap = (ω_1, …, ω_d)` holds the
 frequency of a harmonic trap per axis, centred on the box; the shift `c ω_μ` puts the ground level
-of `-c² ∂² + ω_μ² (x_μ - x̄_μ)²` at zero, and `ω_μ = 0` is no trap on axis `μ`. `timespan`,
+of `-c² ∂² + ω_μ² (x_μ - x̄_μ)²` on the line at zero, and on a side much longer than `√(c / ω_μ)`
+near zero, and `ω_μ = 0` is no trap on axis `μ`. `timespan`,
 `timestep`, the sides and the parameters are converted to the element type `T` of `timespan`, a
 concrete `AbstractFloat` other than `Float16`. The density is polynomial in `u` and quadratic in
 `∇u` and `u_t`, so that an ansatz of separable form evaluates its integrals through

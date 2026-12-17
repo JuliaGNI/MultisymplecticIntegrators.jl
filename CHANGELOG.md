@@ -572,10 +572,12 @@ keeping.
   `SeparableLagrangianPDEProblem`.** The problem takes `x_boundary = Periodic()` or
   `Dirichlet()`, and `trap`, one frequency `ω_μ ≥ 0` per axis, which adds
   `−½ Σ_μ (ω_μ² (x_μ − x̄_μ)² − c ω_μ) u²` to the density, centred on the box; the shift `c ω_μ`
-  puts the ground level of the trap's oscillator at zero for every `c`. `parameters` returns
-  `(c, m, β, trap)`; the defaults are the periodic box with no trap, so a problem built without the
-  new keywords has the action it had. `integrate` refuses a `VariationalFTTAnsatz` on
-  a Dirichlet box or with a nonzero trap. `ZoomComposedAnsatz(q₀, q̇₀; nq, width, zoom_max = 0.82,
+  puts the ground level of `−c² ∂² + ω_μ² (x_μ − x̄_μ)²` on the line at zero, and on a side much
+  longer than `√(c / ω_μ)` near zero. `parameters` returns `(c, m, β, trap)`; the defaults are the
+  periodic box with no trap, so a problem built without the new keywords has the action it had.
+  `integrate` and the helpers `vftt_lagrangian`, `vftt_field`, `vftt_mass_matrix` and `vftt_step`
+  refuse a `VariationalFTTAnsatz` on a Dirichlet box or with a nonzero trap.
+  `ZoomComposedAnsatz(q₀, q̇₀; nq, width, zoom_max = 0.82,
   inertia = 2e-3)` composes, on each axis of a Dirichlet box of one or two dimensions, a warp that
   fixes both sides and refines the resolution around a moving centre with a sine series in the
   reference coordinates; its state is the centre and the zoom parameter of each axis and the
