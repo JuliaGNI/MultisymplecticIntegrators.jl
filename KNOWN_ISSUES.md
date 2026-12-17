@@ -557,23 +557,18 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-10-31
 
-### K84 · The slab Jacobian is dense and built by ForwardDiff over the whole residual.
+### K84 · The direct linear-solve slab Jacobian (`linear_solver = true`) is dense and built by ForwardDiff over the whole residual.
 
-- location: `src/core/slab_integrator.jl` `function default_solver(::SpaceTimeGalerkin)`
-- evidence: `default_solver(::SpaceTimeGalerkin)` gives GeometricSolvers' `Newton`, and the
-  package gives the solver no Jacobian of its own, so the `Newton` builds it by GeometricSolvers'
-  chunked forward-mode differentiation over the whole slab residual into a dense matrix. Under
-  `linear_solver = true` the step takes the same dense Jacobian from `jacobian_of`
-  and factorises it in a dense `GeometricSolvers.LinearSolver` (`src/core/slab_integrator.jl`
-  `J = jacobian_of((b, z) -> residual!(b, z, sol, params, int)`). The fixed-boundary network's
-  `LevenbergMarquardt` builds the same dense `ForwardDiff` Jacobian in place with a preallocated
-  `JacobianConfig` (`src/core/levenberg_marquardt.jl` `function _lm_residual_jacobian(`). Under
-  a B-spline ansatz with a coupling that adds no lifting, a coefficient reaches only the residual
-  rows of its own support, so the matrix is sparse there and is stored and factorised dense.
-  Under `HardConstraintLifting`, `transform_field!` subtracts `(1 - t̂)` times the
-  coefficient-dependent bottom correction from every time row, so a coefficient with a nonzero
-  bottom trace also reaches the rows outside its temporal support; a sparse pattern for that
-  coupling holds these entries too. A sparse Jacobian is deferred to a follow-up task.
+- location: `src/core/slab_integrator.jl`
+  `J = jacobian_of((b, z) -> residual!(b, z, sol, params, int)`
+- evidence: nonlinear `Newton` solves on `TensorBSplineAnsatz`, `CoMovingSplineAnsatz`, and
+  `BoxScheme` assemble colored sparse Jacobians (`AutoSparse` + `KnownJacobianSparsityDetector` in
+  `src/core/sparsity.jl`), whereas `linear_solver = true` still builds a dense Jacobian via
+  `jacobian_of` and factorises it in a dense `GeometricSolvers.LinearSolver`. The fixed-boundary
+  network's `LevenbergMarquardt` builds a dense `ForwardDiff` Jacobian in place with a preallocated
+  `JacobianConfig` (`src/core/levenberg_marquardt.jl` `function _lm_residual_jacobian(`), which
+  matches its dense ansatz. Sparse assembly and factorisation for `linear_solver = true` on
+  B-spline slabs remain deferred.
 - kind: defect
 - found: 2026-10-31
 
@@ -1501,3 +1496,20 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   LAPACK `geqp3!`, `ormqr!` and `trsm!` calls on buffers that `TrainedFit` holds would remove both.
 - kind: defect
 - found: 2026-12-17, the critic; a limit of the `qr!(buf, ColumnNorm())` form in the `TrainedHiddenLayer` preallocated QR scratch requirement
+
+### K181 · `Sparspak 0.3.15` returns `NaN` on unsymmetric and saddle-point `Float32` and `BigFloat` sparse linear systems.
+
+- location: `src/core/slab_integrator.jl` `function with_sparse_solver(`,
+  `src/baselines/box_scheme.jl` `function _box_tangent_interleaved_perms(`
+- evidence: `GeometricSolvers 0.1.10` routes `LUFactorization()` on sparse `Float32` and `BigFloat`
+  Jacobians to `Sparspak.sparspaklu` when `Sparspak` is loaded, while Julia 1.13's
+  `LinearAlgebra.lu(::SparseMatrixCSC{Float32})` silently upcasts `Float32` to `Float64` via
+  UMFPACK. On unsymmetric and saddle-point slab Jacobians (`WeakInitialCondition`,
+  `WeakInitialAndBoundaryConditions`, and `BoxScheme` tangent systems), `Sparspak 0.3.15`'s
+  supernode LU encounters zero pivots without pivoting them out and returns `NaN` vectors.
+  `MultisymplecticIntegrators` therefore omits `Sparspak` from `Project.toml`, pairs colored sparse
+  AD (`AutoSparse`) with `UMFPACKFactorization()` on `Float64` and pivoted dense LU
+  (`LUFactorization()`) on `Float32` and `BigFloat`, and solves `Float32` `box_tangent_steps` via
+  native-`Float32` banded pivoted LU (`LinearAlgebra.LAPACK.gbtrf!` and `LAPACK.gbtrs!`).
+- kind: upstream
+- found: 2026-12-17

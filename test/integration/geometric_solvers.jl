@@ -256,7 +256,8 @@ end
         @test s.method isa GS.Newton
         @test s.method.globalization isa GS.DogLeg
         if family in LU_FAMILIES
-            @test s.method.linsolve isa GS.LUFactorization
+            expected_ls = T === Float64 ? GS.UMFPACKFactorization : GS.LUFactorization
+            @test s.method.linsolve isa expected_ls
         else
             @test s.method.linsolve isa GS.SVDFactorization
             @test s.method.linsolve.rtol == cut[family]
@@ -365,6 +366,7 @@ end
             x_boundary = Dirichlet()),
         CoefficientRestriction())
     @test integrate(problem, method).stats.converged == [true]
+    @test integrate(problem, BoxScheme()).stats.converged == [true]
 end
 
 @testset "linear_solver_method with a GeometricSolvers method other than Newton" begin

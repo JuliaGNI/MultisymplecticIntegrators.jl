@@ -1,8 +1,9 @@
 using ForwardDiff: ForwardDiff
 using GeometricBase: ntime, parameters, timestep
-using GeometricIntegratorsBase: GeometricIntegrator, cache, nlsolution, residual!,
-                                solutionstep
+using GeometricIntegratorsBase: GeometricIntegrator, cache, method, nlsolution, residual!,
+                                solutionstep, solver
 using GeometricSolutions: GeometricSolution
+import GeometricSolvers as GS
 using LinearAlgebra: cond
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: RunningError, box_grid, xgrid
@@ -530,6 +531,314 @@ end
             @test eltype(J_badf) === T
             @test all(isfinite, J_badf)
             @test isapprox(J_badf, J_unforced; rtol = 8 * eps(T))
+        end
+    end
+
+    @testset "Sparse Jacobian, sparse box_tangent_steps, chord Newton, and scaling" begin
+        M = MultisymplecticIntegrators
+
+        # Dense reference tangent solver for box_tangent_steps verification
+        function ref_dense_box_tangent_steps(problem::LagrangianPDEProblem{T}, λ::T, c²::T,
+                state0, state1, δz0s::NTuple{K, Any}) where {T, K}
+            grid = xgrid(problem)
+            bg = box_grid(problem)
+            nx, D, nunk = bg.nx, bg.D, bg.unknowns
+            ntotal = D * nx
+            h = timestep(problem)
+            rows = 3 * (nx - 1)
+            A = zeros(T, nunk, nunk)
+            B = zeros(T, nunk, K)
+            H = Matrix{T}(undef, D, D)
+            inv_2h = inv(2 * h)
+            quarter = T(0.25)
+            for j in 1:(nx - 1)
+                dx = grid[j + 1] - grid[j]
+                inv_2dx = inv(2 * dx)
+                x_mid = (grid[j] + grid[j + 1]) / 2
+                bp = point_parameters(problem.params, x_mid)
+                u_bar = ntuple(
+                    e -> M.box_corner_mean(state0.u, state1.u, e, j, nx), D)
+                v_bar = ntuple(
+                    e -> M.box_corner_mean(state0.v, state1.v, e, j, nx), D)
+                w_bar = ntuple(
+                    e -> M.box_corner_mean(state0.w, state1.w, e, j, nx), D)
+                M.box_potential_hessian!(
+                    H, problem.density, u_bar, v_bar, w_bar, bp, Val(D))
+                for d in 1:D
+                    offset = (d - 1) * rows
+                    r1 = offset + 3 * (j - 1) + 1
+                    r2 = r1 + 1
+                    r3 = r1 + 2
+                    j > 1 && (A[r1, M.box_v_index(d, j, nx)] += λ * inv_2h)
+                    A[r1, M.box_v_index(d, j + 1, nx)] += λ * inv_2h
+                    A[r1, M.box_w_index(d, j, nx)] += λ * c² * inv_2dx
+                    A[r1, M.box_w_index(d, j + 1, nx)] -= λ * c² * inv_2dx
+                    for e in 1:D
+                        hde = quarter * H[d, e]
+                        j > 1 && (A[r1, M.box_u_index(e, j, nx)] -= hde)
+                        j + 1 < nx && (A[r1, M.box_u_index(e, j + 1, nx)] -= hde)
+                    end
+                    j > 1 && (A[r2, M.box_u_index(d, j, nx)] += inv_2h)
+                    j + 1 < nx && (A[r2, M.box_u_index(d, j + 1, nx)] += inv_2h)
+                    j > 1 && (A[r2, M.box_v_index(d, j, nx)] -= quarter)
+                    A[r2, M.box_v_index(d, j + 1, nx)] -= quarter
+                    j > 1 && (A[r3, M.box_u_index(d, j, nx)] -= inv_2dx)
+                    j + 1 < nx && (A[r3, M.box_u_index(d, j + 1, nx)] += inv_2dx)
+                    A[r3, M.box_w_index(d, j, nx)] -= quarter
+                    A[r3, M.box_w_index(d, j + 1, nx)] -= quarter
+                    i0 = (d - 1) * nx + j
+                    i1 = i0 + 1
+                    for k in 1:K
+                        δ = δz0s[k]
+                        hsum = zero(T)
+                        for e in 1:D
+                            ie0 = (e - 1) * nx + j
+                            hsum += H[d, e] * (δ.u[ie0] + δ.u[ie0 + 1])
+                        end
+                        B[r1, k] = λ * inv_2h * (δ.v[i0] + δ.v[i1]) +
+                                   λ * c² * inv_2dx * (δ.w[i1] - δ.w[i0]) +
+                                   quarter * hsum
+                        B[r2, k] = inv_2h * (δ.u[i0] + δ.u[i1]) +
+                                   quarter * (δ.v[i0] + δ.v[i1])
+                        B[r3, k] = inv_2dx * (δ.u[i0] - δ.u[i1]) +
+                                   quarter * (δ.w[i0] + δ.w[i1])
+                    end
+                end
+            end
+            X = A \ B
+            return ntuple(Val(K)) do k
+                u1 = zeros(T, ntotal)
+                v1 = zeros(T, ntotal)
+                w1 = zeros(T, ntotal)
+                for d in 1:D, j in 1:nx
+
+                    idx = (d - 1) * nx + j
+                    (j > 1 && j < nx) && (u1[idx] = X[M.box_u_index(d, j, nx), k])
+                    j > 1 && (v1[idx] = X[M.box_v_index(d, j, nx), k])
+                    w1[idx] = X[M.box_w_index(d, j, nx), k]
+                end
+                (u = u1, v = v1, w = w1)
+            end
+        end
+
+        @testset "Sparsity completeness, sparse-vs-dense solves, and sparse tangents, $T" for T in (
+            Float64, Float32)
+            p_wave = Wave.problem(T = T, timespan = (zero(T), T(0.1)),
+                timestep = T(0.05), xstep = T(0.1))
+            p_sg = SineGordon.problem(T = T, timespan = (zero(T), T(0.2)),
+                timestep = T(0.05), xstep = T(0.1))
+            p_vw_base = VectorWave.problem(T = T, timespan = (zero(T), T(0.1)),
+                timestep = T(0.05), xstep = T(0.1))
+            p_vw_coupled = LagrangianPDEProblem(
+                VectorWave.vector_density(; params = parameters(p_vw_base), D = 2,
+                    β = T(0.6));
+                D = 2, ics_function = p_vw_base.ics_function,
+                bcs_function = p_vw_base.bcs_function, timespan = (zero(T), T(0.1)),
+                timestep = T(0.05), xspan = xspan(p_vw_base), xstep = T(0.1),
+                params = parameters(p_vw_base))
+            # Edge case: nx = 2 (single box, zero interior u unknowns)
+            p_onebox = Wave.problem(T = T, timespan = (zero(T), T(0.1)),
+                timestep = T(0.05), xstep = one(T))
+
+            # 1. Structural sparsity completeness against dense ForwardDiff.jacobian (catches MU4)
+            for (label, prob) in (("Wave", p_wave), ("SineGordon", p_sg),
+                ("VectorWave scalar", p_vw_base), ("VectorWave coupled", p_vw_coupled),
+                ("single box nx=2", p_onebox))
+                int = GeometricIntegrator(prob, BoxScheme(); solver = GS.Picard())
+                P = M.slab_sparsity_pattern(method(int), int.caches)
+                n = box_grid(prob).unknowns
+                @test P isa M.SparseMatrixCSC{Bool, Int}
+                @test size(P) == (n, n)
+                c = cache(int)
+                c.u .= T.(2 .* rand(Xoshiro(201), length(c.u)) .- 1)
+                c.v .= T.(2 .* rand(Xoshiro(202), length(c.v)) .- 1)
+                c.w .= T.(2 .* rand(Xoshiro(203), length(c.w)) .- 1)
+                x = T.(2 .* rand(Xoshiro(204), n) .- 1)
+                y = similar(x)
+                cfg = ForwardDiff.JacobianConfig(nothing, y, x, ForwardDiff.Chunk{1}())
+                J_dense = ForwardDiff.jacobian(
+                    (b, z) -> residual!(b, z, nothing, parameters(prob), int),
+                    y, x, cfg, Val(false))
+                @test all(iszero(J_dense[i, j]) || P[i, j] for i in 1:n, j in 1:n)
+                if prob === p_vw_base
+                    half = n ÷ 2
+                    @test all(!, P[1:half, (half + 1):end])
+                    @test all(!, P[(half + 1):end, 1:half])
+                elseif prob === p_vw_coupled
+                    half = n ÷ 2
+                    @test any(!iszero, J_dense[1:half, (half + 1):end])
+                    @test any(P[1:half, (half + 1):end])
+                end
+            end
+
+            # 2. Sparse vs dense BoxScheme integration agreement to 8 * eps(T)
+            dense_newton = GS.Newton(; linsolve = GS.LUFactorization(),
+                globalization = GS.DogLeg(), jacobian = M.AutoForwardDiff())
+            for prob in (p_wave, p_sg, p_vw_coupled)
+                int_sp = GeometricIntegrator(prob, BoxScheme())
+                expected_ls = T === Float64 ? GS.UMFPACKFactorization : GS.LUFactorization
+                @test solver(int_sp).method.jacobian isa M.AutoSparse
+                @test solver(int_sp).method.linsolve isa expected_ls
+                res_sp = integrate(int_sp)
+                res_dn = integrate(prob, BoxScheme(); solver = dense_newton)
+                @test all(res_sp.stats.converged)
+                @test eltype(res_sp.solution.u[end]) === T
+                @test isapprox(res_sp.solution.u[end], res_dn.solution.u[end];
+                    rtol = 8 * eps(T))
+            end
+
+            # 3. Chord Newton (Backtracking + reuse = 3 + keep_factor = true) on BoxScheme
+            int_chord = GeometricIntegrator(p_sg, BoxScheme();
+                solver = GS.Newton(; globalization = GS.Backtracking(), reuse = 3,
+                    keep_factor = true))
+            res_chord = integrate(int_chord)
+            res_ref = integrate(p_sg, BoxScheme(); solver = dense_newton)
+            @test all(res_chord.stats.converged)
+            @test eltype(res_chord.solution.u[end]) === T
+            @test isapprox(res_chord.solution.u[end], res_ref.solution.u[end];
+                rtol = 8 * eps(T))
+
+            # 4. Sparse/banded box_tangent_steps vs dense reference (catches MU5 & Float32 upcast)
+            for prob in (p_wave, p_sg, p_vw_coupled, p_onebox)
+                res = integrate(prob, BoxScheme())
+                λ, c² = M.check_box_density(prob)
+                s0, s1 = res.traces[1], res.traces[2]
+                bg = box_grid(prob)
+                ntot = bg.D * bg.nx
+                δ1 = (u = T.(rand(Xoshiro(301), ntot)), v = T.(rand(Xoshiro(302), ntot)),
+                    w = T.(rand(Xoshiro(303), ntot)))
+                δ2 = (u = T.(rand(Xoshiro(304), ntot)), v = T.(rand(Xoshiro(305), ntot)),
+                    w = T.(rand(Xoshiro(306), ntot)))
+                sp_out = M.box_tangent_steps(prob, λ, c², s0, s1, (δ1, δ2))
+                dn_out = ref_dense_box_tangent_steps(prob, λ, c², s0, s1, (δ1, δ2))
+                for k in 1:2, f in (:u, :v, :w)
+
+                    @test eltype(getfield(sp_out[k], f)) === T
+                    @test isapprox(getfield(sp_out[k], f), getfield(dn_out[k], f);
+                        rtol = 8 * eps(T))
+                end
+                # Zero tangent δ = 0 produces exact zeros of element type T
+                δzero = (u = zeros(T, ntot), v = zeros(T, ntot), w = zeros(T, ntot))
+                (sp_zero,) = M.box_tangent_steps(prob, λ, c², s0, s1, (δzero,))
+                for f in (:u, :v, :w)
+                    @test eltype(getfield(sp_zero, f)) === T
+                    @test all(iszero, getfield(sp_zero, f))
+                end
+                # Non-power-of-two scaling (3e8 and 3e-8) agrees with dense reference
+                if prob === p_wave || prob === p_vw_coupled
+                    for sc in (T(3e8), T(3e-8))
+                        δs = (u = sc .* δ1.u, v = sc .* δ1.v, w = sc .* δ1.w)
+                        (sp_s,) = M.box_tangent_steps(prob, λ, c², s0, s1, (δs,))
+                        (dn_s,) = ref_dense_box_tangent_steps(prob, λ, c², s0, s1, (δs,))
+                        for f in (:u, :v, :w)
+                            @test eltype(getfield(sp_s, f)) === T
+                            @test all(isfinite, getfield(sp_s, f))
+                            @test isapprox(getfield(sp_s, f), getfield(dn_s, f);
+                                rtol = 8 * eps(T))
+                        end
+                    end
+                end
+                # Empty tangent tuple K = 0 returns ()
+                @test M.box_tangent_steps(prob, λ, c², s0, s1, ()) === ()
+                # Direct Float32 no-upcast seam check on _solve_box_tangent!
+                if T === Float32 && prob === p_onebox
+                    nunk_ob = bg.unknowns
+                    A_ob = M.sparse(1:nunk_ob, 1:nunk_ob, fill(Float32(2), nunk_ob),
+                        nunk_ob, nunk_ob)
+                    B_ob = ones(Float32, nunk_ob, 1)
+                    X_ob = M._solve_box_tangent!(A_ob, B_ob, bg.nx, bg.D)
+                    @test X_ob isa Matrix{Float32}
+                end
+                # Non-finite Inf tangent is refused before reaching box_tangent_steps
+                if prob === p_onebox
+                    δ_inf = (u = fill(T(Inf), ntot), v = copy(δ1.v), w = copy(δ1.w))
+                    @test_throws r"^ArgumentError: δz1_0\.u contains non-finite values$" multisymplectic_residual(
+                        prob, BoxScheme(), s0, s1, δ_inf, δ2)
+                end
+            end
+        end
+
+        @testset "BigFloat BoxScheme and box_tangent_steps smoke test" begin
+            T = BigFloat
+            for xs in (T(0.25), one(T))
+                p_bf = Wave.problem(T = T, timespan = (zero(T), T(0.1)),
+                    timestep = T(0.05), xstep = xs)
+                int_bf = GeometricIntegrator(p_bf, BoxScheme())
+                @test solver(int_bf).method.jacobian isa M.AutoSparse
+                @test solver(int_bf).method.linsolve isa GS.LUFactorization
+                res_bf = integrate(int_bf)
+                @test all(res_bf.stats.converged)
+                @test eltype(res_bf.solution.u[end]) === BigFloat
+                λ, c² = M.check_box_density(p_bf)
+                s0, s1 = res_bf.traces[1], res_bf.traces[2]
+                ntot = box_grid(p_bf).nx
+                δ = (u = T.(rand(Xoshiro(401), ntot)), v = T.(rand(Xoshiro(402), ntot)),
+                    w = T.(rand(Xoshiro(403), ntot)))
+                (sp_bf,) = M.box_tangent_steps(p_bf, λ, c², s0, s1, (δ,))
+                (dn_bf,) = ref_dense_box_tangent_steps(p_bf, λ, c², s0, s1, (δ,))
+                for f in (:u, :v, :w)
+                    @test eltype(getfield(sp_bf, f)) === BigFloat
+                    @test isapprox(getfield(sp_bf, f), getfield(dn_bf, f);
+                        rtol = 8 * eps(BigFloat))
+                end
+                @test M.box_tangent_steps(p_bf, λ, c², s0, s1, ()) === ()
+            end
+        end
+
+        @testset "O(n) sparsity scaling and sub-quadratic box_tangent_steps allocation at nx = 160" begin
+            nnzs = Int[]
+            for nx in (40, 160)
+                p = Wave.problem(T = Float64, timespan = (0.0, 0.1), timestep = 0.05,
+                    xstep = 1.0 / (nx - 1))
+                int = GeometricIntegrator(p, BoxScheme())
+                P = M.slab_sparsity_pattern(method(int), int.caches)
+                @test P isa M.SparseMatrixCSC{Bool, Int}
+                @test solver(int).state.J isa M.SparseMatrixCSC{Float64, Int}
+                push!(nnzs, count(identity, P))
+                if nx == 160
+                    nunk = box_grid(p).unknowns
+                    @test count(identity, P) / (nunk * nunk) < 0.01
+                end
+            end
+            @test nnzs[2] / nnzs[1] < 5.0
+
+            _tangent_alloc(f::F, prob, λ, c², s0, s1, δs) where {F} = (
+                f(prob, λ, c², s0, s1, δs); @allocated f(prob, λ, c², s0, s1, δs))
+            function _measure_box_tangent(::Type{T}, nx::Int) where {T}
+                p = Wave.problem(T = T, timespan = (zero(T), T(0.1)),
+                    timestep = T(0.05), xstep = one(T) / T(nx - 1))
+                res = integrate(p, BoxScheme())
+                @test all(res.stats.converged)
+                λ, c² = M.check_box_density(p)
+                bg = box_grid(p)
+                @test bg.nx == nx
+                ntot = bg.D * bg.nx
+                δ1 = (u = T.(rand(Xoshiro(501), ntot)), v = T.(rand(Xoshiro(502), ntot)),
+                    w = T.(rand(Xoshiro(503), ntot)))
+                δ2 = (u = T.(rand(Xoshiro(504), ntot)), v = T.(rand(Xoshiro(505), ntot)),
+                    w = T.(rand(Xoshiro(506), ntot)))
+                dense_bytes = sizeof(T) * bg.unknowns^2
+                alloc = _tangent_alloc(M.box_tangent_steps, p, λ, c²,
+                    res.traces[1], res.traces[2], (δ1, δ2))
+                return alloc, dense_bytes, δ1.u
+            end
+            for T in (Float64, Float32)
+                alloc160, dense160, ctrl = _measure_box_tangent(T, 160)
+                # skipped where a run forces `--check-bounds=yes`
+                if Base.JLOptions().check_bounds != 1
+                    @test (@allocated collect(ctrl)) > 0
+                    if T === Float32
+                        # Native-Float32 LAPACK banded LU stays well under dense_bytes / 4
+                        @test alloc160 < dense160 ÷ 4
+                    else
+                        # UMFPACK sparse LU stays below dense_bytes at nx = 160 and scales O(n)
+                        @test alloc160 < (3 * dense160) ÷ 4
+                        alloc320, dense320, _ = _measure_box_tangent(T, 320)
+                        @test alloc320 < dense320 ÷ 3
+                        @test alloc320 / alloc160 < 2.5
+                    end
+                end
+            end
         end
     end
 end
