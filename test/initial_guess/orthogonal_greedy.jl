@@ -443,7 +443,7 @@ end
               8 * eps(T) * max(one(T), maximum(abs, direct_lin))
         # deep greedy fit (S = 20 on Wave initial condition) avoids rank-1 cancellation drift:
         # after 5+ orders of magnitude of correlation decay, f.correlations still agrees with
-        # transpose(f.table) * f.residual to 8 * eps(T) * norm(f.residual) in Float64 and Float32
+        # transpose(f.table) * f.residual to 8 * eps(T) * max(norm(f.residual), maximum(abs, direct))
         ans20, c20, prob20 = greedy_slab(T; S = 20, D = 1)
         s20, _ = greedy_sample(T, c20, prob20, (t, x) -> sin(π * x))
         f20 = M.NetworkFit(T)

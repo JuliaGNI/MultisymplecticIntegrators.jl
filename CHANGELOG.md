@@ -1529,8 +1529,8 @@ keeping.
     `tanh` once per node-unit pair, keeping `residual!` at 0 B allocation and 0 JET reports in
     `Float32` and `Float64`. `top_values!` and `top_velocity!` at `t̂ = 1` reuse the same unit
     coordinates and skip `ψt` and `ψŝ` (which multiply `b(1) = 0`) while keeping `-bump * ψ` in
-    `ut`. `side_derivative` uses a one-partial `ForwardDiff.Dual` and allocates 0 B (down from
-    256 B in `Float64` and 240 B in `Float32` at `74e7e83`).
+    `ut`. `side_derivative` uses a one-partial `ForwardDiff.Dual` and allocates 0 B, replacing the
+    allocating `gradient(x -> f(x[1]), [t])[1]` call.
   - `slab_weak_form!` for `FixedBoundarySlab`, `NetworkSlab`, and `SymbolicSlab` iterates the
     unknown index outermost and the contiguous time-quadrature index innermost, and `slab_field!`
     and `top_values!` hoist `inv(hh)`. In `SymbolicAnsatz`, `edge!` invokes only `(a.u, a.Ju)` and

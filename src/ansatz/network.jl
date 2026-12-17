@@ -1246,8 +1246,9 @@ block keeps of the coupling's datum, which the evaluation at the top of the slab
 `top_sample` is the target at `t̂ = 1` on the space nodes, which the fit of the level reads.
 `bubble_α`, `bubble_β`, `bubble_γ`, `bubble_r`, `bubble_t`, `spatial0_t` and `spatial1_t` are
 preallocated scratch buffers of element type `ST` for unit coordinates and `tanh` activations so
-`slab_field!` and `top_values!` evaluate each transcendental once per unit or node-unit pair without
-allocating. `fit` is the workspace of the bubble's fit.
+`slab_field!` evaluates each `exp`/`sincos` once per bubble unit and each `tanh` once per node-unit
+pair without allocating, and `top_values!` reuses the unit coordinates and spatial `tanh`
+activations. `fit` is the workspace of the bubble's fit.
 """
 struct FixedBoundarySlab{ST, T, A <: FixedBoundaryNetwork{T}}
     ansatz::A
