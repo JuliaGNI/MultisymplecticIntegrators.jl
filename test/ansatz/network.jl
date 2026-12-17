@@ -502,6 +502,45 @@ end
     end
 end
 
+"""
+The sums of the magnitudes of the terms of `fixed_boundary_field`'s `u`, `v` and `w` at the top of
+the slab, `t̂ = 1`, at one node: the scale of the rounding of each of the three sums.
+"""
+function fixed_boundary_top_scale(problem, a, φ0, φ1, Θ, x, h)
+    xa, xb = xspan(problem)
+    span = xb - xa
+    ŝ = (x - xa) / span
+    bump = (x - xa) * (xb - x)
+    slope = xa + xb - 2x
+    p = parameters(problem)
+    at0 = problem.bcs_function(0.0, p)
+    at1 = problem.bcs_function(h, p)
+    ga0, gb0 = at0.left.u[1], at0.right.u[1]
+    ga1, gb1 = at1.left.u[1], at1.right.u[1]
+    dga = ForwardDiff.derivative(τ -> problem.bcs_function(τ, p).left.u[1], h)
+    dgb = ForwardDiff.derivative(τ -> problem.bcs_function(τ, p).right.u[1], h)
+    level(φ, ga_, gb_) = begin
+        m, mŝ = zero(eltype(φ)), zero(eltype(φ))
+        for i in 1:a.Sx
+            t = tanh(φ[i] * ŝ + φ[a.Sx + i])
+            m += abs(φ[2a.Sx + i] * t)
+            mŝ += abs(φ[2a.Sx + i] * φ[i] * (1 - t^2))
+        end
+        (abs((1 - ŝ) * ga_) + abs(ŝ * gb_) + bump * m,
+            (abs(ga_) + abs(gb_)) / span + abs(slope) * m + bump * mŝ / span)
+    end
+    n0, _ = level(φ0, ga0, gb0)
+    n1, n1x = level(φ1, ga1, gb1)
+    ψ = zero(eltype(Θ))
+    for k in 1:a.St
+        α, β, γ, _ = M.bubble_unit(a, Θ, k)
+        ψ += abs(Θ[3a.St + k] * tanh(α + β * ŝ + γ))
+    end
+    lift = (1 - ŝ) * (abs(h * dga) + abs(ga0) + abs(ga1)) +
+           ŝ * (abs(h * dgb) + abs(gb0) + abs(gb1))
+    return n1, (n1 + n0 + lift + bump * ψ) / h, n1x
+end
+
 @testset "side_derivative and FixedBoundaryNetwork residual! allocations and edge cases" begin
     alloc_barrier(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
     for T in (Float64, Float32)
@@ -512,14 +551,24 @@ end
         for t in (zero(T), -zero(T), T(0.3), T(3e-8), T(3e8))
             ds = M.side_derivative(sin2, t)
             @test typeof(ds) === T
-            @test isapprox(ds, T(2) * cos(T(2) * t); rtol = 8 * eps(T), atol = 8 * eps(T))
+            # the dual's partial is the product `2 cos(2t)` the reference computes, up to its
+            # rounding; worst measured 0 eps(T) relative, Float32 and Float64
+            @test isapprox(ds, T(2) * cos(T(2) * t); rtol = 8 * eps(T))
             dz = M.side_derivative(zero_fn, t)
             @test typeof(dz) === T
             @test iszero(dz)
         end
+        # the derivative 128 eps(T) late, 175 eps(T) relative off, fails the bound
+        @test !isapprox(M.side_derivative(sin2, T(0.3) + 128 * eps(T)),
+            T(2) * cos(T(2) * T(0.3)); rtol = 8 * eps(T))
         de = M.side_derivative(exp3, T(0.4))
         @test typeof(de) === T
+        # the dual's partial is the product `-3 exp(-3t)` the reference computes, up to its
+        # rounding; worst measured 0 eps(T) relative, Float32 and Float64
         @test isapprox(de, T(-3) * exp(T(-3) * T(0.4)); rtol = 8 * eps(T))
+        # the derivative 64 eps(T) late, 191 eps(T) relative off, fails the bound
+        @test !isapprox(M.side_derivative(exp3, T(0.4) + 64 * eps(T)),
+            T(-3) * exp(T(-3) * T(0.4)); rtol = 8 * eps(T))
         @test isnan(M.side_derivative(sin2, T(NaN)))
         if Base.JLOptions().check_bounds != 1
             @test alloc_barrier(collect, (T[one(T)],)) > 0
@@ -568,6 +617,7 @@ end
             oracle = ActionOracle(problem, method; block = c.ansatz)
             datum = (; phi = copy(c.coupling.phi), momentum = copy(c.coupling.momentum),
                 start = c.coupling.start)
+            nnodes = length(a.tabulation.tnode) * length(a.tabulation.xnode)
             for scale_val in (T(3e-8), T(3e8))
                 x_s = copy(x0)
                 x_s[(end - a.St + 1):end] .= scale_val .* T[1, -0.7, 0.5, -0.3]
@@ -576,7 +626,14 @@ end
                 ∇S = oracle_residual(oracle, datum, x_s)
                 @test eltype(b_s) === T
                 @test all(isfinite, b_s)
-                @test maximum(abs, b_s - ∇S) ≤ 8 * eps(T) * maximum(abs, ∇S)
+                # rounding of each entry's sum over the slab's `nnodes = 36` quadrature nodes,
+                # whose terms' magnitudes sum to at most 1.7 maximum(abs, ∇S) here; worst
+                # measured 2.4 eps(T) times maximum(abs, ∇S), Float32 and Float64, both forms
+                @test maximum(abs, b_s - ∇S) ≤ nnodes * eps(T) * maximum(abs, ∇S)
+                # the oracle at every parameter 128 eps(T) relative off, 7 to 150 bounds away,
+                # fails the bound
+                ∇S_off = oracle_residual(oracle, datum, x_s .* (1 + 128 * eps(T)))
+                @test !(maximum(abs, b_s - ∇S_off) ≤ nnodes * eps(T) * maximum(abs, ∇S))
             end
 
             # top_values! agrees on all three outputs (u, v, w) including -bump * ψ in v
@@ -590,13 +647,30 @@ end
             φ0 = copy(c.coupling.phi)
             φ1 = copy(c.ansatz.params[1:M.nspatial(a)])
             Θ = copy(M.bubble_parameters(c.ansatz))
-            vscale = max(one(T), maximum(abs, utop) / h)
+            # the field of the solved level's output weights 512 eps(T) relative off
+            φ1_off = copy(φ1)
+            φ1_off[(2a.Sx + 1):end] .*= 1 + 512 * eps(T)
+            off = [fixed_boundary_field(problem, a, φ0, φ1_off, Θ, one(T), xi, h)
+                   for xi in ev.points]
+            scales = [fixed_boundary_top_scale(problem, a, φ0, φ1, Θ, xi, h)
+                      for xi in ev.points]
             for (i, xi) in enumerate(ev.points)
                 eu, ev_ref, ew = fixed_boundary_field(problem, a, φ0, φ1, Θ, one(T), xi, h)
-                @test isapprox(utop[i, 1], eu; rtol = 8 * eps(T), atol = 8 * eps(T))
-                @test abs(vtop[i, 1] - ev_ref) ≤ 8 * eps(T) * max(vscale, abs(ev_ref))
-                @test isapprox(wtop[i, 1], ew; rtol = 8 * eps(T), atol = 8 * eps(T))
+                su, sv, sw = scales[i]
+                # top_values! sums the terms of the formula in another order, so each output
+                # agrees up to the rounding of its terms' magnitudes; worst measured 0 eps(T)
+                # times su and sw and 0.2 eps(T) times sv, Float32 and Float64, both forms
+                @test abs(utop[i, 1] - eu) ≤ 8 * eps(T) * su
+                @test abs(vtop[i, 1] - ev_ref) ≤ 8 * eps(T) * sv
+                @test abs(wtop[i, 1] - ew) ≤ 8 * eps(T) * sw
             end
+            # the off field, 20 to 60 bounds away at its worst node, fails each bound
+            @test !all(i -> abs(utop[i, 1] - off[i][1]) ≤ 8 * eps(T) * scales[i][1],
+                eachindex(ev.points))
+            @test !all(i -> abs(vtop[i, 1] - off[i][2]) ≤ 8 * eps(T) * scales[i][2],
+                eachindex(ev.points))
+            @test !all(i -> abs(wtop[i, 1] - off[i][3]) ≤ 8 * eps(T) * scales[i][3],
+                eachindex(ev.points))
             @test eltype(utop) === T && eltype(vtop) === T && eltype(wtop) === T
         end
     end

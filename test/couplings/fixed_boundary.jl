@@ -126,9 +126,20 @@ end
             cf = cache(fresh.int)
             M.evaluate!(
                 sample, InitialCondition(), cf, ansatz, problem, current(fresh.solstep))
-            w_fresh = collect(cf.ansatz.params)
+            w_start = collect(cf.ansatz.params)
+            w_fresh = copy(w_start)
             M.fit_bubble!(w_fresh, changed, ansatz, cf.coupling, sample, cf.ansatz)
-            @test isapprox(w_rebuilt, w_fresh; rtol = 8 * eps(T), atol = 8 * eps(T))
+            # the rebuilt dictionary is the fresh one, so both fits run one arithmetic on one
+            # sample and agree up to its rounding; worst measured 0 eps(T) relative in norm,
+            # Float32 and Float64
+            @test isapprox(w_rebuilt, w_fresh; rtol = 8 * eps(T))
+            # the fit of the sample scaled by 1 + 256 eps(T), 27 to 44 bounds away (more where
+            # the greedy then takes another atom), fails the bound
+            w_off = copy(w_start)
+            M.fit_bubble!(
+                w_off, changed, ansatz, cf.coupling, sample .* (1 + 256 * eps(T)),
+                cf.ansatz)
+            @test !isapprox(w_rebuilt, w_off; rtol = 8 * eps(T))
             @test eltype(w_rebuilt) === T
         end
     end
@@ -194,32 +205,54 @@ end
             end
             return a
         end
-        H_ref = zeros(T, 11, 101, 2)
-        H_ref[1, :, :] .= u_ref
-        a_ref = sv_accel(u_ref, v_ref)
-        for k in 1:10
-            v_ref .+= (dt / 2) .* a_ref
-            u_ref .+= dt .* v_ref
-            bcs = problem.bcs_function(k * dt, params)
-            for d in 1:2
-                u_ref[1, d] = T(bcs.left.u[d])
-                u_ref[end, d] = T(bcs.right.u[d])
+        # the reference's history of the positions from a bottom level `u0`
+        function sv_history(u0)
+            u, v = copy(u0), copy(v_ref)
+            H = zeros(T, 11, 101, 2)
+            H[1, :, :] .= u
+            a = sv_accel(u, v)
+            for k in 1:10
+                v .+= (dt / 2) .* a
+                u .+= dt .* v
+                bcs = problem.bcs_function(k * dt, params)
+                for d in 1:2
+                    u[1, d] = T(bcs.left.u[d])
+                    u[end, d] = T(bcs.right.u[d])
+                end
+                a = sv_accel(u, v)
+                v .+= (dt / 2) .* a
+                H[k + 1, :, :] .= u
             end
-            a_ref = sv_accel(u_ref, v_ref)
-            v_ref .+= (dt / 2) .* a_ref
-            H_ref[k + 1, :, :] .= u_ref
+            return H
         end
-        for q in eachindex(tb.tnode), r in eachindex(tb.xnode), d in 1:2
+        # a history's value at node `(q, r)` of component `d`, interpolated as the predictor does
+        function at_node(H, q, r, d)
             pos = tb.tnode[q] * 10
             k = clamp(floor(Int, pos) + 1, 1, 10)
             λ = pos - (k - 1)
             j = clamp(floor(Int, (tb.xnode[r] - grid[1]) / dx) + 1, 1, 100)
             μ = (tb.xnode[r] - grid[j]) / dx
-            below = (1 - μ) * H_ref[k, j, d] + μ * H_ref[k, j + 1, d]
-            above = (1 - μ) * H_ref[k + 1, j, d] + μ * H_ref[k + 1, j + 1, d]
-            expect = (1 - λ) * below + λ * above
-            @test abs(sample[q, r, d] - expect) ≤ 100 * eps(T) * max(one(T), abs(expect))
+            below = (1 - μ) * H[k, j, d] + μ * H[k, j + 1, d]
+            above = (1 - μ) * H[k + 1, j, d] + μ * H[k + 1, j + 1, d]
+            return (1 - λ) * below + λ * above
         end
+        H_ref = sv_history(u_ref)
+        # the rounding of a difference of neighbouring positions scales with the component's
+        # largest position, not with the value at the node
+        scale = [maximum(abs, view(H_ref, :, :, d)) for d in 1:2]
+        for q in eachindex(tb.tnode), r in eachindex(tb.xnode), d in 1:2
+            expect = at_node(H_ref, q, r, d)
+            # rounding of the 10 substeps, 2 eps(T) of the scale each: the position update, and
+            # the force, whose rounding reaches the position at (c dt / dx)² = 1/16 of it; worst
+            # measured 1.7 eps(T) times the scale, Float32 and Float64
+            @test abs(sample[q, r, d] - expect) ≤ 2 * 10 * eps(T) * scale[d]
+        end
+        # the history from a bottom level scaled by 1 + 512 eps(T), 25 bounds away, fails the
+        # bound
+        H_off = sv_history(u_ref .* (1 + 512 * eps(T)))
+        @test !all(abs(sample[q, r, d] - at_node(H_off, q, r, d)) ≤
+                   2 * 10 * eps(T) * scale[d]
+        for q in eachindex(tb.tnode), r in eachindex(tb.xnode), d in 1:2)
         # both components are distinct (catches component-index swap)
         @test maximum(abs, view(sample, :, :, 1) .- view(sample, :, :, 2)) > T(0.05)
 
