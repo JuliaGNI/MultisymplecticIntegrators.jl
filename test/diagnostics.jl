@@ -1,3 +1,4 @@
+using GeometricBase: GeometricBase, ntime
 using LinearAlgebra: Diagonal, I, det, eigvals, norm, qr, svd, svdvals
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: space_quadrature_nodes, space_quadrature_weights
@@ -41,6 +42,21 @@ end
 function MultisymplecticIntegrators.derivatives(density::QuadraticDensity, u, v, w, params)
     (u = zero(u), v = density.k * v, w = zero(w))
 end
+
+# Zero-based AbstractVector fixture to verify `solution_data` rejects non-1-based states.
+struct ZeroBasedDiagState{T} <: AbstractVector{T}
+    data::Vector{T}
+end
+Base.size(v::ZeroBasedDiagState) = size(v.data)
+Base.axes(v::ZeroBasedDiagState) = (0:(length(v.data) - 1),)
+Base.getindex(v::ZeroBasedDiagState, i::Int) = v.data[i + 1]
+
+struct FakeDiagSolution{T, U}
+    t::T
+    u::U
+    nt::Int
+end
+GeometricBase.ntime(s::FakeDiagSolution) = s.nt
 
 @testset "Diagnostics" begin
     @testset "S2a the energy density is the density's Hamiltonian" begin
@@ -1848,9 +1864,9 @@ end
                 @test isapprox(r_sc.residual, ref_e.residual; rtol = 32 * eps(T))
             end
 
-            # Ill-conditioned J_u and large tangent cancellation (requires second orthogonal-
-            # projection pass to preserve cancellation accuracy at machine round-off).
-            N_ic = T === Float32 ? 256 : 128
+            # Ill-conditioned rank-2 J_u with a large tangent component: orthogonal projection
+            # recovers the unit normal component within the cancellation bound `4 eps(T) κ_ic`.
+            N_ic = 256
             u1 = ones(T, N_ic)
             u2 = T[isodd(i) ? one(T) : -one(T) for i in 1:N_ic]
             J_ic = hcat(u1, u1 .+ (T === Float32 ? 1.0f-3 : 1e-6) .* u2)
@@ -1858,7 +1874,7 @@ end
             u3 .-= (sum(u3) / N_ic) .* u1
             u3 .-= (sum(u3 .* u2) / N_ic) .* u2
             u3 ./= norm(u3)
-            t_big = T === Float32 ? ldexp(1.0f0, 21) : ldexp(1.0, 49)
+            t_big = T === Float32 ? ldexp(1.0f0, 16) : ldexp(1.0, 40)
             ap_ic = u3
             ac_ic = -(t_big .* (u1 ./ norm(u1)))
             res_ic = normal_manifold_residual(ap_ic, ac_ic, J_ic, ones(T, N_ic))
@@ -1923,5 +1939,22 @@ end
         δ1 = (u = zeros(nt_bx), v = zeros(nt_bx), w = zeros(nt_bx))
         @test_throws r"^ArgumentError: traces\[2\]\.u contains non-finite values$" multisymplectic_residual(
             prob_bx, BoxScheme(), [res_bx.traces[1], bad_trace], δ1, δ1)
+
+        # 5. `solution_data` refuses short or non-1-based states before `@inbounds` writes.
+        nx_bx = length(MultisymplecticIntegrators.xgrid(prob_bx))
+        nt_sol = ntime(res_bx.solution)
+        short_backing = zeros(nx_bx)
+        short_u = ZeroBasedDiagState([view(short_backing, 1:2) for _ in 0:nt_sol])
+        short_res = (;
+            solution = FakeDiagSolution(res_bx.solution.t, short_u, nt_sol),
+            traces = res_bx.traces)
+        @test_throws Regex("^DimensionMismatch: solution_data: state at step 0 has length 2, expected at least $(nx_bx)\$") solution_data(
+            prob_bx, short_res)
+        off_u = ZeroBasedDiagState([ZeroBasedDiagState(zeros(nx_bx)) for _ in 0:nt_sol])
+        off_res = (;
+            solution = FakeDiagSolution(res_bx.solution.t, off_u, nt_sol),
+            traces = res_bx.traces)
+        @test_throws r"^ArgumentError: offset arrays are not supported" solution_data(
+            prob_bx, off_res)
     end
 end

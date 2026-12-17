@@ -73,49 +73,73 @@ function vftt_model(problem::SeparableLagrangianPDEProblem{d, T},
         problem.c, problem.m, problem.β, convert(T, ansatz.inertia))
 end
 
+# Evaluate `(φ, ∂ₓφ, ∂_w φ)` from `(s, c) = sincos(θ)` without forming `inv(w)^2` or `inv(w)^3`,
+# keeping finite narrow widths (where `w^2` or `w^3` is subnormal), subnormal `w`, and `Dual`
+# widths free of `Inf * 0 = NaN`.
+@inline function _vftt_eval_factor(s, c, c_x, w, inv_w, fast::Bool)
+    if fast
+        u = s * inv_w
+        e = exp(-(u * u))
+        eu = e * u
+        e_x = (c_x * (eu * c)) * inv_w
+        e_w = (2 * (eu * u)) * inv_w
+        return e, e_x, e_w
+    else
+        u = s / w
+        e = exp(-(u * u))
+        eu = iszero(e) ? zero(e) : e * u
+        eu2 = iszero(e) ? zero(e) : eu * u
+        e_x = (c_x * (eu * c)) / w
+        e_w = (2 * eu2) / w
+        return e, e_x, e_w
+    end
+end
+
 # The value of the factor `φ` of the rank whose block starts after `off` at the coordinate `x` of
 # axis `μ`, and its partial derivatives in `x` and in the width.
 @inline function _vftt_factor(model::VFTTModel, q, off::Int, μ::Int, x)
     d = length(model.lengths)
     L = model.lengths[μ]
-    inv_w = inv(q[off + 1 + d + μ])
-    inv_w2 = inv_w * inv_w
+    w = q[off + 1 + d + μ]
+    inv_w = w isa AbstractFloat ? inv(w) : w
+    fast = w isa AbstractFloat && isfinite(inv_w)
     pi_over_L = oftype(L, π) / L
     θ = pi_over_L * (x - q[off + 1 + μ])
     s, c = sincos(θ)
-    e = exp(-s * s * inv_w2)
-    return e, -2 * e * s * c * pi_over_L * inv_w2, 2 * e * s * s * inv_w2 * inv_w
+    return _vftt_eval_factor(s, c, -2 * pi_over_L, w, inv_w, fast)
 end
 
-# The values `Φ[i, r, μ]` of the factors at the nodes, and either their derivatives in `x`
-# (`q̇ === nothing`) or their time derivatives along `q̇`.
-function _vftt_nodes(model::VFTTModel{d, T}, q, q̇) where {d, T}
+# The values `Φ[i, r, μ]` of the factors at the nodes, and their derivatives in `x`
+# (`q̇ === nothing`), their time derivatives along `q̇` (`Val(false)`), or both `(Φ, Φx, Φt)` in
+# one pass (`Val(true)`).
+function _vftt_nodes(
+        model::VFTTModel{d, T}, q, q̇, ::Val{both} = Val(false)) where {d, T, both}
     bs = 1 + 2d
     R = length(q) ÷ bs
     nq = model.nq
     S = promote_type(T, eltype(q))
     Φ = Array{S}(undef, nq, R, d)
-    D = Array{q̇ === nothing ? S : promote_type(S, eltype(q̇))}(undef, nq, R, d)
+    Φx = (both || q̇ === nothing) ? Array{S}(undef, nq, R, d) : nothing
+    Φt = q̇ === nothing ? nothing : Array{promote_type(S, eltype(q̇))}(undef, nq, R, d)
     for μ in 1:d
         x0 = model.lower[μ]
         L = model.lengths[μ]
         dx = L / nq
         pi_over_L = oftype(L, π) / L
+        c_x = -2 * pi_over_L
         for r in 1:R
             off = (r - 1) * bs
             xr = q[off + 1 + μ]
-            inv_w = inv(q[off + 1 + d + μ])
-            inv_w2 = inv_w * inv_w
-            inv_w3 = inv_w2 * inv_w
-            c_x = -2 * pi_over_L * inv_w2
-            c_w = 2 * inv_w3
+            w = q[off + 1 + d + μ]
+            inv_w = w isa AbstractFloat ? inv(w) : w
+            fast = w isa AbstractFloat && isfinite(inv_w)
             if q̇ === nothing
                 @inbounds for i in 1:nq
                     x = x0 + (i - 1) * dx
                     s, c = sincos(pi_over_L * (x - xr))
-                    e = exp(-s * s * inv_w2)
+                    e, e_x, _ = _vftt_eval_factor(s, c, c_x, w, inv_w, fast)
                     Φ[i, r, μ] = e
-                    D[i, r, μ] = c_x * e * s * c
+                    Φx[i, r, μ] = e_x
                 end
             else
                 ẋr = q̇[off + 1 + μ]
@@ -123,56 +147,23 @@ function _vftt_nodes(model::VFTTModel{d, T}, q, q̇) where {d, T}
                 @inbounds for i in 1:nq
                     x = x0 + (i - 1) * dx
                     s, c = sincos(pi_over_L * (x - xr))
-                    e = exp(-s * s * inv_w2)
-                    e_x = c_x * e * s * c
-                    e_w = c_w * e * s * s
+                    e, e_x, e_w = _vftt_eval_factor(s, c, c_x, w, inv_w, fast)
                     Φ[i, r, μ] = e
-                    D[i, r, μ] = -e_x * ẋr + e_w * ẇr
+                    if both
+                        Φx[i, r, μ] = e_x
+                    end
+                    Φt[i, r, μ] = -e_x * ẋr + e_w * ẇr
                 end
             end
         end
     end
-    return Φ, D
-end
-
-# Evaluate `Φ`, `Φx` (`∂ₓφ`), and `Φt` (`∂ₜφ`) in a single pass over the quadrature nodes.
-function _vftt_nodes(model::VFTTModel{d, T}, q, q̇, ::Val{true}) where {d, T}
-    bs = 1 + 2d
-    R = length(q) ÷ bs
-    nq = model.nq
-    S = promote_type(T, eltype(q))
-    ST = promote_type(S, eltype(q̇))
-    Φ = Array{S}(undef, nq, R, d)
-    Φx = Array{S}(undef, nq, R, d)
-    Φt = Array{ST}(undef, nq, R, d)
-    for μ in 1:d
-        x0 = model.lower[μ]
-        L = model.lengths[μ]
-        dx = L / nq
-        pi_over_L = oftype(L, π) / L
-        for r in 1:R
-            off = (r - 1) * bs
-            xr = q[off + 1 + μ]
-            inv_w = inv(q[off + 1 + d + μ])
-            inv_w2 = inv_w * inv_w
-            inv_w3 = inv_w2 * inv_w
-            c_x = -2 * pi_over_L * inv_w2
-            c_w = 2 * inv_w3
-            ẋr = q̇[off + 1 + μ]
-            ẇr = q̇[off + 1 + d + μ]
-            @inbounds for i in 1:nq
-                x = x0 + (i - 1) * dx
-                s, c = sincos(pi_over_L * (x - xr))
-                e = exp(-s * s * inv_w2)
-                e_x = c_x * e * s * c
-                e_w = c_w * e * s * s
-                Φ[i, r, μ] = e
-                Φx[i, r, μ] = e_x
-                Φt[i, r, μ] = -e_x * ẋr + e_w * ẇr
-            end
-        end
+    if both
+        return Φ, Φx, Φt
+    elseif q̇ === nothing
+        return Φ, Φx
+    else
+        return Φ, Φt
     end
-    return Φ, Φx, Φt
 end
 
 # The 1D integrals `C[r, s, μ] = (L_μ / nq) Σ_i A[i, r, μ] B[i, s, μ]`.

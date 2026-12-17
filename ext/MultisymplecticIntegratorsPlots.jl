@@ -195,7 +195,7 @@ function _validate_title(fn::AbstractString, title)
     return String(title)
 end
 
-_as_vector(vals::AbstractVector) = vals
+_as_vector(vals::AbstractVector) = Base.has_offset_axes(vals) ? collect(vals) : vals
 _as_vector(vals) = collect(vals)
 
 function _validate_real_series(fn::AbstractString, name::AbstractString, vals)

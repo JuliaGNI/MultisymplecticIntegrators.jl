@@ -1553,8 +1553,9 @@ keeping.
     matrices to one in-place scaled matrix plus a single `rank`-length buffer with `mul!`, loops
     time outermost in `solution_data`, and avoids eager trace label string formatting on passing
     steps in `multisymplectic_residual`.
-  - `MultisymplecticIntegratorsPlots` avoids redundant `collect` copies of `AbstractVector`
-    series across panels and updates the `Observable` buffer in place in `animate_solution`.
+  - `MultisymplecticIntegratorsPlots` avoids redundant `collect` copies of 1-based `AbstractVector`
+    series across panels (normalising offset-axis vectors) and updates the `Observable` buffer in
+    place in `animate_solution`.
 
 - **The network ansatz runs on AbstractNeuralNetworks 0.11 and SymbolicNeuralNetworks 0.11.** The
   bounds rise from `AbstractNeuralNetworks = "0.10"` and `SymbolicNeuralNetworks = "0.10"` to

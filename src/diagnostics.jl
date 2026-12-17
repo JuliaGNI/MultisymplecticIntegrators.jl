@@ -565,6 +565,9 @@ function solution_data(problem::LagrangianPDEProblem{T}, result) where {T}
     u = [Matrix{T}(undef, steps + 1, nx) for _ in 1:D]
     for n in 0:steps
         state = solution.u[n]
+        Base.require_one_based_indexing(state)
+        length(state) >= D * nx || throw(DimensionMismatch(
+            "solution_data: state at step $n has length $(length(state)), expected at least $(D * nx)"))
         row = n + 1
         for d in 1:D
             ud = u[d]
@@ -1035,6 +1038,26 @@ function legendre_nondegeneracy(M::AbstractMatrix; rtol = nothing)
     return _legendre_nondegeneracy_typed(T, M, rtol)
 end
 
+# Reduced operator SVD `transpose(Z_mat) * A_src * Z_mat` with unit scaling, sharing one path
+# across full-support (`copy_A = true`, keeping `Af` intact) and compressed (`copy_A = false`,
+# scaling `A_sub` in place).
+function _reduced_saddle_svd(A_src::Matrix{T}, Z_mat, copy_A::Bool) where {T}
+    scale_sub = maximum(abs, A_src)
+    if iszero(scale_sub)
+        return zero(T), T(Inf)
+    end
+    if copy_A
+        A_scaled = A_src ./ scale_sub
+    else
+        A_src ./= scale_sub
+        A_scaled = A_src
+    end
+    AZ = A_scaled * Z_mat
+    A_red_unit = transpose(Z_mat) * AZ
+    smin_red_unit, _, reduced_cond, _, _ = _scaled_extreme_svdvals!(A_red_unit)
+    return smin_red_unit * scale_sub, reduced_cond
+end
+
 function _saddle_inf_sup_typed(
         ::Type{T}, A::AbstractMatrix, B::AbstractMatrix, rtol) where {T <: AbstractFloat}
     Af = _to_finite_matrix(T, "saddle_inf_sup", "A", A)
@@ -1088,18 +1111,7 @@ function _saddle_inf_sup_typed(
                 has_nz && push!(idx, i)
             end
             if length(idx) == n
-                scale_sub = maximum(abs, Af)
-                if iszero(scale_sub)
-                    reduced_smin = zero(T)
-                    reduced_cond = T(Inf)
-                else
-                    A_scaled = Af ./ scale_sub
-                    AZ = A_scaled * transpose(Zt)
-                    A_red_unit = Zt * AZ
-                    smin_red_unit, _, reduced_cond, _,
-                    _ = _scaled_extreme_svdvals!(A_red_unit)
-                    reduced_smin = smin_red_unit * scale_sub
-                end
+                reduced_smin, reduced_cond = _reduced_saddle_svd(Af, transpose(Zt), true)
             else
                 n_sub = length(idx)
                 Z_sub = Matrix{T}(undef, n_sub, null_dim)
@@ -1109,18 +1121,7 @@ function _saddle_inf_sup_typed(
                     end
                 end
                 A_sub = Af[idx, idx]
-                scale_sub = maximum(abs, A_sub)
-                if iszero(scale_sub)
-                    reduced_smin = zero(T)
-                    reduced_cond = T(Inf)
-                else
-                    A_sub ./= scale_sub
-                    AZ = A_sub * Z_sub
-                    A_red_unit = transpose(Z_sub) * AZ
-                    smin_red_unit, _, reduced_cond, _,
-                    _ = _scaled_extreme_svdvals!(A_red_unit)
-                    reduced_smin = smin_red_unit * scale_sub
-                end
+                reduced_smin, reduced_cond = _reduced_saddle_svd(A_sub, Z_sub, false)
             end
         else
             reduced_smin = T(NaN)
