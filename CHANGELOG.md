@@ -26,6 +26,15 @@ keeping.
   error rises from `6.73e-4` to `6.92e-3` with the same run. The periodic testset of
   `test/problems/space_dependent_and_periodic.jl` keeps its bound `2e-3`.
 
+- **The package runs on SimpleSplines 0.9.** The bound is `SimpleSplines = "0.9"`, in
+  `Project.toml` and in `scripts/Project.toml`; 0.4, 0.5 and 0.6 are no longer accepted. The
+  breaking changes of SimpleSplines 0.7, 0.8 and 0.9 touch nothing the package, its tests, its docs
+  or its scripts use: it builds no `CirculantMass` or `SpectralOperator`, takes no derivative basis
+  or lazy `b'`, calls no `grid`, and asks a 1D basis for `nbasis` and never for its `length`,
+  `size` or `axes`. `nbasis` is now GeometricBase's generic function, which SimpleSplines 0.9
+  extends; the package imports it and adds no method. No source changes, and results do not
+  change.
+
 - **The package runs on GeometricIntegratorsBase 0.8, and SimpleSolvers is no longer a
   dependency.** The bounds are `GeometricIntegratorsBase = "0.8"`, `GeometricSolutions = "0.7.4"`,
   `GeometricEquations = "0.21.9"` and `GeometricSolvers = "0.1.10"`, because `init` of
@@ -150,7 +159,7 @@ keeping.
     family in `Float64` and `Float32`. A test that passes its own options keeps them.
   - `scripts/Project.toml` loses SimpleSolvers too, and bounds GeometricIntegratorsBase by `"0.8"`
     and GeometricSolutions by `"0.7.4"`. Its `ForwardDiff` bound is the package's, `"1.4"`, not
-    `"0.10, 1"`. Its `SimpleSplines` bound is the package's, `"0.4, 0.5, 0.6"`,
+    `"0.10, 1"`. Its `SimpleSplines` bound is the package's, `"0.9"`,
     not the `"0.3.5, 0.4, 0.5"` it repeated: 0.3.5 lacks `evaluate!`, which the package needs, and
     the scripts environment includes the package by path, so the package's bound already decided
     the resolution. It lists GeometricSolvers as a dependency, bounded by
