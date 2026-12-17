@@ -849,6 +849,159 @@ function separable_physics_diagnostics(problem::SeparableLagrangianPDEProblem{d,
         max_exchange_defect = exch_defect)
 end
 
+"""
+    warped_spline_diagnostics(problem, ansatz::WarpedSplineAnsatz, traces)
+
+Separate physical PDE energy `E_phys` from mesh-inertia energy `E_mesh = ½ ε_α ‖ġ‖²`
+(with `E_mod = E_phys + E_mesh`) across the traces of a `WarpedSplineAnsatz` run, and
+record the minimum and maximum warp Jacobian `J(ξ)` together with the condition number
+of the `J`-weighted spatial B-spline mass matrix.
+"""
+function warped_spline_diagnostics(problem::LagrangianPDEProblem,
+        ansatz::WarpedSplineAnsatz, traces)
+    ξ = MultisymplecticIntegrators.space_quadrature_nodes(ansatz)
+    ω = MultisymplecticIntegrators.space_quadrature_weights(ansatz)
+    xb = MultisymplecticIntegrators.space_basis(ansatz)
+    nx = MultisymplecticIntegrators.nspace_functions(ansatz)
+    nq = length(ξ)
+    D = components(problem)
+    params = problem.params
+    has_x = params isa NamedTuple && (:x in keys(params))
+    B = [Float64(SimpleSplines.evaluate(xb, j, ξ[r])) for r in 1:nq, j in 1:nx]
+
+    nsteps = length(traces)
+    t0 = Float64(timespan(problem)[1])
+    h = Float64(timestep(problem))
+    ts = [t0 + n * h for n in 1:nsteps]
+    E_phys = zeros(Float64, nsteps)
+    E_mesh = zeros(Float64, nsteps)
+    E_mod = zeros(Float64, nsteps)
+    min_J = Inf
+    max_J = -Inf
+    max_wcond = 0.0
+
+    for (n, tr) in enumerate(traces)
+        ep = 0.0
+        for r in 1:nq
+            pr = has_x ? merge(params, (; x = tr.x[r])) : params
+            edens = if problem.density isa MultisymplecticIntegrators.LagrangianDensity
+                sum(
+                    d -> Float64(energy_density(problem.density,
+                        tr.u[(d - 1) * nq + r], tr.v[(d - 1) * nq + r],
+                        tr.w[(d - 1) * nq + r], pr)),
+                    1:D)
+            else
+                u_t = ntuple(d -> tr.u[(d - 1) * nq + r], D)
+                v_t = ntuple(d -> tr.v[(d - 1) * nq + r], D)
+                w_t = ntuple(d -> tr.w[(d - 1) * nq + r], D)
+                Float64(energy_density(problem.density, u_t, v_t, w_t, pr))
+            end
+            ep += Float64(ω[r]) * Float64(tr.J[r]) * edens
+        end
+        em = Float64(tr.mesh)
+        E_phys[n] = ep
+        E_mesh[n] = em
+        E_mod[n] = ep + em
+        min_J = min(min_J, Float64(minimum(tr.J)))
+        max_J = max(max_J, Float64(maximum(tr.J)))
+        Mw = B' * (B .* (Float64.(ω) .* Float64.(tr.J)))
+        max_wcond = max(max_wcond, Float64(cond(Mw)))
+    end
+
+    max_mesh_frac = isempty(E_mod) ? NaN :
+                    maximum(E_mesh) / max(abs(E_mod[1]), eps(Float64))
+    return (;
+        energy_physical = energy_oscillation_and_drift(ts, E_phys),
+        energy_modified = energy_oscillation_and_drift(ts, E_mod),
+        E_phys, E_mesh, E_mod,
+        max_mesh_fraction = max_mesh_frac,
+        min_J, max_J,
+        max_weighted_mass_cond = max_wcond)
+end
+
+"""
+    moving_atom_diagnostics(problem, ansatz::MovingAtomAnsatz, traces)
+
+Evaluate the online overlap monitor (`atom_mass` via `legendre_nondegeneracy`) and
+amplitude collapse indicator (`atom_amplitude`) across the midpoint traces of a
+`MovingAtomAnsatz` run on `MethodOfLines`.
+"""
+function moving_atom_diagnostics(problem::LagrangianPDEProblem,
+        ansatz::MovingAtomAnsatz, traces)
+    nsteps = length(traces)
+    conds = zeros(Float64, nsteps)
+    smins = zeros(Float64, nsteps)
+    amps = zeros(Float64, nsteps)
+    for (n, tr) in enumerate(traces)
+        M_eq = MultisymplecticIntegrators.atom_mass(ansatz, problem, tr.θ)
+        nd = MultisymplecticIntegrators.legendre_nondegeneracy(M_eq)
+        conds[n] = Float64(nd.cond)
+        smins[n] = Float64(nd.smin)
+        amps[n] = Float64(MultisymplecticIntegrators.atom_amplitude(ansatz, tr.θ))
+    end
+    return (;
+        max_cond_atom_mass = isempty(conds) ? NaN : maximum(conds),
+        min_smin_atom_mass = isempty(smins) ? NaN : minimum(smins),
+        min_atom_amplitude = isempty(amps) ? NaN : minimum(amps),
+        cond_series = conds,
+        amp_series = amps)
+end
+
+"""
+    zoom_physics_diagnostics(problem, ansatz::ZoomComposedAnsatz, result)
+
+Compute physical vs. modified energy (separating warp inertia `½ ε ∑_{j ≤ 2d} q̇_j²`),
+raw and equilibrated `zoom_mass_matrix` conditioning, and online normal-manifold residual
+summaries (`result.R_perp`) for a 1+1D or 2+1D `ZoomComposedAnsatz` run.
+"""
+function zoom_physics_diagnostics(problem::SeparableLagrangianPDEProblem{d},
+        ansatz::ZoomComposedAnsatz, result) where {d}
+    ts = Float64.(result.times)
+    qs = result.q
+    nsteps = length(ts) - 1
+    h = Float64(timestep(problem))
+    t0 = ts[1]
+    t_mid = [t0 + (n - 0.5) * h for n in 1:nsteps]
+    ε = Float64(ansatz.inertia)
+
+    E_phys = zeros(Float64, nsteps)
+    E_mod = zeros(Float64, nsteps)
+    T_in = zeros(Float64, nsteps)
+    raw_cond = zeros(Float64, nsteps)
+    eq_cond = zeros(Float64, nsteps)
+
+    for n in 1:nsteps
+        q_n = Float64.(view(qs, :, n))
+        q_np1 = Float64.(view(qs, :, n + 1))
+        qm = 0.5 .* (q_n .+ q_np1)
+        q̇m = (q_np1 .- q_n) ./ h
+        _, Em = MultisymplecticIntegrators.zoom_lagrangian(problem, ansatz, qm, q̇m)
+        Tin = 0.5 * ε * sum(j -> q̇m[j]^2, 1:(2d))
+        E_mod[n] = Float64(Em)
+        T_in[n] = Tin
+        E_phys[n] = Float64(Em) - Tin
+        M = MultisymplecticIntegrators.zoom_mass_matrix(problem, ansatz, qm)
+        aud = equilibrated_mass_audit(M)
+        raw_cond[n] = aud.raw.cond
+        eq_cond[n] = aud.equilibrated.cond
+    end
+
+    rp = Float64.(result.R_perp)
+    finite_rp = filter(isfinite, rp)
+    return (;
+        energy_physical = energy_oscillation_and_drift(t_mid, E_phys),
+        energy_modified = energy_oscillation_and_drift(t_mid, E_mod),
+        E_phys, E_mod, T_in,
+        max_inertia_fraction = isempty(E_mod) ? NaN :
+                               maximum(T_in) / max(abs(E_mod[1]), eps(Float64)),
+        max_cond_raw = isempty(raw_cond) ? NaN : maximum(raw_cond),
+        max_cond_equilibrated = isempty(eq_cond) ? NaN : maximum(eq_cond),
+        R_perp = rp,
+        init_R_perp = isempty(rp) ? NaN : rp[1],
+        max_R_perp = isempty(finite_rp) ? NaN : maximum(finite_rp),
+        final_R_perp = isempty(rp) ? NaN : rp[end])
+end
+
 # ---- 7. Canonical step-map extractors & time-reversibility -------------------
 
 """
@@ -857,9 +1010,10 @@ end
 
 Extract the canonical one-step map `(q_n, p_n) -> (q_{n+1}, p_{n+1})` and initial canonical
 state `(q0, p0)` for a `SpaceTimeGalerkin` method with `CoefficientRestriction()` on
-`TensorBSplineAnsatz`, `CoMovingSplineAnsatz`, or `SpatialELMAnsatz`, ready for
-`symplecticity_defect` and `time_reversibility_defect`. A step is accepted where the solver
-returns `SUCCESS` and the cache records the step as converged by the package's residual rule.
+`TensorBSplineAnsatz`, `CoMovingSplineAnsatz`, `SpatialELMAnsatz`, or `WarpedSplineAnsatz`,
+ready for `symplecticity_defect` and `time_reversibility_defect`. A step is accepted where
+the solver returns `SUCCESS` and the cache records the step as converged by the package's
+residual rule.
 
 Every call of the map takes its step from the first time step of the problem, so the map is
 the one-step map of an autonomous problem; for a time-dependent forcing it repeats the first
@@ -867,7 +1021,8 @@ step's forcing. All registered cases are unforced. The same holds for `mol_step_
 """
 function slab_step_map(problem::LagrangianPDEProblem{T},
         method::SpaceTimeGalerkin{
-            <:Union{TensorBSplineAnsatz, CoMovingSplineAnsatz, SpatialELMAnsatz},
+            <:Union{TensorBSplineAnsatz, CoMovingSplineAnsatz, SpatialELMAnsatz,
+                WarpedSplineAnsatz},
             CoefficientRestriction};
         solver_keywords = (f_abstol = 1e-13, f_reltol = 0.0)) where {T}
     int = GeometricIntegrator(problem, method; solver_keywords...)
@@ -895,7 +1050,7 @@ function slab_step_map(problem::LagrangianPDEProblem{T},
             return Float64.(vec(copy(c.ansatz.top))), Float64.(vec(copy(c.coupling.flux)))
         end
         return step_bspline, q0, p0
-    else
+    elseif ansatz(method) isa CoMovingSplineAnsatz
         # CoMovingSplineAnsatz: canonical variables are `(vec(c), s)` and `(vec(p_c), p_s)`.
         q0 = Float64.(vcat(vec(copy(c.coupling.bottom_c)), c.coupling.bottom_s[1]))
         p0 = Float64.(vcat(vec(copy(c.coupling.flux_c)), c.coupling.flux_s[1]))
@@ -919,6 +1074,32 @@ function slab_step_map(problem::LagrangianPDEProblem{T},
             return q1, p1
         end
         return step_comoving, q0, p0
+    else
+        # WarpedSplineAnsatz: canonical variables are `(vec(c), g)` and `(vec(p_c), p_g)`.
+        q0 = Float64.(vcat(vec(copy(c.coupling.bottom_c)), copy(c.coupling.bottom_g)))
+        p0 = Float64.(vcat(vec(copy(c.coupling.flux_c)), copy(c.coupling.flux_g)))
+        sz_w = size(c.coupling.bottom_c)
+        nc_w = length(c.coupling.bottom_c)
+        function step_warped(q::AbstractVector{Float64}, p::AbstractVector{Float64})
+            reset!(c)
+            c.steps = 1
+            c.ansatz.top_c .= reshape(view(q, 1:nc_w), sz_w)
+            c.ansatz.top_g[:, 1] .= view(q, (nc_w + 1):length(q))
+            c.ansatz.top_g[:, 2] .= view(q, (nc_w + 1):length(q))
+            c.coupling.bottom_c .= reshape(view(q, 1:nc_w), sz_w)
+            c.coupling.bottom_g .= view(q, (nc_w + 1):length(q))
+            c.coupling.flux_c .= reshape(view(p, 1:nc_w), sz_w)
+            c.coupling.flux_g .= view(p, (nc_w + 1):length(p))
+            reset!(solstep, timesteps(sol)[1])
+            status = integrate!(solstep, int)
+            status.code == GeometricSolvers.SUCCESS && last(c.converged) ||
+                error("slab_step_map did not converge: $(status.code) (fnorm=$(status.fnorm))")
+            q1 = Float64.(vcat(vec(copy(c.ansatz.top_c)),
+                copy(view(c.ansatz.top_g, :, 1))))
+            p1 = Float64.(vcat(vec(copy(c.coupling.flux_c)), copy(c.coupling.flux_g)))
+            return q1, p1
+        end
+        return step_warped, q0, p0
     end
 end
 
@@ -998,6 +1179,51 @@ function vftt_step_map(problem::SeparableLagrangianPDEProblem{d, T},
         end
     end
     return step_vftt, q0, p0
+end
+
+"""
+    zoom_step_map(problem, ansatz::ZoomComposedAnsatz; options = nothing)
+
+Extract the canonical one-step map `(q_n, p_n) -> (q_{n+1}, p_{n+1})` and initial state
+`(q0, p0)` for `ZoomComposedAnsatz`. Uses the package's default `RunningError`-bounded
+`vftt_step!` when `options === nothing`, or explicit `GeometricSolvers.Options` to audit
+tight fixed tolerances.
+"""
+function zoom_step_map(problem::SeparableLagrangianPDEProblem{d, T},
+        ansatz::ZoomComposedAnsatz; options = nothing) where {d, T}
+    model = MultisymplecticIntegrators.vftt_model(problem, ansatz)
+    h = timestep(problem)
+    n = length(ansatz.q₀)
+    stepper = MultisymplecticIntegrators.vftt_stepper(model, h, n)
+    q0 = Float64.(ansatz.q₀)
+    p0_T = ForwardDiff.gradient(
+        q̇ -> first(MultisymplecticIntegrators.zoom_lagrangian(
+            problem, ansatz, T.(ansatz.q₀), q̇)),
+        T.(ansatz.q̇₀))
+    p0 = Float64.(p0_T)
+
+    function step_zoom(q::AbstractVector{Float64}, p::AbstractVector{Float64})
+        qT = T.(q)
+        pT = T.(p)
+        M = MultisymplecticIntegrators.zoom_mass_matrix(problem, ansatz, qT)
+        guess = qT .+ h .* (M \ pT)
+        if options === nothing
+            q1, p1, res, ok, _ = MultisymplecticIntegrators.vftt_step!(stepper, qT, pT,
+                guess)
+            ok || error("zoom_step_map did not converge (residual = $res)")
+            return Float64.(q1), Float64.(p1)
+        else
+            copyto!(view(stepper.x, 1:n), qT)
+            copyto!(view(stepper.x, (n + 1):(2n)), guess)
+            x̂, status = GeometricSolvers.solve(stepper.problem, stepper.x, stepper.method,
+                nothing; b = pT, options = options)
+            status.code == GeometricSolvers.SUCCESS ||
+                error("zoom_step_map did not converge: $(status.code) (fnorm=$(status.fnorm))")
+            ForwardDiff.gradient!(stepper.gradient, stepper.action, x̂, stepper.config)
+            return Float64.(x̂[(n + 1):(2n)]), Float64.(stepper.gradient[(n + 1):(2n)])
+        end
+    end
+    return step_zoom, q0, p0
 end
 
 """
@@ -1102,7 +1328,13 @@ Check, against exact solutions and negative controls that must fail:
 5. `rk4_manifold_integrate`, whose energy drifts on an anharmonic oscillator at a large step;
 6. `vftt_momentum_and_energies` against 2D grid quadrature, and `vftt_step_map`;
 7. `slab_step_map` on `SpatialELMAnsatz` with `symplecticity_defect` and
-   `time_reversibility_defect`.
+   `time_reversibility_defect`;
+8. `slab_step_map` on `WarpedSplineAnsatz` with `symplecticity_defect` and
+   `time_reversibility_defect`;
+9. `mol_step_map` on `MovingAtomAnsatz(:breather)` with `symplecticity_defect` and
+   `time_reversibility_defect`;
+10. `zoom_step_map` on `ZoomComposedAnsatz` with `symplecticity_defect`,
+    `time_reversibility_defect`, and `zoom_physics_diagnostics` inertia separation.
 
 The bounds and their sources (measured values on Julia 1.13.5):
 
@@ -1133,6 +1365,15 @@ The bounds and their sources (measured values on Julia 1.13.5):
   per step carried through the 4 + 4 steps, `2.3e-14`, so a step's error is not below a unit
   round-off, and no bound on it is derived here. The damped map gives `5.0e-2` and
   `1.4e-1`, above the pass bounds.
+- `WarpedSplineAnsatz` `slab_step_map` (`symplecticity_defect < 1e-10` at `eps_fd = 4e-4`,
+  `time_reversibility_defect < 1e-11`): measured `1.3e-11` and `1.4e-15`; the damped map
+  gives `5.0e-2` and `1.6e-2`, above `1e-2`.
+- `MovingAtomAnsatz(:breather)` `mol_step_map` (`symplecticity_defect < 1e-8` at
+  `eps_fd = 1e-4`, `time_reversibility_defect < 1e-11`): measured `6.3e-11` and `2.0e-14`;
+  the damped map gives `5.0e-2` and `8.2`, above `1e-2`.
+- `ZoomComposedAnsatz` `zoom_step_map` (`symplecticity_defect < 1e-8` at `eps_fd = 1e-4`,
+  `time_reversibility_defect < 1e-11`, `max_inertia_fraction > 1e-6`): measured `1.2e-11`,
+  `6.0e-16`, and `9.3e-3`; the damped map gives `5.0e-2` and `3.0e-2`, above `1e-2`.
 
 The Wave, VectorWave, SineGordon and LinearTransport diagnostics are not checked here; the
 benchmark archives their values on each case's exact solution as `<key>_exact` beside the
@@ -1284,6 +1525,74 @@ function selfcheck_physics_diagnostics()
         end
         @test symplecticity_defect(bad_efn, eq0, ep0).defect > 1e-10
         @test time_reversibility_defect(bad_efn, eq0, ep0; nsteps = 4) > 1e-11
+
+        # 8. WarpedSplineAnsatz slab_step_map symplecticity & time-reversibility
+        p_w = LinearLayer.problem(timespan = (0.0, 0.2), timestep = 0.025, xstep = 0.05)
+        a_w = WarpedSplineAnsatz(degree = (1, 3), ncells = (1, 6), xspan = (0.0, 1.0),
+            warp = Dirichlet(), nwarp = 2, eps_alpha = 1e-2)
+        m_w = SpaceTimeGalerkin(a_w, CoefficientRestriction())
+        wfn, wq0, wp0 = slab_step_map(p_w, m_w;
+            solver_keywords = (f_abstol = 1e-14, f_reltol = 0.0))
+        @test symplecticity_defect(wfn, wq0, wp0; eps_fd = 4e-4).defect < 1e-10
+        @test time_reversibility_defect(wfn, wq0, wp0; nsteps = 4) < 1e-11
+        bad_wfn(q, p) = begin
+            q1, p1 = wfn(q, p)
+            q1, 0.95 .* p1
+        end
+        @test symplecticity_defect(bad_wfn, wq0, wp0; eps_fd = 4e-4).defect > 1e-2
+        @test time_reversibility_defect(bad_wfn, wq0, wp0; nsteps = 4) > 1e-2
+
+        # 9. MovingAtomAnsatz mol_step_map symplecticity & reversibility
+        ω_b, η_b, t0_b = 0.6, 0.8, 0.5
+        gb(t, x) = (η_b / ω_b) * sin(ω_b * (t + t0_b)) / cosh(η_b * x)
+        gtb(t, x) = η_b * cos(ω_b * (t + t0_b)) / cosh(η_b * x)
+        gxb(t, x) = -gb(t, x) * η_b * tanh(η_b * x)
+        Ub(t, x) = 4 * atan(gb(t, x))
+        Vb(t, x) = 4 * gtb(t, x) / (1 + gb(t, x)^2)
+        Wb(t, x) = 4 * gxb(t, x) / (1 + gb(t, x)^2)
+        sols_b = (u = (t, x, p) -> Ub.(t, x), v = (t, x, p) -> Vb.(t, x),
+            w = (t, x, p) -> Wb.(t, x))
+        ics_b = (x, p) -> (u = reshape(Ub.(0.0, x), :, 1), v = reshape(Vb.(0.0, x), :, 1),
+            w = reshape(Wb.(0.0, x), :, 1))
+        side_b(t, x) = (u = [Ub(t, x)], v = [Vb(t, x)], w = [Wb(t, x)])
+        p_ma = LagrangianPDEProblem(SineGordon.density(params = (c = 1.0, velocity = 0.0));
+            ics_function = ics_b,
+            bcs_function = (t, p) -> (left = side_b(t, -15.0), right = side_b(t, 15.0)),
+            solutions = sols_b, timespan = (0.0, 0.2), timestep = 0.05,
+            xspan = (-15.0, 15.0), xstep = 30.0 / 160)
+        a_ma = MovingAtomAnsatz(:breather; nq = 160)
+        m_ma = MethodOfLines(a_ma, [(η_b / ω_b) * sin(ω_b * t0_b), η_b])
+        mafn, maq0, map0 = mol_step_map(p_ma, m_ma)
+        @test symplecticity_defect(mafn, maq0, map0; eps_fd = 1e-4).defect < 1e-8
+        @test time_reversibility_defect(mafn, maq0, map0; nsteps = 4) < 1e-11
+        bad_mafn(q, p) = begin
+            q1, p1 = mafn(q, p)
+            q1, 0.95 .* p1
+        end
+        @test symplecticity_defect(bad_mafn, maq0, map0; eps_fd = 1e-4).defect > 1e-2
+        @test time_reversibility_defect(bad_mafn, maq0, map0; nsteps = 4) > 1e-2
+
+        # 10. ZoomComposedAnsatz zoom_step_map symplecticity, reversibility & inertia split
+        p_zm = SeparableLagrangianPDEProblem(; xspan = ((0.0, 2π),),
+            timespan = (0.0, 0.16), timestep = 0.04, c = 1.0, m = sqrt(0.15), β = 0.75,
+            x_boundary = Dirichlet())
+        qz0 = [2.4, 1.8, 0.3, 0.1, -0.2, 0.0, 0.05, 0.0]
+        q̇z0 = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        a_zm = ZoomComposedAnsatz(qz0, q̇z0; nq = 32, width = 0.9, inertia = 2e-3)
+        zstep, zq0, zp0 = zoom_step_map(p_zm, a_zm)
+        @test symplecticity_defect(zstep, zq0, zp0; eps_fd = 1e-4).defect < 1e-8
+        @test time_reversibility_defect(zstep, zq0, zp0; nsteps = 4) < 1e-11
+        bad_zstep(q, p) = begin
+            q1, p1 = zstep(q, p)
+            q1, 0.95 .* p1
+        end
+        @test symplecticity_defect(bad_zstep, zq0, zp0; eps_fd = 1e-4).defect > 1e-2
+        @test time_reversibility_defect(bad_zstep, zq0, zp0; nsteps = 4) > 1e-2
+        zres = integrate(p_zm, a_zm)
+        zdiag = zoom_physics_diagnostics(p_zm, a_zm, zres)
+        @test zdiag.max_inertia_fraction > 1e-6
+        @test all(isfinite, zdiag.E_phys) && all(isfinite, zdiag.E_mod)
+        @test !isapprox(zdiag.E_phys[1], zdiag.E_mod[1]; rtol = 1e-9)
     end
     return nothing
 end
