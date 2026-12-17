@@ -597,6 +597,10 @@ end
         r"^start has 3 entries and the chain")
     @test refuses(() -> NestedSymbolicAnsatz(kink_chain(); x_boundary = :free, ncells = 4),
         ArgumentError, r"^x_boundary must be Free\(\), Dirichlet\(\) or Periodic\(\)")
+    @test refuses(
+        () -> NestedSymbolicAnsatz(kink_chain(); x_boundary = InflowOutflow(), ncells = 4),
+        ArgumentError,
+        r"^x_boundary must be Free\(\), Dirichlet\(\) or Periodic\(\), got (MultisymplecticIntegrators\.)?InflowOutflow\(\)")
     @testset "modes = $modes" for modes in ((), (1.5,), (1, -1), [1, 2])
         @test refuses(
             () -> NestedSymbolicAnsatz(kink_chain(); x_boundary = Periodic(), modes,
