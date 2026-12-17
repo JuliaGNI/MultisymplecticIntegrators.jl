@@ -1521,6 +1521,41 @@ keeping.
 
 ### Changed
 
+- **Hot-loop and allocation reductions across `VlasovMaxwellSplitting`, `VariationalFTTAnsatz`,
+  `RationalChebyshevKvHAnsatz`, `FibredSchurCoupling`, diagnostics, and plotting.** All exported
+  signatures and return layouts are unchanged, and numerical results agree with direct reference
+  formulas to round-off in `Float32` and `Float64`:
+  - `VlasovMaxwellSplitting` caches `(sin(k x_p), cos(k x_p))` per particle on `_VMState`
+    (transparently resynced if `s.x` changes externally), generates harmonics `m = 2..K` by
+    angle-addition recurrence instead of repeated `sincos(k_m x)` calls, hoists `/ (m * k)` out of
+    the `_vm_flow_px!` particle loop, fuses potential and density passes in `_vm_diagnostics`, and
+    keeps `_vm_step!` at zero heap allocations on warm calls.
+  - `VariationalFTTAnsatz` evaluates node factors once per `_vftt_lagrangian` call, skips the
+    quartic contraction when `iszero(model.β)`, uses 4-index permutation symmetry
+    (`1 ≤ r₁ ≤ r₂ ≤ r₃ ≤ r₄ ≤ R` with multinomial weights `1, 4, 6, 12, 24`) when `β ≠ 0`, and
+    exploits symmetry in the 1D mass and stiffness contractions.
+  - `RationalChebyshevKvHAnsatz` precomputes the step's windowed phase matrix `E` once per
+    `kvh_step` (reusing `conj(E)` in `kvh_gradient!`), accumulates Fourier density modes in
+    stride-1 order, skips `Dx * χ` and `χ * Dvᵀ` when `vanhove = false`, maintains running sums in
+    `_kvh_adaptive_integral`, and hoists `breaks` construction out of the spatial loop in
+    `kvh_initial_state`.
+  - `FibredSchurCoupling` stores internal modal arrays column-major as `(r_dim, nx)` (transposing
+    on return to preserve `(nx, r_dim)` outputs), computes modal kinetic energy via
+    `dot(pidot_buf, pm)` without an extra `M_effs` product, updates modal momentum with one
+    `K_effs` product (`p₁ = p₀ − (h/2) K_m (P₀ + P₁)`), and hoists `V_r'` projections out of the
+    spatial mode loop during setup.
+  - `src/diagnostics.jl` uses strided BLAS views (`F_B.Vt`) and a full-support fast path in
+    `saddle_inf_sup`, replaces dense `_canonical_J` products with `O(n²)` block operations in
+    `caustic_margin` and `symplecticity_defect`, returns `(det, sign)` from `_lu_det` (dropping
+    the redundant `logabsdet` call and its now-unused import), adds in-place
+    `_scaled_extreme_svdvals!` at consuming call sites, adds `energy_density(::LagrangianDensity,
+    ...)` calling `derivative_v` directly, reduces `normal_manifold_residual` from five `N × p`
+    matrices to one in-place scaled matrix plus a single `rank`-length buffer with `mul!`, loops
+    time outermost in `solution_data`, and avoids eager trace label string formatting on passing
+    steps in `multisymplectic_residual`.
+  - `MultisymplecticIntegratorsPlots` avoids redundant `collect` copies of `AbstractVector`
+    series across panels and updates the `Observable` buffer in place in `animate_solution`.
+
 - **The network ansatz runs on AbstractNeuralNetworks 0.11 and SymbolicNeuralNetworks 0.11.** The
   bounds rise from `AbstractNeuralNetworks = "0.10"` and `SymbolicNeuralNetworks = "0.10"` to
   `"0.11"` each. The two move together, because SymbolicNeuralNetworks 0.10 requires

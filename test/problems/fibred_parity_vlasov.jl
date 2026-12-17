@@ -386,4 +386,36 @@ end
                 target_modules = (M,))))
         end
     end
+
+    @testset "Column-major storage, one-matvec momentum update, and return shapes: $T" for T in (
+        Float32, Float64)
+        # Verify full-rank and low-rank FibredSchurCoupling return `(nx, r_dim)` shapes,
+        # concrete element types, type inference, free-energy conservation, and Gauss residual.
+        prob = LinearisedParityVlasov.maxwellian(;
+            T = T, timespan = (zero(T), T(0.5)), timestep = T(0.05))
+        vm = resonant_velocity_mesh(8, T(6.0); v_res = T(2.83))
+        for rank in (nothing, 6)
+            a = FibredSpaceTimeAnsatz(;
+                degree = (3, 3), ncells = (8, 8), xspan = xspan(prob), vmesh = vm,
+                velocity_rank = rank)
+            r = @inferred integrate(prob, SpaceTimeGalerkin(a))
+            r_dim = rank === nothing ? M.nvelocity_functions(a) : rank
+            @test size(r.pi_coeffs) == (8, r_dim)
+            @test size(r.momentum_coeffs) == (8, r_dim)
+            @test length(r.phi_coeffs) == 8
+            @test eltype(r.times) === T
+            @test eltype(r.electric_energy) === T
+            @test eltype(r.free_energy) === T
+            @test eltype(r.gauss_residual) === T
+            @test eltype(r.pi_coeffs) === T
+            @test eltype(r.momentum_coeffs) === T
+            @test eltype(r.phi_coeffs) === T
+            @test all(isfinite, r.electric_energy)
+            @test all(isfinite, r.free_energy)
+            dFKO = maximum(abs.(r.free_energy .- r.free_energy[1])) /
+                   abs(r.free_energy[1])
+            @test dFKO < (T === Float64 ? 1e-12 : 1.0f-4)
+            @test maximum(r.gauss_residual) < (T === Float64 ? 1e-13 : 1.0f-5)
+        end
+    end
 end

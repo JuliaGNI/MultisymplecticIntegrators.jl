@@ -595,6 +595,8 @@ end
                 [[16, 32]], [[true, false]])
             @test_throws r"^ArgumentError: plot_conditioning_history:.*Bool" Diagnostics.plot_conditioning_history(
                 [0.0, 1.0], [[true, false]])
+            @test_throws r"^ArgumentError: plot_conditioning_history:.*Bool" Diagnostics.plot_conditioning_history(
+                [true, false], [[10.0, 12.0]])
             @test_throws r"^ArgumentError: plot_singular_spectrum:.*Bool" Diagnostics.plot_singular_spectrum(
                 [[true, false]])
             @test_throws r"^ArgumentError: plot_singular_spectrum:.*normalized" Diagnostics.plot_singular_spectrum(
@@ -618,6 +620,35 @@ end
                 [["a", "b"]])
             @test_throws r"^ArgumentError: plot_symplecticity_audit:.*real numeric" Diagnostics.plot_symplecticity_audit(
                 ["a", "b"], [1.0 + 0im, 2.0 + 0im])
+        end
+
+        @testset "AbstractVector views, ranges, and non-vector iterables in plot recipes" begin
+            # Ranges, SubArrays, and generators/tuples all work without errors and preserve values.
+            t_range = 0.0:0.25:1.0
+            mat_y = [1e-2 5e-3 2e-3 1e-3 5e-4; 2e-2 1e-2 4e-3 2e-3 1e-3]
+            y_views = [view(mat_y, 1, :), view(mat_y, 2, :)]
+            fig_v = Diagnostics.plot_vlasov_diagnostics(t_range, y_views;
+                labels = ["v1", "v2"], gauss_err = y_views, extra_invariant = y_views)
+            @test fig_v isa Figure
+            @test length(filter(x -> x isa Axis, fig_v.content)) == 3
+
+            fig_gen = Diagnostics.plot_pareto_frontier(
+                (16, 32, 64),
+                ((2e-2, 5e-3, 8e-4), (1e-2, 2e-3, 3e-4));
+                labels = ["g1", "g2"])
+            @test fig_gen isa Figure
+            @test length(filter(x -> x isa Axis, fig_gen.content)) == 1
+
+            # `animate_solution` updates the plotted profile in place across all frames.
+            anim_path = joinpath(directory, "inplace-anim.mp4")
+            fig_a = Diagnostics.animate_solution(problem, result; path = anim_path)
+            @test fig_a isa Figure
+            @test isfile(anim_path) && filesize(anim_path) > 0
+            ax_a = only(filter(x -> x isa Axis, fig_a.content))
+            line_pts = only(ax_a.scene.plots)[1][]
+            u_last = result.solution.u[ntime(result.solution)]
+            @test length(line_pts) == length(u_last)
+            @test isapprox([pt[2] for pt in line_pts], u_last; rtol = 16 * eps(Float64))
         end
     finally
         rm(directory; recursive = true, force = true)

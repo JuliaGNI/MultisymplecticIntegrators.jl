@@ -1,6 +1,7 @@
-using LinearAlgebra: Diagonal, I, norm, qr, svd
+using LinearAlgebra: Diagonal, I, det, eigvals, norm, qr, svd, svdvals
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: space_quadrature_nodes, space_quadrature_weights
+using Random: Xoshiro
 using Test
 
 include("helpers/testsetup.jl")
@@ -1718,5 +1719,209 @@ end
             end
         end
         @test scanned ≥ 15
+    end
+
+    @testset "dense references, direct derivative_v, extreme scales, and allocation ceilings" begin
+        # 1. `energy_density(::LagrangianDensity, ...)` calls `derivative_v` directly without
+        # touching `derivative_u` or `derivative_w`.
+        @testset "direct derivative_v for LagrangianDensity, $T" for T in (Float32, Float64)
+            only_v = LagrangianDensity(
+                (u, v, w, c) -> (v^2 - c^2 * w^2) / T(2) - T(0.3) * u^2 / T(2),
+                (u, v, w, c) -> error("∂u must not be called by energy_density"),
+                (u, v, w, c) -> v,
+                (u, v, w, c) -> error("∂w must not be called by energy_density"),
+                (:c,), (c = T(0.7),))
+            val = energy_density(only_v, T(0.4), T(-0.9), T(1.2))
+            @test val isa T
+            expected = (T(-0.9)^2 + (T(0.7) * T(1.2))^2 + T(0.3) * T(0.4)^2) / T(2)
+            @test isapprox(val, expected; rtol = 8 * eps(T))
+        end
+
+        # 2. Dense reference checks for `caustic_margin`, `symplecticity_defect`, `saddle_inf_sup`
+        # (both length(idx) == n and length(idx) < n, plus B == 0), and `normal_manifold_residual`.
+        function dense_J(::Type{T}, d::Int) where {T}
+            J = zeros(T, 2d, 2d)
+            for i in 1:d
+                J[i, d + i] = one(T)
+                J[d + i, i] = -one(T)
+            end
+            return J
+        end
+
+        for T in (Float32, Float64)
+            rng = Xoshiro(20261216)
+
+            # `caustic_margin` on general non-diagonal 2d × 2d Hessian (d = 1 and d = 3)
+            for d in (1, 3)
+                A_rand = T.(randn(rng, 2d, 2d))
+                H_G = T(0.15) .* (A_rand .+ transpose(A_rand))
+                h_c = T(0.35)
+                res = caustic_margin(H_G, h_c)
+                assert_no_upcast((; res.det_margin, res.min_real_eig, res.smin), T)
+                J = dense_J(T, d)
+                M_ref = Matrix{T}(I, 2d, 2d) .- (h_c / T(2)) .* (J * H_G)
+                det_ref = T(det(M_ref))
+                eig_ref = T(minimum(real, eigvals(M_ref)))
+                smin_ref = T(minimum(svdvals(M_ref)))
+                @test isapprox(res.det_margin, det_ref;
+                    rtol = 16 * eps(T), atol = 16 * eps(T))
+                @test isapprox(res.min_real_eig, eig_ref;
+                    rtol = 16 * eps(T), atol = 16 * eps(T))
+                @test isapprox(res.smin, smin_ref;
+                    rtol = 16 * eps(T), atol = 16 * eps(T))
+                @test res.caustic_free == ((det_ref > zero(T)) && (eig_ref > zero(T)))
+            end
+
+            # `caustic_margin` extreme scales: 3e±8 (Float32/Float64) and 1e±150 (Float64)
+            scales_cm = T === Float64 ? (3e-8, 3e8, 1e-150, 1e150) : (3.0f-8, 3.0f8)
+            for s in scales_cm
+                # H_G scaled by s, h scaled by 1/s so h * H_G = O(1)
+                H_sc = Matrix(Diagonal(T[T(0.5) * s, T(1.5) * s]))
+                res_sc = caustic_margin(H_sc, inv(T(s)))
+                assert_no_upcast((; res_sc.det_margin, res_sc.min_real_eig, res_sc.smin), T)
+                @test res_sc.caustic_free
+                @test isapprox(res_sc.det_margin, one(T) + T(0.5) * T(1.5) / T(4);
+                    rtol = 16 * eps(T))
+                @test isapprox(res_sc.min_real_eig, one(T); rtol = 16 * eps(T))
+            end
+
+            # `symplecticity_defect` dense reference on general non-symplectic linear map (d = 1, 3)
+            for d in (1, 3)
+                M_lin = Matrix{T}(I, 2d, 2d) .+ T(0.17) .* T.(randn(rng, 2d, 2d))
+                lin_map(q, p) = begin
+                    z = M_lin * vcat(q, p)
+                    return (z[1:d], z[(d + 1):(2d)])
+                end
+                q0 = T.(randn(rng, d))
+                p0 = T.(randn(rng, d))
+                res = symplecticity_defect(lin_map, q0, p0; eps_fd = T(1e-2))
+                assert_no_upcast(res, T)
+                J = dense_J(T, d)
+                def_ref = T(norm(transpose(M_lin) * J * M_lin - J, Inf))
+                det_ref = abs(T(det(M_lin)) - one(T))
+                tol_sd = T === Float64 ? 1e-10 : 5.0f-3
+                @test isapprox(res.defect, def_ref; rtol = tol_sd, atol = tol_sd)
+                @test isapprox(res.det_err, det_ref; rtol = tol_sd, atol = tol_sd)
+            end
+
+            # `saddle_inf_sup` with dense Z (length(idx) == n) and B == 0 (checking Af stays
+            # intact before K is formed).
+            A_d = T.(randn(rng, 8, 8))
+            A_d = A_d' * A_d + T(0.5) * Matrix{T}(I, 8, 8)
+            B_d = T.(randn(rng, 3, 8))
+            res_d = saddle_inf_sup(A_d, B_d)
+            assert_no_upcast(
+                (; res_d.inf_sup, res_d.reduced_smin, res_d.reduced_cond,
+                    res_d.full_smin, res_d.full_cond),
+                T)
+            Z_ref = svd(B_d; full = true).V[:, 4:8]
+            s_red_ref = svdvals(transpose(Z_ref) * A_d * Z_ref)
+            K_ref = [A_d transpose(B_d); B_d zeros(T, 3, 3)]
+            s_full_ref = svdvals(K_ref)
+            @test isapprox(res_d.reduced_smin, s_red_ref[end]; rtol = 64 * eps(T))
+            @test isapprox(res_d.reduced_cond, s_red_ref[1] / s_red_ref[end];
+                rtol = 64 * eps(T))
+            @test isapprox(res_d.full_smin, s_full_ref[end]; rtol = 64 * eps(T))
+            @test isapprox(res_d.full_cond, s_full_ref[1] / s_full_ref[end];
+                rtol = 64 * eps(T))
+
+            # B == 0: Af must remain intact for K = [Af 0; 0 0]
+            res_zB = saddle_inf_sup(A_d, zeros(T, 2, 8))
+            s_A = svdvals(A_d)
+            @test res_zB.rank_B == 0 && !res_zB.surjective && res_zB.null_dim == 8
+            @test isapprox(res_zB.reduced_smin, s_A[end]; rtol = 32 * eps(T))
+            @test isapprox(res_zB.reduced_cond, s_A[1] / s_A[end]; rtol = 32 * eps(T))
+            @test res_zB.full_smin == zero(T) && isinf(res_zB.full_cond)
+
+            # `normal_manifold_residual` extreme scales: 3e±8 (Float32/Float64) & 1e±150 (Float64)
+            scales_nm = T === Float64 ? (3e-8, 3e8, 1e-150, 1e150) : (3.0f-8, 3.0f8)
+            w_e = T[0.4, 1.3, 2.7, 0.9, 1.8]
+            J_e = T[1.0 0.2; -0.5 1.3; 0.7 -0.8; 1.2 0.6; -0.4 0.9]
+            F_e = svd(transpose(Diagonal(w_e) * J_e); full = true)
+            r_e = F_e.V[:, 3]
+            ap_e = J_e * T[1.1, -0.8] .+ r_e
+            ref_e = normal_manifold_residual(ap_e, zeros(T, 5), J_e, w_e)
+            for sc in scales_nm
+                sT = T(sc)
+                r_sc = normal_manifold_residual(sT .* ap_e, zeros(T, 5), sT .* J_e, w_e)
+                assert_no_upcast((; r_sc.residual, r_sc.numerator, r_sc.denominator), T)
+                @test isapprox(r_sc.residual, ref_e.residual; rtol = 32 * eps(T))
+            end
+
+            # Ill-conditioned J_u and large tangent cancellation (requires second orthogonal-
+            # projection pass to preserve cancellation accuracy at machine round-off).
+            N_ic = T === Float32 ? 256 : 128
+            u1 = ones(T, N_ic)
+            u2 = T[isodd(i) ? one(T) : -one(T) for i in 1:N_ic]
+            J_ic = hcat(u1, u1 .+ (T === Float32 ? 1.0f-3 : 1e-6) .* u2)
+            u3 = T[i <= N_ic ÷ 2 ? one(T) : -one(T) for i in 1:N_ic]
+            u3 .-= (sum(u3) / N_ic) .* u1
+            u3 .-= (sum(u3 .* u2) / N_ic) .* u2
+            u3 ./= norm(u3)
+            t_big = T === Float32 ? ldexp(1.0f0, 21) : ldexp(1.0, 49)
+            ap_ic = u3
+            ac_ic = -(t_big .* (u1 ./ norm(u1)))
+            res_ic = normal_manifold_residual(ap_ic, ac_ic, J_ic, ones(T, N_ic))
+            assert_no_upcast((; res_ic.residual, res_ic.numerator, res_ic.denominator), T)
+            @test res_ic.rank == 2
+            κ_ic = sqrt(t_big^2 + one(T))
+            @test isapprox(res_ic.residual, one(T); rtol = 4 * eps(T) * κ_ic)
+
+            # Large-N tangent projection: a single pass leaves O(√N eps(T)) tangent leakage,
+            # while the second pass restores O(eps(T)) cancellation accuracy.
+            N_2p = 5000
+            J_2p = ones(T, N_2p, 1)
+            w_2p = ones(T, N_2p)
+            res_2p_pure = normal_manifold_residual(ones(T, N_2p), zeros(T, N_2p), J_2p, w_2p)
+            assert_no_upcast(
+                (; res_2p_pure.residual, res_2p_pure.numerator, res_2p_pure.denominator), T)
+            @test res_2p_pure.residual ≤ 4 * eps(T)
+            u_alt_2p = T[isodd(i) ? one(T) : -one(T) for i in 1:N_2p]
+            t_2p = T === Float32 ? ldexp(one(T), 20) : ldexp(one(T), 48)
+            res_2p_alt = normal_manifold_residual(u_alt_2p, fill(-t_2p, N_2p), J_2p, w_2p)
+            assert_no_upcast(
+                (; res_2p_alt.residual, res_2p_alt.numerator, res_2p_alt.denominator), T)
+            @test isapprox(res_2p_alt.residual, one(T); rtol = eps(T) * t_2p)
+        end
+
+        # 3. Allocation reduction ceilings (guarded for --check-bounds=auto).
+        alloc_2(f::F, a::A, b::B) where {F, A, B} = (f(a, b); @allocated f(a, b))
+        alloc_4(f::F, a::A, b::B, c::C, d::D) where {F, A, B, C, D} = (f(a, b, c, d);
+            @allocated f(a, b, c, d))
+        alloc_1(f::F, a::A) where {F, A} = (f(a); @allocated f(a))
+        if Base.JLOptions().check_bounds != 1
+            rng = Xoshiro(77)
+            @test alloc_1(collect, ones(10)) > 0
+
+            # `caustic_margin` (80×80): block sign/swap construction and in-place SVD keep
+            # allocations bounded by one n × n Jacobian plus LAPACK workspaces.
+            H_80 = randn(rng, 80, 80)
+            H_80 = 0.01 .* (H_80 .+ H_80')
+            @test alloc_2(caustic_margin, H_80, 0.1) < 550_000
+
+            # `normal_manifold_residual` (400×40): in-place scaling of Jf and `mul!` projection
+            # keep allocations bounded by one N × p matrix plus SVD workspaces.
+            J_400 = randn(rng, 400, 40)
+            ap_400 = randn(rng, 400)
+            ac_400 = randn(rng, 400)
+            w_400 = rand(rng, 400) .+ 0.1
+            @test alloc_4(normal_manifold_residual, ap_400, ac_400, J_400, w_400) < 650_000
+
+            # `saddle_inf_sup` (60×60, 20×60): strided BLAS fast path and in-place SVD keep
+            # allocations bounded without redundant dense copies.
+            A_60 = randn(rng, 60, 60)
+            A_60 = A_60' * A_60 + Matrix{Float64}(I, 60, 60)
+            B_60 = randn(rng, 20, 60)
+            @test alloc_2(saddle_inf_sup, A_60, B_60) < 390_000
+        end
+
+        # 4. `multisymplectic_residual` lazy trace validation preserves exact error message.
+        prob_bx = Wave.problem(timespan = (0.0, 0.1), timestep = 0.05, xstep = 0.1)
+        res_bx = integrate(prob_bx, BoxScheme())
+        nt_bx = length(res_bx.traces[1].u)
+        bad_trace = (u = fill(NaN, nt_bx), v = zeros(nt_bx), w = zeros(nt_bx))
+        δ1 = (u = zeros(nt_bx), v = zeros(nt_bx), w = zeros(nt_bx))
+        @test_throws r"^ArgumentError: traces\[2\]\.u contains non-finite values$" multisymplectic_residual(
+            prob_bx, BoxScheme(), [res_bx.traces[1], bad_trace], δ1, δ1)
     end
 end
