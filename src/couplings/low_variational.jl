@@ -196,10 +196,12 @@ end
 
 # Deposit particle weights onto periodic B-splines and solve the zero-mean Poisson system
 # `K_x phi = bx_one - rho` in place, returning `(electric_energy, max_gauss_residual)`.
+# When `compute_residual` is false, skips the `K_x * phi` product and returns `(zero(T), zero(T))`.
 function _low_deposit_and_poisson!(
         phi::Vector{T}, rho_buf::Vector{T}, rhs_aug::Vector{T}, kphi_buf::Vector{T},
         b_vals::Vector{T}, xbasis, Kx::Matrix{T}, bx_one::Vector{T},
-        F_poisson::BK, X::Vector{T}, w::Vector{T}) where {T <: AbstractFloat, BK}
+        F_poisson::BK, X::Vector{T}, w::Vector{T};
+        compute_residual::Bool = true) where {T <: AbstractFloat, BK}
     nx = length(phi)
     d = degree(xbasis)
     fill!(rho_buf, zero(T))
@@ -218,6 +220,9 @@ function _low_deposit_and_poisson!(
     ldiv!(F_poisson, rhs_aug)
     @inbounds for i in 1:nx
         phi[i] = rhs_aug[i]
+    end
+    if !compute_residual
+        return zero(T), zero(T)
     end
     mul!(kphi_buf, Kx, phi)
     g_res = zero(T)
@@ -318,7 +323,8 @@ function _low_step!(X::Vector{T}, V::Vector{T}, X_bar::Vector{T}, dphi_bar::Vect
     for k in 1:max_iters
         iters = k
         _low_deposit_and_poisson!(
-            phi, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X_bar, w)
+            phi, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X_bar,
+            w; compute_residual = false)
         # The change of the displacement X̄ - X is `h²/4` times the change of ϕ̄', which carries
         # no rounding of `|X|`, so the test stays meaningful far from the origin.
         max_diff = zero(T)
@@ -372,7 +378,8 @@ function _low_step_energy_conserving!(X::Vector{T}, V::Vector{T}, X1::Vector{T},
     for k in 1:max_iters
         iters = k
         _low_deposit_and_poisson!(
-            phi1, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X1, w)
+            phi1, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X1, w;
+            compute_residual = false)
         @inbounds for i in eachindex(phi0, phi1, phi_avg)
             phi_avg[i] = T(0.5) * (phi0[i] + phi1[i])
         end
@@ -442,9 +449,11 @@ function _low_step_gauss4!(X::Vector{T}, V::Vector{T}, X1::Vector{T}, X2::Vector
     for k in 1:max_iters
         iters = k
         _low_deposit_and_poisson!(
-            phi1, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X1, w)
+            phi1, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X1, w;
+            compute_residual = false)
         _low_deposit_and_poisson!(
-            phi2, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X2, w)
+            phi2, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X2, w;
+            compute_residual = false)
         # The change of each stage displacement Xᵢ - X is `h²` times the change of `A² F`,
         # which carries no rounding of `|X|`, so the test stays meaningful far from the origin.
         max_diff = zero(T)
