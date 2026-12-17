@@ -437,7 +437,9 @@ keeping.
     `NestedSymbolicAnsatz` with `derivatives = :symbolic` parity `parity_max_diff_vs_fd` against
     `:forwarddiff` across `SineGordon`, `PeriodicVectorWave`, and `LinearLayer`, plus a 20-step
     reversibility audit), and `--tag wave2_vftt_overlap` (3 cases for `d ∈ (2, 4, 6)` testing
-    exact 1D periodic-Gaussian overlap inertia scaling `ε_d = 1e-4 (L w / √(2π))^d`).
+    overlap inertia scaling `ε_d = 1e-4 (L w / √(2π))^d`, which uses the small-width limit
+    `L w / √(2π)` of the 1D periodic-Gaussian overlap per axis; the exact overlap is `L e^{-a} I₀(a)`
+    with `a = 1/w²`, 1.6 % larger per axis at `w = 0.35`).
   - `scripts/README.md` documents `yoshida4_dirichlet_2d`, the new diagnostics and step-map
     extractors, and all five `wave2_*` tags.
 

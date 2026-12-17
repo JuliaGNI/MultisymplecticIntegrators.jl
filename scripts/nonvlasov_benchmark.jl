@@ -433,6 +433,17 @@ function _periodic_vw_chain()
     return NestedSymbolicChain(Linear(4, 2))
 end
 
+# The symplecticity defect, at the finite-difference step `eps_fd`, and the 4-step
+# reversibility defect of the canonical slab step map of `method` on `problem`. A
+# `WarpedSplineAnsatz` solves its steps to `f_abstol = 1e-14` and takes the step `4e-4`.
+function _slab_defects(problem, method; eps_fd = eps(Float64)^(1 / 5))
+    warped = ansatz(method) isa WarpedSplineAnsatz
+    sfn, q0, p0 = slab_step_map(problem, method;
+        solver_keywords = (f_abstol = warped ? 1e-14 : 1e-13, f_reltol = 0.0))
+    symp = symplecticity_defect(sfn, q0, p0; eps_fd = warped ? 4e-4 : eps_fd).defect
+    return symp, time_reversibility_defect(sfn, q0, p0; nsteps = 4)
+end
+
 # Helper: attach ansatz-specific online structure diagnostics (`WarpedSplineAnsatz` or
 # `MovingAtomAnsatz`) into `pdict` and return `(cond_raw, cond_eq)` for the archive.
 function _attach_ansatz_diagnostics!(pdict::Dict{String, Any}, problem, method, result)
@@ -479,12 +490,7 @@ function _run_wave_case(
     rev_val = NaN
     if do_symp
         if method isa SpaceTimeGalerkin
-            kw = ansatz(method) isa WarpedSplineAnsatz ?
-                 (f_abstol = 1e-14, f_reltol = 0.0) : (f_abstol = 1e-13, f_reltol = 0.0)
-            sfn, q0, p0 = slab_step_map(problem, method; solver_keywords = kw)
-            efd = ansatz(method) isa WarpedSplineAnsatz ? 4e-4 : eps(Float64)^(1 / 5)
-            symp_val = symplecticity_defect(sfn, q0, p0; eps_fd = efd).defect
-            rev_val = time_reversibility_defect(sfn, q0, p0; nsteps = 4)
+            symp_val, rev_val = _slab_defects(problem, method)
         elseif method isa MethodOfLines
             sfn, q0, p0 = mol_step_map(problem, method)
             symp_val = symplecticity_defect(sfn, q0, p0; eps_fd = 1e-4).defect
@@ -557,12 +563,7 @@ function _run_vector_wave_case(problem, method; stem, label, problem_sym, method
             symp_val = symplecticity_defect(sfn, q0, p0).defect
             rev_val = time_reversibility_defect(sfn, q0, p0; nsteps = 4)
         else
-            kw = ansatz(method) isa WarpedSplineAnsatz ?
-                 (f_abstol = 1e-14, f_reltol = 0.0) : (f_abstol = 1e-13, f_reltol = 0.0)
-            sfn, q0, p0 = slab_step_map(problem, method; solver_keywords = kw)
-            efd = ansatz(method) isa WarpedSplineAnsatz ? 4e-4 : eps(Float64)^(1 / 5)
-            symp_val = symplecticity_defect(sfn, q0, p0; eps_fd = efd).defect
-            rev_val = time_reversibility_defect(sfn, q0, p0; nsteps = 4)
+            symp_val, rev_val = _slab_defects(problem, method)
         end
     end
     pdict = Dict{String, Any}(
@@ -680,12 +681,7 @@ function _run_sine_gordon_case(problem, method; stem, label, method_sym, tag,
             symp_val = symplecticity_defect(sfn, q0, p0; eps_fd = efd).defect
             rev_val = time_reversibility_defect(sfn, q0, p0; nsteps = 4)
         else
-            kw = ansatz(method) isa WarpedSplineAnsatz ?
-                 (f_abstol = 1e-14, f_reltol = 0.0) : (f_abstol = 1e-13, f_reltol = 0.0)
-            sfn, q0, p0 = slab_step_map(problem, method; solver_keywords = kw)
-            efd = ansatz(method) isa WarpedSplineAnsatz ? 4e-4 : eps(Float64)^(1 / 5)
-            symp_val = symplecticity_defect(sfn, q0, p0; eps_fd = efd).defect
-            rev_val = time_reversibility_defect(sfn, q0, p0; nsteps = 4)
+            symp_val, rev_val = _slab_defects(problem, method)
         end
     end
     pdict = Dict{String, Any}(
@@ -808,12 +804,7 @@ function _run_linear_layer_case(problem, method; stem, label, method_sym, tag, V
             symp_val = symplecticity_defect(sfn, q0, p0; eps_fd = efd).defect
             rev_val = time_reversibility_defect(sfn, q0, p0; nsteps = 4)
         else
-            kw = ansatz(method) isa WarpedSplineAnsatz ?
-                 (f_abstol = 1e-14, f_reltol = 0.0) : (f_abstol = 1e-13, f_reltol = 0.0)
-            sfn, q0, p0 = slab_step_map(problem, method; solver_keywords = kw)
-            efd = ansatz(method) isa WarpedSplineAnsatz ? 4e-4 : 1e-4
-            symp_val = symplecticity_defect(sfn, q0, p0; eps_fd = efd).defect
-            rev_val = time_reversibility_defect(sfn, q0, p0; nsteps = 4)
+            symp_val, rev_val = _slab_defects(problem, method; eps_fd = 1e-4)
         end
     end
     ms_val = do_ms && method isa BoxScheme ? _box_ms_residual(problem, r.result.traces) :
@@ -1169,6 +1160,45 @@ function _zoom_start_state(d::Int, M::Int, nq::Int; α₀, α̇₀, zoom_max = 0
         C, Ċ = (L / nq)^2 .* (Φ' * U * Φ), (L / nq)^2 .* (Φ' * Ut * Φ)
     end
     return [collect(Float64, α₀); vec(C)], [collect(Float64, α̇₀); vec(Ċ)]
+end
+
+# The Yoshida-4 DST-I oracle of the 1D Dirichlet φ⁴ zoom cases (`m² = 0.15`, `β = 0.75`,
+# `t ∈ [0, 1.4]`) on `N` interior modes with step `dt`; it stores the boundary nodes too.
+function _zoom_oracle_1d(N, dt)
+    x_int, _, _ = dirichlet_sine_grid(N, (0.0, 2π))
+    u0 = reshape(_zoom_packet.(x_int), :, 1)
+    v0 = reshape(-_zoom_packet_x.(x_int), :, 1)
+    accel!(out, U, D2, _) = begin
+        mul!(out, D2, U)
+        @. out = out - 0.15 * U - 0.75 * U^3
+        return nothing
+    end
+    return yoshida4_dirichlet_1d(u0, v0, (0.0, 2π), (0.0, 1.4), dt, accel!)
+end
+
+# The Yoshida-4 DST-I oracle of the 2D trapped Dirichlet φ⁴ zoom cases (`m² = 0.15`,
+# `β = 0.75`, trap `(0, 4)`, `t ∈ [0, 1]`) on `N × N` interior modes with step `dt`; it
+# stores the interior nodes only.
+function _zoom_oracle_2d(N, dt)
+    xs, _, _ = dirichlet_sine_grid(N, (0.0, 2π))
+    u0 = [_zoom_pulse(xi, yj) for xi in xs, yj in xs]
+    v0 = [-_zoom_pulse_x(xi, yj) for xi in xs, yj in xs]
+    return yoshida4_dirichlet_2d(u0, v0, (0.0, 2π), (0.0, 2π), (0.0, 1.0), dt;
+        c = 1.0, m = sqrt(0.15), β = 0.75, trap = (0.0, 4.0))
+end
+
+# The relative L² difference at the final time between the zoom oracle `or` on `N` modes
+# with step `dt` and its refinement on `2N + 1` modes with step `dt / 2`, on the nodes of
+# `or`: the oracle's own error estimate. Every second node of the refinement is a node of
+# `or`, from the first in 1D (boundary nodes stored) and from the second in 2D (not stored).
+function _zoom_oracle_refinement_diff_1d(or, N, dt)
+    u_f = _zoom_oracle_1d(2N + 1, dt / 2).u[end][1:2:end, :]
+    return norm(or.u[end] .- u_f) / max(norm(u_f), eps(Float64))
+end
+
+function _zoom_oracle_refinement_diff_2d(or, N, dt)
+    u_f = _zoom_oracle_2d(2N + 1, dt / 2).u[end][2:2:end, 2:2:end]
+    return norm(or.u[end] .- u_f) / max(norm(u_f), eps(Float64))
 end
 
 # ---- Registry of all cases ---------------------------------------------------
@@ -2281,18 +2311,7 @@ function build_cases()
             p = SeparableLagrangianPDEProblem(; xspan = ((0.0, 2π),),
                 timespan = (0.0, 1.4), timestep = 0.04, c = 1.0, m = sqrt(0.15), β = 0.75,
                 x_boundary = Dirichlet())
-            function oracle(N, dt)
-                x_int, _, _ = dirichlet_sine_grid(N, (0.0, 2π))
-                u0 = reshape(_zoom_packet.(x_int), :, 1)
-                v0 = reshape(-_zoom_packet_x.(x_int), :, 1)
-                accel!(out, U, D2, _) = begin
-                    mul!(out, D2, U)
-                    @. out = out - 0.15 * U - 0.75 * U^3
-                    return nothing
-                end
-                return yoshida4_dirichlet_1d(u0, v0, (0.0, 2π), (0.0, 1.4), dt, accel!)
-            end
-            or = oracle(95, 0.008)
+            or = _zoom_oracle_1d(95, 0.008)
             c0 = _zoom_centre_start(π - 0.7, (0.0, 2π), 1.8, 0.9)
             q0, q̇0 = _zoom_start_state(1, 10, 96; α₀ = (c0, 1.8), α̇₀ = (1.0, 0.0))
             ans = ZoomComposedAnsatz(q0, q̇0; nq = 96, width = 0.9, zoom_max = 0.82,
@@ -2300,10 +2319,8 @@ function build_cases()
             rec = _run_zoom_case(p, ans; stem = "sep-1d-zoom-w2",
                 label = "Separable 1D Dir φ⁴ · ZoomComposed (M=10, 12 DOFs)",
                 tag = :wave2_zoom, oracle = or, do_symp = true, do_rev = true)
-            or_fine = oracle(191, 0.004)
-            u_f = or_fine.u[end][1:2:end, :]
-            rec["physics"]["oracle_refinement_diff"] = norm(or.u[end] .- u_f) /
-                                                       max(norm(u_f), eps(Float64))
+            rec["physics"]["oracle_refinement_diff"] = _zoom_oracle_refinement_diff_1d(or,
+                95, 0.008)
             rec
         end)
 
@@ -2313,22 +2330,17 @@ function build_cases()
             p = SeparableLagrangianPDEProblem(; xspan = ((0.0, 2π),),
                 timespan = (0.0, 1.4), timestep = 0.02, c = 1.0, m = sqrt(0.15), β = 0.75,
                 x_boundary = Dirichlet())
-            x_int, _, _ = dirichlet_sine_grid(95, (0.0, 2π))
-            u0 = reshape(_zoom_packet.(x_int), :, 1)
-            v0 = reshape(-_zoom_packet_x.(x_int), :, 1)
-            accel!(out, U, D2, _) = begin
-                mul!(out, D2, U)
-                @. out = out - 0.15 * U - 0.75 * U^3
-                return nothing
-            end
-            or = yoshida4_dirichlet_1d(u0, v0, (0.0, 2π), (0.0, 1.4), 0.005, accel!)
+            or = _zoom_oracle_1d(95, 0.005)
             c0 = _zoom_centre_start(π - 0.7, (0.0, 2π), 1.8, 0.9)
             q0, q̇0 = _zoom_start_state(1, 10, 96; α₀ = (c0, 1.8), α̇₀ = (1.0, 0.0))
             ans = ZoomComposedAnsatz(q0, q̇0; nq = 96, width = 0.9, zoom_max = 0.82,
                 inertia = 2e-3)
-            _run_zoom_case(p, ans; stem = "sep-1d-zoom-fine-w2",
+            rec = _run_zoom_case(p, ans; stem = "sep-1d-zoom-fine-w2",
                 label = "Separable 1D Dir φ⁴ (h=0.02) · ZoomComposed (M=10)",
                 tag = :wave2_zoom, oracle = or, do_symp = false, do_rev = false)
+            rec["physics"]["oracle_refinement_diff"] = _zoom_oracle_refinement_diff_1d(or,
+                95, 0.005)
+            rec
         end)
 
     add!("sep-1d-static-sine-m12-w2",
@@ -2338,24 +2350,19 @@ function build_cases()
             p = SeparableLagrangianPDEProblem(; xspan = ((0.0, 2π),),
                 timespan = (0.0, 1.4), timestep = 0.04, c = 1.0, m = sqrt(0.15), β = 0.75,
                 x_boundary = Dirichlet())
-            x_int, _, _ = dirichlet_sine_grid(95, (0.0, 2π))
-            u0 = reshape(_zoom_packet.(x_int), :, 1)
-            v0 = reshape(-_zoom_packet_x.(x_int), :, 1)
-            accel!(out, U, D2, _) = begin
-                mul!(out, D2, U)
-                @. out = out - 0.15 * U - 0.75 * U^3
-                return nothing
-            end
-            or = yoshida4_dirichlet_1d(u0, v0, (0.0, 2π), (0.0, 1.4), 0.008, accel!)
+            or = _zoom_oracle_1d(95, 0.008)
             c0 = _zoom_centre_start(π - 0.7, (0.0, 2π), 1.8, 0.9)
             q0, q̇0 = _zoom_start_state(1, 12, 96; α₀ = (c0, 1.8), α̇₀ = (0.0, 0.0),
                 zoom_max = 0.0)
             ans = ZoomComposedAnsatz(q0, q̇0; nq = 96, width = 0.9, zoom_max = 0.0,
                 inertia = 2e-3)
-            _run_zoom_case(p, ans; stem = "sep-1d-static-sine-m12-w2",
+            rec = _run_zoom_case(p, ans; stem = "sep-1d-static-sine-m12-w2",
                 label = "Separable 1D Dir φ⁴ · Static Sine Control (M=12, 12 DOFs)",
                 method_sym = :zoom_static_control, tag = :wave2_zoom, oracle = or,
                 do_symp = true, do_rev = false)
+            rec["physics"]["oracle_refinement_diff"] = _zoom_oracle_refinement_diff_1d(or,
+                95, 0.008)
+            rec
         end)
 
     add!("sep-2d-zoom-w2", "Separable 2D Trapped φ⁴ · ZoomComposed (M=7, 53 DOFs)",
@@ -2364,15 +2371,7 @@ function build_cases()
             p = SeparableLagrangianPDEProblem(; xspan = ((0.0, 2π), (0.0, 2π)),
                 timespan = (0.0, 1.0), timestep = 0.04, c = 1.0, m = sqrt(0.15), β = 0.75,
                 x_boundary = Dirichlet(), trap = (0.0, 4.0))
-            function oracle(N, dt)
-                xs, _, _ = dirichlet_sine_grid(N, (0.0, 2π))
-                u0 = [_zoom_pulse(xi, yj) for xi in xs, yj in xs]
-                v0 = [-_zoom_pulse_x(xi, yj) for xi in xs, yj in xs]
-                return yoshida4_dirichlet_2d(u0, v0, (0.0, 2π), (0.0, 2π), (0.0, 1.0), dt;
-                    c = 1.0, m = sqrt(0.15), β = 0.75, trap = (0.0, 4.0))
-            end
-            or = oracle(31, 0.01)
-            or_fine = oracle(63, 0.005)
+            or = _zoom_oracle_2d(31, 0.01)
             c0 = _zoom_centre_start(π - 0.5, (0.0, 2π), 1.8, 0.9)
             q0, q̇0 = _zoom_start_state(2, 7, 28; α₀ = (c0, 1.8, π, 1.2),
                 α̇₀ = (1.0, 0.0, 0.0, 0.0))
@@ -2381,9 +2380,8 @@ function build_cases()
             rec = _run_zoom_case(p, ans; stem = "sep-2d-zoom-w2",
                 label = "Separable 2D Trapped φ⁴ · ZoomComposed (M=7, 53 DOFs)",
                 tag = :wave2_zoom, oracle = or, do_symp = false, do_rev = true)
-            ref_diff = norm(or.u[end] .- or_fine.u[end][2:2:end, 2:2:end]) /
-                       max(norm(or.u[end]), eps(Float64))
-            rec["physics"]["oracle_refinement_diff"] = ref_diff
+            rec["physics"]["oracle_refinement_diff"] = _zoom_oracle_refinement_diff_2d(or,
+                31, 0.01)
             rec
         end)
 
@@ -2394,20 +2392,19 @@ function build_cases()
             p = SeparableLagrangianPDEProblem(; xspan = ((0.0, 2π), (0.0, 2π)),
                 timespan = (0.0, 1.0), timestep = 0.04, c = 1.0, m = sqrt(0.15), β = 0.75,
                 x_boundary = Dirichlet(), trap = (0.0, 4.0))
-            xs, _, _ = dirichlet_sine_grid(31, (0.0, 2π))
-            u0 = [_zoom_pulse(xi, yj) for xi in xs, yj in xs]
-            v0 = [-_zoom_pulse_x(xi, yj) for xi in xs, yj in xs]
-            or = yoshida4_dirichlet_2d(u0, v0, (0.0, 2π), (0.0, 2π), (0.0, 1.0), 0.01;
-                c = 1.0, m = sqrt(0.15), β = 0.75, trap = (0.0, 4.0))
+            or = _zoom_oracle_2d(31, 0.01)
             c0 = _zoom_centre_start(π - 0.5, (0.0, 2π), 1.8, 0.9)
             q0, q̇0 = _zoom_start_state(2, 8, 28; α₀ = (c0, 1.8, π, 1.2),
                 α̇₀ = (0.0, 0.0, 0.0, 0.0), zoom_max = 0.0)
             ans = ZoomComposedAnsatz(q0, q̇0; nq = 28, width = 0.9, zoom_max = 0.0,
                 inertia = 2e-3)
-            _run_zoom_case(p, ans; stem = "sep-2d-static-sine-m8-w2",
+            rec = _run_zoom_case(p, ans; stem = "sep-2d-static-sine-m8-w2",
                 label = "Separable 2D Trapped φ⁴ · Static Sine Control (M=8, 64 DOFs)",
                 method_sym = :zoom_static_control, tag = :wave2_zoom, oracle = or,
                 do_symp = false, do_rev = false)
+            rec["physics"]["oracle_refinement_diff"] = _zoom_oracle_refinement_diff_2d(or,
+                31, 0.01)
+            rec
         end)
 
     add!("rev-zoom-default-vs-tight", "Reversibility · ZoomComposed (1D Dir φ⁴)",
@@ -2553,11 +2550,13 @@ function build_cases()
                     "rev_tight_1e14" => rev_tight))
         end)
 
-    # ==== TAG: WAVE2_VFTT_OVERLAP (Study A exact overlap scaling (L w / √(2π))^d) ====
+    # ==== TAG: WAVE2_VFTT_OVERLAP (inertia scaled as the small-width Gaussian overlap) ====
+    # `L w / √(2π)` is the small-width limit of the overlap `∫φ² = L e⁻ᵃ I₀(a)`, `a = 1/w²`,
+    # of the factor `φ = exp(-sin²(πx/L)/w²)`; at `w = 0.35` it is 1.6 % below it per axis.
 
     for d_dim in (2, 4, 6)
-        add!("sep-$(d_dim)d-vftt-exact-overlap",
-            "Separable $(d_dim)D φ⁴ · VariationalFTT (exact overlap ε_d)", :separable,
+        add!("sep-$(d_dim)d-vftt-overlap",
+            "Separable $(d_dim)D φ⁴ · VariationalFTT (overlap-scaled ε_d)", :separable,
             :vftt, :wave2_vftt_overlap,
             () -> begin
                 L = 1.0
@@ -2571,10 +2570,10 @@ function build_cases()
                 q̇0 = vcat(0.0, fill(0.20, d_dim), fill(0.0, d_dim),
                     0.0, fill(-0.15, d_dim), fill(0.0, d_dim))
                 ans = VariationalFTTAnsatz(q0, q̇0; nq = 16, inertia = ε_d)
-                rec = _run_vftt_case(p, ans; stem = "sep-$(d_dim)d-vftt-exact-overlap",
-                    label = "Separable $(d_dim)D φ⁴ · VariationalFTT (exact overlap ε_d)",
+                rec = _run_vftt_case(p, ans; stem = "sep-$(d_dim)d-vftt-overlap",
+                    label = "Separable $(d_dim)D φ⁴ · VariationalFTT (overlap-scaled ε_d)",
                     tag = :wave2_vftt_overlap, do_symp = false,
-                    notes = "Exact 1D periodic-Gaussian overlap inertia scaling ε_d = 1e-4 (L w / √(2π))^d")
+                    notes = "Small-width 1D periodic-Gaussian overlap inertia scaling ε_d = 1e-4 (L w / √(2π))^d")
                 rec["physics"]["inertia_eps"] = ε_d
                 rec
             end)
