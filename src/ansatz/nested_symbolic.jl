@@ -19,12 +19,14 @@ follows `x_boundary`, one of SimpleSplines' boundary conditions:
 `modes` is read by `Periodic()` alone.
 
 `derivatives` selects how [`MethodOfLines`](@ref) takes the chain's first derivatives: its value,
-its derivative in the input and its derivative in the flat parameters at a node, read as
-`ansatz.derivatives`. With `derivatives = :forwarddiff`, the default, a forward-mode pass of
-ForwardDiff takes them. With `derivatives = :symbolic`, the constructor builds the three kernels of
-`SymbolicNeuralNetworks` from `SymbolicNeuralNetwork(chain)` once and stores them in the ansatz,
-and the method evaluates them and applies the chain rule of the embedding to them; every higher
-derivative is ForwardDiff's over either selection. A chain that SymbolicNeuralNetworks cannot
+its derivative in the input and its derivative in the flat parameters at a node. The ansatz holds
+the selection as the type of its field `kernels`: `nothing` for `:forwarddiff` and the
+[`ChainKernels`](@ref) of the chain for `:symbolic`. With `derivatives = :forwarddiff`, the
+default, a forward-mode pass of ForwardDiff takes them. With `derivatives = :symbolic`, the
+constructor builds the three kernels of `SymbolicNeuralNetworks` from
+`SymbolicNeuralNetwork(chain)` once and stores them in the ansatz, and the method evaluates them
+and applies the chain rule of the embedding to them; every higher derivative is ForwardDiff's over
+either selection. A chain that SymbolicNeuralNetworks cannot
 trace, such as one that branches on its input or calls `mod2pi`, throws its error from the
 constructor. The two selections agree to round-off and never bit for bit, and two builds of one
 chain can generate sums whose terms differ in order, and so in their rounding (K59 in
@@ -47,22 +49,7 @@ struct NestedSymbolicAnsatz{C <: Chain, B, M <: Tuple, S, K}
     ncells::Int
     nq::Int
     quadrature_span::S
-    derivatives::Symbol
     kernels::K
-
-    # the selection and the kernels agree, so that dispatch on the kernels' type and a read of
-    # `derivatives` give one answer
-    function NestedSymbolicAnsatz(chain::C, x_boundary::B, modes::M, ncells, nq,
-            quadrature_span::S, derivatives, kernels::K) where {
-            C <: Chain, B, M <: Tuple, S, K}
-        (derivatives === :forwarddiff && kernels === nothing ||
-         derivatives === :symbolic && kernels isa ChainKernels) ||
-            throw(ArgumentError("derivatives = $(repr(derivatives)) does not match kernels " *
-                                "of type $(K): :forwarddiff takes nothing, :symbolic the " *
-                                "ChainKernels of the chain"))
-        return new{C, B, M, S, K}(chain, x_boundary, modes, ncells, nq, quadrature_span,
-            derivatives, kernels)
-    end
 end
 
 """
@@ -123,7 +110,7 @@ function NestedSymbolicAnsatz(chain::Chain; x_boundary = Free(), modes = (1,),
                             "$(repr(derivatives))"))
     kernels = derivatives === :symbolic ? chain_kernels(chain) : nothing
     return NestedSymbolicAnsatz(chain, x_boundary, map(Int, modes), Int(ncells), Int(nq),
-        span, derivatives, kernels)
+        span, kernels)
 end
 
 # A quadrature span given by hand: two finite increasing numbers, kept as floats, of a finite
@@ -146,7 +133,8 @@ end
 
 function Base.show(io::IO, ansatz::NestedSymbolicAnsatz)
     print(io, "NestedSymbolicAnsatz with x_boundary = $(ansatz.x_boundary), ",
-        "ncells = $(ansatz.ncells), nq = $(ansatz.nq)")
+        "ncells = $(ansatz.ncells), nq = $(ansatz.nq), derivatives = ",
+        ansatz.kernels === nothing ? ":forwarddiff" : ":symbolic")
 end
 
 """

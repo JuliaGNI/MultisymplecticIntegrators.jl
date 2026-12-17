@@ -940,27 +940,22 @@ function throws_showing(f, ::Type{E}, phrase::AbstractString) where {E}
 end
 
 @testset "The selection of the derivatives" begin
-    @test NestedSymbolicAnsatz(kink_chain(); ncells = 4).derivatives === :forwarddiff
-    @test NestedSymbolicAnsatz(kink_chain(); ncells = 4, derivatives = :symbolic).derivatives ===
-          :symbolic
+    # the selection is the type of the kernels: nothing for ForwardDiff's, and the chain's
+    # ChainKernels for the symbolic ones
+    fd = NestedSymbolicAnsatz(kink_chain(); ncells = 4)
+    named = NestedSymbolicAnsatz(kink_chain(); ncells = 4, derivatives = :forwarddiff)
+    sym = NestedSymbolicAnsatz(kink_chain(); ncells = 4, derivatives = :symbolic)
+    @test fd.kernels === nothing && named.kernels === nothing
+    @test fd isa MSI.ForwardDiffNestedAnsatz && !(fd isa MSI.KernelNestedAnsatz)
+    @test sym.kernels isa MSI.ChainKernels
+    @test sym isa MSI.KernelNestedAnsatz && !(sym isa MSI.ForwardDiffNestedAnsatz)
+    @test endswith(sprint(show, fd), ", derivatives = :forwarddiff")
+    @test endswith(sprint(show, sym), ", derivatives = :symbolic")
     @testset "derivatives = $(repr(d))" for d in (:zygote, "symbolic")
         @test refuses(
             () -> NestedSymbolicAnsatz(kink_chain(); ncells = 4, derivatives = d),
             ArgumentError, r"^derivatives must be :forwarddiff or :symbolic, got ")
     end
-    # the positional constructor takes only a selection with its own kernels
-    fd = NestedSymbolicAnsatz(kink_chain(); ncells = 4)
-    sym = NestedSymbolicAnsatz(kink_chain(); ncells = 4, derivatives = :symbolic)
-    fields(a) = (a.chain, a.x_boundary, a.modes, a.ncells, a.nq, a.quadrature_span)
-    @testset "$(repr(d)) with $(typeof(k))" for (d, k) in (
-        (:symbolic, nothing), (:forwarddiff, sym.kernels), (:zygote, nothing))
-        @test refuses(() -> NestedSymbolicAnsatz(fields(fd)..., d, k), ArgumentError,
-            r"^derivatives = :\w+ does not match kernels of type ")
-    end
-    @test NestedSymbolicAnsatz(fields(fd)..., :forwarddiff, nothing).derivatives ===
-          :forwarddiff
-    @test NestedSymbolicAnsatz(fields(sym)..., :symbolic, sym.kernels).derivatives ===
-          :symbolic
 end
 
 @testset "The parameters of a symbolic ansatz, $(eltype(θ⁰))" for θ⁰ in (
@@ -984,9 +979,9 @@ end
     # this package writes it
     # ast-grep-ignore: test-throws-bare-type
     @test_throws MethodError NestedSymbolicAnsatz(rounding; ncells = 4, derivatives = :symbolic)
-    @test NestedSymbolicAnsatz(branch; ncells = 4).derivatives === :forwarddiff
-    @test NestedSymbolicAnsatz(rounding; ncells = 4, derivatives = :forwarddiff).derivatives ===
-          :forwarddiff
+    @test NestedSymbolicAnsatz(branch; ncells = 4).kernels === nothing
+    @test NestedSymbolicAnsatz(rounding; ncells = 4, derivatives = :forwarddiff).kernels ===
+          nothing
 end
 
 @testset "A symbolic chain with no parameters, T = $T" for T in (Float64, Float32)
