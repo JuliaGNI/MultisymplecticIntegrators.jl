@@ -1,9 +1,9 @@
 # The moving-atom ansatz on the method of lines: its constructor and the method's refusals, the
 # checks in the element type of the problem, the uniform rule and the periodicity of the Gaussian
 # atoms, the start check on the exact collapses and on a near overlap, the trace's midpoint
-# parameters and the equilibrated mass of the overlap monitor, the fit, the prototype's two moving
-# Gaussian wavepackets (C2) and adaptive breather (C3), the anchor's block, the Pareto record with
-# an equal-DOF baseline, and inference and JET.
+# parameters and the equilibrated mass of the overlap monitor, the fit, two moving Gaussian
+# wavepackets (C2) and an adaptive breather (C3), the anchor's block, the Pareto record with an
+# equal-DOF baseline, and inference and JET.
 
 using AbstractNeuralNetworks: Linear, NestedSymbolicChain
 import ForwardDiff
@@ -52,7 +52,7 @@ const PULSE_θ = [0.5, 0.5, 0.35, 0.65, 0.14, 0.14]
 """
     pulse_problem(T; timespan = (0, 0.2), xspan = (0, 1), v_nan = nothing)
 
-C2: the prototype's periodic pulse of the wave equation `½v² − ½w²` on `xspan`, the d'Alembert
+C2: a periodic pulse of the wave equation `½v² − ½w²` on `xspan`, the d'Alembert
 solution `u(t, x) = ½(f(x − t − 0.15) + f(x + t + 0.15))` with
 `f(ξ) = exp(−sin²(π(ξ − 0.5))/0.14²)`, `h = 0.02`, `xstep = 1/96`. With `v_nan = x₀`, the initial
 `v` is `NaN` at the point `x₀`.
@@ -84,7 +84,7 @@ const BREATHER = (ω = 0.6, η = 0.8, t0 = 0.5)
 """
     breather_problem(T)
 
-C3: the prototype's sine-Gordon breather `u = 4 atan((η/ω) sin(ω(t + t0)) / cosh(η x))` of the
+C3: the sine-Gordon breather `u = 4 atan((η/ω) sin(ω(t + t0)) / cosh(η x))` of the
 density `½(v² − w²) − (1 − cos u)` on `(−15, 15)`, `xstep = 30/160`, `h = 0.05`, 100 steps.
 """
 function breather_problem(::Type{T}) where {T}
@@ -342,8 +342,9 @@ end
     # mutants that drop the sine or set L = 1 change u by 1.0 max|u|, against a bound of
     # 3.6e-14 max|u| (Float64) and 1.9e-5 max|u| (Float32)
     slope = maximum(x -> abs(ForwardDiff.derivative(y -> field(ansatz, θ, y, span), x)), nodes)
-    @test maximum(abs, u .- u_period) ≤ 8 * eps(T) * (maximum(abs, u) + T(1.5) * slope)
-    @test maximum(abs, u .- u_half) > 0.1 * maximum(abs, u)
+    bound = 8 * eps(T) * (maximum(abs, u) + T(1.5) * slope)
+    @test maximum(abs, u .- u_period) ≤ bound
+    @test maximum(abs, u .- u_half) > bound
 end
 
 @testset "The negative controls, T = $T" for T in (Float64, Float32)
@@ -360,7 +361,7 @@ end
     end
     @test refuses(build(breather_problem(T), MethodOfLines(breather_ansatz(), T[0, 0.8])),
         ArgumentError, gauge(1))
-    # the prototype's overlap control: the mass of coincident atoms has lost rank
+    # the overlap control: the mass of coincident atoms has lost rank
     monitor = MSI.legendre_nondegeneracy(MSI.atom_mass(pulse_ansatz(), problem, coincident))
     @test !monitor.nondegenerate
     T === Float64 && @test monitor.smin / monitor.smax < 1e-14
@@ -414,6 +415,41 @@ end
     @test (@inferred MSI.top_trace(fresh)) isa NamedTuple{(:u, :v, :w, :anchor, :θ)}
 end
 
+# The equilibrated mass from the tangent map `J` at the nodes of the rule, with its weights `w`.
+function equilibrated(J, w)
+    J̃ = J .* sqrt.(w)
+    for j in axes(J̃, 2)
+        c = norm(view(J̃, :, j))
+        iszero(c) || (J̃[:, j] ./= c)
+    end
+    return J̃' * J̃
+end
+
+# The closed-form tangent map of Gaussian atoms, `θ = (a, x, w)`, at the nodes, on a span of
+# length `L`.
+function gaussian_tangent(θ, nodes, L)
+    K = length(θ) ÷ 3
+    J = zeros(eltype(θ), length(nodes), 3K)
+    for k in 1:K
+        a, xk, w = θ[k], θ[K + k], θ[2K + k]
+        for (r, x) in enumerate(nodes)
+            φ = eltype(θ)(π) * (x - xk) / L
+            e = exp(-sin(φ)^2 / w^2)
+            J[r, k] = e
+            J[r, K + k] = a * e * 2 * sin(φ) * cos(φ) * eltype(θ)(π) / (L * w^2)
+            J[r, 2K + k] = a * e * 2 * sin(φ)^2 / w^3
+        end
+    end
+    return J
+end
+
+# The closed-form tangent map of the breather, `θ = (A, η)`, at the nodes.
+function breather_tangent(θ, nodes)
+    A, η = θ
+    d = [cosh(η * x)^2 + A^2 for x in nodes]
+    return hcat(4 .* cosh.(η .* nodes) ./ d, -4 .* A .* nodes .* sinh.(η .* nodes) ./ d)
+end
+
 @testset "The equilibrated mass, T = $T" for T in (Float64, Float32)
     problem = pulse_problem(T)
     ansatz = pulse_ansatz()
@@ -421,10 +457,19 @@ end
     @test M isa Matrix{T}
     @test all(isfinite, M)
     @test maximum(abs, [M[j, j] for j in 1:6] .- 1) ≤ 8 * eps(T)
-    # measured: 0.268 at C2's start in both precisions
+    # against the closed-form tangent map: each entry of either mass is a dot product of two unit
+    # columns of length nq = 96, rounded by at most nq eps(T)/2 to first order, plus a few eps(T)
+    # from the entries of the columns, below nq eps(T); so the two differ by at most 2 nq eps(T),
+    # measured 1.0 (Float64) and 1.5 (Float32) eps(T). By Weyl's inequality each singular value
+    # moves by at most n times that, n = 6 parameters, and the largest is at least 1, the mean of
+    # the unit diagonal, so the ratio moves by at most 2n · 2 nq eps(T)
+    nodes, weights = MSI.nested_quadrature(ansatz, problem)
+    reference = equilibrated(gaussian_tangent(T.(PULSE_θ), nodes, one(T)), weights)
+    entrywise = 2 * 96 * eps(T)
+    @test maximum(abs, M .- reference) ≤ entrywise
     monitor = MSI.legendre_nondegeneracy(M)
     @test monitor.nondegenerate
-    @test isapprox(monitor.smin / monitor.smax, 0.268; rtol = 1e-3)
+    @test isapprox(monitor.smin / monitor.smax, ratio(reference); atol = 12 * entrywise)
     # at a₂ = 0 the columns of x₂ and w₂ vanish and stay zero
     Z = MSI.atom_mass(ansatz, problem, T[0.5, 0, 0.35, 0.65, 0.14, 0.14])
     @test Z isa Matrix{T}
@@ -435,9 +480,14 @@ end
     @test refuses(
         () -> MSI.atom_mass(ansatz, problem, T[0.5, 0.5, 0.35, 0.65, 0.14, 0.14, 1]),
         DimensionMismatch, r"^θ has 7 entries and the moving-atom ansatz 6 parameters$")
-    # measured: 0.206 at C3's start
-    breather = MSI.atom_mass(breather_ansatz(), breather_problem(T), breather_start(T))
-    @test isapprox(ratio(breather), 0.206; rtol = 1e-2)
+    # the breather against its closed-form tangent map, by the same bounds with nq = 160 and
+    # n = 2; measured 0.5 (Float64) and 1.0 (Float32) eps(T)
+    b_problem = breather_problem(T)
+    b_nodes, b_weights = MSI.nested_quadrature(breather_ansatz(), b_problem)
+    breather = MSI.atom_mass(breather_ansatz(), b_problem, breather_start(T))
+    b_reference = equilibrated(breather_tangent(breather_start(T), b_nodes), b_weights)
+    @test maximum(abs, breather .- b_reference) ≤ 2 * 160 * eps(T)
+    @test isapprox(ratio(breather), ratio(b_reference); atol = 4 * 2 * 160 * eps(T))
 end
 
 @testset "The scale rows, T = $T" for T in (Float64, Float32)
@@ -558,7 +608,9 @@ end
     @test length(result.stats.converged) == 100
     @test all(result.stats.converged)
     error = relative_error(problem, result)
-    # the midpoint rule's phase in time, the same in both precisions: measured 3.8e-2
+    # measured 3.8e-2 in both precisions: the time step's error, amplified where A passes through
+    # zero near t = 4.7, where ∂u/∂η vanishes and the mass is singular, and η leaves 0.8 for 0.75;
+    # to t = 4 the error is 2.1e-3 at h = 0.05 and 5.3e-4 at h = 0.025
     @test error < 5e-2
     energy = energy_error(problem, method, result.traces)
     @test maximum(energy) < 2e-3
@@ -600,9 +652,10 @@ end
     anchors = getfield.(traces, :anchor)
     @test all(isapprox.(anchors, block(2:3); rtol = 16 * eps(T)))
     # the amplitude starts at 0.3 per unit time, so the sum over 1:3 is larger: by 0.10 on the
-    # first step, where the amplitude moves at 0.26; its velocity changes sign later in the run
-    @test !isapprox(anchors, block(1:3); rtol = 1e-2)
-    @test block(1:3)[1] - block(2:3)[1] > 0.05
+    # first step, where the amplitude moves at 0.26; its velocity changes sign later in the run.
+    # The anchor over 1:3 fails the pass bound of the anchor over 2:3
+    @test !all(isapprox.(anchors, block(1:3); rtol = 16 * eps(T)))
+    @test !isapprox(anchors[1], block(1:3)[1]; rtol = 16 * eps(T))
 end
 
 @testset "The Pareto record with an equal-DOF baseline, T = $T" for T in (Float64, Float32)

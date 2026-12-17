@@ -400,17 +400,22 @@ keeping.
   amplitude and a width far below the node spacing, with the noun "a gauge of the moving-atom
   ansatz", and lets a near overlap run. `fit_parameters` fits the initial `u` by a variable
   projection over the amplitudes, or a Gauss–Newton of both parameters of the breather, and
-  refuses an initial `u` that is not finite at a node. On the prototype's two pulses of the wave
-  equation (6 parameters, 10 steps of `h = 0.02`) the relative `L²` error is `2.4e-7` and the
-  energy deviation `4.0e-9` in `Float64`, and on its breather (2 parameters, 100 steps of
-  `h = 0.05`) `3.8e-2` and `1.5e-3`, the midpoint rule's phase error. The docs page *The
-  moving-atom ansatz* holds `src/ansatz/moving_atoms.jl`.
+  refuses an initial `u` that is not finite at a node. On two pulses of the wave equation
+  (6 parameters, 10 steps of `h = 0.02`) the relative `L²` error is `2.4e-7` and the energy
+  deviation `4.0e-9` in `Float64`, and on a sine-Gordon breather (2 parameters, 100 steps of
+  `h = 0.05`) `3.8e-2` and `1.5e-3`, the time step's error, amplified where the amplitude passes
+  through zero near `t = 4.7`, where `∂u/∂η` vanishes and the mass is singular. The docs page
+  *The moving-atom ansatz* holds `src/ansatz/moving_atoms.jl`.
 
 - **Every trace of a `MethodOfLines` run carries its midpoint parameters `θₘ` as `θ`.**
   `top_trace` returns `(u, v, w, anchor, θ)`, with `θ` zero in a new or reset cache. It monitors
   the overlap of moving atoms: the singular values of their equilibrated mass at `θ`, `atom_mass`,
   each nonzero column of `diag(√w) ∂u/∂θ` scaled to unit norm, which `legendre_nondegeneracy`
-  reads. The equilibration makes the monitor independent of the amplitudes.
+  reads. For Gaussian atoms, whose amplitudes each scale a column by a nonzero factor, the
+  equilibration makes the monitor independent of the amplitudes; the breather's `A` enters
+  nonlinearly, and the ratio changes with it (`0.218` at `A = 0.1`, `0.026` at `A = 10`, for
+  `η = 0.8`). The equilibration also hides an amplitude near zero: the columns the amplitude
+  multiplies come back at unit norm, so the ratio falls to zero only where the amplitude is zero.
 
 - **`SpatialELMAnsatz` and `InflowOutflow()` coverage in the Wave, Klein–Gordon, Transport &
   Separable PDE physics benchmark suite (`scripts/nonvlasov_benchmark.jl`,

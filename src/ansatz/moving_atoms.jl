@@ -28,7 +28,9 @@ above `typemax(Int)`. The constructor `MovingAtomAnsatz{kind}(atoms, nq)` makes 
 # Scale
 
 The start check of [`MethodOfLines`](@ref) and the overlap monitor do not change when the
-amplitudes are scaled, because both equilibrate the columns of the tangent map. Two limits hold
+amplitudes of Gaussian atoms are scaled, each by a nonzero factor, because the field is linear in
+each amplitude and both equilibrate the columns of the tangent map. The breather's `A` enters the
+field nonlinearly, and the singular values that both read change with it. Two limits hold
 for the dynamics: at very small amplitudes the absolute stop `8 eps(T)` of a step's solve is the
 lower limit of the resolved motion, and amplitudes near `√floatmax(T)`, or a breather with
 `η max|x| ≥ log floatmax(T)`, are outside the domain of the field's arithmetic. So are widths
@@ -179,7 +181,10 @@ the problem, with `J̃ = diag(√w) ∂u/∂θ` at the nodes and weights `w` of 
 and each nonzero column of `J̃` scaled to unit norm; a zero column, of a parameter the field does
 not depend on at `θ`, stays zero. Its singular values, which
 [`legendre_nondegeneracy`](@ref) reads, monitor the overlap of the atoms: their ratio does not
-change when the amplitudes are scaled, and falls to zero where two atoms coincide. It throws a
+change when the amplitudes of Gaussian atoms are scaled, each by a nonzero factor, and falls to
+zero where two atoms coincide. The scaling also hides an amplitude near zero: the columns that the
+amplitude multiplies, of the centre and the width of a Gaussian atom or of the breather's `η`,
+return to unit norm, so the ratio falls to zero only where the amplitude is zero. It throws a
 `DimensionMismatch` for `θ` of another length than the ansatz's number of parameters.
 """
 function atom_mass(ansatz::MovingAtomAnsatz, problem::LagrangianPDEProblem{T},

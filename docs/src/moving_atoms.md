@@ -16,7 +16,8 @@ below the spacing of the nodes. A near overlap is not refused: each trace of the
 midpoint parameters `θ`, and the singular values of the equilibrated mass of the atoms at `θ`,
 [`atom_mass`](@ref), which [`legendre_nondegeneracy`](@ref) gives, monitor it.
 [`fit_parameters`](@ref) fits the initial parameters to the problem's initial data, by a variable
-projection over the amplitudes of the Gaussian atoms.
+projection over the amplitudes of the Gaussian atoms, or by a Gauss–Newton of both parameters of
+the breather.
 
 ```@autodocs
 Modules = [MultisymplecticIntegrators]
