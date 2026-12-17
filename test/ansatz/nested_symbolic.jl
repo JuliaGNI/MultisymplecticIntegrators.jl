@@ -988,7 +988,8 @@ end
 @testset "The symbolic node state and tangent map against ForwardDiff, T = $T" for T in (
     Float64, Float32)
     # on xspan = (0.5, 2.0), of length 1.5, so that the factors 2/L and 2π/L of the embeddings'
-    # slopes are not 1; the kernels alone agree with ForwardDiff to at most 3.66 eps(T) max|fd|
+    # slopes are not 1; on these cases u, v, w and J agree with ForwardDiff to at most
+    # 1.07 eps(T) max|fd|
     cases = (
         ("kink, Free()", kink_chain(), (; x_boundary = Free()), [1.3, 0.2], 1),
         ("kink, Dirichlet()", kink_chain(), (; x_boundary = Dirichlet()), [1.3, 0.2], 1),

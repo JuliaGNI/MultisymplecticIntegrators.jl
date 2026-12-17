@@ -285,13 +285,11 @@ end
 function nested_embedding(boundary::Periodic, ansatz::NestedSymbolicAnsatz, x, span)
     features = nested_input(boundary, ansatz, x, span)
     a, b = span
-    φ = 2 * oftype(x, π) * (x - a) / (b - a)
     φ′ = 2 * oftype(x, π) / (b - a)
-    K = length(ansatz.modes)
-    slopes = [isodd(i) ?
-              -ansatz.modes[(i + 1) ÷ 2] * sin(ansatz.modes[(i + 1) ÷ 2] * φ) * φ′ :
-              ansatz.modes[i ÷ 2] * cos(ansatz.modes[i ÷ 2] * φ) * φ′
-              for i in 1:(2K)]
+    # the slope of cos kφ is −k sin kφ φ′, of sin kφ its neighbour k cos kφ φ′
+    slopes = [isodd(i) ? -ansatz.modes[(i + 1) ÷ 2] * features[i + 1] * φ′ :
+              ansatz.modes[i ÷ 2] * features[i - 1] * φ′
+              for i in eachindex(features)]
     return features, slopes, one(x), zero(x)
 end
 

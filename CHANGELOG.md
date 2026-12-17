@@ -550,7 +550,11 @@ keeping.
   checks.
 
 - **`NestedSymbolicAnsatz(chain; …, derivatives = :forwarddiff)` selects how `MethodOfLines`
-  takes the chain's first derivatives.** With `:forwarddiff`, the default, nothing changes. With
+  takes the chain's first derivatives.** With `:forwarddiff`, the default, the values and the
+  allocations of the method are unchanged, while the type `NestedSymbolicAnsatz` gains a fifth
+  parameter `K`, the kernels (`Nothing` for `:forwarddiff`), and the fields `derivatives` and
+  `kernels`; its positional constructor takes eight arguments and throws an `ArgumentError` when
+  `derivatives` and `kernels` do not match. With
   `derivatives = :symbolic`, the constructor builds three kernels of SymbolicNeuralNetworks from
   `SymbolicNeuralNetwork(chain)` once, the chain's value and its derivatives in the input and in the
   flat parameters, and stores them in the ansatz; the method evaluates them at each node, with the
