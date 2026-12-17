@@ -261,9 +261,9 @@ safeguarded by bisection, stopped where `|Φ(ξ) - x| ≤ 4 eps L` or after a fi
 A `Dirichlet()` warp brackets the root in `[a, b]` and starts at `x` clamped to `[a, b]`, so a point
 past an end inverts to that end. A `Periodic()` warp solves for the offset `e` of `ξ = x - s + e`
 from the shift `s`, bracketed by the largest value `M` of the warp's harmonics, `|e| ≤ M`. Its
-residual is `e` plus the harmonics at `ξ`, which increases with `e`; every iterate is wrapped into
-`[a, b)` with `wrap_periodic`, so the first one is `wrap_periodic(x - s)`. A warp that is not finite
-gives `NaN`.
+residual is `e` plus the harmonics at `ξ`, which increases with `e` where the warp does not fold;
+every iterate is wrapped into `[a, b)` with `wrap_periodic`, so the first one is
+`wrap_periodic(x - s)`. A warp that is not finite gives `NaN`.
 """
 function warp_inverse(warp::Periodic, g::AbstractVector, x, a, b)
     L = b - a
@@ -281,8 +281,8 @@ function warp_inverse(warp::Periodic, g::AbstractVector, x, a, b)
     for _ in 1:WARP_INVERSE_STEPS
         ξ = wrap_periodic(y + e, a, L)
         # the residual `Φ(y + e) - x = e + H(ξ)`, with `H` the harmonics of the warp, which is
-        # periodic, so it is read at the wrapped `ξ`; it increases with `e` and changes sign in
-        # `[-M, M]`
+        # periodic, so it is read at the wrapped `ξ`; it changes sign in `[-M, M]`, and it
+        # increases with `e` where the warp does not fold
         δ = e
         J = one(δ)
         for k in 2:length(g)
