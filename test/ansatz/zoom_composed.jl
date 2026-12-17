@@ -520,7 +520,7 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
             J_u[:, j] = vec([(u(q .+ e, x) - u(q .- e, x)) / (2δ) for x in points])
         end
         R = normal_manifold_residual(vec(a_pde), vec(a_curv), J_u, vec(weights)).residual
-        # The bound of the differences at d = 1: the gap measured 3.8e-6 at the Float64 state and
+        # The 1+1D bound of the differences: the gap measured 3.8e-6 at the Float64 state and
         # 5.5e-6 at the Float32 state; without the shift `- c ω` of the trap, R_perp is off by 0.17.
         @test result.R_perp[end] ≈ R rtol=5e-5
         assert_no_upcast(result.R_perp[end], T)

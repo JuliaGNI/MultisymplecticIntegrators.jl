@@ -588,8 +588,8 @@ keeping.
   `h = 0.04`, measured on Julia 1.13.5 in `Float64`: every step converges, the relative energy
   deviation stays below `1.4e-3`, the condition number of the mass matrix below `842`, and the
   relative L² error of the final field against a spectral Yoshida-4 reference of 96 modes is
-  `0.085`, in `Float32` too; the 2+1D trapped pulse of `M = 7`, `nq = 28` and 25 steps gives `1.3e-3`,
-  `718` and `0.180`. `energy_error` has a method for the result.
+  `0.085`, in `Float32` too; the 2+1D trapped pulse of `M = 7`, `nq = 28` and 25 steps gives
+  `1.3e-3`, `718` and `0.180`. `energy_error` has a method for the result.
 
 - **The classical Koopman–van Hove wavefunction of a 1D1V Vlasov–Poisson problem
   (`RationalChebyshevKvHAnsatz`).** `integrate(problem::LowVlasovProblem,
