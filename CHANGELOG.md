@@ -28,14 +28,16 @@ keeping.
 
 - **The package runs on GeometricIntegratorsBase 0.8, and SimpleSolvers is no longer a
   dependency.** The bounds are `GeometricIntegratorsBase = "0.8"`, `GeometricSolutions = "0.7.4"`,
-  `GeometricEquations = "0.21.9"` and `GeometricSolvers = "0.1.7"`, because `init` of
+  `GeometricEquations = "0.21.9"` and `GeometricSolvers = "0.1.10"`, because `init` of
   GeometricSolvers 0.1.5 and 0.1.6 throws an `UndefVarError` in its dual-type walk over the cache
   field `Union{Nothing, GeometricSolvers.LinearSolver}` when the integrator of a `SpaceTimeGalerkin`
   is built; `SimpleSolvers` leaves `Project.toml`, `test/Project.toml` and `docs/Project.toml`. The
-  floor 0.1.7 also holds GeometricSolvers' fix of the dual-type walk on `ForwardDiff.Dual` leaves in
-  the FFT plan of a periodic basis on a uniform mesh, so the Newton solve of such a slab runs on
+  floor also holds GeometricSolvers 0.1.7's fix of the dual-type walk on `ForwardDiff.Dual` leaves
+  in the FFT plan of a periodic basis on a uniform mesh, so the Newton solve of such a slab runs on
   Julia 1.14 and later, the `PERIODIC_NEWTON_BROKEN` gate and its `@test_broken` branches of the
-  tests are gone, and K110 is removed from `KNOWN_ISSUES.md`.
+  tests are gone, and K110 is removed from `KNOWN_ISSUES.md`. It holds 0.1.10's public
+  `GeometricSolvers.linear_solver_type`, which types the direct solver of a slab cache (the entry
+  on the concrete `SpaceTimeGalerkinCache.linear_solver`).
   What a caller sees:
   - A solver is a GeometricSolvers method or the package's `LevenbergMarquardt`, which is now a
     `GeometricSolvers.NonlinearMethod` (it was a SimpleSolvers `NonlinearSolverMethod`). Its
@@ -370,7 +372,7 @@ keeping.
     `MethodError` at step 1, because GeometricSolvers' dense SVD takes only LAPACK element types
     (K104).
   - `GeometricSolvers = "0.1.5"`, the first release whose `Newton` takes a `BigFloat` step with its
-    own forward-mode Jacobian; the bound rises again to `"0.1.7"` (the entry *The package runs on
+    own forward-mode Jacobian; the bound rises again to `"0.1.10"` (the entry *The package runs on
     GeometricIntegratorsBase 0.8*).
   - Under the two weak couplings a non-finite residual ends the run with the warning of a failed
     nonlinear solve, where SimpleSolvers' LU threw a `SingularException` (K63).
@@ -1589,6 +1591,48 @@ keeping.
   index are gone.
 
 ### Changed
+
+- **Preallocated in-place Jacobians in Levenberg–Marquardt, zero-allocation `BoxScheme`
+  `residual!`, concrete `SpaceTimeGalerkinCache.linear_solver`, and core trace/roundoff cleanups
+  (closes K61 and K102).**
+  - `jacobian_of(f!, x, n)` now writes into a concrete `Matrix{eltype(x)}` via
+    `ForwardDiff.jacobian!` and `JacobianConfig`, inferring `Matrix{T}` in `Float32` and `Float64`
+    (closing K102). A new `lm_functions(f!, x, n, N = n)` overload (preserving the 2/3-argument
+    `lm_functions(f!, n, N = n)` signature) and `initsolver(::LevenbergMarquardt, ...)` preallocate
+    their residual buffer and `JacobianConfig` once and reuse them in place across Jacobian
+    evaluations.
+  - `box_residual!`, `box_tangent_steps` and `check_box_density` dispatch statically for
+    `D ∈ (1, 2, 3)` via literal `Val(1)`, `Val(2)` and `Val(3)` (with `Val(D)` fallbacks for
+    `D > 3`, and a `Val`-free scalar `LagrangianDensity` fallback in `box_residual!`).
+    `BoxSchemeCache{ST, T}` caches `grid`, `nx`, `inv_2h` and `residual_scratch`; `residual!`
+    guards its six `copyto!` calls with `c !== data`; `box_residual!` hoists corner means and
+    coupled `derivatives` calls out of the component loop; and `box_potential_hessian!` batches all
+    `D` partials into one `D`-partial `Dual` evaluation for coupled densities. Warm `BoxScheme`
+    `residual!` allocates `0 B` for `D = 1, 2, 3` in `Float32` and `Float64`, `test/quality/jet.jl`
+    passes all box-scheme `residual!` checks without `@test_broken`, and `test/core/roundoff.jl`
+    asserts `0 B` for the box-scheme `RunningError` residual and `roundoff_bound` (closing K61).
+    K61 and K102 are removed from `KNOWN_ISSUES.md`.
+  - `SpaceTimeGalerkinCache{ST, AD, CD, LS}` types `linear_solver::Union{Nothing, LS}` concretely
+    from `direct_method`, leaving 0 non-concrete struct fields across the package. `LS` is
+    `GeometricSolvers.linear_solver_type(direct_method(ansatz, T), T)`, GeometricSolvers' public
+    (not exported) function, from 0.1.10, for the type of the `LinearSolver` that `init` returns
+    for a square `Matrix{T}`, computed from types alone. The package's
+    `linear_solver_type(ansatz, problem, ST)` calls it in the cache of the problem's element type
+    and gives `Nothing` in any other cache, a `RunningError` cache for one, and for an ansatz
+    without a direct method, so the package imports no non-public name of GeometricSolvers or
+    LinearAlgebra for the type. `test/core/slab_integrator.jl` tests these three cases;
+    GeometricSolvers' own suite tests its function.
+    `SpaceTimeGalerkinCache` and `BoxSchemeCache` preallocate `residual_scratch` so warm
+    `guess_residual` allocates `0 B`, and the direct linear step (`linear_solver = true`) skips the
+    redundant `slab_residual!` in `update!` after its final residual evaluation.
+  - `TraceCallback` replaces `deepcopy(top_trace(c))` with a type-stable `copy_trace` helper. For a
+    `NamedTuple` trace it copies each plain `Array` of numbers with `copy` and deep-copies every
+    other entry, a view or a nested array included. The stored trace keeps its type, so a
+    view-backed `top_trace` can still be stored, and no stored trace aliases the cache.
+  - `src/core/roundoff.jl` removes the unused local `logtwo` and `logten` bindings from the
+    generated 1-argument `RunningError` rules (`DiffRules` embeds `IrrationalConstants.logtwo` and
+    `IrrationalConstants.logten` directly as values), clearing `fatou lint` `unused-binding`
+    warnings and unnecessary `BigFloat` `log` evaluations.
 
 - **Hot-loop and allocation reductions across `VlasovMaxwellSplitting`, `VariationalFTTAnsatz`,
   `RationalChebyshevKvHAnsatz`, `FibredSchurCoupling`, diagnostics, and plotting.** All exported
