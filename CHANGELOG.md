@@ -386,6 +386,41 @@ keeping.
 
 ### New Features
 
+- **`MovingAtomAnsatz`, a few moving atoms as a second ansatz of `MethodOfLines`.**
+  `MovingAtomAnsatz(:gaussian; atoms = K, nq)` is the field
+  `Σ_k a_k exp(−sin²(π(x − x_k)/L) / w_k²)` of `K` periodic Gaussian wavepackets, `3K`
+  parameters, and `MovingAtomAnsatz(:breather; nq)` the sine-Gordon breather
+  `4 atan(A / cosh(η x))`, centred at `x = 0`, with the two parameters `(A, η)`, both on the
+  uniform rule of `nq` nodes `a + L(j − 1)/nq` and weights `L/nq`. `MethodOfLines(ansatz, θ⁰)`
+  steps them by the same midpoint discrete action, with the anchor on the centres and the widths,
+  or on both parameters of the breather, and refuses parameters of another length, entries that
+  are not real numbers or are `Bool`, and parameters that are not finite, widths or an `η` that
+  are not positive; its cache repeats the last checks in the element type of the problem and
+  refuses a problem of more than one component. The start check refuses coincident atoms, a zero
+  amplitude and a width far below the node spacing, with the noun "a gauge of the moving-atom
+  ansatz", and lets a near overlap run. `fit_parameters` fits the initial `u` by a variable
+  projection over the amplitudes, or a Gauss–Newton of both parameters of the breather, and
+  refuses an initial `u` that is not finite at a node. On two pulses of the wave equation
+  (6 parameters, 10 steps of `h = 0.02`) the relative `L²` error is `2.4e-7` and the energy
+  deviation `4.0e-9` in `Float64`, and on a sine-Gordon breather (2 parameters, 80 steps of
+  `h = 0.05`, to `t = 4`, before the amplitude passes through zero near `t = 4.74`) `2.1e-3` and
+  `2.6e-4`, of observed order `2.00` and `1.91` against the run at `h = 0.025` (errors `5.3e-4`
+  and `7.0e-5`). The docs page *The moving-atom ansatz* holds `src/ansatz/moving_atoms.jl`.
+
+- **Every trace of a `MethodOfLines` run carries its midpoint parameters `θₘ` as `θ`.**
+  `top_trace` returns `(u, v, w, anchor, θ)`, with `θ` zero in a new or reset cache. It monitors
+  the overlap of moving atoms: the singular values of their equilibrated mass at `θ`, `atom_mass`,
+  each nonzero column of `diag(√w) ∂u/∂θ` scaled to unit norm, which `legendre_nondegeneracy`
+  reads. For Gaussian atoms, whose amplitudes each scale a column by a nonzero factor, the
+  equilibration makes the monitor independent of the amplitudes; the breather's `A` enters
+  nonlinearly, and the ratio changes with it (`0.218` at `A = 0.1`, `0.026` at `A = 10`, for
+  `η = 0.8`). The equilibration also hides an amplitude near zero: the columns the amplitude
+  multiplies come back at unit norm, so the ratio falls to zero only where the amplitude is zero.
+  The internal `atom_amplitude(ansatz, θ)` reads that collapse: it returns the smallest absolute
+  amplitude, `min_k |a_k|` of the Gaussian atoms and `|A|` of the breather, which falls to zero
+  with an amplitude where `atom_mass` stays away from zero until the amplitude is zero, and which
+  scales with the amplitudes. It throws a `DimensionMismatch` for `θ` of the wrong length.
+
 - **`SpatialELMAnsatz` and `InflowOutflow()` coverage in the Wave, Klein–Gordon, Transport &
   Separable PDE physics benchmark suite (`scripts/nonvlasov_benchmark.jl`,
   `scripts/physics_diagnostics.jl`, `scripts/README.md`).**
