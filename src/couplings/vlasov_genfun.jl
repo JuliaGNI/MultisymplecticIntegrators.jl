@@ -627,9 +627,10 @@ function _store_particle!(X::Matrix, V::Matrix, p::Int, x1::NTuple{D}, v1::NTupl
         f::_FourierFieldND{D}) where {D}
     for j in 1:D
         # A wrapped position that rounds to `x_a + L_j`, such as that of an offset a hair below
-        # zero, goes to `x_a`, so that it stays in the half-open box.
+        # zero, goes to `x_a`, so that it stays in the half-open box. A non-finite position
+        # stays non-finite.
         y = f.x_a[j] + mod(x1[j] - f.x_a[j], f.L[j])
-        X[j, p] = y < f.x_a[j] + f.L[j] ? y : f.x_a[j]
+        X[j, p] = y == f.x_a[j] + f.L[j] ? f.x_a[j] : y
         V[j, p] = v1[j]
     end
     return nothing

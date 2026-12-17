@@ -419,6 +419,12 @@ end
         @test throws_argument(
             r"^sample_particles of StoredSampler returns positions of size \(2,\)",
             () -> integrate(problem, stored(ones(T, 2), zeros(T, 2), [V])))
+        @test throws_argument(
+            r"^sample_particles of StoredSampler returns positions of size \(2,\), velocities of size \(2, 1\)",
+            () -> integrate(problem, stored(ones(T, 2), zeros(T, 2, 1), [V])))
+        @test throws_argument(
+            r"^sample_particles of StoredSampler returns positions of size \(1, 2\), velocities of size \(2, 1\)",
+            () -> integrate(problem, stored(ones(T, 1, 2), zeros(T, 2, 1), [V])))
         # The run works on copies: the caller's arrays keep their values.
         X0 = T[a1+1 a1+2; a2+3 a2+4]
         U0 = T[0.5 -0.25; 0.75 -1.5]
@@ -441,7 +447,7 @@ end
 
     @testset "The wrap into the box, $T" for T in (Float64, Float32)
         f = fixed_field(T, fixed_modes)
-        X, U = zeros(T, 2, 3), zeros(T, 2, 3)
+        X, U = zeros(T, 2, 4), zeros(T, 2, 4)
         # Each coordinate wraps by its own origin and length: one period to the right in x and
         # two to the left in y, a hair below `x_a`, and a hair below `x_a + L`.
         M._store_particle!(X, U, 1, (T(-3.1 + 7.9 + 1.25), T(1.3 - 2 * 18.9 + 5.5)),
@@ -451,12 +457,14 @@ end
         M._store_particle!(
             X, U, 3, (prevfloat(T(-3.1) + T(7.9)), prevfloat(T(1.3) + T(18.9))),
             (zero(T), zero(T)), f)
+        M._store_particle!(X, U, 4, (T(NaN), T(Inf)), (zero(T), zero(T)), f)
         @test isapprox(X[:, 1], [T(-3.1 + 1.25), T(1.3 + 5.5)]; rtol = 64 * eps(T))
         @test U[:, 1] == [T(0.5), T(-0.5)]
         for p in 1:3
             @test T(-3.1) ≤ X[1, p] < T(-3.1) + T(7.9)
             @test T(1.3) ≤ X[2, p] < T(1.3) + T(18.9)
         end
+        @test isnan(X[1, 4]) && isnan(X[2, 4])
     end
 
     @testset "Float32 and the element type, $name" for (name, c) in ND_COUPLINGS
