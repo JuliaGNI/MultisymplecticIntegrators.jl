@@ -101,10 +101,6 @@ preallocated once and reused in place across `J!` calls.
 function lm_functions(f!::F, x::AbstractVector{T}, n::Integer, N::Integer = n) where {F, T}
     y_buf = Vector{T}(undef, n)
     cfg = JacobianConfig(f!, y_buf, x)
-    return _lm_functions(f!, y_buf, cfg, Int(n), Int(N))
-end
-
-function _lm_functions(f!::F, y_buf::Vector{T}, cfg::C, n::Int, N::Int) where {F, T, C}
     function F!(r, z, _)
         f!(view(r, 1:n), z)
         fill!(view(r, (n + 1):N), zero(eltype(r)))
@@ -246,6 +242,8 @@ variable_projection_indices(::GeometricMethod) = nothing
 
 function _lm_residual_jacobian(y_buf::Vector{T}, cfg::C) where {T, C}
     return function J!(Jm, z, q)
+        # the configuration is tagged with `residual!`, not with this closure, so the tag check is
+        # off; the Jacobian is never differentiated again, so no two tags can be confused
         jacobian!(Jm, (b, y) -> residual!(b, y, q), y_buf, z, cfg, Val(false))
         return Jm
     end

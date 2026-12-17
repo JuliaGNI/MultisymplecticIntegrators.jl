@@ -426,6 +426,14 @@ end
         t4.w[2] = T(-7)
         @test c4.w[2] == T(6)
 
+        # A nested array entry is deep-copied, so its inner arrays do not alias either
+        t5 = (u = [T[1, 2], T[3, 4]], anchor = T(0.5))
+        c5 = @inferred MultisymplecticIntegrators.copy_trace(t5)
+        @test c5 == t5
+        @test c5.u[1] !== t5.u[1]
+        t5.u[1][1] = T(-1)
+        @test c5.u[1][1] == T(1)
+
         # Multi-step integration: stored traces never alias each other or the cache
         prob = Wave.problem(T = T, timespan = (zero(T), T(0.15)), timestep = T(0.05),
             xstep = T(0.1))

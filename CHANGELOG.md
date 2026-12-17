@@ -1522,8 +1522,8 @@ keeping.
 ### Changed
 
 - **Preallocated in-place Jacobians in Levenberg–Marquardt, zero-allocation `BoxScheme`
-  `residual!`, concrete `SpaceTimeGalerkinCache.linear_solver`, and core slab/weak-form/trace/
-  roundoff cleanups (closes K61 and K102).**
+  `residual!`, concrete `SpaceTimeGalerkinCache.linear_solver`, and core trace/roundoff cleanups
+  (closes K61 and K102).**
   - `jacobian_of(f!, x, n)` now writes into a concrete `Matrix{eltype(x)}` via
     `ForwardDiff.jacobian!` and `JacobianConfig`, inferring `Matrix{T}` in `Float32` and `Float64`
     (closing K102). A new `lm_functions(f!, x, n, N = n)` overload (preserving the 2/3-argument
@@ -1546,11 +1546,9 @@ keeping.
     `SpaceTimeGalerkinCache` and `BoxSchemeCache` preallocate `residual_scratch` so warm
     `guess_residual` allocates `0 B`, and the direct linear step (`linear_solver = true`) skips the
     redundant `slab_residual!` in `update!` after its final residual evaluation.
-  - `slab_values!` drops three redundant `fill!` calls before overwriting `u`, `v` and `w`, and
-    `slab_values!` and `interior_weak_form!` iterate with `q` innermost (`d` outer, `r` middle, `q`
-    inner) while keeping `AxisTabulation`'s `q × width` layout.
-  - `TraceCallback` replaces `deepcopy(top_trace(c))` with a type-stable shallow `copy_trace` helper
-    that copies array leaves without aliasing the cache.
+  - `TraceCallback` replaces `deepcopy(top_trace(c))` with a type-stable `copy_trace` helper. For a
+    `NamedTuple` trace it copies each array of numbers and deep-copies every other entry, a nested
+    array included, so no stored trace aliases the cache.
   - `src/core/roundoff.jl` removes the unused local `logtwo` and `logten` bindings from the
     generated 1-argument `RunningError` rules (`DiffRules` embeds `IrrationalConstants.logtwo` and
     `IrrationalConstants.logten` directly as values), clearing `fatou lint` `unused-binding`

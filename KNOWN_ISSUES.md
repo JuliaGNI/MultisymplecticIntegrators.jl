@@ -653,9 +653,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `10 eps ‖F_y⁰‖` and `‖F_o‖² / 2` of the outer residual. Late in a solve the second falls below
   the first, which a slab residual does not reach, and the inner loop then runs to its cap of 50
   steps: GeometricSolvers 0.1.0 takes a step that does not lower the inner residual and goes on.
-  In the 2026-11-30 profile (when `J` called `jacobian_of`), 88 % of a projected run (`Wave`,
-  `:tsr`, `Continuation()`, cap 3, two steps) was in the whole-slab `ForwardDiff` Jacobian, 85 %
-  from the inner Newton loop. The two projected runs from
+  Under the profiler, 88 % of a projected run (`Wave`, `:tsr`, `Continuation()`, cap 3, two
+  steps) is in the whole-slab `ForwardDiff` Jacobian, 85 % from the inner Newton loop (profile of
+  2026-11-30, with `J` built by `jacobian_of`). The two projected runs from
   `Continuation()`, the guess of K52 (`Wave`, `h = 0.05`, two steps, cap 20; Julia 1.13.4, aarch64
   macOS, one run each), take 7.2 s (`:abg`) and 108.3 s (`:tsr`), where the hand-written solve
   took 3.0 s and 0.5 s. A copy of the inner loop that stops at the first step that does not lower

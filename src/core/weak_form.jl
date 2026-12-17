@@ -76,29 +76,35 @@ function slab_values!(
     x = tabulation.space
     hh = convert(ST, h)
     D = size(coeffs, 3)
-    for d in 1:D, r in 1:nquadrature(x), q in 1:nquadrature(t)
-        value = zero(ST)
-        velocity = zero(ST)
-        gradient = zero(ST)
-        for l in axes(x.index, 2)
-            jl = x.index[r, l]
-            jl == 0 && continue
-            ψ = x.value[r, l]
-            ψ′ = x.slope[r, l]
+    fill!(u, zero(ST))
+    fill!(v, zero(ST))
+    fill!(w, zero(ST))
+    for d in 1:D
+        for q in 1:nquadrature(t), r in 1:nquadrature(x)
+
+            value = zero(ST)
+            velocity = zero(ST)
+            gradient = zero(ST)
             for k in axes(t.index, 2)
                 ik = t.index[q, k]
                 ik == 0 && continue
                 φ = t.value[q, k]
                 φ′ = t.slope[q, k]
-                c = coeffs[ik, jl, d]
-                value += c * φ * ψ
-                velocity += c * φ′ * ψ
-                gradient += c * φ * ψ′
+                for l in axes(x.index, 2)
+                    jl = x.index[r, l]
+                    jl == 0 && continue
+                    ψ = x.value[r, l]
+                    ψ′ = x.slope[r, l]
+                    c = coeffs[ik, jl, d]
+                    value += c * φ * ψ
+                    velocity += c * φ′ * ψ
+                    gradient += c * φ * ψ′
+                end
             end
+            u[q, r, d] = value
+            v[q, r, d] = velocity / hh
+            w[q, r, d] = gradient
         end
-        u[q, r, d] = value
-        v[q, r, d] = velocity / hh
-        w[q, r, d] = gradient
     end
     return nothing
 end
@@ -210,21 +216,21 @@ function interior_weak_form!(residual::AbstractArray{ST, 3}, ∂u::AbstractArray
     x = tabulation.space
     hh = convert(ST, h)
     fill!(residual, zero(ST))
-    for d in axes(residual, 3), r in 1:nquadrature(x), q in 1:nquadrature(t)
+    for d in axes(residual, 3), q in 1:nquadrature(t), r in 1:nquadrature(x)
         ω = t.weight[q] * x.weight[r]
         ζu = hh * ω * ∂u[q, r, d]
         ζv = ω * ∂v[q, r, d]
         ζw = hh * ω * ∂w[q, r, d]
-        for l in axes(x.index, 2)
-            jl = x.index[r, l]
-            jl == 0 && continue
-            ψ = x.value[r, l]
-            ψ′ = x.slope[r, l]
-            for k in axes(t.index, 2)
-                ik = t.index[q, k]
-                ik == 0 && continue
-                φ = t.value[q, k]
-                φ′ = t.slope[q, k]
+        for k in axes(t.index, 2)
+            ik = t.index[q, k]
+            ik == 0 && continue
+            φ = t.value[q, k]
+            φ′ = t.slope[q, k]
+            for l in axes(x.index, 2)
+                jl = x.index[r, l]
+                jl == 0 && continue
+                ψ = x.value[r, l]
+                ψ′ = x.slope[r, l]
                 residual[ik, jl, d] += ζu * φ * ψ + ζv * φ′ * ψ + ζw * φ * ψ′
             end
         end

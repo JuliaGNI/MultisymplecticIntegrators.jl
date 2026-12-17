@@ -245,7 +245,10 @@ end
         Float64, Float32)
         _box_alloc(f::F, args...) where {F} = (f(args...); @allocated f(args...))
 
-        # Independent reference box residual formula for scalar/coupled densities
+        # Independent reference box residual formula for scalar/coupled densities. It divides by
+        # `2h` where the scheme multiplies by its cached `inv(2h)`, an ulp or two per row, so each
+        # `rtol = 8 * eps(T)` below, on values, partials and Hessians alike, is the 8-ulp
+        # acceptance of an identity.
         function ref_box_residual(x, c, problem)
             grid = collect(xgrid(problem))
             nx = length(grid)

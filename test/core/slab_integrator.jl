@@ -309,6 +309,9 @@ _cache_at(int, ::Val{T}) where {T} = cache(int, T)
             return J
         end
 
+        # Each `rtol = 8 * eps(T)` in this testset compares two evaluations of one expression
+        # that differ only in operation order (ForwardDiff's chain rule against the closed form,
+        # or one Jacobian route against another), so the tree's 8-ulp acceptance applies.
         x12 = T.(2 .* rand(Xoshiro(11), 12) .- 1)
         J_inf = @inferred M.jacobian_of(sample_residual!, x12, 12)
         @test J_inf isa Matrix{T}
@@ -414,7 +417,8 @@ _cache_at(int, ::Val{T}) where {T} = cache(int, T)
         D = components(problem)
         h = timestep(problem)
 
-        # Reference direct summation for slab_values! and interior_weak_form!
+        # Reference direct summation for slab_values! and interior_weak_form!: the same products,
+        # so each `rtol = 8 * eps(T)` below is the 8-ulp acceptance of an identity
         coeffs = T.(2 .* rand(Xoshiro(21), size(c.ansatz.coeffs)...) .- 1)
         u_ref = zeros(T, qt, qx, D)
         v_ref = zeros(T, qt, qx, D)
@@ -440,7 +444,7 @@ _cache_at(int, ::Val{T}) where {T} = cache(int, T)
             w_ref[q, r, d] = grad
         end
 
-        # Dirty buffers must be completely overwritten even without pre-fill!
+        # Dirty buffers are completely overwritten
         u_out = fill(T(NaN), qt, qx, D)
         v_out = fill(T(Inf), qt, qx, D)
         w_out = fill(-T(Inf), qt, qx, D)
@@ -557,14 +561,33 @@ _cache_at(int, ::Val{T}) where {T} = cache(int, T)
         @test M.factorisations(int_lin) == 1
         @test c_lin.linear_solver !== nothing
         @test isconcretetype(typeof(c_lin.linear_solver))
+        # Both runs solve the same linear slab system and accept an iterate whose residual is
+        # below its round-off bound r_b, about 400 eps(T) here. With ‖J⁻¹‖ ≈ 5.5 and ‖x‖ ≈ 5.2,
+        # one step's coefficients then differ by up to 2‖J⁻¹‖ r_b ≈ 900 eps(T) ‖x‖, and the three
+        # steps by about 2600 eps(T). The derived bound is looser than this literal, which keeps
+        # a margin over the measured 2.1 eps (Float64) and 2.4 eps (Float32), Julia 1.13.5.
         @test isapprox(res_lin.solution.u[end], res_nl.solution.u[end];
             rtol = 128 * eps(T))
     end
 
+    @testset "direct_solver_type is the type factorise_held builds" begin
+        # The type is computed from GeometricSolvers' internal parameters; every pair of element
+        # type and factorisation, mixed precision included, is compared with a built solver.
+        GS = M.GeometricSolvers
+        for (T, dm) in ((Float64, GS.LUFactorization()), (Float32, GS.LUFactorization()),
+            (BigFloat, GS.LUFactorization()), (Float64, GS.SVDFactorization()),
+            (Float32, GS.SVDFactorization()), (Float64, GS.LUFactorization(Float32)),
+            (Float64, GS.SVDFactorization(Float32)))
+            J = [T(i == j) + T(i + 4(j - 1)) / 32 for i in 1:4, j in 1:4]
+            @test M.direct_solver_type(dm, T) === typeof(M.factorise_held(nothing, J, dm))
+        end
+        @test M.direct_solver_type(nothing, Float64) === Nothing
+    end
+
     @testset "SpaceTimeGalerkinCache has no unbound constructor parameters" begin
-        # Explicit inner constructor suppresses the unparameterised positional constructor whose
-        # `linear_solver::Union{Nothing, LS}` field would leave `LS` unbound when passed `nothing`.
+        # The inner constructor replaces the positional constructor without type parameters, whose
+        # `linear_solver::Union{Nothing, LS}` argument leaves `LS` unbound at `nothing`; Aqua's
+        # `unbound_args` check in test/quality/aqua.jl covers the whole package.
         @test isempty(methods(SpaceTimeGalerkinCache))
-        @test isempty(Test.detect_unbound_args(MultisymplecticIntegrators; recursive = true))
     end
 end
