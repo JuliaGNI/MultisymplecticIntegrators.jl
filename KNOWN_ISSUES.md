@@ -1403,7 +1403,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: #132, the review
 
-### K170 · A `MethodOfLines` of a chain with no parameters under `gauge_check = false` throws `MethodError: no method matching zero(::Type{Any})`.
+### K173 · A `MethodOfLines` of a chain with no parameters under `gauge_check = false` throws `MethodError: no method matching zero(::Type{Any})`.
 
 - location: `src/core/roundoff.jl` `return eps(T) * norm((e.bound for e in b), p)`
 - evidence: `integrate(SineGordon.problem(timespan = (0, 0.1), timestep = 0.05),
@@ -1418,7 +1418,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-16, the edges of the symbolic derivatives of `NestedSymbolicAnsatz`
 
-### K171 · Under `Dirichlet()`, the field of a `NestedSymbolicAnsatz` is `NaN` on a finite span whose squared length overflows.
+### K174 · Under `Dirichlet()`, the field of a `NestedSymbolicAnsatz` is `NaN` on a finite span whose squared length overflows.
 
 - location: `src/ansatz/nested_symbolic.jl` `bubble = 4 * (x - a) * (b - x) / len^2`
 - evidence: the bubble `4(x − a)(b − x)/L²` and its slope square the length `L` before they divide
@@ -1429,3 +1429,36 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `4 ((x − a)/L) ((b − x)/L)`.
 - kind: found late
 - found: 2026-12-16, the review of the symbolic derivatives of `NestedSymbolicAnsatz`
+
+### K172 · The discrete Gauss-residual reduction in the 1D, 2D and 3D `LowVariationalCoupling` field solves swallows `NaN` residuals as `zero(T)`.
+
+- location: `src/couplings/low_variational.jl` `r = abs(kphi_buf[i] - (bx_one[i] - rho_buf[i]))`
+- evidence: `_low_deposit_and_poisson!`, `_low2d_deposit_and_poisson!`
+  (`src/couplings/low_variational_2d.jl` `r = abs(Hat[i, j] - G[i, j])`) and
+  `_low3d_deposit_and_poisson!` (`src/couplings/low_variational_3d.jl`
+  `r = abs(Hat[idx] - G[idx])`) each reduce `r` with `if r > g_res; g_res = r; end` from
+  `g_res = zero(T)`. Because `NaN > zero(T)` is `false`, a non-finite potential yields `g_res == 0`
+  even when `Phi` and `ep` are `NaN`. Probed with one particle at weight `T(NaN)` and
+  `compute_residual = true` on `Float32` and `Float64` (Julia 1.13.5): all three solvers return
+  `ep = NaN` and `g = 0.0` while every entry of `Phi` is `NaN`. Replacing the update with
+  `g_res = ifelse(isnan(r), r, max(g_res, r))` preserves `NaN`.
+- kind: defect
+- found: 2026-12-16
+
+### K170 · The Picard convergence reduction in the 1D, 2D and 3D `LowVariationalCoupling` steppers ignores `NaN` displacements.
+
+- location: `src/couplings/low_variational_2d.jl`
+  `d = max(abs(real(dX1)), abs(imag(dX1)), abs(real(dX2)), abs(imag(dX2)))`
+- evidence: `_low2d_step_gauss4!`, `_low2d_step_midpoint!`,
+  `_low2d_step_energy_conserving!`, the 1D steppers (`src/couplings/low_variational.jl`
+  `d = half_h2 * abs(fp - F_avg[p])`, plus `change > max_diff` in `_low_step!`) and the 3D
+  steppers (`src/couplings/low_variational_3d.jl` `abs(a2_11 * dfz1 + a2_12 * dfz2)`) update
+  `max_diff` with `if d > max_diff; max_diff = d; end` (or `change > max_diff`) from
+  `max_diff = zero(T)` and stop on `max_diff ≤ tol`. Because `NaN > zero(T)` is `false`, a
+  `NaN` displacement leaves `max_diff == zero(T)` and sets `step_conv = true` on the first
+  iteration (for a `NaN` particle weight in `_low2d_step_gauss4!`, the
+  subsequent `evaluate_all!` on the `NaN` stage position throws `InexactError` in `Float32` and
+  `Float64`, Julia 1.13.5). Checking `isnan(d) || d > max_diff` and
+  `isfinite(max_diff) && max_diff ≤ tol` closes the early-exit path.
+- kind: defect
+- found: 2026-12-16

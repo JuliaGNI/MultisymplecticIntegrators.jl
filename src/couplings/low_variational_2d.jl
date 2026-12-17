@@ -134,13 +134,15 @@ end
 
 # Deposit 2D particle weights onto tensor periodic B-splines and solve the zero-mean 2D Poisson
 # equation `Kx * Phi * My + Mx * Phi * Ky = b1_2d - R` in place via Kronecker eigendecomposition.
+# When `compute_residual` is false, skips the Gauss-residual products and returns `(T(0.5) * ep, zero(T))`.
 function _low2d_deposit_and_poisson!(
         Phi::Matrix{T}, R::Matrix{T}, G::Matrix{T}, Tmp::Matrix{T}, Hat::Matrix{T},
         bx_vals::Vector{T}, by_vals::Vector{T}, xbasis, ybasis,
         Mx::Matrix{T}, Kx::Matrix{T}, My::Matrix{T}, Ky::Matrix{T},
         Ux::Matrix{T}, Uy::Matrix{T}, lam_x::Vector{T}, lam_y::Vector{T},
         b1_2d::Matrix{T}, inv_lam::Matrix{T},
-        X::Vector{T}, Y::Vector{T}, w::Vector{T}) where {T <: AbstractFloat}
+        X::Vector{T}, Y::Vector{T}, w::Vector{T};
+        compute_residual::Bool = true) where {T <: AbstractFloat}
     dx = degree(xbasis)
     dy = degree(ybasis)
     nx = size(Phi, 1)
@@ -177,6 +179,9 @@ function _low2d_deposit_and_poisson!(
     end
     mul!(Tmp, Ux, Hat)
     mul!(Phi, Tmp, transpose(Uy))
+    if !compute_residual
+        return T(0.5) * ep, zero(T)
+    end
     # Exact discrete 2D Gauss residual ||Kx * Phi * My + Mx * Phi * Ky - G||_inf
     mul!(Tmp, Kx, Phi)
     mul!(Hat, Tmp, My)
@@ -396,7 +401,8 @@ function _low2d_step_midpoint!(
         iters = k
         _low2d_deposit_and_poisson!(
             Phi, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
-            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, Xb, Yb, w)
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, Xb, Yb, w;
+            compute_residual = false)
         # The change of the displacement X̄ - X is `h²/4` times the change of ∇ϕ̄ passed through
         # the Lorentz solve, which carries no rounding of `|X|`, so the test stays meaningful far
         # from the origin.
@@ -481,7 +487,8 @@ function _low2d_step_energy_conserving!(
         iters = k
         _low2d_deposit_and_poisson!(
             Phi1, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
-            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X1, Y1, w)
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X1, Y1, w;
+            compute_residual = false)
         @inbounds for i in eachindex(Phi0, Phi1, Phi_avg)
             Phi_avg[i] = T(0.5) * (Phi0[i] + Phi1[i])
         end
@@ -592,10 +599,12 @@ function _low2d_step_gauss4!(
         iters = k
         _low2d_deposit_and_poisson!(
             Phi1, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
-            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X1, Y1, w)
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X1, Y1, w;
+            compute_residual = false)
         _low2d_deposit_and_poisson!(
             Phi2, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
-            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X2, Y2, w)
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X2, Y2, w;
+            compute_residual = false)
         # The change of each stage displacement Xᵢ - X is `h A` times the change of the stage
         # velocities, which the Lorentz solve takes from the change of `h A F` alone; it carries no
         # rounding of `|X|`, so the test stays meaningful far from the origin.
