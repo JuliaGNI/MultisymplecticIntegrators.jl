@@ -595,6 +595,32 @@ keeping.
   of `PeriodicVectorWave` at second order, and it joins `QUALITY_METHODS` of the inference and JET
   checks.
 
+- **`NestedSymbolicAnsatz(chain; …, derivatives = :forwarddiff)` selects how `MethodOfLines`
+  takes the chain's first derivatives.** With `:forwarddiff`, the default, the values and the
+  allocations of the method are unchanged, while the type `NestedSymbolicAnsatz` gains a fifth
+  parameter `K` and the field `kernels`, whose type holds the selection: `Nothing` for
+  `:forwarddiff`, the `ChainKernels` of the chain for `:symbolic`. The positional constructor takes
+  seven arguments, and `show` ends with `, derivatives = :forwarddiff` or
+  `, derivatives = :symbolic`. With
+  `derivatives = :symbolic`, the constructor builds three kernels of SymbolicNeuralNetworks from
+  `SymbolicNeuralNetwork(chain)` once, the chain's value and its derivatives in the input and in the
+  flat parameters, and stores them in the ansatz; the method evaluates them at each node, with the
+  chain rule of the embedding, for the node state, the tangent map, the gauge check and the initial
+  velocity. Every higher derivative stays ForwardDiff's over them, and the round-off bound of a step
+  evaluates them in `RunningError` arithmetic. Any other value of `derivatives` throws an
+  `ArgumentError`, and a chain that SymbolicNeuralNetworks cannot trace, such as one that branches
+  on its input or calls `mod2pi`, throws its error from the constructor. The two selections agree
+  to round-off and never bit for bit: the node state and the tangent map agree within
+  `1.07 eps(T) max|fd|` on the chains of the tests, in `Float64` and `Float32`
+  (SymbolicNeuralNetworks 0.11.0, Julia 1.13.5). Outside the domain of a function of the chain the
+  kernels return `NaN`, where ForwardDiff throws a `DomainError`. The
+  kink, the rotating wave and the Airy layer run with `:symbolic` within the bounds of their
+  ForwardDiff runs, and `QUALITY_METHODS` holds `"method of lines (symbolic)"`.
+  `scripts/method_of_lines_derivatives.jl` measures, for each of the three cases and each selection,
+  the build of the ansatz, the first call of `integrate` and the warm time per step, one fresh
+  process per run. A chain with no parameters under `gauge_check = false` throws a `MethodError`
+  in either selection, K175 in `KNOWN_ISSUES.md`.
+
 - **The separable φ⁴ Klein–Gordon problem on a periodic box of any dimension
   (`SeparableLagrangianPDEProblem`) and the variational functional tensor train ansatz
   (`VariationalFTTAnsatz`).**
@@ -1533,8 +1559,8 @@ keeping.
 - **Every method type of the package keeps the contract of `GeometricBase.AbstractMethod`, and a
   test checks it.** `test/quality/interface.jl`, in the `quality` group, asserts that
   `GeometricBase.interface_violations` finds no entry on one instance of each concrete method type
-  the package owns: the eleven methods of the inference and JET checks at `Float64` and `D = 1`, the
-  B-spline ansatz under the coefficient restriction with `linear_solver = true`,
+  the package owns: the thirteen methods of the inference and JET checks at `Float64` and `D = 1`,
+  the B-spline ansatz under the coefficient restriction with `linear_solver = true`,
   `LevenbergMarquardt(variable_projection = true)`, and `T()` of each owned type with a
   constructor of no argument, which are `BoxScheme` and `LevenbergMarquardt`. The methods are
   built and never run. A second testset walks the subtypes of `AbstractMethod` and fails for a

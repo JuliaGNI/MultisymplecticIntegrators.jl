@@ -1362,6 +1362,33 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: #132, the review
 
+### K175 · A `MethodOfLines` of a chain with no parameters under `gauge_check = false` throws `MethodError: no method matching zero(::Type{Any})`.
+
+- location: `src/core/roundoff.jl` `return eps(T) * norm((e.bound for e in b), p)`
+- evidence: `integrate(SineGordon.problem(timespan = (0, 0.1), timestep = 0.05),
+  MethodOfLines(NestedSymbolicAnsatz(NestedSymbolicChain(PolynomialLayer(1, 1)); ncells = 4),
+  Float64[]; gauge_check = false))` throws `MethodError: no method matching zero(::Type{Any})`
+  (Julia 1.13.5), with `derivatives = :forwarddiff` and with `derivatives = :symbolic`: the step's
+  round-off bound takes `norm` of a generator over the empty residual of a step with no unknowns,
+  and `norm` of an empty generator calls `zero` of its element type, which a generator does not
+  know. With `gauge_check = true` the cache refuses the chain first, with
+  `ArgumentError("gauge_nullity_audit: J must be non-empty")`. A fix refuses a chain with no
+  parameters in the constructor of `MethodOfLines`, or gives the bound of an empty residual as zero.
+- kind: defect
+- found: 2026-12-16, the edges of the symbolic derivatives of `NestedSymbolicAnsatz`
+
+### K174 · Under `Dirichlet()`, the field of a `NestedSymbolicAnsatz` is `NaN` on a finite span whose squared length overflows.
+
+- location: `src/ansatz/nested_symbolic.jl` `bubble = 4 * (x - a) * (b - x) / len^2`
+- evidence: the bubble `4(x − a)(b − x)/L²` and its slope square the length `L` before they divide
+  by it, so `L²` is `Inf` for `xspan = (0, 1e160)` in Float64 and `(0, 1f20)` in Float32. At
+  `x = b/3`, `field_state!` of `NestedSymbolicChain(Linear(1, 1))` with `θ = [0.5]` and
+  `xstep = b/100` gives `u = NaN` and `w = NaN`, with `derivatives = :forwarddiff` and with
+  `derivatives = :symbolic` (Julia 1.13.5). A fix divides each factor by `L` before the product,
+  `4 ((x − a)/L) ((b − x)/L)`.
+- kind: found late
+- found: 2026-12-16, the review of the symbolic derivatives of `NestedSymbolicAnsatz`
+
 ### K172 · The discrete Gauss-residual reduction in the 1D, 2D and 3D `LowVariationalCoupling` field solves swallows `NaN` residuals as `zero(T)`.
 
 - location: `src/couplings/low_variational.jl` `r = abs(kphi_buf[i] - (bx_one[i] - rho_buf[i]))`
