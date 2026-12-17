@@ -51,6 +51,7 @@ const TESTS = [
         "Network ansatz: cases" => "ansatz/network_cases.jl",
         "Spatial ELM ansatz" => "ansatz/spatial_elm.jl",
         "Variational functional tensor train" => "ansatz/variational_ftt.jl",
+        "Zoom-composed ansatz" => "ansatz/zoom_composed.jl",
         "Rational-Chebyshev KvH ansatz" => "ansatz/rational_chebyshev_kvh.jl",
         "Nested symbolic ansatz" => "ansatz/nested_symbolic.jl",
         "Moving-atom ansatz" => "ansatz/moving_atoms.jl"
