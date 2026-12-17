@@ -212,12 +212,10 @@ function add_tensor_load!(b::AbstractVector{ST}, tvec::AbstractVector{ST},
     # No short circuit on a zero entry: for some element types `==` compares the primal part
     # only, as ForwardDiff's `Dual` before 1.0 does, and a skipped entry loses its derivative.
     # Either vector is a load of the slab, so either can carry one.
-    d_off = (d - 1) * nf * nx
     for j in 1:nx
         s = sgn * xvec[j]
-        base = d_off + (j - 1) * nf
         for a in 1:nf
-            b[base + a] += s * tvec[a]
+            b[free_index(a, j, d, nf, nx)] += s * tvec[a]
         end
     end
     return nothing

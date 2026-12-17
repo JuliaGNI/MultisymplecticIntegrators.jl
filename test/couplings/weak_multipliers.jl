@@ -870,8 +870,9 @@ end
             J_sym_fd[:, k] .= (fp .- fm) ./ (2 * δ_fd)
             z_tmp[k] = θ_sym[k]
         end
+        # central differences with the step δ_fd: truncation O(δ_fd²), rounding O(eps/δ_fd)
         @test maximum(abs, J_sym_ad .- J_sym_fd) ≤
-              100 * cbrt(eps(T)) * maximum(abs, J_sym_ad)
+              10 * (δ_fd^2 + eps(T) / δ_fd) * maximum(abs, J_sym_ad)
 
         # 3. NetworkAnsatz: precomputed lambda_bottom refreshes on step 2+ and residual! allocates 0 B
         a_nn = NetworkAnsatz(S = 4, xspan = (zero(T), one(T)), degree = 2, ncells = (2, 4),

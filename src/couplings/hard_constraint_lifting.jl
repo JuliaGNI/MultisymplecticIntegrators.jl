@@ -195,7 +195,8 @@ The datum of one component at `x`, where `left` and `right` are its values at th
 The datum is stored at `nodes`, the space nodes of the ansatz's own rule, where this returns the
 node's own value: the residual and the trace read the datum exactly. Between two nodes the value is
 their linear blend, and beyond them — the top of the slab is evaluated on the output grid, whose
-points include the two ends — it is `left` or `right`, the datum's value there.
+points include the two ends — it is `left` or `right`, the datum's value there. A `NaN` point
+gives `NaN`.
 """
 function lifting_datum(column::AbstractVector{ST}, nodes::AbstractVector, x, left,
         right) where {ST}
@@ -820,7 +821,7 @@ function transform_field!(
             end
         end
     end
-    # ---- the two ends (hoisted out of `for r`, using pre-tabulated BCs)
+    # ---- the two ends: the end values once per time node, the side values from the tabulated BCs
     for q in axes(u, 1)
         tq = t̂[q]
         idx = _lifting_bc_index(data.bc_t, tq, q)

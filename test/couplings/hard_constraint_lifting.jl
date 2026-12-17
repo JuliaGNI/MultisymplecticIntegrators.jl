@@ -764,7 +764,11 @@ end
                 out
             end, θ_bs)
         J_fd = slab_jacobian(bs_int, θ_bs, parameters(td_prob))
-        @test maximum(abs, J_ad .- J_fd) ≤ 100 * cbrt(eps(T)) * maximum(abs, J_ad)
+        # central differences with the step δ of slab_jacobian (|θ| ≤ 1): truncation O(δ²),
+        # rounding O(eps/δ)
+        δ_bs = cbrt(eps(T))
+        @test maximum(abs, J_ad .- J_fd) ≤
+              10 * (δ_bs^2 + eps(T) / δ_bs) * maximum(abs, J_ad)
 
         # 2. Network(:all) + HardConstraintLifting: zero allocations, zero BC calls, and step-2 refresh
         nn_ansatz = NetworkAnsatz(
@@ -822,7 +826,7 @@ end
         x_mid = (nodes_d[2] + nodes_d[3]) / 2
         @test M.lifting_datum(col_d, nodes_d, x_mid, T(7), T(9)) ≈ (col_d[2] + col_d[3]) / 2 rtol = 8 *
                                                                                                     eps(T)
-        # Off-node transform_field! at t̂ = 1 output grid agrees with lifting_datum linear blend
+        # Off-node transform_field! on the t̂ = 1 output grid returns finite values of type T
         x_out = collect(xgrid(td_prob))
         n_out = length(x_out)
         u_top = zeros(T, n_out, 1)

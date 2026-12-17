@@ -857,7 +857,6 @@ function _lift!(u, v, w, block::SpatialELMSlab{ST, T}, ::InflowOutflow, t̂, x, 
 
             u[q, r, 1] += bc_u[q + 1, 1]
             v[q, r, 1] += bc_v[q + 1, 1]
-            w[q, r, 1] += zero(T)
         end
         return nothing
     end
@@ -871,7 +870,6 @@ function _lift!(u, v, w, block::SpatialELMSlab{ST, T}, ::InflowOutflow, t̂, x, 
             for r in axes(u, 2)
                 u[q, r, 1] += ℓu
                 v[q, r, 1] += ℓv
-                w[q, r, 1] += zero(T)
             end
         end
     end

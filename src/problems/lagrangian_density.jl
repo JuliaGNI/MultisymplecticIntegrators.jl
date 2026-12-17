@@ -156,22 +156,15 @@ end
 @inline function point_derivatives(density::LagrangianDensity,
         u::AbstractArray{ST, 3}, v::AbstractArray{ST, 3}, w::AbstractArray{ST, 3},
         q::Integer, r::Integer, params, ::Val{D} = Val(1)) where {ST, D}
-    pvals = parameter_values(density, params)
     return (
         u = ntuple(
-            d -> ST(promote_derivative(
-                density.∂u(u[q, r, d], v[q, r, d], w[q, r, d], pvals...),
-                u[q, r, d], v[q, r, d], w[q, r, d])),
+            d -> ST(derivative_u(density, u[q, r, d], v[q, r, d], w[q, r, d], params)),
             Val(D)),
         v = ntuple(
-            d -> ST(promote_derivative(
-                density.∂v(u[q, r, d], v[q, r, d], w[q, r, d], pvals...),
-                u[q, r, d], v[q, r, d], w[q, r, d])),
+            d -> ST(derivative_v(density, u[q, r, d], v[q, r, d], w[q, r, d], params)),
             Val(D)),
         w = ntuple(
-            d -> ST(promote_derivative(
-                density.∂w(u[q, r, d], v[q, r, d], w[q, r, d], pvals...),
-                u[q, r, d], v[q, r, d], w[q, r, d])),
+            d -> ST(derivative_w(density, u[q, r, d], v[q, r, d], w[q, r, d], params)),
             Val(D)))
 end
 
@@ -189,23 +182,13 @@ end
         u::AbstractMatrix, v::AbstractMatrix, w::AbstractMatrix,
         r::Integer, params, ::Val{D} = Val(1)) where {D}
     T = promote_type(eltype(u), eltype(v), eltype(w))
-    pvals = parameter_values(density, params)
     return (
         u = ntuple(
-            d -> T(promote_derivative(
-                density.∂u(u[r, d], v[r, d], w[r, d], pvals...),
-                u[r, d], v[r, d], w[r, d])),
-            Val(D)),
+            d -> T(derivative_u(density, u[r, d], v[r, d], w[r, d], params)), Val(D)),
         v = ntuple(
-            d -> T(promote_derivative(
-                density.∂v(u[r, d], v[r, d], w[r, d], pvals...),
-                u[r, d], v[r, d], w[r, d])),
-            Val(D)),
+            d -> T(derivative_v(density, u[r, d], v[r, d], w[r, d], params)), Val(D)),
         w = ntuple(
-            d -> T(promote_derivative(
-                density.∂w(u[r, d], v[r, d], w[r, d], pvals...),
-                u[r, d], v[r, d], w[r, d])),
-            Val(D)))
+            d -> T(derivative_w(density, u[r, d], v[r, d], w[r, d], params)), Val(D)))
 end
 
 @inline function point_derivatives(density,
