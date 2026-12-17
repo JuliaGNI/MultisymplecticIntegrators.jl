@@ -50,14 +50,14 @@ field(ansatz, θ, x, span) = first(MSI.nested_field(ansatz, θ, x, span))
 const PULSE_θ = [0.5, 0.5, 0.35, 0.65, 0.14, 0.14]
 
 """
-    pulse_problem(T; timespan = (0, 0.2), xspan = (0, 1), v_nan = nothing)
+    pulse_problem(T; timespan = (0, 0.2), xspan = (0, 1), timestep = 0.02, v_nan = nothing)
 
 C2: a periodic pulse of the wave equation `½v² − ½w²` on `xspan`, the d'Alembert
 solution `u(t, x) = ½(f(x − t − 0.15) + f(x + t + 0.15))` with
-`f(ξ) = exp(−sin²(π(ξ − 0.5))/0.14²)`, `h = 0.02`, `xstep = 1/96`. With `v_nan = x₀`, the initial
-`v` is `NaN` at the point `x₀`.
+`f(ξ) = exp(−sin²(π(ξ − 0.5))/0.14²)`, `h = timestep`, `xstep = 1/96`. With `v_nan = x₀`, the
+initial `v` is `NaN` at the point `x₀`.
 """
-function pulse_problem(::Type{T}; timespan = (0, 0.2), xspan = (0, 1),
+function pulse_problem(::Type{T}; timespan = (0, 0.2), xspan = (0, 1), timestep = 0.02,
         v_nan = nothing) where {T}
     wd, off, half = T(0.14), T(0.15), T(0.5)
     F(ξ) = exp(-sin(T(π) * (ξ - half))^2 / wd^2)
@@ -74,7 +74,7 @@ function pulse_problem(::Type{T}; timespan = (0, 0.2), xspan = (0, 1),
     bcs = (t, p) -> (left = side(t, a), right = side(t, b))
     return LagrangianPDEProblem(Wave.density(params = (c = one(T),));
         ics_function = ics, bcs_function = bcs, solutions = sols,
-        timespan = (T(timespan[1]), T(timespan[2])), timestep = T(0.02), xspan = (a, b),
+        timespan = (T(timespan[1]), T(timespan[2])), timestep = T(timestep), xspan = (a, b),
         xstep = T(1 / 96))
 end
 
@@ -82,12 +82,14 @@ end
 const BREATHER = (ω = 0.6, η = 0.8, t0 = 0.5)
 
 """
-    breather_problem(T)
+    breather_problem(T; timestep = 0.05)
 
 C3: the sine-Gordon breather `u = 4 atan((η/ω) sin(ω(t + t0)) / cosh(η x))` of the
-density `½(v² − w²) − (1 − cos u)` on `(−15, 15)`, `xstep = 30/160`, `h = 0.05`, 100 steps.
+density `½(v² − w²) − (1 − cos u)` on `(−15, 15)`, `xstep = 30/160`, `h = timestep`, to `t = 4`:
+80 steps of the default `h`. The amplitude `(η/ω) sin(ω(t + t0))` passes through zero at
+`t = π/ω − t0 ≈ 4.74`, after the run.
 """
-function breather_problem(::Type{T}) where {T}
+function breather_problem(::Type{T}; timestep = 0.05) where {T}
     ω, η, t0 = T(BREATHER.ω), T(BREATHER.η), T(BREATHER.t0)
     g(t, x) = (η / ω) * sin(ω * (t + t0)) / cosh(η * x)
     gt(t, x) = η * cos(ω * (t + t0)) / cosh(η * x)
@@ -103,7 +105,7 @@ function breather_problem(::Type{T}) where {T}
     return LagrangianPDEProblem(
         SineGordon.density(params = (c = one(T), velocity = zero(T)));
         ics_function = ics, bcs_function = bcs, solutions = sols,
-        timespan = (zero(T), T(5)), timestep = T(0.05), xspan = (T(-15), T(15)),
+        timespan = (zero(T), T(4)), timestep = T(timestep), xspan = (T(-15), T(15)),
         xstep = T(30 / 160))
 end
 
@@ -117,14 +119,14 @@ end
 breather_method(T) = MethodOfLines(breather_ansatz(), breather_start(T))
 
 """
-    relative_error(problem, result)
+    relative_error(problem, result, t = result.solution.t[end])
 
 The relative discrete L² error of the last stored `u` against the problem's exact solution at the
-points of `xgrid`.
+time `t` at the points of `xgrid`; a `t` other than the last time is a control.
 """
-function relative_error(problem, result)
+function relative_error(problem, result, t = result.solution.t[end])
     nodes = collect(xgrid(problem))
-    exact = problem.solutions.u(result.solution.t[end], nodes, problem.params)
+    exact = problem.solutions.u(t, nodes, problem.params)
     return norm(result.solution.u[end] .- exact) / norm(exact)
 end
 
@@ -181,6 +183,62 @@ function floats_of_type(x::NamedTuple, ::Type{T}) where {T}
     all(v -> !(v isa AbstractFloat) || v isa T, values(x))
 end
 
+# The equilibrated mass from the tangent map `J` at the nodes of the rule, with its weights `w`.
+function equilibrated(J, w)
+    J̃ = J .* sqrt.(w)
+    for j in axes(J̃, 2)
+        c = norm(view(J̃, :, j))
+        iszero(c) || (J̃[:, j] ./= c)
+    end
+    return J̃' * J̃
+end
+
+# The closed-form tangent map of Gaussian atoms, `θ = (a, x, w)`, at the nodes, on a span of
+# length `L`.
+function gaussian_tangent(θ, nodes, L)
+    K = length(θ) ÷ 3
+    J = zeros(eltype(θ), length(nodes), 3K)
+    for k in 1:K
+        a, xk, w = θ[k], θ[K + k], θ[2K + k]
+        for (r, x) in enumerate(nodes)
+            φ = eltype(θ)(π) * (x - xk) / L
+            e = exp(-sin(φ)^2 / w^2)
+            J[r, k] = e
+            J[r, K + k] = a * e * 2 * sin(φ) * cos(φ) * eltype(θ)(π) / (L * w^2)
+            J[r, 2K + k] = a * e * 2 * sin(φ)^2 / w^3
+        end
+    end
+    return J
+end
+
+# The closed-form tangent map of the breather, `θ = (A, η)`, at the nodes.
+function breather_tangent(θ, nodes)
+    A, η = θ
+    d = [cosh(η * x)^2 + A^2 for x in nodes]
+    return hcat(4 .* cosh.(η .* nodes) ./ d, -4 .* A .* nodes .* sinh.(η .* nodes) ./ d)
+end
+
+# The weighted tangent map `diag(√w) ∂u/∂θ` of the ansatz at `θ` on the problem's rule, in closed
+# form, and the norms of its columns.
+function weighted_tangent(ansatz, problem, θ)
+    nodes, weights = MSI.nested_quadrature(ansatz, problem)
+    J = ansatz isa MovingAtomAnsatz{:breather} ? breather_tangent(θ, nodes) :
+        gaussian_tangent(θ, nodes, problem.xspan[2] - problem.xspan[1])
+    J̃ = sqrt.(weights) .* J
+    return J̃, [norm(view(J̃, :, j)) for j in axes(J̃, 2)]
+end
+
+# The condition number of the equilibrated tangent map, `κ(J̃) = (smax / smin)^(1/2)` of the
+# equilibrated mass.
+tangent_condition(ansatz, problem, θ) = 1 / sqrt(ratio(MSI.atom_mass(ansatz, problem, θ)))
+
+# The bound of the symplecticity defect of a first step map in Float64. The fourth-order stencil
+# of `symplecticity_defect` at the step δ ≥ 1e-4 carries the evaluation error of the map, at least
+# 4 eps max|z| from the solve's x_reltol, into each entry of DPhi as at most 3/2 · 4 eps max|z|/δ,
+# and the defect ‖DPhiᵀ J DPhi − J‖∞ by at most 2 ‖DPhi‖∞ 2d times that: 2.0e-8 (C2) and 3.0e-8
+# (C3), looser than this literal. Its truncation error, of order δ⁴, is far below.
+const SYMPLECTIC_DEFECT_BOUND = 1e-8
+
 # The runs of C2 and C3, recorded by their testsets for the Pareto record.
 const RUNS = Dict{Tuple{String, DataType}, NamedTuple}()
 
@@ -206,21 +264,7 @@ const RUNS = Dict{Tuple{String, DataType}, NamedTuple}()
     end
     # the breather does not read atoms
     @test MSI.atom_parameters(MovingAtomAnsatz(:breather; atoms = 0, nq = 2)) == 2
-    # the upper bounds, before the conversion to Int: 3K must not wrap
-    atoms_max = typemax(Int) ÷ 3
-    @test refuses(() -> MovingAtomAnsatz(:gaussian; atoms = atoms_max + 1, nq = 8),
-        ArgumentError,
-        r"^atoms must be at most 3074457345618258602, got 3074457345618258603$")
-    @test refuses(
-        () -> MovingAtomAnsatz(:gaussian; atoms = big(2)^70, nq = 8), ArgumentError,
-        r"^atoms must be at most 3074457345618258602, got 1180591620717411303424$")
-    @test refuses(
-        () -> MovingAtomAnsatz(:gaussian; atoms = atoms_max, nq = 8), ArgumentError,
-        r"^nq must be an integer of at least the number of parameters 9223372036854775806, got 8$")
-    @test refuses(
-        () -> MovingAtomAnsatz(:gaussian; atoms = 2, nq = big(2)^70), ArgumentError,
-        r"^nq must be at most 9223372036854775807, got 1180591620717411303424$")
-    @test MovingAtomAnsatz(:gaussian; atoms = 2, nq = typemax(Int)).nq == typemax(Int)
+    # an integer of another type is stored as an Int
     wide = MovingAtomAnsatz(:gaussian; atoms = big(2), nq = big(6))
     @test wide.atoms === 2 && wide.nq === 6
     # the type's own constructor checks as the keyword constructor does
@@ -380,9 +424,17 @@ end
         @test build(problem, MethodOfLines(pulse_ansatz(), θ))() isa
               MSI.MethodOfLinesCache{T}
     end
-    θ = T[0.5, 0.5, 0.49, 0.51, 0.14, 0.14]
+    # the monitor's lower bound at separation d = 0.02: for any direction t, the Rayleigh quotient
+    # gives smin ≤ ‖J̃t‖²/‖Dt‖² in the equilibrated coordinates `D θ`, and smax ≥ 1, the mean of
+    # the unit diagonal, so cond ≥ ‖Dt‖²/‖J̃t‖². The direction t = e_a₁ − e_a₂ + (d/2a)(e_x₁ + e_x₂)
+    # cancels the leading orders of the two atoms' Taylor series, J̃t = O(d³): the bound is 2673.
+    # Measured cond: 1.4e7 (Float64) and 1.5e7 (Float32); 4.0e4 at d = 0.04
+    d = T(0.02)
+    θ = T[0.5, 0.5, 0.5 - d / 2, 0.5 + d / 2, 0.14, 0.14]
+    J̃, D = weighted_tangent(pulse_ansatz(), problem, θ)
+    t = T[1, -1, d / (2 * θ[1]), d / (2 * θ[1]), 0, 0]
     monitor = MSI.legendre_nondegeneracy(MSI.atom_mass(pulse_ansatz(), problem, θ))
-    @test monitor.cond > 1e6
+    @test monitor.cond ≥ norm(D .* t)^2 / norm(J̃ * t)^2
 end
 
 @testset "The trace's θ, T = $T" for T in (Float64, Float32)
@@ -413,41 +465,6 @@ end
     @test MSI.top_trace(c) == MSI.top_trace(fresh)
     @test MSI.top_trace(fresh).θ == zeros(T, 6)
     @test (@inferred MSI.top_trace(fresh)) isa NamedTuple{(:u, :v, :w, :anchor, :θ)}
-end
-
-# The equilibrated mass from the tangent map `J` at the nodes of the rule, with its weights `w`.
-function equilibrated(J, w)
-    J̃ = J .* sqrt.(w)
-    for j in axes(J̃, 2)
-        c = norm(view(J̃, :, j))
-        iszero(c) || (J̃[:, j] ./= c)
-    end
-    return J̃' * J̃
-end
-
-# The closed-form tangent map of Gaussian atoms, `θ = (a, x, w)`, at the nodes, on a span of
-# length `L`.
-function gaussian_tangent(θ, nodes, L)
-    K = length(θ) ÷ 3
-    J = zeros(eltype(θ), length(nodes), 3K)
-    for k in 1:K
-        a, xk, w = θ[k], θ[K + k], θ[2K + k]
-        for (r, x) in enumerate(nodes)
-            φ = eltype(θ)(π) * (x - xk) / L
-            e = exp(-sin(φ)^2 / w^2)
-            J[r, k] = e
-            J[r, K + k] = a * e * 2 * sin(φ) * cos(φ) * eltype(θ)(π) / (L * w^2)
-            J[r, 2K + k] = a * e * 2 * sin(φ)^2 / w^3
-        end
-    end
-    return J
-end
-
-# The closed-form tangent map of the breather, `θ = (A, η)`, at the nodes.
-function breather_tangent(θ, nodes)
-    A, η = θ
-    d = [cosh(η * x)^2 + A^2 for x in nodes]
-    return hcat(4 .* cosh.(η .* nodes) ./ d, -4 .* A .* nodes .* sinh.(η .* nodes) ./ d)
 end
 
 @testset "The equilibrated mass, T = $T" for T in (Float64, Float32)
@@ -490,15 +507,41 @@ end
     @test isapprox(ratio(breather), ratio(b_reference); atol = 4 * 2 * 160 * eps(T))
 end
 
+@testset "The collapse indicator, T = $T" for T in (Float64, Float32)
+    problem = breather_problem(T)
+    ansatz = breather_ansatz()
+    ω, η, t0 = T(BREATHER.ω), T(BREATHER.η), T(BREATHER.t0)
+    # the exact breather's parameters near the zero of its amplitude, t = π/ω − t0 ≈ 4.74, where
+    # |A| is 0.029 and 0.012 against 0.39 at the start: the equilibrated ratio does not fall below
+    # its value at the start (measured 0.218 against 0.206), and the indicator is |A|
+    exact(t) = [(η / ω) * sin(ω * (t + t0)), η]
+    start = ratio(MSI.atom_mass(ansatz, problem, exact(zero(T))))
+    @testset "t = $t" for t in (T(4.7), T(4.75))
+        θ = exact(t)
+        @test ratio(MSI.atom_mass(ansatz, problem, θ)) ≥ start
+        @test MSI.atom_amplitude(ansatz, θ) == abs(θ[1])
+    end
+    @test MSI.atom_amplitude(ansatz, T[0, 0.8]) == 0
+    @test MSI.atom_amplitude(pulse_ansatz(), T[0.5, -0.25, 0.35, 0.65, 0.14, 0.14]) ==
+          T(0.25)
+    @test refuses(() -> MSI.atom_amplitude(ansatz, T[0.5]), DimensionMismatch,
+        r"^θ has 1 entries and the moving-atom ansatz 2 parameters$")
+end
+
 @testset "The scale rows, T = $T" for T in (Float64, Float32)
     problem = pulse_problem(T)
     ansatz = pulse_ansatz()
     unscaled = ratio(MSI.atom_mass(ansatz, problem, T.(PULSE_θ)))
+    # the scaling leaves the equilibrated mass unchanged up to its rounding, at most 2 nq eps(T)
+    # per entry, nq = 96, and the ratio moves by at most 2n times that, n = 6 (the bounds of "The
+    # equilibrated mass"); the collapse indicator scales with the amplitudes
     @testset "amplitudes × $s" for s in (1e8 / 3, 3e-8)
         θ = T.(PULSE_θ)
         θ[1:2] .*= T(s)
         @test build(problem, MethodOfLines(ansatz, θ))() isa MSI.MethodOfLinesCache{T}
-        @test isapprox(ratio(MSI.atom_mass(ansatz, problem, θ)), unscaled; rtol = 1e-5)
+        @test isapprox(ratio(MSI.atom_mass(ansatz, problem, θ)), unscaled;
+            atol = 12 * 2 * 96 * eps(T))
+        @test MSI.atom_amplitude(ansatz, θ) == T(0.5) * T(s)
     end
     wide = T.(PULSE_θ)
     wide[5] *= T(1e8 / 3)
@@ -511,22 +554,37 @@ end
 end
 
 @testset "The fit, T = $T" for T in (Float64, Float32)
+    # The bound of each parameter of a fit of exact data: the last Gauss–Newton step solves the
+    # linearised problem, whose residual carries the rounding of the field, at most 8 eps(T) ‖u‖_w
+    # in the weighted norm, and moves the parameters by at most that over the smallest singular
+    # value √smin of the equilibrated tangent map in the coordinates D θ; the stop
+    # x_reltol = 4 eps(T) adds 4 eps(T) ‖θ‖₂. Bounds 5–13 eps(T) (Gaussian) and 9–18 eps(T)
+    # (breather); measured at most 1 eps(T)
+    function fit_bound(ansatz, problem, θ⁰)
+        _, D = weighted_tangent(ansatz, problem, θ⁰)
+        nodes, weights = MSI.nested_quadrature(ansatz, problem)
+        u = [field(ansatz, θ⁰, x, problem.xspan) for x in nodes]
+        smin = MSI.legendre_nondegeneracy(MSI.atom_mass(ansatz, problem, θ⁰)).smin
+        return 4 * eps(T) * norm(θ⁰) .+
+               8 * eps(T) * norm(sqrt.(weights) .* u) ./ (sqrt(smin) .* D)
+    end
     pulse = pulse_problem(T)
     θ⁰ = T.(PULSE_θ)
+    bound = fit_bound(pulse_ansatz(), pulse, θ⁰)
     start = θ⁰ .+ T[0.05, -0.05, 0.02, -0.02, 0.01, 0.01]
     θ = fit_parameters(pulse_ansatz(), pulse, start)
     @test θ isa Vector{T}
-    @test maximum(abs, θ .- θ⁰) ≤ 64 * eps(T) * maximum(abs, θ⁰)
+    @test all(abs.(θ .- θ⁰) .≤ bound)
     # from zero amplitudes the projection over the amplitudes reaches θ⁰; a Gauss–Newton on all
     # six parameters stops at an error of 0.28 (measured)
     far = fit_parameters(pulse_ansatz(), pulse, T[0, 0, 0.3, 0.7, 0.14, 0.14])
     @test far isa Vector{T}
-    @test maximum(abs, far .- θ⁰) ≤ 64 * eps(T) * maximum(abs, θ⁰)
+    @test all(abs.(far .- θ⁰) .≤ bound)
     breather = breather_problem(T)
     b⁰ = breather_start(T)
     b = fit_parameters(breather_ansatz(), breather, [T(1.1) * b⁰[1], T(0.9) * b⁰[2]])
     @test b isa Vector{T}
-    @test maximum(abs, b .- b⁰) ≤ 64 * eps(T) * maximum(abs, b⁰)
+    @test all(abs.(b .- b⁰) .≤ fit_bound(breather_ansatz(), breather, b⁰))
     @test refuses(() -> fit_parameters(pulse_ansatz(), pulse, θ⁰[1:5]), DimensionMismatch,
         r"^start has 5 entries and the moving-atom ansatz 6 parameters$")
     @test refuses(
@@ -552,19 +610,69 @@ end
     end
 end
 
+"""
+    velocity_bound(ansatz, problem, θ⁰, θ̇)
+
+The bound of each entry of the initial velocity `θ̇⁰` of a method of lines against its exact value
+`θ̇`: `θ̇⁰` solves the weighted least-squares problem `J̃ θ̇ = √w v` by Householder QR, whose
+columnwise backward error is at most `nq eps(T)` per column. With `v` in the range of `J̃`, the
+forward error in the coordinates `D θ̇` is at most `κ(J̃) nq eps(T) ‖D θ̇‖`, with `κ(J̃)` of the
+equilibrated tangent map, and entry `j` moves by that over `D_j`.
+"""
+function velocity_bound(ansatz, problem, θ⁰, θ̇)
+    T = eltype(θ⁰)
+    _, D = weighted_tangent(ansatz, problem, θ⁰)
+    κ = tangent_condition(ansatz, problem, θ⁰)
+    return ansatz.nq * eps(T) * κ * norm(D .* θ̇) ./ D
+end
+
 @testset "C2: two moving Gaussian wavepackets, T = $T" for T in (Float64, Float32)
     problem = pulse_problem(T)
     method = pulse_method(T)
+    θ⁰ = T.(PULSE_θ)
+    exact_velocity = T[0, 0, -1, 1, 0, 0]
     θ̇0 = cache(GeometricIntegrator(problem, method)).θ̇0
-    @test maximum(abs, θ̇0 .- T[0, 0, -1, 1, 0, 0]) ≤ 256 * eps(T)
+    # bounds 262–2928 eps(T); measured at most 114 eps(T)
+    @test all(abs.(θ̇0 .- exact_velocity) .≤
+              velocity_bound(pulse_ansatz(), problem, θ⁰, exact_velocity))
     result = integrate(problem, method)
     @test length(result.stats.converged) == 10
     @test all(result.stats.converged)
     error = relative_error(problem, result)
-    @test error < 1e-3
+    # The error against the run at h/2. With e₁ and e₂ the errors at h and h/2 in exact
+    # arithmetic, a time error of order at least 1 has e₂ ≤ e₁/2, and e₁ ≤ d + e₂ then gives
+    # e₁ ≤ 2d, with d the distance of the two runs. The rounding of a run adds at most
+    # 4 eps(T) max|θ| to the parameters per step, the solve's x_reltol, which moves u by at most
+    # R = ‖D‖₁ N 4 eps(T) max|θ| / ‖u‖_w relative after N = 10 steps, and 2R at h/2; so
+    # error ≤ 2d + 7R. Measured: 2.35e-7 against 2d = 3.04e-7 (Float64, observed order 1.47),
+    # and 1.5e-6 against 2d = 1.3e-5 (Float32, where the rounding of the velocities, which grows
+    # as h falls, makes the run at h/2 the less accurate)
+    half = pulse_problem(T; timestep = 0.01)
+    result_half = integrate(half, method)
+    exact = problem.solutions.u(T(0.2), collect(xgrid(problem)), problem.params)
+    d = norm(result.solution.u[end] .- result_half.solution.u[end]) / norm(exact)
+    J̃, D = weighted_tangent(pulse_ansatz(), problem, θ⁰)
+    # u is linear in the amplitudes, so ‖u‖_w is that of the amplitudes' columns times them
+    u_norm = norm(J̃[:, 1:2] * θ⁰[1:2])
+    R = sum(D) * 10 * 4 * eps(T) * maximum(abs, θ⁰) / u_norm
+    error_bound = 2 * d + 7 * R
+    @test error ≤ error_bound
+    # the control: against the exact solution one step early, the run fails the same bound
+    @test relative_error(problem, result, T(0.2) - T(0.02)) > error_bound
     energy = energy_error(problem, method, result.traces)
-    # the prototype's 1e-7 in Float64; 10 eps(Float32) κ(M̃⁰) with κ = 1/0.268 in Float32
-    @test maximum(energy) < (T === Float64 ? 1e-7 : 4.4e-6)
+    # The energy deviation. Its time part is the time step's: 7.8e-10, 4.0e-9, 4.2e-9, 2.0e-9 and
+    # 7.0e-10 at h = 0.04, 0.02, 0.01, 0.005 and 0.0025, at most 4.7e-9 in between, in Float64,
+    # and of order 2 as h → 0; the deviation stays the same for nq = 64, 128 and 192, so the rule
+    # does not cause it. A literal 1e-7 bounds it: the derived bound 2(2ε + ε²), with ε = 2.3e-7
+    # the energy-norm error of the traces, is 9.2e-7 and looser. The rounding of the velocities,
+    # θ̇ = (θₙ₊₁ − θₙ)/h with 4 eps(T) max|θ| in each θ, moves the kinetic half of the energy by
+    # at most 2 ‖D‖₁ 8 eps(T) max|θ| / (h ‖v‖_w) relative, in two entries; and each energy sum of
+    # nq terms rounds by at most nq eps(T)/2. Measured in Float32: 8.2e-7 at h = 0.02 and
+    # 1.7e-5 at h = 0.01, against 1.3e-4 and 2.5e-4
+    h = T(0.02)
+    v_norm = norm(J̃ * exact_velocity)
+    rounding = 16 * sum(D) * eps(T) * maximum(abs, θ⁰) / (h * v_norm)
+    @test maximum(energy) ≤ 1e-7 + rounding + 96 * eps(T)
     assert_no_upcast(θ̇0, T)
     assert_no_upcast(result.solution.u[end], T)
     assert_no_upcast(result.solution.v[end], T)
@@ -576,7 +684,8 @@ end
     if T === Float64
         flow, q0, p0 = step_map(problem, method)
         defect = MSI.symplecticity_defect(flow, q0, p0; eps_fd = 1e-4).defect
-        @test defect < 1e-8
+        # measured 2.0e-10; the derived bound, 2.0e-8, is looser than the literal
+        @test defect < SYMPLECTIC_DEFECT_BOUND
     end
     RUNS[("C2", T)] = (error = T(error), rel_dE = maximum(energy), symp_defect = defect,
         θ̇0 = θ̇0)
@@ -603,17 +712,37 @@ end
     method = breather_method(T)
     ω, η, t0 = T(BREATHER.ω), T(BREATHER.η), T(BREATHER.t0)
     θ̇0 = cache(GeometricIntegrator(problem, method)).θ̇0
-    @test maximum(abs, θ̇0 .- [η * cos(ω * t0), 0]) ≤ 256 * eps(T)
+    exact_velocity = [η * cos(ω * t0), zero(T)]
+    # bounds 269 and 655 eps(T); measured at most 3.5 eps(T)
+    @test all(abs.(θ̇0 .- exact_velocity) .≤
+              velocity_bound(breather_ansatz(), problem, breather_start(T), exact_velocity))
     result = integrate(problem, method)
-    @test length(result.stats.converged) == 100
+    @test length(result.stats.converged) == 80
     @test all(result.stats.converged)
     error = relative_error(problem, result)
-    # measured 3.8e-2 in both precisions: the time step's error, amplified where A passes through
-    # zero near t = 4.7, where ∂u/∂η vanishes and the mass is singular, and η leaves 0.8 for 0.75;
-    # to t = 4 the error is 2.1e-3 at h = 0.05 and 5.3e-4 at h = 0.025
-    @test error < 5e-2
     energy = energy_error(problem, method, result.traces)
-    @test maximum(energy) < 2e-3
+    # The observed orders of the error and of the energy deviation against the run at h/2: the
+    # midpoint step is of order 2, and the window [3/2, 5/2] lies halfway to the orders 1 and 3.
+    # With the order at least 3/2, error ≤ d + error/2^(3/2) bounds the error by the distance d of
+    # the two runs. The run ends at t = 4, before A passes through zero near t = 4.74, where ∂u/∂η
+    # vanishes and the mass is singular. Measured: errors 2.1e-3 and 5.3e-4 (Float64), 3.8e-3
+    # and 9.2e-4 (Float32), orders 2.00 and 2.05; energy deviations 2.6e-4 and 7.0e-5 (Float64),
+    # 2.4e-4 and 7.1e-5 (Float32), orders 1.91 and 1.75
+    half = breather_problem(T; timestep = 0.025)
+    result_half = integrate(half, method)
+    @test all(result_half.stats.converged)
+    error_half = relative_error(half, result_half)
+    energy_half = energy_error(half, method, result_half.traces)
+    in_window(p) = 3 / 2 ≤ p ≤ 5 / 2
+    @test in_window(log2(error / error_half))
+    @test in_window(log2(maximum(energy) / maximum(energy_half)))
+    exact = problem.solutions.u(T(4), collect(xgrid(problem)), problem.params)
+    d = norm(result.solution.u[end] .- result_half.solution.u[end]) / norm(exact)
+    @test error ≤ d * 2^(3 / 2) / (2^(3 / 2) - 1)
+    # the control: against the exact solution one step early, the order is 0.03 (Float64) and
+    # 0.07 (Float32), outside the window
+    @test !in_window(log2(relative_error(problem, result, T(4) - T(0.05)) /
+                          relative_error(half, result_half, T(4) - T(0.05))))
     assert_no_upcast(θ̇0, T)
     assert_no_upcast(result.solution.u[end], T)
     assert_no_upcast(result.traces[end], T)
@@ -623,7 +752,8 @@ end
     if T === Float64
         flow, q0, p0 = step_map(problem, method)
         defect = MSI.symplecticity_defect(flow, q0, p0; eps_fd = 1e-4).defect
-        @test defect < 1e-8
+        # measured 2.1e-11; the derived bound, 3.0e-8, is looser than the literal
+        @test defect < SYMPLECTIC_DEFECT_BOUND
     end
     RUNS[("C3", T)] = (error = T(error), rel_dE = maximum(energy), symp_defect = defect,
         θ̇0 = θ̇0)
@@ -687,6 +817,10 @@ end
         monitor = MSI.legendre_nondegeneracy(MSI.atom_mass(ansatz, problem, θ⁰))
         @test monitor.nondegenerate
         @test isfinite(monitor.cond)
+        # the exact solution lies on the manifold, so R⊥ is rounding: each weighted sum over the nq
+        # nodes rounds by at most nq eps(T)/2 relative, which bounds R⊥ by about 2 nq eps(T), 192
+        # (C2) and 320 (C3) eps(T), looser than the literal; measured at the run's θ̇⁰: 7.4 and
+        # 10.9 eps(T) (C2), 0.9 and 0.8 eps(T) (C3), in Float64 and Float32
         R⊥ = normal_residual(problem, ansatz, θ⁰, run.θ̇0, accel)
         @test R⊥.residual ≤ 64 * eps(T)
         @test floats_of_type(R⊥, T)

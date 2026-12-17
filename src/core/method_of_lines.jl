@@ -63,7 +63,8 @@ anchor as `anchor`: `½ μ Σ_{j∈J} θ̇ⱼ²` for the kinetic anchor and `½ 
 positional one, at the midpoint, and the midpoint parameters `θₘ` as `θ`.
 [`energy_error`](@ref) reads it. The overlap of moving atoms is monitored from `θ`: the singular
 values of their equilibrated mass at `θₘ`, [`atom_mass`](@ref), which
-[`legendre_nondegeneracy`](@ref) gives.
+[`legendre_nondegeneracy`](@ref) gives, and the collapse of an amplitude by
+[`atom_amplitude`](@ref).
 
 # The checks
 

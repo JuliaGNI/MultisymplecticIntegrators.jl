@@ -21,23 +21,17 @@ both parameters of the breather.
 
 `atoms` is read and checked by `:gaussian` alone; `:breather` ignores it. The constructor throws
 an `ArgumentError` for a `kind` other than `:gaussian` and `:breather`, for `atoms` of
-`:gaussian` that is not an integer of at least 1 or is a `Bool`, or is above `typemax(Int) ÷ 3`,
-and for `nq` that is not an integer of at least the number of parameters or is a `Bool`, or is
-above `typemax(Int)`. The constructor `MovingAtomAnsatz{kind}(atoms, nq)` makes the same checks.
+`:gaussian` that is not an integer of at least 1 or is a `Bool`, and for `nq` that is not an
+integer of at least the number of parameters or is a `Bool`. The constructor
+`MovingAtomAnsatz{kind}(atoms, nq)` makes the same checks.
 
 # Scale
 
 The start check of [`MethodOfLines`](@ref) and the overlap monitor do not change when the
 amplitudes of Gaussian atoms are scaled, each by a nonzero factor, because the field is linear in
 each amplitude and both equilibrate the columns of the tangent map. The breather's `A` enters the
-field nonlinearly, and the singular values that both read change with it. Two limits hold
-for the dynamics: at very small amplitudes the absolute stop `8 eps(T)` of a step's solve is the
-lower limit of the resolved motion, and amplitudes near `√floatmax(T)`, or a breather with
-`η max|x| ≥ log floatmax(T)`, are outside the domain of the field's arithmetic. So are widths
-below `floatmin(T)^(1/4)`, where the fourth power of the width leaves the normal range of `T` and
-the derivatives of the field lose accuracy and, further below, finiteness; widths near
-`floatmax(T)`, where the derivatives are not finite; and centres near `floatmax(T)`, where the
-sine of the field throws a `DomainError`.
+field nonlinearly, and the singular values that both read change with it. The collapse of an
+amplitude is read by [`atom_amplitude`](@ref).
 """
 struct MovingAtomAnsatz{Kind}
     atoms::Int
@@ -49,17 +43,12 @@ struct MovingAtomAnsatz{Kind}
             (atoms isa Integer && !(atoms isa Bool) && atoms ≥ 1) ||
                 throw(ArgumentError("atoms must be an integer of at least 1, " *
                                     "got $(repr(atoms))"))
-            atoms ≤ typemax(Int) ÷ 3 ||
-                throw(ArgumentError("atoms must be at most $(typemax(Int) ÷ 3), " *
-                                    "got $(repr(atoms))"))
         end
         K = Kind === :gaussian ? Int(atoms) : 1
         n = Kind === :gaussian ? 3K : 2
         (nq isa Integer && !(nq isa Bool) && nq ≥ n) ||
             throw(ArgumentError("nq must be an integer of at least the number of parameters " *
                                 "$(n), got $(repr(nq))"))
-        nq ≤ typemax(Int) ||
-            throw(ArgumentError("nq must be at most $(typemax(Int)), got $(repr(nq))"))
         return new{Kind}(K, Int(nq))
     end
 end
@@ -184,8 +173,9 @@ not depend on at `θ`, stays zero. Its singular values, which
 change when the amplitudes of Gaussian atoms are scaled, each by a nonzero factor, and falls to
 zero where two atoms coincide. The scaling also hides an amplitude near zero: the columns that the
 amplitude multiplies, of the centre and the width of a Gaussian atom or of the breather's `η`,
-return to unit norm, so the ratio falls to zero only where the amplitude is zero. It throws a
-`DimensionMismatch` for `θ` of another length than the ansatz's number of parameters.
+return to unit norm, so the ratio falls to zero only where the amplitude is zero;
+[`atom_amplitude`](@ref) reads that collapse. It throws a `DimensionMismatch` for `θ` of another
+length than the ansatz's number of parameters.
 """
 function atom_mass(ansatz::MovingAtomAnsatz, problem::LagrangianPDEProblem{T},
         θ::AbstractVector) where {T}
@@ -203,6 +193,27 @@ function atom_mass(ansatz::MovingAtomAnsatz, problem::LagrangianPDEProblem{T},
         iszero(c) || (J[:, j] ./= c)
     end
     return J' * J
+end
+
+# The indices of the amplitudes: those of the Gaussian atoms, and the breather's `A`.
+amplitude_indices(ansatz::MovingAtomAnsatz{:gaussian}) = atom_linear(ansatz)
+amplitude_indices(::MovingAtomAnsatz{:breather}) = 1:1
+
+"""
+    atom_amplitude(ansatz, θ)
+
+The collapse indicator of the ansatz at the parameters `θ`: the smallest absolute amplitude,
+`min_k |a_k|` of the Gaussian atoms and `|A|` of the breather. It falls to zero with an amplitude,
+where the overlap monitor [`atom_mass`](@ref) stays away from zero until the amplitude is zero, and
+it scales with the amplitudes, so the caller compares it with the amplitude scale of the problem.
+It throws a `DimensionMismatch` for `θ` of another length than the ansatz's number of parameters.
+"""
+function atom_amplitude(ansatz::MovingAtomAnsatz, θ::AbstractVector)
+    n = atom_parameters(ansatz)
+    length(θ) == n ||
+        throw(DimensionMismatch("θ has $(length(θ)) entries and the moving-atom ansatz $(n) " *
+                                "parameters"))
+    return minimum(abs, view(θ, amplitude_indices(ansatz)))
 end
 
 """

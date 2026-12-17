@@ -402,10 +402,10 @@ keeping.
   projection over the amplitudes, or a Gauss–Newton of both parameters of the breather, and
   refuses an initial `u` that is not finite at a node. On two pulses of the wave equation
   (6 parameters, 10 steps of `h = 0.02`) the relative `L²` error is `2.4e-7` and the energy
-  deviation `4.0e-9` in `Float64`, and on a sine-Gordon breather (2 parameters, 100 steps of
-  `h = 0.05`) `3.8e-2` and `1.5e-3`, the time step's error, amplified where the amplitude passes
-  through zero near `t = 4.7`, where `∂u/∂η` vanishes and the mass is singular. The docs page
-  *The moving-atom ansatz* holds `src/ansatz/moving_atoms.jl`.
+  deviation `4.0e-9` in `Float64`, and on a sine-Gordon breather (2 parameters, 80 steps of
+  `h = 0.05`, to `t = 4`, before the amplitude passes through zero near `t = 4.74`) `2.1e-3` and
+  `2.6e-4`, of observed order `2.00` and `1.91` against the run at `h = 0.025` (errors `5.3e-4`
+  and `7.0e-5`). The docs page *The moving-atom ansatz* holds `src/ansatz/moving_atoms.jl`.
 
 - **Every trace of a `MethodOfLines` run carries its midpoint parameters `θₘ` as `θ`.**
   `top_trace` returns `(u, v, w, anchor, θ)`, with `θ` zero in a new or reset cache. It monitors
@@ -416,6 +416,10 @@ keeping.
   nonlinearly, and the ratio changes with it (`0.218` at `A = 0.1`, `0.026` at `A = 10`, for
   `η = 0.8`). The equilibration also hides an amplitude near zero: the columns the amplitude
   multiplies come back at unit norm, so the ratio falls to zero only where the amplitude is zero.
+  The internal `atom_amplitude(ansatz, θ)` reads that collapse: it returns the smallest absolute
+  amplitude, `min_k |a_k|` of the Gaussian atoms and `|A|` of the breather, which falls to zero
+  with an amplitude where `atom_mass` stays away from zero until the amplitude is zero, and which
+  scales with the amplitudes. It throws a `DimensionMismatch` for `θ` of the wrong length.
 
 - **`SpatialELMAnsatz` and `InflowOutflow()` coverage in the Wave, Klein–Gordon, Transport &
   Separable PDE physics benchmark suite (`scripts/nonvlasov_benchmark.jl`,

@@ -14,7 +14,9 @@ matching as for a nested symbolic chain, on a uniform rule of `nq` nodes and wei
 The start check of the method refuses atoms that coincide exactly, a zero amplitude and a width far
 below the spacing of the nodes. A near overlap is not refused: each trace of the run carries its
 midpoint parameters `θ`, and the singular values of the equilibrated mass of the atoms at `θ`,
-[`atom_mass`](@ref), which [`legendre_nondegeneracy`](@ref) gives, monitor it.
+[`atom_mass`](@ref), which [`legendre_nondegeneracy`](@ref) gives, monitor it. The equilibration
+of that mass hides an amplitude near zero, and [`atom_amplitude`](@ref), the smallest absolute
+amplitude, reads that collapse.
 [`fit_parameters`](@ref) fits the initial parameters to the problem's initial data, by a variable
 projection over the amplitudes of the Gaussian atoms, or by a Gauss–Newton of both parameters of
 the breather.
