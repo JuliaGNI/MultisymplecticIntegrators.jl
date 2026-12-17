@@ -82,17 +82,19 @@ function main()
     println("Symbolics ", pkgversion(Symbolics))
     println("ForwardDiff ", pkgversion(ForwardDiff))
     println("machine ", Sys.cpu_info()[1].model, ", ", Sys.CPU_THREADS, " threads, ",
-        Sys.KERNEL, " ", Sys.ARCH, ", Julia threads ", Threads.nthreads(), ", BLAS threads ",
-        BLAS.get_num_threads())
+        Sys.KERNEL, " ", Sys.ARCH, ", Julia threads ", Threads.nthreads(:default), ",",
+        Threads.nthreads(:interactive), ", BLAS threads ", BLAS.get_num_threads())
     println("one fresh process per row; build and first call in s, warm in s per step")
     println()
     println(
         rpad("case", 20), rpad("derivatives", 13), rpad("steps", 7), rpad("converged", 11),
         lpad("build", 10), lpad("first call", 12), lpad("warm", 12))
     project = Base.active_project()
+    # `Base.julia_cmd()` does not carry the thread counts, so each run gets those of the header
+    threads = "$(Threads.nthreads(:default)),$(Threads.nthreads(:interactive))"
     for case in eachindex(CASES), selection in SELECTIONS
 
-        command = `$(Base.julia_cmd()) --startup-file=no --project=$project $(@__FILE__) $case $selection`
+        command = `$(Base.julia_cmd()) --threads=$threads --startup-file=no --project=$project $(@__FILE__) $case $selection`
         # the run's report is the last line of its standard output
         fields = split(last(split(readchomp(command), '\n')), '\t')
         name, derivatives, steps, converged = fields[1:4]
