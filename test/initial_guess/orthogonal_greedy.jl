@@ -235,6 +235,63 @@ function fit_allocations(w, ansatz, sample, c)
     return @allocated M.fit!(w, OrthogonalGreedy(), ansatz, sample, c)
 end
 
+"""The allocations of one `fit_network!` call on a warmed workspace, through a function barrier."""
+function fit_network_allocations(
+        f, method, sample, tabulation, S, D, activation::Act) where {Act}
+    M.fit_network!(f, method, sample, tabulation, S, D, activation)
+    return @allocated M.fit_network!(f, method, sample, tabulation, S, D, activation)
+end
+
+"""
+    correlation_error(correlations, f, d)
+
+The largest difference between the correlations of component `d` and the direct product
+`transpose(f.table) * f.residual`, in units of `eps(T) * C_d`, where `C_d = ‖r_d‖ max_a ‖t_a‖`
+bounds every correlation of that component by Cauchy–Schwarz.
+"""
+function correlation_error(correlations, f::M.NetworkFit{T}, d) where {T}
+    direct = transpose(f.table) * view(f.residual, :, d)
+    C = norm(view(f.residual, :, d)) * maximum(norm, eachcol(f.table))
+    return maximum(abs, view(correlations, :, d) - direct) / (eps(T) * C)
+end
+
+"""
+The bound of [`correlation_error`](@ref) after `n` atoms. The direct product rounds at a few
+`eps(T) * C_d`. Each rank-1 update since the last refresh adds the rounding of a sum, a product
+with the coefficient and an `N`-term projection, about `3 eps(T)` times `corr_scale[d]`, which the
+refresh rule keeps within 4 times the untaken peak and so within `4 C_d`: `(12 n + 4)`.
+"""
+correlation_bound(n) = 12 * n + 4
+
+"""The correlations of a fit without its refreshes: the initial product of the weighted sample,
+followed by the rank-1 updates of the `n` atoms taken."""
+function unrefreshed_correlations(f::M.NetworkFit{T}, sample, n) where {T}
+    qx = size(sample, 2)
+    r = similar(f.residual)
+    for d in axes(sample, 3), q in axes(sample, 1), x in 1:qx
+        k = (q - 1) * qx + x
+        r[k, d] = f.sqrt_weights[k] * sample[q, x, d]
+    end
+    c = transpose(f.table) * r
+    for s in 1:n, d in axes(r, 2)
+
+        column = view(f.chosen, :, s)
+        coefficient = dot(column, view(r, :, d))
+        r[:, d] .-= coefficient .* column
+        c[:, d] .-= coefficient .* (transpose(f.table) * column)
+    end
+    return c
+end
+
+"""The correlations of the step before the last of `n` atoms: the direct product with the residual
+before that atom's update. The last coefficient before the triangular solve is
+`coefficients[n, d] * gram[n, n]`."""
+function stale_correlations(f::M.NetworkFit, n)
+    previous = f.residual .+
+               view(f.chosen, :, n) .* (view(f.coefficients, n:n, :) .* f.gram[n, n])
+    return transpose(f.table) * previous
+end
+
 @testset "Orthogonal greedy" begin
     @testset "G1 the fit reproduces the seed on the §A case" for T in (Float64, Float32)
         ansatz, c, problem = greedy_slab(T)
@@ -403,5 +460,156 @@ end
         @test count(a -> a != (zero(T), zero(T), zero(T)), atoms) ≤ 4
         @test all(a -> a == (zero(T), zero(T), zero(T)), atoms[5:end])
         @test all(iszero, M.output_weights(w, ansatz, 1)[5:end])
+    end
+
+    @testset "G7 rank-1 correlation updates agree with direct projection and handle rejected atoms" for T in (
+        Float64, Float32)
+        # D = 2 with two distinct nonzero components agrees with direct table' * residual
+        ansatz, c, problem = greedy_slab(T; S = 6, D = 2)
+        sample1, _ = greedy_sample(T, c, problem, (t, x) -> sin(2 * π * x) * cos(π * t))
+        sample2, _ = greedy_sample(T, c, problem, (t, x) -> cos(π * x) * (1 + t))
+        sample = similar(sample1)
+        sample[:, :, 1] .= sample1[:, :, 1]
+        sample[:, :, 2] .= sample2[:, :, 2]
+        w = zeros(T, ansatz.np)
+        M.fit!(w, OrthogonalGreedy(Nw = 10, Nb = 10), ansatz, sample, c)
+        f = c.ansatz.fit
+        qt, qx = M.nquadrature(c.ansatz.tabulation.time),
+        M.nquadrature(c.ansatz.tabulation.space)
+        N, m = qt * qx, 11 * 11
+        @test size(f.table) == (N, m)
+        # worst measured 0.45 of the bound's unit, Float64 and Float32; the correlations of the
+        # step before the last update must fail at the same bound
+        n_main = count(>(0), f.selected)
+        for d in 1:2
+            @test correlation_error(f.correlations, f, d) ≤ correlation_bound(n_main)
+            @test !(correlation_error(stale_correlations(f, n_main), f, d) ≤
+                    correlation_bound(n_main))
+        end
+        @test eltype(w) === T
+        # rejected linearly-dependent atoms (identity activation spans only {t, x, 1}, rank 3)
+        f_lin = M.NetworkFit(T)
+        n_lin = M.fit_network!(f_lin, OrthogonalGreedy(Nw = 4, Nb = 4), sample,
+            c.ansatz.tabulation, 6, 2, identity)
+        @test n_lin == 3
+        @test all(isfinite, view(f_lin.coefficients, 1:3, :))
+        # measured 0 in the bound's unit
+        for d in 1:2
+            @test correlation_error(f_lin.correlations, f_lin, d) ≤ correlation_bound(n_lin)
+            @test !(correlation_error(stale_correlations(f_lin, n_lin), f_lin, d) ≤
+                    correlation_bound(n_lin))
+        end
+        # deep greedy fit (S = 20 on the Wave initial condition): the correlations decay by 5+
+        # orders of magnitude and stay within the bound; component 2 is zero, so component 1
+        # takes the rank-1 updates and refreshes of `D ≥ 2`. Worst measured 0.28 of the bound's
+        # unit; without the refreshes 2.6e3 (Float32) and 2.4e4 (Float64), against a bound of
+        # 232 (Float32, 19 atoms) and 244 (Float64, 20 atoms)
+        ans20, c20, prob20 = greedy_slab(T; S = 20, D = 1)
+        s20_1, _ = greedy_sample(T, c20, prob20, (t, x) -> sin(π * x))
+        s20 = zeros(T, size(s20_1, 1), size(s20_1, 2), 2)
+        s20[:, :, 1] .= s20_1[:, :, 1]
+        f20 = M.NetworkFit(T)
+        n20 = M.fit_network!(f20, OrthogonalGreedy(), s20, c20.ansatz.tabulation, 20, 2,
+            M.activation_function(ans20))
+        @test allunique(view(f20.selected, 1:n20))
+        @test all(isfinite, view(f20.coefficients, 1:n20, :))
+        @test correlation_error(f20.correlations, f20, 1) ≤ correlation_bound(n20)
+        @test !(correlation_error(unrefreshed_correlations(f20, s20, n20), f20, 1) ≤
+                correlation_bound(n20))
+        # one component takes the direct product after every atom, so the only error is the
+        # product's own rounding, a few eps(T) * C_1: bound 4. The correlations of the step
+        # before the last update must fail at that bound
+        f20_1 = M.NetworkFit(T)
+        n20_1 = M.fit_network!(
+            f20_1, OrthogonalGreedy(), s20_1, c20.ansatz.tabulation, 20, 1,
+            M.activation_function(ans20))
+        @test correlation_error(f20_1.correlations, f20_1, 1) ≤ correlation_bound(0)
+        @test !(correlation_error(stale_correlations(f20_1, n20_1), f20_1, 1) ≤
+                correlation_bound(0))
+        # unbalanced D = 2 decay: component 1 stays near 0.8 * initial peak while component 2
+        # drops by 10^5x on step 1; per-component refresh keeps component 2 within the bound
+        tb_u = c.ansatz.tabulation
+        qt_u, qx_u = M.nquadrature(tb_u.time), M.nquadrature(tb_u.space)
+        f_unbal = M.NetworkFit(T)
+        M.fit_network!(
+            f_unbal, OrthogonalGreedy(), zeros(T, qt_u, qx_u, 2), tb_u, 2, 2, tanh)
+        tbl_u, sw_u = f_unbal.table, f_unbal.sqrt_weights
+        kmax_u = argmax([norm(view(tbl_u, :, k)) for k in axes(tbl_u, 2)])
+        a1_u = tbl_u[:, kmax_u] ./ norm(view(tbl_u, :, kmax_u))
+        a2_u = tbl_u[:, 1] .- dot(a1_u, view(tbl_u, :, 1)) .* a1_u
+        a2_u ./= norm(a2_u)
+        r2_u = T(100) .* a1_u .+ T(1e-5) .* a2_u
+        c2_u = maximum(abs, transpose(tbl_u) * r2_u)
+        r1_u = T[isodd(q + r) ? one(T) : -one(T) for q in 1:qt_u for r in 1:qx_u]
+        r1_u .*= T(0.8) * c2_u / maximum(abs, transpose(tbl_u) * r1_u)
+        s_unbal = Array{T, 3}(undef, qt_u, qx_u, 2)
+        for q in 1:qt_u, r in 1:qx_u
+
+            n_idx = (q - 1) * qx_u + r
+            s_unbal[q, r, 1] = r1_u[n_idx] / sw_u[n_idx]
+            s_unbal[q, r, 2] = r2_u[n_idx] / sw_u[n_idx]
+        end
+        n_unbal = M.fit_network!(f_unbal, OrthogonalGreedy(), s_unbal, tb_u, 2, 2, tanh)
+        @test n_unbal == 2
+        # worst measured 1.2 of the bound's unit (component 2, Float32) against a bound of 28;
+        # without the refreshes component 2 is off by 9.2e6 to 6.6e7
+        for d in 1:2
+            @test correlation_error(f_unbal.correlations, f_unbal, d) ≤ correlation_bound(2)
+        end
+        @test !(correlation_error(unrefreshed_correlations(f_unbal, s_unbal, 2), f_unbal, 2) ≤
+                correlation_bound(2))
+        # zero component 1 with decaying component 2 checks per-component f.corr_scale[d];
+        # worst measured 1.2, and 9.2e6 to 2.2e8 without the refreshes
+        s_zero1 = copy(s_unbal)
+        s_zero1[:, :, 1] .= zero(T)
+        @test M.fit_network!(f_unbal, OrthogonalGreedy(), s_zero1, tb_u, 2, 2, tanh) == 2
+        @test correlation_error(f_unbal.correlations, f_unbal, 2) ≤ correlation_bound(2)
+        @test !(correlation_error(unrefreshed_correlations(f_unbal, s_zero1, 2), f_unbal, 2) ≤
+                correlation_bound(2))
+        # two consecutive >4x correlation drops of component 1 (component 2 is zero, so the
+        # rank-1 updates of `D ≥ 2` run): step 1 triggers the first refresh and updates
+        # f.corr_scale[1], so step 2 still triggers the second refresh. Measured 0, and 1.3e5
+        # to 2.6e5 without the refreshes, against a bound of 28
+        og_2r = OrthogonalGreedy(bias_interval = (-0.5, 0.5), Nw = 2, Nb = 2)
+        f_2r = M.NetworkFit(T)
+        M.fit_network!(f_2r, og_2r, zeros(T, qt_u, qx_u, 2), tb_u, 2, 2, tanh)
+        tbl_2r, sw_2r = f_2r.table, f_2r.sqrt_weights
+        k1 = argmax([norm(view(tbl_2r, :, k)) for k in axes(tbl_2r, 2)])
+        q1 = tbl_2r[:, k1] ./ norm(view(tbl_2r, :, k1))
+        k2 = argmax([k == k1 ? -one(T) :
+                     norm(tbl_2r[:, k] .- dot(q1, view(tbl_2r, :, k)) .* q1)
+                     for k in axes(tbl_2r, 2)])
+        v2 = tbl_2r[:, k2] .- dot(q1, view(tbl_2r, :, k2)) .* q1
+        q2 = v2 ./ norm(v2)
+        k3 = argmax([k == k1 || k == k2 ? -one(T) :
+                     norm(tbl_2r[:, k] .- dot(q1, view(tbl_2r, :, k)) .* q1 .-
+                          dot(q2, view(tbl_2r, :, k)) .* q2)
+                     for k in axes(tbl_2r, 2)])
+        v3 = tbl_2r[:, k3] .- dot(q1, view(tbl_2r, :, k3)) .* q1 .-
+             dot(q2, view(tbl_2r, :, k3)) .* q2
+        q3 = v3 ./ norm(v3)
+        r_2r = T(1.3) .* q1 .+ T(1.7e-2) .* q2 .+ T(1.1e-5) .* q3
+        s_2r = zeros(T, qt_u, qx_u, 2)
+        for q in 1:qt_u, r in 1:qx_u
+
+            n_idx = (q - 1) * qx_u + r
+            s_2r[q, r, 1] = r_2r[n_idx] / sw_2r[n_idx]
+        end
+        n_2r = M.fit_network!(f_2r, og_2r, s_2r, tb_u, 2, 2, tanh)
+        @test n_2r == 2
+        @test correlation_error(f_2r.correlations, f_2r, 1) ≤ correlation_bound(2)
+        @test !(correlation_error(unrefreshed_correlations(f_2r, s_2r, 2), f_2r, 1) ≤
+                correlation_bound(2))
+        # zero allocations on warm repeat fits (with positive control; skipped where a run
+        # forces `--check-bounds=yes`)
+        if Base.JLOptions().check_bounds != 1
+            alloc_ctrl(x) = (collect(x); @allocated collect(x))
+            @test alloc_ctrl(w) > 0
+            @test fit_allocations(w, ansatz, sample, c) == 0
+            og_alloc = fit_network_allocations(f_2r, og_2r, s_2r, tb_u, 2, 2, tanh)
+            @test og_alloc == 0
+            @test fit_network_allocations(f20_1, OrthogonalGreedy(), s20_1,
+                c20.ansatz.tabulation, 20, 1, M.activation_function(ans20)) == 0
+        end
     end
 end

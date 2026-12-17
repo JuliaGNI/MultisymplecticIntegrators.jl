@@ -62,8 +62,9 @@ network_f_reltol(::Type{Float32}) = 1.0e-2
 """
     assert_no_upcast(x, ::Type{T})
 
-Assert that `x` — an array, a named tuple of arrays or a scalar — holds only values of element type
-`T`, so that a `Float32` problem stays `Float32` through the solution, the cache and the trace.
+Assert that `x` — an array, a tuple or a named tuple of arrays or scalars, or a scalar — holds only
+values of element type `T`, so that a `Float32` problem stays `Float32` through the solution, the
+cache and the trace.
 """
 function assert_no_upcast(x::AbstractArray, ::Type{T}) where {T}
     @test eltype(x) === T
@@ -78,6 +79,13 @@ end
 
 function assert_no_upcast(x::NamedTuple, ::Type{T}) where {T}
     for entry in values(x)
+        assert_no_upcast(entry, T)
+    end
+    return nothing
+end
+
+function assert_no_upcast(x::Tuple, ::Type{T}) where {T}
+    for entry in x
         assert_no_upcast(entry, T)
     end
     return nothing

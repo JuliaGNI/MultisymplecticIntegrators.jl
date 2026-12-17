@@ -588,17 +588,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: #85
 
-### K90 · The bubble fit builds its whole dictionary on every fit, also when it keeps its workspace.
-
-- location: `src/couplings/fixed_boundary.jl` `atoms = bubble_atoms(key, ST)`
-- evidence: `fit_bubble!` calls `bubble_atoms(key, ST)` before it decides whether to rebuild the
-  workspace, and uses the result there only to compare sizes and, on a rebuild, to store it; a fit
-  that keeps the workspace allocates an `nα nβ nγ × 3` matrix and discards it. The greedy fit of a
-  network builds its dictionary only inside its rebuild branch (`fit_network!`,
-  `src/initial_guess/orthogonal_greedy.jl:53-56`). The call is the same at `dd937ed`.
-- kind: defect
-- found: #85
-
 ### K91 · The relative convergence rule asks a fixed-boundary step with a small initial residual for a residual below the floor its slab reaches.
 
 - location: `src/couplings/fixed_boundary.jl` `function fixed_boundary_f_reltol(`,
@@ -1362,6 +1351,33 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: #132, the review
 
+### K175 · A `MethodOfLines` of a chain with no parameters under `gauge_check = false` throws `MethodError: no method matching zero(::Type{Any})`.
+
+- location: `src/core/roundoff.jl` `return eps(T) * norm((e.bound for e in b), p)`
+- evidence: `integrate(SineGordon.problem(timespan = (0, 0.1), timestep = 0.05),
+  MethodOfLines(NestedSymbolicAnsatz(NestedSymbolicChain(PolynomialLayer(1, 1)); ncells = 4),
+  Float64[]; gauge_check = false))` throws `MethodError: no method matching zero(::Type{Any})`
+  (Julia 1.13.5), with `derivatives = :forwarddiff` and with `derivatives = :symbolic`: the step's
+  round-off bound takes `norm` of a generator over the empty residual of a step with no unknowns,
+  and `norm` of an empty generator calls `zero` of its element type, which a generator does not
+  know. With `gauge_check = true` the cache refuses the chain first, with
+  `ArgumentError("gauge_nullity_audit: J must be non-empty")`. A fix refuses a chain with no
+  parameters in the constructor of `MethodOfLines`, or gives the bound of an empty residual as zero.
+- kind: defect
+- found: 2026-12-16, the edges of the symbolic derivatives of `NestedSymbolicAnsatz`
+
+### K174 · Under `Dirichlet()`, the field of a `NestedSymbolicAnsatz` is `NaN` on a finite span whose squared length overflows.
+
+- location: `src/ansatz/nested_symbolic.jl` `bubble = 4 * (x - a) * (b - x) / len^2`
+- evidence: the bubble `4(x − a)(b − x)/L²` and its slope square the length `L` before they divide
+  by it, so `L²` is `Inf` for `xspan = (0, 1e160)` in Float64 and `(0, 1f20)` in Float32. At
+  `x = b/3`, `field_state!` of `NestedSymbolicChain(Linear(1, 1))` with `θ = [0.5]` and
+  `xstep = b/100` gives `u = NaN` and `w = NaN`, with `derivatives = :forwarddiff` and with
+  `derivatives = :symbolic` (Julia 1.13.5). A fix divides each factor by `L` before the product,
+  `4 ((x − a)/L) ((b − x)/L)`.
+- kind: found late
+- found: 2026-12-16, the review of the symbolic derivatives of `NestedSymbolicAnsatz`
+
 ### K172 · The discrete Gauss-residual reduction in the 1D, 2D and 3D `LowVariationalCoupling` field solves swallows `NaN` residuals as `zero(T)`.
 
 - location: `src/couplings/low_variational.jl` `r = abs(kphi_buf[i] - (bx_one[i] - rho_buf[i]))`
@@ -1464,3 +1480,24 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `c t`.
 - kind: defect
 - found: 2026-12-14
+
+### K180 · `solve_output_layer!` allocates on every call, mostly inside `ldiv!` and partly inside `qr!`.
+
+- location: `src/initial_guess/trained_hidden_layer.jl` `ldiv!(f.weights, F, f.rhs)`
+- evidence: the solve writes into the preallocated `f.qr_features` and `f.weights`, but
+  `ldiv!(Y, ::Factorization, B)` (`LinearAlgebra/src/factorization.jl:167`, Julia 1.13.5) copies
+  `B` and allocates further workspace for a tall `B`, and `qr!(f.qr_features, ColumnNorm())`
+  allocates the pivoting workspace. Warm `@allocated` in a cold process under
+  `--check-bounds=auto`, Julia 1.13.5, on the `TrainedHiddenLayer` fit of `Wave` with `N = 256`
+  sample points and `D = 1`:
+
+  | element type | `S` | `solve_output_layer!` | `qr!` alone | `ldiv!` alone |
+  |:--|--:|--:|--:|--:|
+  | `Float64` | 8 | 54,480 B | 2,912 B | 51,568 B |
+  | `Float64` | 20 | 58,464 B | 6,688 B | 51,776 B |
+  | `Float32` | 8 | 23,376 B | 1,536 B | 21,840 B |
+  | `Float32` | 20 | 50,400 B | 3,536 B | 46,864 B |
+
+  LAPACK `geqp3!`, `ormqr!` and `trsm!` calls on buffers that `TrainedFit` holds would remove both.
+- kind: defect
+- found: 2026-12-17, the critic; a limit of the `qr!(buf, ColumnNorm())` form in the `TrainedHiddenLayer` preallocated QR scratch requirement

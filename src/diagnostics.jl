@@ -184,6 +184,19 @@ function energy_error(::SeparableLagrangianPDEProblem, ::VariationalFTTAnsatz, r
 end
 
 """
+    energy_error(problem::SeparableLagrangianPDEProblem, ansatz::ZoomComposedAnsatz, result)
+
+The deviation of the energies of a [`ZoomComposedAnsatz`](@ref) run, the `energy` of the result of
+`integrate`, from the energy `E(q₀, q̇₀)` at the start, relative to it, one value per entry of
+`result.energy`, the first of which is zero. The energy is that of the pullback Lagrangian of the
+ansatz, the inertia of its warp entries included. A start whose energy vanishes has no relative
+scale, and the deviation is the absolute one.
+"""
+function energy_error(::SeparableLagrangianPDEProblem, ::ZoomComposedAnsatz, result)
+    return relative_deviation(result.energy)
+end
+
+"""
     solution_error(problem, result) -> Union{Vector, Nothing}
 
 The error of every stored step of a run against the problem's exact solution, as the largest

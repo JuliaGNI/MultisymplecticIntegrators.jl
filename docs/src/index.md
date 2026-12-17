@@ -25,6 +25,7 @@ the shell that drives an integrator over the slabs of the time span.
 - The reference: [the slab seam](seam.md), the [library](library.md),
   [the ansatz families](ansatz.md), [the warped spline ansatz](warped_spline.md),
   [the variational functional tensor train](variational_ftt.md),
+  [the zoom-composed ansatz](zoom_composed.md),
   [the Koopman–van Hove wavefunction](rational_chebyshev_kvh.md),
   [the method of lines](method_of_lines.md),
   [the moving-atom ansatz](moving_atoms.md),

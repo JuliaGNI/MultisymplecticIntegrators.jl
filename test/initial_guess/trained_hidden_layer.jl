@@ -893,4 +893,90 @@ same_states(x, y) = axes(x) == axes(y) && all(n -> x[n] == y[n], eachindex(x))
         @info("the affine control of VectorWave", T, c.iterations, c.converged, c.residuals,
             c.initial_residuals)
     end
+
+    @testset "E1i post-fit misfit, unweighted values, and rank-deficient features" for T in (
+            Float64, Float32),
+        D in (1, 2)
+
+        scalar(t, x, p) = sin(2 * T(π) * x) * cos(T(π) * t)
+        target = D === 1 ? scalar : (t, x, p) -> (scalar(t, x, p), cos(T(π) * x) / 2)
+        problem = D === 1 ? wave_problem(T) :
+                  vector_wave_problem(T; β = zero(T), timespan = (zero(T), T(0.25)))
+        for epochs in (0, 2)
+            method = trained_method(T; S = FIT_S, D = D,
+                guess = FitTo(TargetFunction(target);
+                    method = TrainedHiddenLayer(epochs = epochs, learning_rate = T(1e-2))))
+            block = cache(trained_slab(problem, method)).ansatz
+            f = block.train
+            w = copy(block.params)
+            direct = fitted_misfit(block, copy(w))
+            # the weighted residuals `r = features * weights - rhs`, and the sums of the
+            # magnitudes of their terms, which the output weights' cancellation makes about 100
+            # times the residuals' own size
+            r = f.features * f.weights - f.rhs
+            m = abs.(f.features) * abs.(f.weights) .+ abs.(f.rhs)
+            @test typeof(f.misfit) === T
+            # each residual rounds at eps(T) of its terms' magnitudes, and reaches the misfit
+            # `Σ r²` as `2 Σ |r| m`; worst measured 0.046 eps(T) times that, Float32 and Float64
+            @test abs(f.misfit - direct) ≤ 8 * eps(T) * 2 * sum(abs.(r) .* m)
+            # the misfit is stationary in the output weights, so weights 400 √eps(T) relative
+            # off move it by 1.6e5 eps(T) times ‖features * weights‖², 22 to 43 bounds; they
+            # fail the bound
+            w_off = copy(w)
+            w_off[(3FIT_S + 1):end] .*= 1 + 400 * sqrt(eps(T))
+            @test !(abs(f.misfit - fitted_misfit(block, w_off)) ≤
+                    8 * eps(T) * 2 * sum(abs.(r) .* m))
+            copyto!(block.params, w)
+            # f.values holds the unweighted field values matching evaluate_at!; the right scale
+            # of a value is the sum of its terms' magnitudes, `Σ_s |tanh_s W_s|`
+            scale = (abs.(f.features) * abs.(f.weights)) ./ f.sqrt_measure
+            for k in axes(f.points, 2)
+                M.evaluate_at!(block, f.points[1, k], f.points[2, k])
+                for d in 1:D
+                    # the same sum in another order; worst measured 0.93 eps(T) times the
+                    # scale, Float32 and Float64
+                    @test abs(f.values[k, d] - block.values[d]) ≤ 8 * eps(T) * scale[k, d]
+                end
+            end
+            # the field of the largest output weight 1024 eps(T) relative off, 36 bounds away
+            # at its worst point, fails the bound
+            w_off = copy(w)
+            i_off = 3FIT_S + argmax(abs.(w[(3FIT_S + 1):end]))
+            w_off[i_off] *= 1 + 1024 * eps(T)
+            copyto!(block.params, w_off)
+            within = true
+            for k in axes(f.points, 2)
+                M.evaluate_at!(block, f.points[1, k], f.points[2, k])
+                for d in 1:D
+                    within &= abs(f.values[k, d] - block.values[d]) ≤
+                              8 * eps(T) * scale[k, d]
+                end
+            end
+            @test !within
+            copyto!(block.params, w)
+        end
+        # rank-deficient hidden features (duplicate hidden units) do not throw SingularException
+        method0 = trained_method(T; S = FIT_S, D = D,
+            guess = FitTo(TargetFunction(target); method = TrainedHiddenLayer(epochs = 0)))
+        block0 = cache(trained_slab(problem, method0)).ansatz
+        f0 = block0.train
+        w_dup = copy(block0.params)
+        S = FIT_S
+        w_dup[2], w_dup[S + 2], w_dup[2S + 2] = w_dup[1], w_dup[S + 1], w_dup[2S + 1]
+        M.solve_output_layer!(f0, w_dup, block0.ansatz, block0)
+        @test all(isfinite, w_dup)
+        W_got = [w_dup[3S + (u - 1) * D + d] for u in 1:S, d in 1:D]
+        W_ref = f0.features \ f0.rhs
+        # both solves are the one column-pivoted QR, and the fitted values of a backward-stable
+        # least-squares solve round at eps(T) of `|features| |W|`, which the output weights'
+        # cancellation makes 550 to 760 times their own norm; worst measured 0 eps(T) times its
+        # norm, Float32 and Float64
+        @test norm(f0.features * W_got - f0.features * W_ref) ≤
+              8 * eps(T) * norm(abs.(f0.features) * abs.(W_ref))
+        # the largest output weight 2048 eps(T) relative off, 43 bounds away, fails the bound
+        W_off = copy(W_got)
+        W_off[argmax(abs.(W_off))] *= 1 + 2048 * eps(T)
+        @test !(norm(f0.features * W_off - f0.features * W_ref) ≤
+                8 * eps(T) * norm(abs.(f0.features) * abs.(W_ref)))
+    end
 end

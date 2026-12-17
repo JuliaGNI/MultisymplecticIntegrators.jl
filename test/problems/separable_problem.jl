@@ -1,5 +1,7 @@
 using GeometricBase: datatype, parameters, timespan, timestep
 using MultisymplecticIntegrators
+using MultisymplecticIntegrators: x_boundary
+using SimpleSplines: Dirichlet, Free, Periodic
 using Test
 
 include("../helpers/testsetup.jl")
@@ -15,7 +17,8 @@ include("../helpers/testsetup.jl")
         @test timespan(problem) === (zero(T), T(0.9))
         @test timestep(problem) === T(0.015)
         @test xspan(problem) === sides
-        @test parameters(problem) === (c = T(0.5), m = T(0.25), β = T(-1))
+        @test parameters(problem) ===
+              (c = T(0.5), m = T(0.25), β = T(-1), trap = ntuple(_ -> zero(T), d))
         assert_no_upcast(timespan(problem)[1], T)
         assert_no_upcast(timestep(problem), T)
         assert_no_upcast(parameters(problem), T)
@@ -25,11 +28,11 @@ include("../helpers/testsetup.jl")
     @testset "the defaults and integer sides" begin
         problem = SeparableLagrangianPDEProblem(; xspan = ((0, 1), (-1, 2)),
             timespan = (0.0, 1.0), timestep = 0.1)
-        @test parameters(problem) === (c = 1.0, m = 0.0, β = 0.0)
+        @test parameters(problem) === (c = 1.0, m = 0.0, β = 0.0, trap = (0.0, 0.0))
         # The edges c = 0 and m = 0 are accepted.
         @test parameters(SeparableLagrangianPDEProblem(; xspan = ((0, 1),),
             timespan = (0.0, 1.0), timestep = 0.1, c = 0, m = 0)) ===
-              (c = 0.0, m = 0.0, β = 0.0)
+              (c = 0.0, m = 0.0, β = 0.0, trap = (0.0,))
         @test xspan(problem) === ((0.0, 1.0), (-1.0, 2.0))
         # BigFloat is a concrete float, and the problem accepts it.
         big_problem = SeparableLagrangianPDEProblem(; xspan = ((0, 1),),
@@ -114,5 +117,55 @@ include("../helpers/testsetup.jl")
         refused(r"^ArgumentError: c must be a real number, not a Bool"; c = true)
         refused(r"^ArgumentError: β must be a real number, not a Bool"; β = false)
         refused(r"^ArgumentError: m must be a real number, got String"; m = "1")
+    end
+
+    @testset "the boundary condition and the trap at d = $d, $T, $bc" for d in 1:3,
+        T in (Float64, Float32), bc in (Periodic(), Dirichlet())
+        sides = ntuple(μ -> (T(μ - 1) / 2, T(μ)), d)
+        # A trap with a distinct value per axis, one of them zero.
+        trap = ntuple(μ -> μ == 1 ? 0 : 1.5 * μ, d)
+        problem = SeparableLagrangianPDEProblem(; xspan = sides,
+            timespan = (zero(T), T(0.9)), timestep = T(0.015), c = 0.5, m = 0.25, β = -1,
+            x_boundary = bc, trap)
+        @test problem isa SeparableLagrangianPDEProblem{d, T}
+        @test x_boundary(problem) === bc
+        @test parameters(problem) === (c = T(0.5), m = T(0.25), β = T(-1), trap = T.(trap))
+        assert_no_upcast(parameters(problem), T)
+        @test xspan(problem) === sides
+        # The defaults: a periodic box with no trap.
+        default = SeparableLagrangianPDEProblem(; xspan = sides,
+            timespan = (zero(T), T(0.9)), timestep = T(0.015))
+        @test x_boundary(default) === Periodic()
+        @test parameters(default).trap === ntuple(_ -> zero(T), d)
+    end
+
+    @testset "the refused boundary conditions and traps" begin
+        good = (; xspan = ((0.0, 1.0), (0.0, 1.0)), timespan = (0.0, 1.0), timestep = 0.1)
+        refused(r; kw...) = @test_throws r SeparableLagrangianPDEProblem(; good..., kw...)
+        refused(
+            r"^ArgumentError: x_boundary must be Periodic\(\) or Dirichlet\(\), got Free\(\)";
+            x_boundary = Free())
+        # The default trap reads the length of xspan only once xspan is a tuple.
+        refused(r"^ArgumentError: xspan must be a tuple of intervals, got nothing";
+            xspan = nothing)
+        refused(r"^ArgumentError: trap must be a tuple of 2 values, got \(1,\)"; trap = (1,))
+        refused(r"^ArgumentError: trap must be a tuple of 2 values, got \(0, 1, 2\)";
+            trap = (0, 1, 2))
+        refused(r"^ArgumentError: trap must be a tuple of 2 values, got \[0, 4\]";
+            trap = [0, 4])
+        refused(r"^ArgumentError: trap must be finite and non-negative, got -1\.0";
+            trap = (0, -1))
+        refused(r"^ArgumentError: trap must be finite and non-negative, got NaN";
+            trap = (0, NaN))
+        refused(r"^ArgumentError: trap must be finite and non-negative, got Inf";
+            trap = (Inf, 0))
+        refused(r"^ArgumentError: trap must be a real number, not a Bool"; trap = (0, true))
+        refused(r"^ArgumentError: trap must be a real number, got String"; trap = (0, "1"))
+        # A trap that is finite as given but overflows in the element type.
+        @test_throws r"^ArgumentError: trap must be finite and non-negative, got Inf" SeparableLagrangianPDEProblem(;
+            good..., timespan = (0.0f0, 1.0f0), trap = (0, 1e40))
+        # The edge ω = 0 and an integer trap are accepted.
+        @test parameters(SeparableLagrangianPDEProblem(; good..., trap = (0, 4))).trap ===
+              (0.0, 4.0)
     end
 end

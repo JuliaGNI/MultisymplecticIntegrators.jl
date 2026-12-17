@@ -36,6 +36,7 @@ makedocs(;
         "The ansatz families" => "ansatz.md",
         "The warped spline ansatz" => "warped_spline.md",
         "The variational functional tensor train" => "variational_ftt.md",
+        "The zoom-composed ansatz" => "zoom_composed.md",
         "The Koopman–van Hove wavefunction" => "rational_chebyshev_kvh.md",
         "The method of lines" => "method_of_lines.md",
         "The moving-atom ansatz" => "moving_atoms.md",
