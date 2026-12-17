@@ -398,34 +398,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: upstream
 - found: 2026-11-13
 
-### K61 · JET reports runtime dispatches in the box scheme's `residual!`.
-
-- location: `src/baselines/box_scheme.jl`
-  `return box_residual!(b, x, c, problem, Val(components(problem)), tc)`
-- evidence: `JET.report_opt` with `target_modules = (MultisymplecticIntegrators,)` reports on
-  `residual!` and on `cache(int, T)` of a `BoxScheme()` integrator at all eight entries of
-  `test/helpers/quality_cases.jl` (`Float64` and `Float32`, `D = 1` and `D = 2`, unforced on
-  `Wave.problem` and `VectorWave.problem` and forced on the manufactured problem): three reports on
-  `residual!` and two on `cache` at each entry, on Julia 1.13.5 with JET 0.13.7. Two are in
-  `check_box_density` (`function check_box_density(`), which runs once per cache, when
-  `cache(int, T)` builds it, and which `residual!` reaches through the cache: its two calls of
-  `box_coefficients` (`λ, slope = box_coefficients(` and `λ2, slope2 = box_coefficients(`), whose
-  `Val(D)` takes the runtime `D = components(problem)`; each call's result is asserted
-  `NTuple{2, T}`, so the checks after it infer. The third, on `residual!` alone, is the call through
-  the barrier `box_residual!(b, x, c, problem, Val(components(problem)), tc)`
-  (`return box_residual!(b, x, c, problem, Val(components(problem)), tc)`), dispatched at run time
-  one call below `residual!`, because `components(problem)` is a runtime integer. JET stops at this
-  dispatch, so while it stays the forced entries of the box scheme repeat the reports of the
-  unforced ones and do not see the forced row of `box_residual!`: with a forcing that returns its
-  value through `Base.inferencebarrier`, the count on `residual!` stays at three at the four forced
-  box-scheme entries, where it goes from none to two at the forced slab entries. On
-  GeometricIntegratorsBase 0.8 JET reports nothing on `cache(int, T)` at the eight entries, so its
-  eight checks are plain `@test`s. The eight checks on `residual!` of the testset
-  "JET: box scheme" in `test/quality/jet.jl` are `@test_broken` for these findings, so a fix
-  fails them as unexpected passes. Issue #70 tracks it.
-- kind: defect
-- found: 2026-11-15
-
 ### K62 · The B-spline slab integrator on the wave equation is stable only up to about `c·h/Δx = 1`.
 
 - location: `src/core/weak_form.jl`
@@ -594,14 +566,14 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `linear_solver = true` the step takes the same dense Jacobian from `jacobian_of`
   and factorises it in a dense `GeometricSolvers.LinearSolver` (`src/core/slab_integrator.jl`
   `J = jacobian_of((b, z) -> residual!(b, z, sol, params, int)`). The fixed-boundary network's
-  `LevenbergMarquardt` takes `ForwardDiff`'s `jacobian` of the residual as well
-  (`src/core/levenberg_marquardt.jl` `function jacobian_of(`). Under a B-spline ansatz with a
-  coupling that adds no lifting, a coefficient reaches only the residual rows of its own support,
-  so the matrix is sparse there and is stored and factorised dense. Under `HardConstraintLifting`,
-  `transform_field!` subtracts `(1 - t̂)` times the coefficient-dependent bottom correction from
-  every time row, so a coefficient with a nonzero bottom trace also reaches the rows outside its
-  temporal support; a sparse pattern for that coupling holds these entries too. A sparse Jacobian
-  is deferred to a follow-up task.
+  `LevenbergMarquardt` builds the same dense `ForwardDiff` Jacobian in place with a preallocated
+  `JacobianConfig` (`src/core/levenberg_marquardt.jl` `function _lm_residual_jacobian(`). Under
+  a B-spline ansatz with a coupling that adds no lifting, a coefficient reaches only the residual
+  rows of its own support, so the matrix is sparse there and is stored and factorised dense.
+  Under `HardConstraintLifting`, `transform_field!` subtracts `(1 - t̂)` times the
+  coefficient-dependent bottom correction from every time row, so a coefficient with a nonzero
+  bottom trace also reaches the rows outside its temporal support; a sparse pattern for that
+  coupling holds these entries too. A sparse Jacobian is deferred to a follow-up task.
 - kind: defect
 - found: 2026-10-31
 
@@ -613,17 +585,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   asks for about `10^17` points and throws `OutOfMemoryError` from `collect`, not an
   `ArgumentError` that names `xstep`. A bound on the memory of the grid is a design choice that
   the constructor does not make.
-- kind: defect
-- found: #85
-
-### K90 · The bubble fit builds its whole dictionary on every fit, also when it keeps its workspace.
-
-- location: `src/couplings/fixed_boundary.jl` `atoms = bubble_atoms(key, ST)`
-- evidence: `fit_bubble!` calls `bubble_atoms(key, ST)` before it decides whether to rebuild the
-  workspace, and uses the result there only to compare sizes and, on a rebuild, to store it; a fit
-  that keeps the workspace allocates an `nα nβ nγ × 3` matrix and discards it. The greedy fit of a
-  network builds its dictionary only inside its rebuild branch (`fit_network!`,
-  `src/initial_guess/orthogonal_greedy.jl:53-56`). The call is the same at `dd937ed`.
 - kind: defect
 - found: #85
 
@@ -674,14 +635,16 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - location: `src/core/levenberg_marquardt.jl` `function lm_problem(` (the `BlockEliminated` problem);
   GeometricSolvers 0.1.0's `BlockEliminated`, which calls the problem's `J` for the whole system
 - evidence: `LevenbergMarquardt(variable_projection = true)` eliminates the bubble's output block
-  by `BlockEliminated` on the square problem whose `J` is `jacobian_of`, the `ForwardDiff`
-  Jacobian of the whole slab residual. `BlockEliminated` solves the block again at every outer
+  by `BlockEliminated` on the square problem whose `J` is `_lm_residual_jacobian`, the in-place
+  `ForwardDiff` Jacobian of the whole slab residual (`src/core/levenberg_marquardt.jl`
+  `function _lm_residual_jacobian(`). `BlockEliminated` solves the block again at every outer
   trial and evaluates that Jacobian at every inner Newton step. Its inner stop is the larger of
   `10 eps ‖F_y⁰‖` and `‖F_o‖² / 2` of the outer residual. Late in a solve the second falls below
   the first, which a slab residual does not reach, and the inner loop then runs to its cap of 50
   steps: GeometricSolvers 0.1.0 takes a step that does not lower the inner residual and goes on.
-  Under the profiler, 88 % of a projected run (`Wave`, `:tsr`, `Continuation()`, cap 3, two steps)
-  is in `jacobian_of`, 85 % from the inner Newton loop. The two projected runs from
+  Under the profiler, 88 % of a projected run (`Wave`, `:tsr`, `Continuation()`, cap 3, two
+  steps) is in the whole-slab `ForwardDiff` Jacobian, 85 % from the inner Newton loop (profile of
+  2026-11-30, with `J` built by `jacobian_of`). The two projected runs from
   `Continuation()`, the guess of K52 (`Wave`, `h = 0.05`, two steps, cap 20; Julia 1.13.4, aarch64
   macOS, one run each), take 7.2 s (`:abg`) and 108.3 s (`:tsr`), where the hand-written solve
   took 3.0 s and 0.5 s. A copy of the inner loop that stops at the first step that does not lower
@@ -797,34 +760,17 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   439.5 kB (`Float64`, `VectorWave`, `WeakInitialAndBoundaryConditions()`, `(2, 12)`, 152 unknowns)
   more than at `b6369c2`. `jacobian_of` of a linear function of the same size allocates all but
   7.6 kB to 12.0 kB of it (2768 B and 428240 B in those two configurations), and
-  `GeometricSolvers.refactorize!!` 80 B. The held solver's field,
-  `Union{Nothing, GeometricSolvers.LinearSolver}` (`src/core/slab_integrator.jl`
-  `linear_solver::Union{Nothing, GeometricSolvers.LinearSolver}`), is read through the function
-  barrier `direct_solve!`, whose arguments are arrays, so its run-time dispatch adds no bytes to a
-  step. Each figure is the smallest `@allocated` of three runs on a built integrator after a first
-  run (Julia 1.13.4, GeometricSolvers 0.1.4, 1 BLAS thread, `--check-bounds=auto`,
-  MultisymplecticIntegrators `b6369c2` against `8863349`). A network direct step allocates less than
-  at `b6369c2` on E3b and E3c of `test/initial_guess/trained_hidden_layer.jl` and on the run of
-  `docs/src/elm.md`, measured on `96a4880`, before the barrier moved to the two solves.
+  `GeometricSolvers.refactorize!!` 80 B. The held solver's field `linear_solver::Union{Nothing, LS}`
+  (`src/core/slab_integrator.jl` `mutable struct SpaceTimeGalerkinCache{`) is concretely typed, so
+  `direct_solve!` incurs no run-time dispatch. Each figure is the smallest `@allocated` of three
+  runs on a built integrator after a first run (Julia 1.13.4, GeometricSolvers 0.1.4, 1 BLAS thread,
+  `--check-bounds=auto`, MultisymplecticIntegrators `b6369c2` against `8863349`). A network direct
+  step allocates less than at `b6369c2` on E3b and E3c of
+  `test/initial_guess/trained_hidden_layer.jl` and on the run of `docs/src/elm.md`, measured on
+  `96a4880`, before the barrier moved to the two solves.
 - kind: defect
-- found: 2026-12-04; a limit of the chosen form: the field's type is the user's decision P1, and
-  the direct step's Jacobian comes from `jacobian_of` by the decision of the direct mode's port to
-  GeometricSolvers
-
-### K102 · `jacobian_of` infers a `Union` that holds `Matrix{Any}`, because it calls `ForwardDiff.jacobian` with no `JacobianConfig`.
-
-- location: `src/core/levenberg_marquardt.jl` `function jacobian_of(`
-- evidence: `code_typed(MultisymplecticIntegrators.jacobian_of, (typeof(f!), Vector{Float64}, Int))`
-  with a trivial `f!` gives `Union{Matrix{Any}, Matrix{Float64}, Matrix{T} where
-  T<:ForwardDiff.Dual{…}}`: ForwardDiff selects its chunk at run time. The Levenberg–Marquardt
-  path and the direct linear step (`src/core/slab_integrator.jl`
-  `J = jacobian_of((b, z) -> residual!(b, z, sol, params, int)`) take their Jacobian from it, so
-  each factorisation of a direct run selects the chunk once at run time; its result goes to
-  `factorise_held`, which the held solver's field of abstract type dispatches at run time already.
-  A `JacobianConfig` with a fixed chunk is the fix (Julia 1.13.4, GeometricSolvers 0.1.3).
-- kind: defect
-- found: 2026-12-05; a limit of the chosen form for the direct step, whose Jacobian comes from
-  `jacobian_of` by the decision of the direct mode's port to GeometricSolvers
+- found: 2026-12-04; a limit of the chosen form: the direct step's Jacobian comes from `jacobian_of`
+  by the decision of the direct mode's port to GeometricSolvers
 
 ### K104 · A Newton step at `BigFloat` on the default of the symbolic, the network and the fixed-boundary slab throws, because GeometricSolvers' dense SVD takes only LAPACK element types.
 
@@ -1377,15 +1323,17 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: missing test
 - found: #127, the critic
 
-### K163 · The `bcs_function` of the example problems allocates at every call, and the lifts of the slab couplings call it once per time node.
+### K163 · The `bcs_function` of the example problems allocates arrays at every call.
 
-- location: `src/problems/lagrangian_problem.jl` `function field_side_data(`
-- evidence: `field_side_data` evaluates `u`, `v` and `w` of the exact solution at both ends per
-  call, and returns them as arrays. After a warm-up,
-  `@allocated` of one call is 672 bytes for `Wave.problem()` and `SineGordon.problem()` and 768
-  bytes for `LinearTransport.problem()` (Julia 1.13.5). The lifts of the hard-constraint lifting,
-  of the weak multipliers and of `SpatialELMAnsatz` under `Dirichlet()` and `InflowOutflow()` call
-  it at each time node of each residual evaluation.
+- location: `src/problems/lagrangian_problem.jl` `function field_side_data(`,
+  `src/problems/wave.jl` `function side_data(` and `bcs = function (t, p)`
+- evidence: `field_side_data` and the direct `Wave` and `VectorWave` boundary helpers evaluate
+  `u`, `v` and `w` of the exact solution at both ends per call and return them as freshly
+  allocated vectors. After a warm-up in a cold process (`--check-bounds=auto`, Julia 1.13.5, 1
+  BLAS thread), `@allocated` of one call is 384 bytes for `Wave.problem()`, 480 bytes for
+  `VectorWave.problem()`, 384 bytes for `SineGordon.problem()` and 672 bytes for
+  `LinearTransport.problem()`. The slab couplings and `SpatialELMAnsatz` pre-tabulate boundary
+  values in `slab_bottom!` once per step, so `bcs_function` is not called during `residual!`.
 - kind: defect
 - found: #127, the branch verifier
 
@@ -1402,6 +1350,33 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   list decides which conditions the ansatz accepts.
 - kind: defect
 - found: #132, the review
+
+### K175 · A `MethodOfLines` of a chain with no parameters under `gauge_check = false` throws `MethodError: no method matching zero(::Type{Any})`.
+
+- location: `src/core/roundoff.jl` `return eps(T) * norm((e.bound for e in b), p)`
+- evidence: `integrate(SineGordon.problem(timespan = (0, 0.1), timestep = 0.05),
+  MethodOfLines(NestedSymbolicAnsatz(NestedSymbolicChain(PolynomialLayer(1, 1)); ncells = 4),
+  Float64[]; gauge_check = false))` throws `MethodError: no method matching zero(::Type{Any})`
+  (Julia 1.13.5), with `derivatives = :forwarddiff` and with `derivatives = :symbolic`: the step's
+  round-off bound takes `norm` of a generator over the empty residual of a step with no unknowns,
+  and `norm` of an empty generator calls `zero` of its element type, which a generator does not
+  know. With `gauge_check = true` the cache refuses the chain first, with
+  `ArgumentError("gauge_nullity_audit: J must be non-empty")`. A fix refuses a chain with no
+  parameters in the constructor of `MethodOfLines`, or gives the bound of an empty residual as zero.
+- kind: defect
+- found: 2026-12-16, the edges of the symbolic derivatives of `NestedSymbolicAnsatz`
+
+### K174 · Under `Dirichlet()`, the field of a `NestedSymbolicAnsatz` is `NaN` on a finite span whose squared length overflows.
+
+- location: `src/ansatz/nested_symbolic.jl` `bubble = 4 * (x - a) * (b - x) / len^2`
+- evidence: the bubble `4(x − a)(b − x)/L²` and its slope square the length `L` before they divide
+  by it, so `L²` is `Inf` for `xspan = (0, 1e160)` in Float64 and `(0, 1f20)` in Float32. At
+  `x = b/3`, `field_state!` of `NestedSymbolicChain(Linear(1, 1))` with `θ = [0.5]` and
+  `xstep = b/100` gives `u = NaN` and `w = NaN`, with `derivatives = :forwarddiff` and with
+  `derivatives = :symbolic` (Julia 1.13.5). A fix divides each factor by `L` before the product,
+  `4 ((x − a)/L) ((b − x)/L)`.
+- kind: found late
+- found: 2026-12-16, the review of the symbolic derivatives of `NestedSymbolicAnsatz`
 
 ### K172 · The discrete Gauss-residual reduction in the 1D, 2D and 3D `LowVariationalCoupling` field solves swallows `NaN` residuals as `zero(T)`.
 
@@ -1436,13 +1411,104 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-16
 
-### K176 · The 1D generating-function couplings can store a particle at `x_b`, outside the half-open `xspan`.
+### K173 · `fit_parameters` throws on a `NestedSymbolicAnsatz` whose chain has only linear parameters.
+
+- location: `src/ansatz/nested_symbolic.jl` `function fit_parameters(ansatz::NestedSymbolicAnsatz`
+- evidence: the fit passes the chain's linear block to GeometricSolvers' `VariableProjection`
+  whenever that block is not empty, and a chain such as `NestedSymbolicChain(Linear(6, 1))` has
+  every parameter in it, so the outer problem has no variables. On `Wave.problem(timespan =
+  (0.0, 0.2), timestep = 0.1)` with `NestedSymbolicAnsatz(NestedSymbolicChain(Linear(6, 1));
+  x_boundary = Periodic(), modes = (1, 2, 3), ncells = 24, nq = 4)` and `start = ones(6)`
+  (Julia 1.13.5, GeometricSolvers 0.1.9):
+  `ArgumentError: iterate length must exceed inner dimension so outer variables are non-empty`.
+  The fit of such a chain is a linear weighted least-squares problem; the equal-DOF baseline of
+  `test/ansatz/moving_atoms.jl` solves it through the tangent map in the test. A fix solves an
+  all-linear chain without `VariableProjection`.
+- kind: defect
+- found: 2026-12-16, by the moving-atom ansatz's Pareto record
+
+### K176 · A problem of the doubled-field transport density accepts a component count other than 2.
+
+- location: `src/problems/lagrangian_problem.jl` `function LagrangianPDEProblem(density;`
+- evidence: `LagrangianPDEProblem(LinearTransport.density(); D = 1, …)` with one-component initial
+  data builds, and `integrate` with a `TensorBSplineAnsatz` and `CoefficientRestriction()` then
+  stops with `BoundsError: attempt to access Tuple{Float64} at index [2]`, because
+  `TransportDensity` reads `u[2]`. A `WarpedSplineAnsatz` with `TangentAdjoint()` stops the same
+  way. A check of `D == 2` for a `TransportDensity` when the problem is built would refuse it with
+  an `ArgumentError`.
+- kind: defect
+- found: #141
+
+### K177 · An integer `:x` placeholder in the parameters stops a space-dependent run with an `InexactError`.
+
+- location: `src/problems/lagrangian_density.jl` `@inline function point_parameters(params::NamedTuple{K}, x) where {K}`
+- evidence: `LinearLayer`'s parameters with `x = 0` in place of `x = 0.0` build a problem, and
+  `integrate` with a `TensorBSplineAnsatz` or a `WarpedSplineAnsatz` stops with
+  `InexactError: Int64(0.011571974033828952)`: `point_parameters` converts each quadrature node to
+  the type of the placeholder. The residual of a `WarpedSplineAnsatz` substitutes the node without
+  the conversion; its run stops in the momentum load of the first step. A check that `params.x`
+  is a floating-point number when the problem is built would refuse it with an `ArgumentError`.
+- kind: defect
+- found: #141
+
+### K178 · `WarpedSplineAnsatz` repeats the constructor of `CoMovingSplineAnsatz`, and its rigid warp is a second implementation of that ansatz.
+
+- location: `src/ansatz/warped_spline.jl` `function WarpedSplineAnsatz(; degree, ncells = nothing, xspan = nothing,`
+- evidence: the argument handling of `degree`, `ncells`, `xspan`, `xmesh` and `n` repeats that of
+  `src/ansatz/comoving_spline.jl` `function CoMovingSplineAnsatz(; degree, ncells = nothing, xspan = nothing,`
+  in about 55 lines, and the two copies already differ: only the warped one refuses a span whose
+  length `xspan[2] - xspan[1]` is not finite. A `WarpedSplineAnsatz` with `warp = Periodic()`,
+  `nwarp = 0` and `eps_alpha = 0` is the shift of a `CoMovingSplineAnsatz` on the same mesh: the
+  test "The rigid warp is the sibling" finds the slab residuals equal to 64 eps(T) and the fields
+  after 20 steps equal to 62 eps(T) in Float64 and 45 eps(T) in Float32. A shared constructor
+  helper would remove the copy, and the rigid warp could replace `CoMovingSplineAnsatz`; either
+  is a change of the sibling, outside #141.
+- kind: defect
+- found: #141
+
+### K179 · The shift of a `CoMovingSplineAnsatz` is a gauge direction that the solver chooses.
+
+- location: `src/ansatz/comoving_spline.jl`
+- evidence: on the doubled-field density `L = ψ(v₁ + c w₁)` of `LinearTransport` with `c = 1`,
+  `h = 0.1` and 20 steps, the case of `test/ansatz/comoving_spline.jl` at MSI `903f829`,
+  every step converges with `s_top = 1.99419` against the exact shift `c t = 2`; a second
+  implementation of the same slab, outside this repository, reaches `s_top = 1.99705`. The field
+  error is `≈ 2e-2` in both. With the adjoint restricted to the reference span, the shift's test
+  row is empty, and the truncated-SVD Newton step picks the shift by its minimum norm, so its value
+  follows the solver and not the equation. `TangentAdjoint` on a `WarpedSplineAnsatz` with a
+  `Periodic()` warp and `nwarp = 0` replaces that row by the dynamic-orthogonality gauge and tracks
+  `c t`.
+- kind: defect
+- found: 2026-12-14
+
+### K180 · `solve_output_layer!` allocates on every call, mostly inside `ldiv!` and partly inside `qr!`.
+
+- location: `src/initial_guess/trained_hidden_layer.jl` `ldiv!(f.weights, F, f.rhs)`
+- evidence: the solve writes into the preallocated `f.qr_features` and `f.weights`, but
+  `ldiv!(Y, ::Factorization, B)` (`LinearAlgebra/src/factorization.jl:167`, Julia 1.13.5) copies
+  `B` and allocates further workspace for a tall `B`, and `qr!(f.qr_features, ColumnNorm())`
+  allocates the pivoting workspace. Warm `@allocated` in a cold process under
+  `--check-bounds=auto`, Julia 1.13.5, on the `TrainedHiddenLayer` fit of `Wave` with `N = 256`
+  sample points and `D = 1`:
+
+  | element type | `S` | `solve_output_layer!` | `qr!` alone | `ldiv!` alone |
+  |:--|--:|--:|--:|--:|
+  | `Float64` | 8 | 54,480 B | 2,912 B | 51,568 B |
+  | `Float64` | 20 | 58,464 B | 6,688 B | 51,776 B |
+  | `Float32` | 8 | 23,376 B | 1,536 B | 21,840 B |
+  | `Float32` | 20 | 50,400 B | 3,536 B | 46,864 B |
+
+  LAPACK `geqp3!`, `ormqr!` and `trsm!` calls on buffers that `TrainedFit` holds would remove both.
+- kind: defect
+- found: 2026-12-17, the critic; a limit of the `qr!(buf, ColumnNorm())` form in the `TrainedHiddenLayer` preallocated QR scratch requirement
+
+### K183 · The 1D generating-function couplings can store a particle at `x_b`, outside the half-open `xspan`.
 
 - location: `src/couplings/vlasov_genfun.jl` `X[p] = f.x_a + mod(x1 - f.x_a, f.L)`
 - evidence: `mod(-1e-20, 1.0) == 1.0`, so a step that ends a hair left of `x_a` stores
   `x_a + L == x_b`, and the docstring of `integrate` says the positions are wrapped into `xspan`.
   On a field with `x_a = 0`, `L = 17`, `M._store_particle!` of the 1D method gives `x = 17.0` for
   `x1 = -1e-18`. The 2D and 3D method of the same name maps such a position to `x_a`; the same
-  guard, `y < f.x_a + f.L ? y : f.x_a`, closes the 1D line.
+  guard, `y == f.x_a + f.L ? f.x_a : y`, closes the 1D line.
 - kind: found late
 - found: 2026-12-17

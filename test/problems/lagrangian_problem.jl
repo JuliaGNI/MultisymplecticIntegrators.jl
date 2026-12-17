@@ -445,4 +445,40 @@ include("../helpers/testsetup.jl")
         @test energy isa T
         @test energy != zero(T)
     end
+
+    @testset "field_exact evaluates once per spatial point" for T in (Float64, Float32)
+        calls = Ref(0)
+        f_vec(t, x, p) = begin
+            calls[] += 1
+            (sin(x + t), cos(x - t))
+        end
+        g_vec = field_exact(f_vec, 2)
+        pts = collect(range(zero(T), one(T); length = 7))
+        calls[] = 0
+        out = g_vec(T(0.25), pts, NamedTuple())
+        @test calls[] == length(pts)
+        @test out isa Vector{T}
+        @test length(out) == 2 * length(pts)
+        @test out[1:7] ≈ sin.(pts .+ T(0.25)) rtol = 8 * eps(T)
+        @test out[8:14] ≈ cos.(pts .- T(0.25)) rtol = 8 * eps(T)
+        # Scalar point evaluates f once (not D times)
+        calls[] = 0
+        out_s = g_vec(T(0.25), T(0.4), NamedTuple())
+        @test calls[] == 1
+        @test out_s isa Vector{T}
+        @test out_s ≈ T[sin(T(0.65)), cos(T(0.15))] rtol = 8 * eps(T)
+        # Scalar-returning closed form broadcasts across D components with one call per point
+        f_sca(t, x, p) = (calls[] += 1; sin(x + t))
+        g_sca = field_exact(f_sca, 3)
+        calls[] = 0
+        out_b = g_sca(T(0.25), pts, NamedTuple())
+        @test calls[] == length(pts)
+        @test out_b isa Vector{T}
+        @test out_b[1:7] == out_b[8:14] == out_b[15:21]
+        # Empty vector calls f zero times
+        calls[] = 0
+        out_e = g_vec(T(0.25), T[], NamedTuple())
+        @test calls[] == 0
+        @test isempty(out_e)
+    end
 end

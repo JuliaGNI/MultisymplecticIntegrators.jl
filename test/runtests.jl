@@ -48,13 +48,16 @@ const TESTS = [
     ],
     "ansatz" => [
         "Co-moving spline ansatz" => "ansatz/comoving_spline.jl",
+        "Warped spline ansatz" => "ansatz/warped_spline.jl",
         "Symbolic ansatz" => "ansatz/symbolic.jl",
         "Network ansatz" => "ansatz/network.jl",
         "Network ansatz: cases" => "ansatz/network_cases.jl",
         "Spatial ELM ansatz" => "ansatz/spatial_elm.jl",
         "Variational functional tensor train" => "ansatz/variational_ftt.jl",
+        "Zoom-composed ansatz" => "ansatz/zoom_composed.jl",
         "Rational-Chebyshev KvH ansatz" => "ansatz/rational_chebyshev_kvh.jl",
-        "Nested symbolic ansatz" => "ansatz/nested_symbolic.jl"
+        "Nested symbolic ansatz" => "ansatz/nested_symbolic.jl",
+        "Moving-atom ansatz" => "ansatz/moving_atoms.jl"
     ],
     "couplings" => [
         "Weak multipliers" => "couplings/weak_multipliers.jl",

@@ -1,11 +1,15 @@
 """
     MethodOfLines(ansatz::NestedSymbolicAnsatz, parameters::AbstractVector;
         anchor = :kinetic, μ = 0, gauge_check = true) <: SpaceTimeMethod
+    MethodOfLines(ansatz::MovingAtomAnsatz, parameters::AbstractVector;
+        anchor = :kinetic, μ = 0, gauge_check = true) <: SpaceTimeMethod
 
 The method of lines of a [`NestedSymbolicAnsatz`](@ref): the field `u(t, x) = chain(embed(x); θ(t))`
 with the chain's flat parameters `θ` as the unknowns of time, `θ` linear in time on each step, a
-midpoint discrete action and momentum matching through the discrete Legendre transform.
-`parameters` are the initial parameters `θ⁰`, and [`integrate`](@ref) advances them.
+midpoint discrete action and momentum matching through the discrete Legendre transform; or of a
+[`MovingAtomAnsatz`](@ref), whose amplitudes, centres and widths, or a breather's `(A, η)`, are the
+unknowns `θ` of the same step. `parameters` are the initial parameters `θ⁰`, and
+[`integrate`](@ref) advances them.
 
 # The step
 
@@ -19,8 +23,9 @@ L̄(θ, θ̇, t) = \\sum_r w_r \\left[L(u_r, v_r, w_r, p(x_r)) + f(t, x_r) \\cdo
 where `u_r = u(x_r; θ)`, `v_r = ∂u/∂θ(x_r; θ) θ̇` and `w_r = ∂ₓu(x_r; θ)` at the nodes `x_r` and
 weights `w_r` of the ansatz's rule, `p(x_r)` the problem's parameters at `x_r` as
 [`point_parameters`](@ref) gives them, and `f` the problem's forcing, zero where it has none. The
-anchor `A` acts on the indices `J` of the chain's nonlinear block, all parameters but those of a
-linear last layer:
+anchor `A` acts on the indices `J` of the ansatz's nonlinear block: all parameters of a chain but
+those of a linear last layer, the centres and the widths of Gaussian atoms, and both parameters of
+a breather:
 
 - `anchor = :kinetic`: `A = ½ μ Σ_{j∈J} θ̇ⱼ²`;
 - `anchor = :positional`: `A = −½ μ Σ_{j∈J} (θⱼ − θ⁰ⱼ)²`.
@@ -30,14 +35,24 @@ At `μ = 0`, or with an empty nonlinear block, the anchor has no effect. A step 
 `p₀ = ∂L̄/∂θ̇(θ⁰, θ̇⁰, t₀)`, where `θ̇⁰` is the weighted least-squares solution of
 `∂u/∂θ(x_r; θ⁰) θ̇⁰ = v₀(x_r)` at the nodes of the rule, the projection of the problem's initial
 velocity onto the tangent space. The guess of a step is `2θₙ − θₙ₋₁`, and `θ⁰ + h θ̇⁰` for the
-first. Every derivative is ForwardDiff's.
+first.
+
+The first derivatives of a nested symbolic chain at a node, in its input and in its flat
+parameters, are those that the keyword `derivatives` of [`NestedSymbolicAnsatz`](@ref) selects: a
+forward-mode pass of ForwardDiff for `:forwarddiff`, and the kernels of SymbolicNeuralNetworks that
+its constructor builds for `:symbolic`; those of a [`MovingAtomAnsatz`](@ref) are ForwardDiff's.
+The two selections agree to round-off and never bit for bit, two builds of one chain's
+kernels can differ in the order of the terms of their sums (K59 in `KNOWN_ISSUES.md`), and the two
+selections differ outside the domain of a function of the chain, where the kernels return `NaN`
+and ForwardDiff throws a `DomainError`. Every higher derivative is ForwardDiff's over them: the
+gradients of the action and of the averaged Lagrangian and the Jacobian of the step equation.
 
 # The solve
 
 The default solver is GeometricSolvers' `Newton` with an LU linear solve, `Backtracking` and the
 Jacobian of the step equation by ForwardDiff, at the [`default_options`](@ref) of the method, whose
 `f_abstol` the solve of a step raises by the [`roundoff_bound`](@ref) of its step equation at the
-guess. The bound evaluates the chain in [`RunningError`](@ref) arithmetic, which has no method for
+guess. The bound evaluates the field in [`RunningError`](@ref) arithmetic, which has no method for
 the piecewise and rounding functions, such as `mod2pi`, nor for the functions of other modules: a
 chain that calls one runs at a tolerance that the caller names, which turns the bound off (see
 [`roundoff_bounded`](@ref)). A step has converged where its solve passes the residual test,
@@ -55,13 +70,23 @@ The solution of a step holds `u` and `w` of `θₙ₊₁`, and `v = ∂u/∂θ(�
 [`xgrid`](@ref), component-major. The trace of a step, which [`top_trace`](@ref) gives, is the
 step's midpoint state `(u, v, w)` of `(θₘ, θ̇)` at the nodes of the rule, with the energy of the
 anchor as `anchor`: `½ μ Σ_{j∈J} θ̇ⱼ²` for the kinetic anchor and `½ μ Σ_{j∈J} (θⱼ − θ⁰ⱼ)²` for the
-positional one, at the midpoint. [`energy_error`](@ref) reads it.
+positional one, at the midpoint, and the midpoint parameters `θₘ` as `θ`.
+[`energy_error`](@ref) reads it. The overlap of moving atoms is monitored from `θ`: the singular
+values of their equilibrated mass at `θₘ`, [`atom_mass`](@ref), which
+[`legendre_nondegeneracy`](@ref) gives, and the collapse of an amplitude by
+[`atom_amplitude`](@ref).
 
 # The checks
 
 The constructor throws an `ArgumentError` for parameters of another length than the chain's, for
 a parameter that is not finite, for a `μ` that is negative or not finite, each as the `Float64`
-that the method stores, and for an `anchor` other than `:kinetic` and `:positional`. The cache,
+that the method stores, and for an `anchor` other than `:kinetic` and `:positional`. For a
+[`MovingAtomAnsatz`](@ref) it throws an `ArgumentError` for parameters of another length than the
+ansatz's, for an entry that is not a real number or is a `Bool`, before the conversion to
+`Float64`, and, after it, for a parameter that is not finite, a Gaussian width that is not
+positive and a breather's `η` that is not positive; its cache throws a `DimensionMismatch` for a
+problem of more than one component, and repeats the checks of finiteness and positivity on the
+parameters in the element type of the problem. The cache,
 which `GeometricIntegrator` and [`integrate`](@ref) build, throws a `DimensionMismatch` where the
 chain's output dimension differs from the problem's components or its input dimension from the
 embedding's, and an `ArgumentError` for `Periodic()`
@@ -72,9 +97,13 @@ data of `u` at a time `t₀ + n h` of the run, `n = 0, …, ntime(problem)`, exc
 nullity above zero. The gauge check evaluates the tangent map in `Float64` whatever the element type
 of the problem, scales each nonzero column to unit norm, and counts the singular values at most
 `1e-11` times the largest, as [`gauge_nullity_audit`](@ref) does: a gauge is a property of the
-chain, not of the precision or of the amplitude of the field. A zero column counts as a gauge.
+ansatz, not of the precision or of the amplitude of the field. A zero column counts as a gauge.
+For moving atoms the check refuses coincident atoms, a zero amplitude, a breather of zero
+amplitude and a width far below the spacing of the nodes, and does not refuse a near overlap,
+which the trace's `θ` monitors.
 """
-struct MethodOfLines{A <: NestedSymbolicAnsatz, L} <: SpaceTimeMethod
+struct MethodOfLines{A <: Union{NestedSymbolicAnsatz, MovingAtomAnsatz}, L} <:
+       SpaceTimeMethod
     ansatz::A
     parameters::Vector{Float64}
     layout::L
@@ -84,14 +113,21 @@ struct MethodOfLines{A <: NestedSymbolicAnsatz, L} <: SpaceTimeMethod
     gauge_check::Bool
 end
 
-function MethodOfLines(ansatz::NestedSymbolicAnsatz, parameters::AbstractVector;
-        anchor = :kinetic, μ::Real = 0, gauge_check::Bool = true)
+# The anchor's weight as the Float64 that the method stores, after the checks of the anchor and of
+# its weight.
+function anchor_weight(anchor, μ::Real)
     (anchor === :kinetic || anchor === :positional) ||
         throw(ArgumentError("anchor must be :kinetic or :positional, got $(repr(anchor))"))
     # the checks read the stored Float64 values, which a finite wider number can overflow
     weight = Float64(μ)
     (isfinite(weight) && weight ≥ 0) ||
         throw(ArgumentError("μ must be finite and non-negative, got $(μ)"))
+    return weight
+end
+
+function MethodOfLines(ansatz::NestedSymbolicAnsatz, parameters::AbstractVector;
+        anchor = :kinetic, μ::Real = 0, gauge_check::Bool = true)
+    weight = anchor_weight(anchor, μ)
     layout, partition = chain_layout(ansatz.chain, Float64)
     length(parameters) == length(layout) ||
         throw(ArgumentError("the chain has $(length(layout)) parameters, got " *
@@ -100,6 +136,23 @@ function MethodOfLines(ansatz::NestedSymbolicAnsatz, parameters::AbstractVector;
     all(isfinite, θ0) ||
         throw(ArgumentError("the parameters must be finite, got $(parameters)"))
     return MethodOfLines(ansatz, θ0, layout, partition.nonlinear, anchor, weight,
+        gauge_check)
+end
+
+# The moving-atom ansatz reads its flat parameters, so its layout is `nothing`.
+function MethodOfLines(ansatz::MovingAtomAnsatz, parameters::AbstractVector;
+        anchor = :kinetic, μ::Real = 0, gauge_check::Bool = true)
+    weight = anchor_weight(anchor, μ)
+    n = atom_parameters(ansatz)
+    length(parameters) == n ||
+        throw(ArgumentError("the moving-atom ansatz has $(n) parameters, got " *
+                            "$(length(parameters))"))
+    all(θ -> θ isa Real && !(θ isa Bool), parameters) ||
+        throw(ArgumentError("the parameters must be real numbers other than Bool, got " *
+                            "$(parameters)"))
+    θ0 = Vector{Float64}(parameters)
+    check_atom_parameters(ansatz, θ0, parameters, "")
+    return MethodOfLines(ansatz, θ0, nothing, atom_nonlinear(ansatz), anchor, weight,
         gauge_check)
 end
 
@@ -154,10 +207,14 @@ tag_level(::Type{MethodOfLinesTag{L}}) where {L} = L
 ≺(::Type, ::Type{<:MethodOfLinesTag}) = true
 ≺(::Type{<:MethodOfLinesTag}, ::Type) = false
 
-# The state of the field at one point, `x`, by one forward-mode pass of two partials: `u`, its slope
-# `w = ∂ₓu` and its velocity `v = ∂u/∂θ θ̇`, with the parameters `ps` seeded by `seeded_parameters`
-# under the same tag.
-@inline function node_state(ansatz::NestedSymbolicAnsatz, ps, x::S, span,
+# The ansatz whose first derivatives at a node are ForwardDiff's: a nested symbolic chain without
+# kernels, and the moving atoms.
+const ForwardDiffAnsatz = Union{ForwardDiffNestedAnsatz, MovingAtomAnsatz}
+
+# The state of the field at one point, `x`: `u`, its slope `w = ∂ₓu` and its velocity
+# `v = ∂u/∂θ θ̇`, with the parameters `ps` of `seeded_parameters`. With ForwardDiff's derivatives,
+# one forward-mode pass of two partials, with the parameters seeded under the same tag.
+@inline function node_state(ansatz::ForwardDiffAnsatz, ps, x::S, span,
         ::Type{TT}) where {S, TT}
     out = nested_field(ansatz, ps, Dual{TT}(x, one(S), zero(S)), span)
     u = [value(TT, o) for o in out]
@@ -166,12 +223,41 @@ tag_level(::Type{MethodOfLinesTag{L}}) where {L} = L
     return u, v, w
 end
 
-# The parameters `θ`, seeded with the direction `θ̇` in the second partial, unflattened into the
-# chain's layout.
-function seeded_parameters(layout, θ::AbstractVector, θ̇::AbstractVector, ::Type{S},
-        ::Type{TT}) where {S, TT}
+# With the symbolic derivatives, the chain's value `c`, its derivative `∂c/∂input` in the input and
+# `∂c/∂θ` in the flat parameters from the kernels, and the chain rule of the embedding,
+# `u = B c`, `w = B′ c + B ∂c/∂input · input′` and `v = B ∂c/∂θ · θ̇`.
+@inline function node_state(ansatz::KernelNestedAnsatz, ps, x::S, span, ::Type) where {S}
+    θ, θ̇ = ps
+    input, slope, B, B′ = nested_embedding(ansatz, x, span)
+    c = ansatz.kernels.value(input, θ)
+    cx = ansatz.kernels.slope(input, θ)
+    cθ = ansatz.kernels.gradient(input, θ)
+    u = [B * c[d] for d in eachindex(c)]
+    w = [embedded_slope(ansatz.x_boundary, B, B′, c[d], row_dot(cx, d, slope))
+         for d in eachindex(c)]
+    v = [B * row_dot(cθ, d, θ̇) for d in eachindex(c)]
+    return u, v, w
+end
+
+# The slope `w` of one component from the chain's value `c` and its derivative `cx` in `x`:
+# `B′ c + B cx` under `Dirichlet()`, and `cx` alone where `B = 1` and `B′ = 0`, so that a value
+# that overflows leaves the slope finite, as under ForwardDiff.
+embedded_slope(::Dirichlet, B, B′, c, cx) = B′ * c + B * cx
+embedded_slope(::Union{Free, Periodic}, B, B′, c, cx) = cx
+
+# The parameters `θ` with the direction `θ̇` in the form that `node_state` reads: with ForwardDiff's
+# derivatives, `θ` seeded with `θ̇` in the second partial, unflattened into the chain's layout, or
+# flat where the layout is `nothing`; with the symbolic ones, the flat `θ` and `θ̇` in the element
+# type `S`, `θ` with its partials.
+function seeded_parameters(::ForwardDiffAnsatz, layout, θ::AbstractVector,
+        θ̇::AbstractVector, ::Type{S}, ::Type{TT}) where {S, TT}
     seeded = [Dual{TT}(S(θ[i]), zero(S), S(θ̇[i])) for i in eachindex(θ)]
-    return unflatten(layout, seeded)
+    return layout === nothing ? seeded : unflatten(layout, seeded)
+end
+
+function seeded_parameters(::KernelNestedAnsatz, layout, θ::AbstractVector,
+        θ̇::AbstractVector, ::Type{S}, ::Type) where {S}
+    return [S(θ[i]) for i in eachindex(θ)], [S(θ̇[i]) for i in eachindex(θ̇)]
 end
 
 # The density at one node, as a sum of its components for a density of one component at a time,
@@ -220,7 +306,7 @@ function averaged_lagrangian(method::MethodOfLines, problem::LagrangianPDEProble
     TT = StateTag
     a = ansatz(method)
     span = xspan(problem)
-    ps = seeded_parameters(method.layout, θ, θ̇, S, TT)
+    ps = seeded_parameters(a, method.layout, θ, θ̇, S, TT)
     total = zero(S)
     for r in eachindex(nodes)
         u, v, w = node_state(a, ps, S(nodes[r]), span, TT)
@@ -310,21 +396,42 @@ point and component, component-major, and a column per parameter, in the element
 """
 function tangent_map(method::MethodOfLines, problem::LagrangianPDEProblem,
         nodes::AbstractVector, θ::AbstractVector{S}) where {S}
-    a = ansatz(method)
     D = components(problem)
+    J = zeros(S, D * length(nodes), length(θ))
+    tangent_map!(J, ansatz(method), method.layout, nodes, θ, map(S, xspan(problem)))
+    return J
+end
+
+# With ForwardDiff's derivatives, the column `j` is the velocity of the direction `eⱼ`.
+function tangent_map!(J::AbstractMatrix, a::ForwardDiffAnsatz, layout, nodes,
+        θ::AbstractVector{S}, span) where {S}
     n = length(nodes)
-    span = map(S, xspan(problem))
     TT = StateTag
-    J = zeros(S, D * n, length(θ))
     for j in eachindex(θ)
         direction = zeros(S, length(θ))
         direction[j] = one(S)
-        ps = seeded_parameters(method.layout, θ, direction, S, TT)
+        ps = seeded_parameters(a, layout, θ, direction, S, TT)
         for i in 1:n
             _, v, _ = node_state(a, ps, S(nodes[i]), span, TT)
-            for d in 1:D
+            for d in eachindex(v)
                 J[(d - 1) * n + i, j] = v[d]
             end
+        end
+    end
+    return J
+end
+
+# With the symbolic derivatives, the row of a node and a component is `B ∂c/∂θ`, from one call of
+# the kernel per node.
+function tangent_map!(J::AbstractMatrix, a::KernelNestedAnsatz, layout, nodes,
+        θ::AbstractVector{S}, span) where {S}
+    n = length(nodes)
+    for i in 1:n
+        input, _, B, _ = nested_embedding(a, S(nodes[i]), span)
+        cθ = a.kernels.gradient(input, θ)
+        for j in axes(cθ, 2), d in axes(cθ, 1)
+
+            J[(d - 1) * n + i, j] = B * cθ[d, j]
         end
     end
     return J
@@ -340,7 +447,7 @@ function field_state!(u::AbstractVector, v::AbstractVector, w::AbstractVector,
         θ, θ̇) where {T}
     a = ansatz(method)
     TT = StateTag
-    ps = seeded_parameters(method.layout, θ, θ̇, T, TT)
+    ps = seeded_parameters(a, method.layout, θ, θ̇, T, TT)
     n = length(points)
     span = xspan(problem)
     for i in 1:n
@@ -380,6 +487,7 @@ mutable struct MethodOfLinesCache{ST} <: IntegratorCache{ST}
     trace_u::Vector{ST}
     trace_v::Vector{ST}
     trace_w::Vector{ST}
+    trace_θ::Vector{ST}
     anchor::ST
     iterations::Vector{Int}
     residuals::Vector{ST}
@@ -396,10 +504,11 @@ end
 
 The checks of the problem against the method that the cache runs, before it reads the initial
 data: the chain's dimensions, the span of a periodic rule and the side data of a Dirichlet ansatz
-at every time of the run.
+at every time of the run; for a moving-atom ansatz, its one component and its parameters in the
+element type of the problem.
 """
 function check_method_of_lines(problem::LagrangianPDEProblem{T},
-        method::MethodOfLines) where {T}
+        method::MethodOfLines{<:NestedSymbolicAnsatz}) where {T}
     a = ansatz(method)
     check_nested_chain(a, problem)
     if a.x_boundary isa Periodic
@@ -420,6 +529,21 @@ function check_method_of_lines(problem::LagrangianPDEProblem{T},
     end
     return nothing
 end
+
+# The checks of a moving-atom ansatz: one component, and the stored parameters finite, with
+# positive widths or a positive η, in the element type of the problem.
+function check_method_of_lines(problem::LagrangianPDEProblem{T},
+        method::MethodOfLines{<:MovingAtomAnsatz}) where {T}
+    a = ansatz(method)
+    check_atom_components(a, problem)
+    θ = convert(Vector{T}, method.parameters)
+    check_atom_parameters(a, θ, θ, " in $(T)")
+    return nothing
+end
+
+# The noun of the start check's message: a gauge of the chain, or of the moving-atom ansatz.
+gauge_noun(::NestedSymbolicAnsatz) = "a gauge of the chain"
+gauge_noun(::MovingAtomAnsatz) = "a gauge of the moving-atom ansatz"
 
 """
     check_gauge(method, problem, nodes, θ0)
@@ -442,7 +566,8 @@ function check_gauge(method::MethodOfLines, problem::LagrangianPDEProblem, nodes
     nullity = gauge_nullity_audit(J; rtol = 1e-11).nullity
     nullity == 0 ||
         throw(ArgumentError("the tangent map ∂u/∂θ at the initial parameters has nullity " *
-                            "$(nullity) at the nodes of the rule: a gauge of the chain"))
+                            "$(nullity) at the nodes of the rule: " *
+                            gauge_noun(ansatz(method))))
     return nothing
 end
 
@@ -467,7 +592,7 @@ function Cache{ST}(problem::LagrangianPDEProblem{T}, method::MethodOfLines;
     S(values) = Vector{ST}(values)
     return MethodOfLinesCache{ST}(S(nodes), S(weights), S(collect(xgrid(problem))), S(θ0),
         S(θ̇0), S(p0), S(θ0), S(p0), S(θ0), S(θ0 .+ h .* θ̇0),
-        zeros(ST, D * n), zeros(ST, D * n), zeros(ST, D * n), zero(ST),
+        zeros(ST, D * n), zeros(ST, D * n), zeros(ST, D * n), zeros(ST, length(θ0)), zero(ST),
         Int[], ST[], ST[], ST[], Bool[], 0, ST[], ST[])
 end
 
@@ -493,6 +618,7 @@ function reset!(c::MethodOfLinesCache)
     fill!(c.trace_u, 0)
     fill!(c.trace_v, 0)
     fill!(c.trace_w, 0)
+    fill!(c.trace_θ, 0)
     c.anchor = zero(c.anchor)
     empty!(c.iterations)
     empty!(c.residuals)
@@ -520,10 +646,11 @@ end
     top_trace(cache::MethodOfLinesCache)
 
 The trace of the last step: its midpoint state `(u, v, w)` at the nodes of the ansatz's rule,
-component-major, and the energy of the anchor at the midpoint as `anchor`.
+component-major, the energy of the anchor at the midpoint as `anchor`, and the midpoint parameters
+`θₘ = (θₙ + θₙ₊₁)/2` as `θ`, zero in a new or reset cache.
 """
 function top_trace(c::MethodOfLinesCache)
-    return (u = c.trace_u, v = c.trace_v, w = c.trace_w, anchor = c.anchor)
+    return (u = c.trace_u, v = c.trace_v, w = c.trace_w, anchor = c.anchor, θ = c.trace_θ)
 end
 
 # The midpoint time of the step that `sol` ends, read only where the problem has a forcing, so that
@@ -652,6 +779,7 @@ function update!(sol, params, x::AbstractVector,
     θ̇ = (x .- c.θ) ./ h
     θm = (c.θ .+ x) ./ 2
     field_state!(c.trace_u, c.trace_v, c.trace_w, m, p, c.nodes, θm, θ̇)
+    copyto!(c.trace_θ, θm)
     c.anchor = anchor_energy(m, eltype(c.θ)(m.μ), θm, θ̇, c.θ0)
     field_state!(sol.u, sol.v, sol.w, m, p, c.grid, x, θ̇)
     copyto!(c.previous, c.θ)

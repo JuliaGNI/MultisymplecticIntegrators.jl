@@ -152,8 +152,8 @@ and `right` hold the field and its parameter Jacobian at the four boundary sets:
 tables of the slab's quadrature, and `output` and `trace` evaluate the trace basis' space basis at
 the output grid and at the nodes of the space rule. The six evaluators of the ansatz write into
 the scratch buffers `ubuf` to `Juxbuf`, so a call of `slab_field!`, `slab_weak_form!` or
-`top_values!` allocates nothing; `lambda_bottom`, `lambda_top`, `mu_left` and `mu_right` hold the
-multipliers' values at the nodes of the rule.
+`top_values!` allocates nothing; `lambda_top`, `mu_left` and `mu_right` hold the multipliers'
+values at the nodes of the rule.
 """
 struct SymbolicSlab{ST, T, A <: SymbolicAnsatz{T}}
     ansatz::A
@@ -182,7 +182,6 @@ struct SymbolicSlab{ST, T, A <: SymbolicAnsatz{T}}
     Jubuf::Matrix{ST}
     Jutbuf::Matrix{ST}
     Juxbuf::Matrix{ST}
-    lambda_bottom::Matrix{ST}
     lambda_top::Matrix{ST}
     mu_left::Matrix{ST}
     mu_right::Matrix{ST}
@@ -211,7 +210,7 @@ function ansatz_data(a::SymbolicAnsatz{T}, problem::LagrangianPDEProblem,
         PointEvaluation(xb, tabulation.space.node),
         zeros(ST, D), zeros(ST, D), zeros(ST, D),
         zeros(ST, D, np), zeros(ST, D, np), zeros(ST, D, np),
-        zeros(ST, qx, D), zeros(ST, qx, D), zeros(ST, qt, D), zeros(ST, qt, D))
+        zeros(ST, qx, D), zeros(ST, qt, D), zeros(ST, qt, D))
 end
 
 """
@@ -256,8 +255,10 @@ trace_evaluation(s::SymbolicSlab) = s.trace
 # per point: the space nodes at `t̂ = 0` and `t̂ = 1`, and the time nodes at either end of `xspan`.
 function edge!(u::AbstractMatrix{ST}, J::AbstractArray{ST, 3}, s::SymbolicSlab{ST},
         points) where {ST}
+    a = s.ansatz
     for (k, (t̂, x)) in enumerate(points)
-        evaluate_at!(s, t̂, x)
+        a.u(s.ubuf, s.params, t̂, x)
+        a.Ju(s.Jubuf, s.params, t̂, x)
         for d in axes(u, 2)
             u[k, d] = s.ubuf[d]
             for i in axes(J, 3)
@@ -289,7 +290,7 @@ function slab_field!(
     for i in 1:np
         s.params[i] = x[i]
     end
-    hh = convert(ST, h)
+    inv_hh = inv(convert(ST, h))
     tq, xq = s.tabulation.time, s.tabulation.space
     qt, qx = nquadrature(tq), nquadrature(xq)
     for q in 1:qt, r in 1:qx
@@ -297,11 +298,11 @@ function slab_field!(
         evaluate_at!(s, tq.node[q], xq.node[r])
         for d in 1:D
             u[q, r, d] = s.ubuf[d]
-            v[q, r, d] = s.utbuf[d] / hh
+            v[q, r, d] = s.utbuf[d] * inv_hh
             w[q, r, d] = s.uxbuf[d]
             for i in 1:np
                 s.Ju[q, r, d, i] = s.Jubuf[d, i]
-                s.Jv[q, r, d, i] = s.Jutbuf[d, i] / hh
+                s.Jv[q, r, d, i] = s.Jutbuf[d, i] * inv_hh
                 s.Jw[q, r, d, i] = s.Juxbuf[d, i]
             end
         end
@@ -319,20 +320,21 @@ function slab_weak_form!(s::SymbolicSlab{ST}, ∂u, ∂v, ∂w, h) where {ST}
     residual = s.residual
     fill!(residual, zero(ST))
     tq, xq = s.tabulation.time, s.tabulation.space
+    qt, qx = nquadrature(tq), nquadrature(xq)
     D = size(s.u, 3)
     hh = convert(ST, h)
     for i in eachindex(residual)
-        total = zero(ST)
-        for q in 1:nquadrature(tq), r in 1:nquadrature(xq)
+        for d in 1:D, r in 1:qx
 
-            ω = tq.weight[q] * xq.weight[r]
-            for d in 1:D
-                total += ω * (∂u[q, r, d] * s.Ju[q, r, d, i] +
-                          ∂v[q, r, d] * s.Jv[q, r, d, i] +
-                          ∂w[q, r, d] * s.Jw[q, r, d, i])
+            xwr = hh * xq.weight[r]
+            acc = zero(ST)
+            for q in 1:qt
+                acc += tq.weight[q] * (∂u[q, r, d] * s.Ju[q, r, d, i] +
+                        ∂v[q, r, d] * s.Jv[q, r, d, i] +
+                        ∂w[q, r, d] * s.Jw[q, r, d, i])
             end
+            residual[i] += xwr * acc
         end
-        residual[i] = hh * total
     end
     return nothing
 end
@@ -361,16 +363,20 @@ the slab's `h`.
 """
 function top_values!(u::AbstractMatrix{ST}, v::AbstractMatrix{ST}, w::AbstractMatrix{ST},
         s::SymbolicSlab{ST}, evaluation::PointEvaluation, h) where {ST}
-    hh = convert(ST, h)
+    a = s.ansatz
+    inv_hh = inv(convert(ST, h))
     D = size(u, 2)
     fill!(u, zero(ST))
     fill!(v, zero(ST))
     fill!(w, zero(ST))
     for i in eachindex(evaluation.points)
-        evaluate_at!(s, one(ST), convert(ST, evaluation.points[i]))
+        xr = convert(ST, evaluation.points[i])
+        a.u(s.ubuf, s.params, one(ST), xr)
+        a.ut(s.utbuf, s.params, one(ST), xr)
+        a.ux(s.uxbuf, s.params, one(ST), xr)
         for d in 1:D
             u[i, d] = s.ubuf[d]
-            v[i, d] = s.utbuf[d] / hh
+            v[i, d] = s.utbuf[d] * inv_hh
             w[i, d] = s.uxbuf[d]
         end
     end

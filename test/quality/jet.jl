@@ -36,11 +36,18 @@ else
         @testset "T = $T, D = $D, forced = $forced" for T in QUALITY_TYPES,
             D in QUALITY_COMPONENTS, forced in QUALITY_FORCED
             int, args = quality_entry(make, T, D, forced)
-            if name == "box scheme"
-                @test_broken isempty(residual_reports(args))  # issue #70, K61
-            else
-                @test isempty(residual_reports(args))
-            end
+            @test isempty(residual_reports(args))
+            @test isempty(cache_reports(int, T))
+        end
+    end
+
+    @testset "JET: B-spline ansatz, coefficient restriction (linear_solver = true)" begin
+        make_lin = (T, D) -> SpaceTimeGalerkin(
+            quality_spline(T, Dirichlet()), CoefficientRestriction(); linear_solver = true)
+        @testset "T = $T, D = $D" for T in QUALITY_TYPES, D in QUALITY_COMPONENTS
+
+            int, args = quality_entry(make_lin, T, D, false)
+            @test isempty(residual_reports(args))
             @test isempty(cache_reports(int, T))
         end
     end

@@ -74,3 +74,34 @@ include("../helpers/fixed_boundary_setup.jl")
             oracle = oracle, datum = datum₂, θ = θ₂, label = (; label..., slab = 2))
     end
 end
+
+@testset "FB1b repeated residual! calls agree and preserve precision" begin
+    rng = Xoshiro(23)
+    for T in (Float64, Float32), form in (:abg, :tsr), mode in (:all, :last_layer)
+        problem = clause_problem(:wave; T = T)
+        ansatz = fixed_ansatz(problem; Sx = 4, St = 4, form = form, mode = mode)
+        slab = fixed_slab(problem, ansatz)
+        c = cache(slab.int)
+        p = parameters(problem)
+        M.initial_guess!(current(slab.solstep), nothing, p, slab.int)
+        θ = T.(2 .* rand(rng, length(c.x)) .- 1)
+        θ_other = T.(2 .* rand(rng, length(c.x)) .- 1)
+        b1 = zeros(T, length(c.x))
+        b2 = zeros(T, length(c.x))
+        b3 = zeros(T, length(c.x))
+        M.residual!(b1, θ, nothing, p, slab.int)
+        m1 = copy(c.ansatz.momentum)
+        M.residual!(b2, θ, nothing, p, slab.int)
+        m2 = copy(c.ansatz.momentum)
+        M.residual!(zeros(T, length(c.x)), θ_other, nothing, p, slab.int)
+        M.residual!(b3, θ, nothing, p, slab.int)
+        m3 = copy(c.ansatz.momentum)
+        @test eltype(b1) === T
+        @test b2 == b1
+        @test b3 == b1
+        @test m2 == m1
+        @test m3 == m1
+        @test maximum(abs, b1) > zero(T)
+        @test maximum(abs, m1) > zero(T)
+    end
+end

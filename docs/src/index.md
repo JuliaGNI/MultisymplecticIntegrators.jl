@@ -23,10 +23,12 @@ the shell that drives an integrator over the slabs of the time span.
   stability bound.
 - [From the old stack](inventory.md): every feature of `294f023`, with its test and its page.
 - The reference: [the slab seam](seam.md), the [library](library.md),
-  [the ansatz families](ansatz.md),
+  [the ansatz families](ansatz.md), [the warped spline ansatz](warped_spline.md),
   [the variational functional tensor train](variational_ftt.md),
+  [the zoom-composed ansatz](zoom_composed.md),
   [the Koopman–van Hove wavefunction](rational_chebyshev_kvh.md),
   [the method of lines](method_of_lines.md),
+  [the moving-atom ansatz](moving_atoms.md),
   [the couplings and initial guesses](couplings.md), and
   [the example problems and diagnostics](problems.md).
 

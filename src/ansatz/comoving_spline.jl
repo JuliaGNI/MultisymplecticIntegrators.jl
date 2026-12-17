@@ -203,7 +203,8 @@ The cache block of a [`CoMovingSplineAnsatz`](@ref): holds the spline coefficien
 `(Nt, Nx, D)`, collective shift coefficients `shifts` of length `Nt`, interior weak-form residuals
 `residual_c` and `residual_s`, the previous slab's top coefficients `top_c` and shift history
 `top_s` (`[s_top, s_prev_top]`), precomputed reference quadrature tables `tabulation`, spatial
-basis `xbasis`, and scratch buffers for shift slopes and `w`. `output` holds the physical output
+basis `xbasis`, and scratch buffers for shift slopes, `w`, top time derivatives (`tderiv_buf`),
+and active spatial basis values and slopes (`bvals`, `bslps`). `output` holds the physical output
 points, `trace` the reference basis at the space quadrature nodes, `xspan` the period, and
 `top_derivatives[a, k + 1]` the `k`-th derivative of the time basis function `a` at the top of the
 slab, `t̂ = 1`.
@@ -217,6 +218,9 @@ struct CoMovingSplineSlab{ST, T, XB}
     top_s::Vector{ST}
     s_prime::Vector{ST}
     w_slab::Array{ST, 3}
+    tderiv_buf::Matrix{ST}
+    bvals::Vector{ST}
+    bslps::Vector{ST}
     tabulation::SlabTabulation{T}
     xbasis::XB
     output::ShiftedOutputEvaluation{T}
@@ -236,6 +240,7 @@ function ansatz_data(a::CoMovingSplineAnsatz{T}, problem::LagrangianPDEProblem,
     qt = nquadrature(tab.time)
     qx = nquadrature(tab.space)
     order = degree(tb)
+    p_x = degree(xb)
     coeffs = zeros(ST, nt, nx, D)
     return CoMovingSplineSlab{ST, T, typeof(xb)}(
         coeffs,
@@ -246,6 +251,9 @@ function ansatz_data(a::CoMovingSplineAnsatz{T}, problem::LagrangianPDEProblem,
         zeros(ST, 2),
         zeros(ST, qt),
         zeros(ST, qt, qx, D),
+        zeros(ST, nx, D),
+        zeros(ST, p_x + 1),
+        zeros(ST, p_x + 1),
         tab,
         xb,
         ShiftedOutputEvaluation{T}(collect(xgrid(problem))),
@@ -473,31 +481,29 @@ function slab_weak_form!(s::CoMovingSplineSlab{ST}, ∂u, ∂v, ∂w, h) where {
     qt = nquadrature(t)
     qx = nquadrature(xtab)
     D = size(s.residual_c, 3)
-    for q in 1:qt
-        sp_q = s.s_prime[q]
-        wt_q = t.weight[q]
-        for r in 1:qx
-            ω = wt_q * xtab.weight[r]
-            for d in 1:D
-                ζu = hh * ω * ∂u[q, r, d]
-                ζv = ω * ∂v[q, r, d]
-                ζw = hh * ω * ∂w[q, r, d]
-                w_val = s.w_slab[q, r, d]
-                for k in axes(t.index, 2)
-                    ik = t.index[q, k]
-                    ik == 0 && continue
-                    φ = t.value[q, k]
-                    φ′ = t.slope[q, k]
-                    s.residual_s[ik] -= ζv * φ′ * w_val
-                    for l in axes(xtab.index, 2)
-                        jl = xtab.index[r, l]
-                        jl == 0 && continue
-                        ψ = xtab.value[r, l]
-                        ψ′ = xtab.slope[r, l]
-                        s.residual_c[ik, jl, d] += ζu * φ * ψ +
-                                                   ζv * (φ′ * ψ - sp_q * φ * ψ′) +
-                                                   ζw * φ * ψ′
-                    end
+    for d in 1:D, r in 1:qx
+
+        wx_r = xtab.weight[r]
+        for q in 1:qt
+            sp_q = s.s_prime[q]
+            ω = t.weight[q] * wx_r
+            ζu = hh * ω * ∂u[q, r, d]
+            ζv = ω * ∂v[q, r, d]
+            ζw = hh * ω * ∂w[q, r, d]
+            w_val = s.w_slab[q, r, d]
+            for k in axes(t.index, 2)
+                ik = t.index[q, k]
+                ik == 0 && continue
+                φ = t.value[q, k]
+                φ′ = t.slope[q, k]
+                s.residual_s[ik] -= ζv * φ′ * w_val
+                a_val = ζu * φ + ζv * φ′
+                a_slp = (ζw - ζv * sp_q) * φ
+                for l in axes(xtab.index, 2)
+                    jl = xtab.index[r, l]
+                    jl == 0 && continue
+                    s.residual_c[ik, jl, d] += a_val * xtab.value[r, l] +
+                                               a_slp * xtab.slope[r, l]
                 end
             end
         end
@@ -563,8 +569,8 @@ function top_values!(u::AbstractMatrix{ST}, v::AbstractMatrix{ST}, w::AbstractMa
     return nothing
 end
 
-# Top physical field on the output grid `xgrid(problem)` by evaluating the periodic reference basis
-# at `ξ = wrap_periodic(x - s_top, a, L)`.
+# Top physical field on the output grid `xgrid(problem)` by evaluating only the active periodic
+# basis functions at `ξ = wrap_periodic(x - s_top, a, L)`.
 function top_values!(u::AbstractMatrix{ST}, v::AbstractMatrix{ST}, w::AbstractMatrix{ST},
         s::CoMovingSplineSlab{ST}, e::ShiftedOutputEvaluation, h) where {ST}
     nt, nx, D = size(s.coeffs)
@@ -572,28 +578,49 @@ function top_values!(u::AbstractMatrix{ST}, v::AbstractMatrix{ST}, w::AbstractMa
     s_top = s.shifts[nt]
     s_dot = _top_shift_velocity(s, hh)
     a, b = s.xspan
-    L = b - a
+    aST, LST = convert(ST, a), convert(ST, b - a)
     xb = s.xbasis
-    fill!(u, zero(ST))
-    fill!(v, zero(ST))
-    fill!(w, zero(ST))
+    tderiv_buf = s.tderiv_buf
+    bvals = s.bvals
+    bslps = s.bslps
+    p_x = length(bvals) - 1
+    for d in 1:D, j in 1:nx
+
+        td = zero(ST)
+        for k in 1:nt
+            td += s.coeffs[k, j, d] * s.top_derivatives[k, 2]
+        end
+        tderiv_buf[j, d] = td / hh
+    end
     for i in eachindex(e.points)
-        ξ = wrap_periodic(convert(ST, e.points[i]) - s_top, convert(ST, a), convert(ST, L))
-        for j in 1:nx
-            val_j = convert(ST, evaluate(xb, j, ξ))
-            slp_j = convert(ST, evaluate(xb, j, ξ, 1))
-            (iszero(val_j) && iszero(slp_j)) && continue
+        ξ = wrap_periodic(convert(ST, e.points[i]) - s_top, aST, LST)
+        if !isfinite(ξ)
+            nan = convert(ST, NaN)
             for d in 1:D
-                tderiv = zero(ST)
-                for k in 1:nt
-                    tderiv += s.coeffs[k, j, d] * s.top_derivatives[k, 2]
-                end
-                tderiv /= hh
-                c_top = s.coeffs[nt, j, d]
-                u[i, d] += c_top * val_j
-                w[i, d] += c_top * slp_j
-                v[i, d] += tderiv * val_j - s_dot * c_top * slp_j
+                u[i, d] = nan
+                v[i, d] = nan
+                w[i, d] = nan
             end
+            continue
+        end
+        j0 = evaluate_all!(bvals, xb, ξ)
+        evaluate_all!(bslps, xb, ξ, 1)
+        for d in 1:D
+            ui = zero(ST)
+            vi = zero(ST)
+            wi = zero(ST)
+            for k in 0:p_x
+                j = basis_index(xb, j0 + k)
+                val_j = bvals[k + 1]
+                slp_j = bslps[k + 1]
+                c_top = s.coeffs[nt, j, d]
+                ui += c_top * val_j
+                wi += c_top * slp_j
+                vi += tderiv_buf[j, d] * val_j - s_dot * c_top * slp_j
+            end
+            u[i, d] = ui
+            v[i, d] = vi
+            w[i, d] = wi
         end
     end
     return nothing

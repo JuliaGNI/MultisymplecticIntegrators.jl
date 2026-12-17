@@ -4,6 +4,11 @@ using Test
 
 include("../helpers/testsetup.jl")
 
+struct _TestDensityParams
+    k::Float32
+    c::Float64
+end
+
 @testset "Lagrangian density" begin
     u = Symbolics.variable(:u)
     v = Symbolics.variable(:v)
@@ -83,6 +88,58 @@ include("../helpers/testsetup.jl")
             @test collect(partials.v) ≈ [T(u₂), zero(T)] atol = tolerance(T)
             @test collect(partials.w) ≈ [c * T(u₂), zero(T)] atol = tolerance(T)
             @test typeof(density(u, v, w)) === T
+        end
+    end
+
+    @testset "static parameter_values inference and constructors" begin
+        u_s = Symbolics.variable(:u)
+        v_s = Symbolics.variable(:v)
+        w_s = Symbolics.variable(:w)
+        c_s = Symbolics.variable(:c)
+        k_s = Symbolics.variable(:k)
+        density = LagrangianDensity(v_s^2 / 2 - c_s^2 * w_s^2 / 2 - k_s * u_s^2 / 2,
+            u_s, v_s, w_s; params = (c = 0.5, k = 1.0f0))
+        # Heterogeneous NamedTuple in declared order and reordered with an extra key
+        p_same = (c = 0.5, k = 1.0f0)
+        p_reord = (extra = :ignored, k = 2.0f0, c = 3.0)
+        v_same = @inferred MultisymplecticIntegrators.parameter_values(density, p_same)
+        v_reord = @inferred MultisymplecticIntegrators.parameter_values(density, p_reord)
+        @test v_same === (0.5, 1.0f0)
+        @test v_reord === (3.0, 2.0f0)
+        # Non-NamedTuple parameter struct
+        v_struct = @inferred MultisymplecticIntegrators.parameter_values(
+            density, _TestDensityParams(2.0f0, 3.0))
+        @test v_struct === (3.0, 2.0f0)
+        # 6-argument and 7-argument positional constructors preserve static Names
+        d6 = LagrangianDensity(density.L, density.∂u, density.∂v, density.∂w,
+            density.names, density.params)
+        d7 = LagrangianDensity(density.L, density.∂u, density.∂v, density.∂w,
+            density.names, density.params, true)
+        @test !d6.linear
+        @test d7.linear
+        @test (@inferred MultisymplecticIntegrators.parameter_values(d6, p_reord)) ===
+              (3.0, 2.0f0)
+        @test (@inferred MultisymplecticIntegrators.parameter_values(d7, p_reord)) ===
+              (3.0, 2.0f0)
+        # Empty parameter list
+        d0 = LagrangianDensity(-u_s^2 / 2, u_s, v_s, w_s)
+        @test (@inferred MultisymplecticIntegrators.parameter_values(d0, NamedTuple())) ===
+              ()
+        @test (@inferred MultisymplecticIntegrators.parameter_values(d0, nothing)) === ()
+        # point_derivatives on slab (3D) and trace (2D) arrays in Float32 and Float64
+        for T in (Float32, Float64)
+            dw = Wave.density(; params = (c = T(0.5),))
+            u3 = fill(T(0.3), 2, 3, 2)
+            v3 = fill(T(0.7), 2, 3, 2)
+            w3 = fill(T(-0.2), 2, 3, 2)
+            pd3 = @inferred MultisymplecticIntegrators.point_derivatives(
+                dw, u3, v3, w3, 1, 2, (c = T(0.5),), Val(2))
+            @test pd3.u isa NTuple{2, T} && pd3.v isa NTuple{2, T} && pd3.w isa NTuple{2, T}
+            @test pd3.w[1] ≈ -(T(0.5)^2) * T(-0.2) rtol = 8 * eps(T)
+            pd2 = @inferred MultisymplecticIntegrators.point_derivatives(
+                dw, u3[1, :, :], v3[1, :, :], w3[1, :, :], 2, (c = T(0.5),), Val(2))
+            @test pd2.u isa NTuple{2, T} && pd2.v isa NTuple{2, T} && pd2.w isa NTuple{2, T}
+            @test pd2.w[2] ≈ -(T(0.5)^2) * T(-0.2) rtol = 8 * eps(T)
         end
     end
 end

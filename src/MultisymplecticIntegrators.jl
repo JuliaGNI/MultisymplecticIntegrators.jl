@@ -4,14 +4,15 @@ using GeometricBase
 using GeometricEquations
 using GeometricIntegratorsBase
 using GeometricSolutions
-using LinearAlgebra: Diagonal, I, Symmetric, UpperTriangular, axpy!,
-                     bunchkaufman, cholesky, dot, eigen, eigvals, ldiv!, logabsdet, lu,
-                     mul!, norm, qr, rdiv!, svd!, svdvals!
+using LinearAlgebra: ColumnNorm, Diagonal, I, Symmetric, UpperTriangular, axpy!,
+                     bunchkaufman, cholesky, dot, eigen, eigvals, ldiv!, lu,
+                     mul!, norm, qr, qr!, rdiv!, svd!, svdvals!
 using SimpleSplines
 import GeometricSolvers
 import DiffRules: diffrule, diffrules
-import ForwardDiff: Chunk, Dual, GradientConfig, HessianConfig, Tag, gradient, gradient!,
-                    hessian!, jacobian, partials as dual_partials, value, ≺
+import ForwardDiff: Chunk, Dual, GradientConfig, HessianConfig, JacobianConfig, Tag,
+                    gradient, gradient!, hessian!, jacobian, partials as dual_partials,
+                    value, ≺
 using SparseArrays
 using Random: AbstractRNG, Xoshiro
 using SpecialFunctions: erfcinv
@@ -147,6 +148,14 @@ export CoMovingSplineAnsatz
 include("ansatz/spatial_elm.jl")
 export SpatialELMAnsatz, InflowOutflow
 
+# the warped spline ansatz, a co-moving coordinate warp with mesh inertia, and its tangent-adjoint
+# coupling of the doubled-field transport density
+include("ansatz/warped_spline.jl")
+export WarpedSplineAnsatz
+
+include("couplings/tangent_adjoint.jl")
+export TangentAdjoint
+
 # the 2+1D fibred space-time ansatz and base-potential Schur-complement coupling
 include("ansatz/fibred_spline.jl")
 export FibredSpaceTimeAnsatz, resonant_velocity_mesh
@@ -188,6 +197,10 @@ export ComposedFlowMapVlasov, PoincareGeneratingVlasov, Type2GeneratingVlasov
 include("ansatz/variational_ftt.jl")
 export VariationalFTTAnsatz
 
+# the local-zoom pullback of a Dirichlet sine basis of a separable problem, on the same integrate
+include("ansatz/zoom_composed.jl")
+export ZoomComposedAnsatz
+
 # the 1D1V classical Koopman–van Hove wavefunction on a rational-Chebyshev basis
 include("ansatz/rational_chebyshev_kvh.jl")
 export RationalChebyshevKvHAnsatz
@@ -207,6 +220,10 @@ export BoxScheme, box_grid, box_quadrature_weights
 # the method of lines of a nested symbolic chain
 include("ansatz/nested_symbolic.jl")
 export NestedSymbolicAnsatz, fit_parameters
+
+# the moving atoms of a method of lines: Gaussian wavepackets and a breather
+include("ansatz/moving_atoms.jl")
+export MovingAtomAnsatz
 
 include("core/method_of_lines.jl")
 export MethodOfLines

@@ -88,13 +88,16 @@ function coupling_unknowns(::HardConstraintLifting, ::SpaceTimeAnsatz,
 end
 
 """
-    HardConstraintLiftingData{ST, C} <: CouplingData
+    HardConstraintLiftingData{ST, T, C} <: CouplingData
 
 The block of the lifting: the coupling, the slab's start time `start`, the datum's `u` and its
-space derivative `w` at the nodes of the rule the residual reads, and one scratch vector `work`.
+space derivative `w` at the nodes of the rule the residual reads, one scratch vector `work`, the
+coefficient-slab reduction buffers (`a`, `b`, `ca_u`, `cb_u`, `cu`, `cw`), empty for a network, and
+`sides`, the [`SideTable`](@ref) of the slab's side values at `[0; tnodes; 1]` in the problem's
+element type `T`.
 
 `start` is the physical time of the slab's bottom, so that a side value is read at `start + h t̂`,
-and it moves with the slab; the datum's two arrays move with it too.
+and it moves with the slab; the datum's two arrays and the side table move with it too.
 
 `work` is laid out in four parts, the last empty where the ansatz carries no basis of its own:
 
@@ -106,12 +109,19 @@ and it moves with the slab; the datum's two arrays move with it too.
     functions at the two ends of `xspan`, `2 · Nx` entries, and the time functions at the slab's
     bottom, `Nt` entries.
 """
-mutable struct HardConstraintLiftingData{ST, C <: SlabCoupling} <: CouplingData
+mutable struct HardConstraintLiftingData{ST, T, C <: SlabCoupling} <: CouplingData
     coupling::C
     start::ST
     bottom_u::Matrix{ST}
     bottom_w::Matrix{ST}
     work::Vector{ST}
+    a::Matrix{ST}
+    b::Matrix{ST}
+    ca_u::Vector{ST}
+    cb_u::Vector{ST}
+    cu::Matrix{ST}
+    cw::Matrix{ST}
+    sides::SideTable{T}
 end
 
 # The space nodes of the rule the ansatz's field is evaluated on, which is where the bottom datum
@@ -119,6 +129,11 @@ end
 # coefficient ansatz those of its own quadrature.
 function lifting_space_nodes(ansatz::SpaceTimeAnsatz)
     return quadrature_nodes(quadratures(quadrature(ansatz))[2])
+end
+
+# The normalised time nodes of the ansatz's own slab quadrature.
+function lifting_time_nodes(ansatz::SpaceTimeAnsatz)
+    return quadrature_nodes(quadratures(quadrature(ansatz))[1])
 end
 
 # The coupling fixes no row of the coefficient array.
@@ -175,18 +190,20 @@ The datum of one component at `x`, where `left` and `right` are its values at th
 The datum is stored at `nodes`, the space nodes of the ansatz's own rule, where this returns the
 node's own value: the residual and the trace read the datum exactly. Between two nodes the value is
 their linear blend, and beyond them — the top of the slab is evaluated on the output grid, whose
-points include the two ends — it is `left` or `right`, the datum's value there.
+points include the two ends — it is `left` or `right`, the datum's value there. A `NaN` point
+gives `NaN`.
 """
 function lifting_datum(column::AbstractVector{ST}, nodes::AbstractVector, x, left,
         right) where {ST}
+    isnan(x) && return convert(ST, x)
     n = length(nodes)
     n == 0 && return left
     x < nodes[1] && return left
     x > nodes[n] && return right
-    for i in 1:(n - 1)
-        x ≤ nodes[i + 1] && return lifting_blend(column, nodes, i, x)
-    end
-    return column[n]
+    i = searchsortedlast(nodes, x; lt = <)
+    i ≥ n && return column[n]
+    x == nodes[i] && return column[i]
+    return lifting_blend(column, nodes, i, x)
 end
 
 # The linear blend of two neighbouring nodes at `x`, the value of the first where the two coincide.
@@ -220,6 +237,13 @@ function lifting_corner_check(problem::LagrangianPDEProblem{T}) where {T}
     return nothing
 end
 
+# The sizes of the coefficient-slab reduction buffers `a`, `b` (`Nt × D`), `ca_u`, `cb_u` (`D`) and
+# `cu`, `cw` (`Nx × D`): a coefficient ansatz reduces its coefficients, a network uses none.
+function lifting_reduction_sizes(a::TensorBSplineAnsatz, nx::Integer, D::Integer)
+    (ntime_functions(a), nx, D)
+end
+lifting_reduction_sizes(::SpaceTimeAnsatz, ::Integer, ::Integer) = (0, 0, 0)
+
 """
     coupling_data(c::HardConstraintLifting, ansatz, problem::LagrangianPDEProblem{T}, ST)
 
@@ -243,28 +267,36 @@ function coupling_data(c::HardConstraintLifting, ansatz::SpaceTimeAnsatz,
     D = components(problem)
     nf = free_rows(c, ansatz)
     tables = 6D + 6D * nf
-    data = HardConstraintLiftingData{ST, typeof(c)}(c, convert(ST, timespan(problem)[1]),
+    nt_r, nx_r, D_r = lifting_reduction_sizes(ansatz, nx, D)
+    data = HardConstraintLiftingData{ST, T, typeof(c)}(
+        c, convert(ST, timespan(problem)[1]),
         zeros(ST, nx, D), zeros(ST, nx, D),
-        zeros(ST, tables + lifting_tail_count(ansatz, nx)))
+        zeros(ST, tables + lifting_tail_count(ansatz, nx)),
+        zeros(ST, nt_r, D_r), zeros(ST, nt_r, D_r), zeros(ST, D_r), zeros(ST, D_r),
+        zeros(ST, nx_r, D_r), zeros(ST, nx_r, D_r),
+        SideTable{T}(lifting_time_nodes(ansatz), D))
     lifting_tables!(data, ansatz, tables, ST)
+    tabulate_sides!(data.sides, problem, timespan(problem)[1])
     return data
 end
 
 function coupling_data_type(::HardConstraintLifting, ::SpaceTimeAnsatz,
-        ::LagrangianPDEProblem, ::Type{ST}) where {ST}
-    return HardConstraintLiftingData{ST, HardConstraintLifting}
+        ::LagrangianPDEProblem{T}, ::Type{ST}) where {T, ST}
+    return HardConstraintLiftingData{ST, T, HardConstraintLifting}
 end
 
 """
     slab_bottom!(cache, data::HardConstraintLiftingData, problem, ansatz, sol)
 
-Fix the lifting's datum: the slab's start time, and the bottom's `u` and `w` at the space nodes of
-the ansatz's rule. The first slab takes them from the problem's initial condition, and every later
-slab from the top of the slab before it, which is where the lifting left the field.
+Fix the lifting's datum: the slab's start time, the bottom's `u` and `w` at the space nodes of
+the ansatz's rule, and the slab's tabulated boundary values. The first slab takes the bottom datum
+from the problem's initial condition, and every later slab from the top of the slab before it,
+which is where the lifting left the field.
 """
 function slab_bottom!(c::SpaceTimeGalerkinCache{ST}, data::HardConstraintLiftingData{ST},
         problem::LagrangianPDEProblem, ansatz::SpaceTimeAnsatz, sol) where {ST}
-    data.start = convert(ST, slab_start(problem, sol))
+    t₀ = slab_start(problem, sol)
+    data.start = convert(ST, t₀)
     if c.steps == 0
         values = problem.ics_function(collect(lifting_space_nodes(ansatz)),
             parameters(problem))
@@ -274,20 +306,23 @@ function slab_bottom!(c::SpaceTimeGalerkinCache{ST}, data::HardConstraintLifting
         copyto!(data.bottom_u, c.trace_u)
         copyto!(data.bottom_w, c.trace_w)
     end
+    tabulate_sides!(data.sides, problem, t₀)
     return nothing
 end
 
 """
     copy_coupling_data!(cache_data, data::HardConstraintLiftingData)
 
-Copy the datum from the cache of the problem's element type into the cache the solver evaluates in,
-which the residual does before every evaluation.
+Copy the datum and pre-tabulated boundary values from the cache of the problem's element type into
+the cache the solver evaluates in, which the residual does before every evaluation.
 """
 function copy_coupling_data!(c::HardConstraintLiftingData{ST},
         data::HardConstraintLiftingData) where {ST}
+    c === data && return nothing
     c.start = convert(ST, data.start)
     copyto!(c.bottom_u, data.bottom_u)
     copyto!(c.bottom_w, data.bottom_w)
+    copy_sides!(c.sides, data.sides)
     return nothing
 end
 
@@ -370,8 +405,56 @@ function lifting_corners!(data::HardConstraintLiftingData{ST}, block::NetworkSla
         o = (corner - 1) * 3D
         for i in 1:(3D)
             data.work[o + i] = block.values[i]
-            for k in 1:nf
-                data.work[6D + (k - 1) * 6D + o + i] = block.gradient[i, a.first_free + k - 1]
+        end
+        for k in 1:nf
+            p = a.first_free + k - 1
+            base = 6D + (k - 1) * 6D + o
+            for i in 1:(3D)
+                data.work[base + i] = block.gradient[i, p]
+            end
+        end
+    end
+    return nothing
+end
+
+# The side terms of a network slab at the time node `q`, `t̂ = tq`: the projection's value at each
+# end less the side value there, `sides` in the layout of a `bcs_function` result, blended linearly
+# across `xspan`, and the same for the parameter derivative where `project_J`.
+function lifting_network_ends!(
+        u::AbstractArray{ST, 3}, v::AbstractArray{ST, 3}, w::AbstractArray{ST, 3},
+        Ju, Jv, Jw, block::NetworkSlab{ST}, q::Integer, tq, x, xaST::ST, xbST::ST, span::ST,
+        hh::ST, project_J::Bool, sides) where {ST}
+    a = block.ansatz
+    D, nf = a.D, a.nfree
+    oneST = one(ST)
+    for (corner, point) in ((1, xaST), (2, xbST))
+        ψ′ = (corner == 1 ? -oneST : oneST) / span
+        values = corner == 1 ? sides.left : sides.right
+        evaluate_at!(block, tq, point)
+        for d in 1:D
+            δu = block.values[d] - convert(ST, values.u[d])
+            δv = block.values[D + d] / hh - convert(ST, values.v[d])
+            for r in axes(u, 2)
+                xr = convert(ST, x[r])
+                ψ = corner == 1 ? (xbST - xr) / span : (xr - xaST) / span
+                u[q, r, d] -= ψ * δu
+                v[q, r, d] -= ψ * δv
+                w[q, r, d] -= ψ′ * δu
+            end
+        end
+        project_J || continue
+        for k in 1:nf
+            p = a.first_free + k - 1
+            for d in 1:D
+                gu = block.gradient[d, p]
+                gv = block.gradient[D + d, p] / hh
+                for r in axes(u, 2)
+                    xr = convert(ST, x[r])
+                    ψ = corner == 1 ? (xbST - xr) / span : (xr - xaST) / span
+                    Ju[q, r, d, k] -= ψ * gu
+                    Jv[q, r, d, k] -= ψ * gv
+                    Jw[q, r, d, k] -= ψ′ * gu
+                end
             end
         end
     end
@@ -403,34 +486,39 @@ function transform_field!(
     a = block.ansatz
     D, nf = a.D, a.nfree
     xa, xb = xspan(a)
+    xaST, xbST = convert(ST, xa), convert(ST, xb)
     span = convert(ST, xb - xa)
     hh = convert(ST, h)
     oneST = one(ST)
-    params = parameters(problem)
     work = data.work
     # the parameter derivative is projected where the arrays are this evaluation's own
     project_J = size(Ju, 1) == size(u, 1) && size(Ju, 2) == size(u, 2)
     lifting_corners!(data, block, xa, xb)
     # the datum's nodes, which the block tabulated once and an evaluation off them blends
-    nodes = view(work, (6D + 6D * nf + 1):(6D + 6D * nf + size(data.bottom_u, 1)))
+    nn = size(data.bottom_u, 1)
+    nodes = view(work, (6D + 6D * nf + 1):(6D + 6D * nf + nn))
+    same_len = length(x) == nn
     # ---- the bottom: the projection's corner-corrected value at t̂ = 0, and the datum it carries
-    start_sides = problem.bcs_function(data.start, params)
     for r in axes(u, 2)
         xr = convert(ST, x[r])
-        ψL = (convert(ST, xb) - xr) / span
-        ψR = (xr - convert(ST, xa)) / span
+        direct = same_len && xr == nodes[r]
+        ψL = (xbST - xr) / span
+        ψR = (xr - xaST) / span
         evaluate_at!(block, zero(ST), xr)
         for d in 1:D
             # the projection's bottom value and its space derivative, corner-corrected
             bu = block.values[d] - ψL * work[d] - ψR * work[3D + d]
             bw = block.values[2D + d] + work[d] / span - work[3D + d] / span
-            # and the datum, less the sides' values at the slab's start
-            ga₀ = convert(ST, start_sides.left.u[d])
-            gb₀ = convert(ST, start_sides.right.u[d])
-            uc = bu - lifting_datum(view(data.bottom_u, :, d), nodes, xr, ga₀, gb₀) +
-                 ψL * ga₀ + ψR * gb₀
-            wc = bw - lifting_datum(view(data.bottom_w, :, d), nodes, xr, zero(ST),
-                zero(ST)) - ga₀ / span + gb₀ / span
+            # and the datum, less the sides' values at the slab's start (row 1 of the side table)
+            ga₀ = convert(ST, data.sides.left_u[1, d])
+            gb₀ = convert(ST, data.sides.right_u[1, d])
+            datum_u = direct ? data.bottom_u[r, d] :
+                      lifting_datum(view(data.bottom_u, :, d), nodes, xr, ga₀, gb₀)
+            datum_w = direct ? data.bottom_w[r, d] :
+                      lifting_datum(
+                view(data.bottom_w, :, d), nodes, xr, zero(ST), zero(ST))
+            uc = bu - datum_u + ψL * ga₀ + ψR * gb₀
+            wc = bw - datum_w - ga₀ / span + gb₀ / span
             for q in axes(u, 1)
                 φ = oneST - convert(ST, t̂[q])
                 u[q, r, d] -= φ * uc
@@ -454,32 +542,20 @@ function transform_field!(
         end
     end
     # ---- the two ends: the projection's term there, and the side values the lift puts beside it
+    # off the tabulated times, as where a test evaluates the field at any `t̂`, the sides come from
+    # `bcs_function`
     for q in axes(u, 1)
         tq = t̂[q]
-        sides = problem.bcs_function(data.start + hh * convert(ST, tq), params)
-        for (corner, point) in ((1, xa), (2, xb))
-            ψ′ = (corner == 1 ? -oneST : oneST) / span
-            values = corner == 1 ? sides.left : sides.right
-            evaluate_at!(block, tq, convert(ST, point))
-            for r in axes(u, 2)
-                xr = convert(ST, x[r])
-                ψ = corner == 1 ? (convert(ST, xb) - xr) / span :
-                    (xr - convert(ST, xa)) / span
-                for d in 1:D
-                    δu = block.values[d] - convert(ST, values.u[d])
-                    δv = block.values[D + d] / hh - convert(ST, values.v[d])
-                    u[q, r, d] -= ψ * δu
-                    v[q, r, d] -= ψ * δv
-                    w[q, r, d] -= ψ′ * δu
-                    project_J || continue
-                    for k in 1:nf
-                        p = a.first_free + k - 1
-                        Ju[q, r, d, k] -= ψ * block.gradient[d, p]
-                        Jv[q, r, d, k] -= ψ * block.gradient[D + d, p] / hh
-                        Jw[q, r, d, k] -= ψ′ * block.gradient[d, p]
-                    end
-                end
-            end
+        idx = side_index(data.sides, tq, q)
+        if idx == 0
+            sides = problem.bcs_function(data.start + hh * convert(ST, tq), parameters(problem))
+            lifting_network_ends!(
+                u, v, w, Ju, Jv, Jw, block, q, tq, x, xaST, xbST, span, hh,
+                project_J, sides)
+        else
+            lifting_network_ends!(
+                u, v, w, Ju, Jv, Jw, block, q, tq, x, xaST, xbST, span, hh,
+                project_J, side_row(data.sides, idx))
         end
     end
     return nothing
@@ -490,13 +566,13 @@ end
 function lifting_reduction!(out::AbstractMatrix{ST}, coeffs::Array{ST, 3},
         values::AbstractVector) where {ST}
     nt, nx, D = size(coeffs)
-    for d in 1:D, i in 1:nt
+    fill!(out, zero(ST))
+    for d in 1:D, j in 1:nx
 
-        value = zero(ST)
-        for j in 1:nx
-            value += coeffs[i, j, d] * values[j]
+        vj = values[j]
+        for i in 1:nt
+            out[i, d] += coeffs[i, j, d] * vj
         end
-        out[i, d] = value
     end
     return nothing
 end
@@ -545,6 +621,33 @@ function lifting_bottom_value(tabulation::SlabTabulation, coeffs::Array{ST, 3},
     return u, w
 end
 
+# The side terms of a coefficient slab at the time node `q`: the field at each end, from the
+# reductions `data.a` and `data.b`, less the side value there, `sides` in the layout of a
+# `bcs_function` result, blended linearly across `xspan`.
+function lifting_bspline_ends!(
+        u::AbstractArray{ST, 3}, v::AbstractArray{ST, 3}, w::AbstractArray{ST, 3},
+        data::HardConstraintLiftingData{ST}, tabulation::SlabTabulation,
+        q::Integer, x, xaST::ST, xbST::ST, span::ST, hh::ST, sides) where {ST}
+    for d in axes(u, 3)
+        eu_l, ev_l = lifting_end_value(tabulation, data.a, q, d)
+        δu_l = eu_l - convert(ST, sides.left.u[d])
+        δv_l = ev_l / hh - convert(ST, sides.left.v[d])
+        eu_r, ev_r = lifting_end_value(tabulation, data.b, q, d)
+        δu_r = eu_r - convert(ST, sides.right.u[d])
+        δv_r = ev_r / hh - convert(ST, sides.right.v[d])
+        dw = δu_l / span - δu_r / span
+        for r in axes(u, 2)
+            xr = convert(ST, x[r])
+            ψL = (xbST - xr) / span
+            ψR = (xr - xaST) / span
+            u[q, r, d] -= ψL * δu_l + ψR * δu_r
+            v[q, r, d] -= ψL * δv_l + ψR * δv_r
+            w[q, r, d] += dw
+        end
+    end
+    return nothing
+end
+
 """
     transform_field!(u, v, w, data, block::TensorBSplineSlab, t̂, x, h, problem)
 
@@ -563,10 +666,10 @@ function transform_field!(
     nt, nb, D = size(coeffs)
     tabulation = block.tabulation
     xa, xb = xspan(problem)
+    xaST, xbST = convert(ST, xa), convert(ST, xb)
     span = convert(ST, xb - xa)
     hh = convert(ST, h)
     oneST = one(ST)
-    params = parameters(problem)
     work = data.work
     nn = size(data.bottom_u, 1)
     # the datum's nodes, and behind them the basis traces at the three boundary parts, both of which
@@ -578,13 +681,13 @@ function transform_field!(
     ψb = view(work, (o + nb + 1):(o + 2nb))
     o += 2nb
     φ₀ = view(work, (o + 1):(o + nt))
-    # the coefficient array reduced at the two ends, and at zero in time
-    a = zeros(ST, nt, D)
-    b = zeros(ST, nt, D)
+    # the coefficient array reduced at the two ends, and at zero in time, into cache buffers
+    a = data.a
+    b = data.b
     lifting_reduction!(a, coeffs, ψa)
     lifting_reduction!(b, coeffs, ψb)
-    ca_u = zeros(ST, D)
-    cb_u = zeros(ST, D)
+    ca_u = data.ca_u
+    cb_u = data.cb_u
     for d in 1:D
         ua = ub = zero(ST)
         for i in 1:nt
@@ -597,33 +700,42 @@ function transform_field!(
     # the field at the bottom of the slab, its value and its space derivative, at the nodes of the
     # ansatz's own rule, corner-corrected — an evaluation off those nodes blends them, as the
     # datum's is blended
-    cu = zeros(ST, nn, D)
-    cw = zeros(ST, nn, D)
-    for r in 1:nn
-        xr = convert(ST, nodes[r])
-        ψL = (convert(ST, xb) - xr) / span
-        ψR = (xr - convert(ST, xa)) / span
-        for d in 1:D
-            cu[r, d], cw[r, d] = lifting_bottom_value(tabulation, coeffs, φ₀, r, d)
-            cu[r, d] -= ψL * ca_u[d] + ψR * cb_u[d]
-            cw[r, d] += ca_u[d] / span - cb_u[d] / span
+    cu = data.cu
+    cw = data.cw
+    for d in 1:D
+        cad = ca_u[d]
+        cbd = cb_u[d]
+        dw_c = cad / span - cbd / span
+        for r in 1:nn
+            xr = convert(ST, nodes[r])
+            ψL = (xbST - xr) / span
+            ψR = (xr - xaST) / span
+            bu, bw = lifting_bottom_value(tabulation, coeffs, φ₀, r, d)
+            cu[r, d] = bu - (ψL * cad + ψR * cbd)
+            cw[r, d] = bw + dw_c
         end
     end
     # ---- the bottom: the projection's corner-corrected value at t̂ = 0, and the datum it carries
-    start_sides = problem.bcs_function(data.start, params)
-    for r in axes(u, 2)
-        xr = convert(ST, x[r])
-        ψL = (convert(ST, xb) - xr) / span
-        ψR = (xr - convert(ST, xa)) / span
-        for d in 1:D
-            ga₀ = convert(ST, start_sides.left.u[d])
-            gb₀ = convert(ST, start_sides.right.u[d])
-            uc = lifting_datum(view(cu, :, d), nodes, xr, zero(ST), zero(ST)) -
-                 lifting_datum(view(data.bottom_u, :, d), nodes, xr, ga₀, gb₀) + ψL * ga₀ +
-                 ψR * gb₀
-            wc = lifting_datum(view(cw, :, d), nodes, xr, zero(ST), zero(ST)) -
-                 lifting_datum(view(data.bottom_w, :, d), nodes, xr, zero(ST), zero(ST)) -
-                 ga₀ / span + gb₀ / span
+    same_len = length(x) == nn
+    for d in 1:D
+        ga₀ = convert(ST, data.sides.left_u[1, d])
+        gb₀ = convert(ST, data.sides.right_u[1, d])
+        dw_g = -ga₀ / span + gb₀ / span
+        for r in axes(u, 2)
+            xr = convert(ST, x[r])
+            direct = same_len && xr == nodes[r]
+            ψL = (xbST - xr) / span
+            ψR = (xr - xaST) / span
+            cu_r = direct ? cu[r, d] :
+                   lifting_datum(view(cu, :, d), nodes, xr, zero(ST), zero(ST))
+            bu_r = direct ? data.bottom_u[r, d] :
+                   lifting_datum(view(data.bottom_u, :, d), nodes, xr, ga₀, gb₀)
+            cw_r = direct ? cw[r, d] :
+                   lifting_datum(view(cw, :, d), nodes, xr, zero(ST), zero(ST))
+            bw_r = direct ? data.bottom_w[r, d] :
+                   lifting_datum(view(data.bottom_w, :, d), nodes, xr, zero(ST), zero(ST))
+            uc = cu_r - bu_r + ψL * ga₀ + ψR * gb₀
+            wc = cw_r - bw_r + dw_g
             for q in axes(u, 1)
                 φ = oneST - convert(ST, t̂[q])
                 u[q, r, d] -= φ * uc
@@ -632,26 +744,18 @@ function transform_field!(
             end
         end
     end
-    # ---- the two ends
+    # ---- the two ends: the side values from the side table, and off its times, as where a test
+    # evaluates the field at any `t̂`, from `bcs_function`
     for q in axes(u, 1)
         tq = t̂[q]
-        sides = problem.bcs_function(data.start + hh * convert(ST, tq), params)
-        for (corner, point) in ((1, xa), (2, xb))
-            ψ′ = (corner == 1 ? -oneST : oneST) / span
-            values = corner == 1 ? sides.left : sides.right
-            for r in axes(u, 2)
-                xr = convert(ST, x[r])
-                ψ = corner == 1 ? (convert(ST, xb) - xr) / span :
-                    (xr - convert(ST, xa)) / span
-                for d in 1:D
-                    eu, ev = lifting_end_value(tabulation, corner == 1 ? a : b, q, d)
-                    δu = eu - convert(ST, values.u[d])
-                    δv = ev / hh - convert(ST, values.v[d])
-                    u[q, r, d] -= ψ * δu
-                    v[q, r, d] -= ψ * δv
-                    w[q, r, d] -= ψ′ * δu
-                end
-            end
+        idx = side_index(data.sides, tq, q)
+        if idx == 0
+            sides = problem.bcs_function(data.start + hh * convert(ST, tq), parameters(problem))
+            lifting_bspline_ends!(
+                u, v, w, data, tabulation, q, x, xaST, xbST, span, hh, sides)
+        else
+            lifting_bspline_ends!(u, v, w, data, tabulation, q, x, xaST, xbST, span, hh,
+                side_row(data.sides, idx))
         end
     end
     return nothing

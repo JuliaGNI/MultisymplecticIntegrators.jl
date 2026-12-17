@@ -10,10 +10,10 @@ using Test
 # `copy_internal_variables!`, `default_options`, `initial_guess!`, `internal`, `method`, `residual!`,
 # `solver` and `solver_options` from `GeometricIntegratorsBase`; `Jacobian` and `derivative` from
 # `SymbolicNeuralNetworks`; `layers` from `AbstractNeuralNetworks`; `Chunk`, `Dual`,
-# `GradientConfig`, `HessianConfig`, `Tag`, `gradient`, `gradient!`, `hessian!`, `jacobian`,
-# `value` and `≺` from `ForwardDiff`; and `diffrule` and `diffrules` from `DiffRules`. The one
-# qualified access to a name its owner does not declare public is `GeometricSolvers.LinearMethod`,
-# the supertype of GeometricSolvers' linear
+# `GradientConfig`, `HessianConfig`, `JacobianConfig`, `Tag`, `gradient`, `gradient!`, `hessian!`,
+# `jacobian`, `value` and `≺` from `ForwardDiff`; and `diffrule` and `diffrules` from `DiffRules`.
+# The one qualified access to a name its owner does not declare public is
+# `GeometricSolvers.LinearMethod`, the supertype of GeometricSolvers' linear
 # methods, on which a caller's `linear_solver_method` is checked.
 test_explicit_imports(
     MultisymplecticIntegrators;

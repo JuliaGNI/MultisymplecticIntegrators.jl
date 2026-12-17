@@ -28,14 +28,16 @@ keeping.
 
 - **The package runs on GeometricIntegratorsBase 0.8, and SimpleSolvers is no longer a
   dependency.** The bounds are `GeometricIntegratorsBase = "0.8"`, `GeometricSolutions = "0.7.4"`,
-  `GeometricEquations = "0.21.9"` and `GeometricSolvers = "0.1.7"`, because `init` of
+  `GeometricEquations = "0.21.9"` and `GeometricSolvers = "0.1.10"`, because `init` of
   GeometricSolvers 0.1.5 and 0.1.6 throws an `UndefVarError` in its dual-type walk over the cache
   field `Union{Nothing, GeometricSolvers.LinearSolver}` when the integrator of a `SpaceTimeGalerkin`
   is built; `SimpleSolvers` leaves `Project.toml`, `test/Project.toml` and `docs/Project.toml`. The
-  floor 0.1.7 also holds GeometricSolvers' fix of the dual-type walk on `ForwardDiff.Dual` leaves in
-  the FFT plan of a periodic basis on a uniform mesh, so the Newton solve of such a slab runs on
+  floor also holds GeometricSolvers 0.1.7's fix of the dual-type walk on `ForwardDiff.Dual` leaves
+  in the FFT plan of a periodic basis on a uniform mesh, so the Newton solve of such a slab runs on
   Julia 1.14 and later, the `PERIODIC_NEWTON_BROKEN` gate and its `@test_broken` branches of the
-  tests are gone, and K110 is removed from `KNOWN_ISSUES.md`.
+  tests are gone, and K110 is removed from `KNOWN_ISSUES.md`. It holds 0.1.10's public
+  `GeometricSolvers.linear_solver_type`, which types the direct solver of a slab cache (the entry
+  on the concrete `SpaceTimeGalerkinCache.linear_solver`).
   What a caller sees:
   - A solver is a GeometricSolvers method or the package's `LevenbergMarquardt`, which is now a
     `GeometricSolvers.NonlinearMethod` (it was a SimpleSolvers `NonlinearSolverMethod`). Its
@@ -370,7 +372,7 @@ keeping.
     `MethodError` at step 1, because GeometricSolvers' dense SVD takes only LAPACK element types
     (K104).
   - `GeometricSolvers = "0.1.5"`, the first release whose `Newton` takes a `BigFloat` step with its
-    own forward-mode Jacobian; the bound rises again to `"0.1.7"` (the entry *The package runs on
+    own forward-mode Jacobian; the bound rises again to `"0.1.10"` (the entry *The package runs on
     GeometricIntegratorsBase 0.8*).
   - Under the two weak couplings a non-finite residual ends the run with the warning of a failed
     nonlinear solve, where SimpleSolvers' LU threw a `SingularException` (K63).
@@ -384,7 +386,117 @@ keeping.
   - The tests that read SimpleSolvers' Jacobian of a default-built solver take `jacobian_of`, and
     the unused imports of `jacobian!` and `jacobianmatrix` go, which removes K103.
 
+- **`transform_field!` of `SpatialELMAnsatz` lifts its field only at tabulated times, and
+  `SymbolicSlab` and `NetworkSlab` lose their field `lambda_bottom`.** Under `Dirichlet` and
+  `InflowOutflow`, a normalised time other than 0, 1 and the time nodes of the ansatz's rule now
+  raises an `ArgumentError`, where `main` called `bcs_function` at that time. The integrator
+  evaluates only at the tabulated times, so a run is unchanged; a direct call at another time is
+  the one that sees it. `HardConstraintLifting` keeps its `bcs_function` path off the tabulated
+  times. `lambda_bottom` of the two slabs, which nothing read, is gone; the weak-multiplier coupling
+  keeps its own in its work buffers. Both are internal API.
+
 ### New Features
+
+- **`WarpedSplineAnsatz`, `MovingAtomAnsatz`, `ZoomComposedAnsatz`, `:symbolic` kernel parity,
+  and VFTT overlap-inertia scaling in the Wave, Klein–Gordon, Transport & Separable PDE physics
+  benchmark suite (`scripts/spectral_oracles.jl`, `scripts/physics_diagnostics.jl`,
+  `scripts/nonvlasov_benchmark.jl`, `scripts/README.md`).**
+  Extends the spectral oracles, step-map diagnostics, and benchmark driver across the Wave 2b
+  methods:
+  - `scripts/spectral_oracles.jl` adds `yoshida4_dirichlet_2d`, a 2+1D homogeneous Dirichlet
+    Yoshida-4 DST-I spectral reference integrator with an optional separable harmonic trap
+    `V(x, y) = m² + Σ_μ (ω_μ² (x_μ − x̄_μ)² − c ω_μ)` matching
+    `SeparableLagrangianPDEProblem(; x_boundary = Dirichlet(), trap)`.
+    `selfcheck_spectral_oracles()` adds a 2D Dirichlet Klein–Gordon standing-mode fourth-order
+    convergence check (`< 1e-7`) and a trapped (`trap = (0.0, 4.0)`) `O(1)` (`> 0.1`) negative
+    control.
+  - `scripts/physics_diagnostics.jl` adds `warped_spline_diagnostics` (physical vs. mesh-inertia
+    energy, warp Jacobian range `min_J`/`max_J`, and `J`-weighted B-spline mass conditioning),
+    `moving_atom_diagnostics` (`atom_mass` conditioning and `atom_amplitude` collapse indicator),
+    `zoom_physics_diagnostics` (physical vs. warp-inertia energy, raw and equilibrated
+    `zoom_mass_matrix` conditioning, and normal-manifold residual `R_perp`), and `zoom_step_map`
+    (with `RunningError`-bounded `vftt_step!` or explicit tight options), and extends
+    `slab_step_map` to `WarpedSplineAnsatz` with `CoefficientRestriction()`.
+    `selfcheck_physics_diagnostics()` adds checks 8–10 covering `WarpedSplineAnsatz`
+    `slab_step_map` (`symplecticity_defect < 1e-10` at `eps_fd = 4e-4`,
+    `time_reversibility_defect < 1e-11`), `MovingAtomAnsatz(:breather)` `mol_step_map`
+    (`symplecticity_defect < 1e-8` at `eps_fd = 1e-4`, `time_reversibility_defect < 1e-11`), and
+    `ZoomComposedAnsatz` `zoom_step_map` (`symplecticity_defect < 1e-8` at `eps_fd = 1e-4`,
+    `time_reversibility_defect < 1e-11`, plus non-zero warp-inertia energy separation), each with
+    a damped-map (`0.95 .* p1`) negative control (`> 1e-2` on both defects).
+  - `scripts/nonvlasov_benchmark.jl` adds five benchmark tags (29 cases total): `--tag wave2_warped`
+    (8 cases covering `Periodic` and `Dirichlet` warps, `TangentAdjoint()` vs.
+    `CoefficientRestriction()` on two-peak `LinearTransport`, `SineGordon`, `LinearLayer`,
+    nonlinear `VectorWave`, and a 10-step default-vs-`1e-14` reversibility audit),
+    `--tag wave2_atoms` (8 cases covering periodic 2-packet `Wave`, an `expected = :unconverged`
+    atom-overlap singularity case detected by `atom_mass`, `SineGordon` breather convergence and
+    anchored vs. unanchored zero-crossing, 1D periodic φ⁴ against a Yoshida-4 oracle, and a
+    10-step reversibility audit), `--tag wave2_zoom` (6 cases comparing 1+1D Dirichlet and 2+1D
+    trapped φ⁴ `ZoomComposedAnsatz` against static sine controls and DST-I Yoshida-4 oracles,
+    plus a 10-step reversibility audit), `--tag wave2_symbolic` (4 cases verifying
+    `NestedSymbolicAnsatz` with `derivatives = :symbolic` parity `parity_max_diff_vs_fd` against
+    `:forwarddiff` across `SineGordon`, `PeriodicVectorWave`, and `LinearLayer`, plus a 20-step
+    reversibility audit), and `--tag wave2_vftt_overlap` (3 cases for `d ∈ (2, 4, 6)` testing
+    overlap inertia scaling `ε_d = 1e-4 (L w / √(2π))^d`, which uses the small-width limit
+    `L w / √(2π)` of the 1D periodic-Gaussian overlap per axis; the exact overlap is `L e^{-a} I₀(a)`
+    with `a = 1/w²`, 1.6 % larger per axis at `w = 0.35`).
+  - `scripts/README.md` documents `yoshida4_dirichlet_2d`, the new diagnostics and step-map
+    extractors, and all five `wave2_*` tags.
+
+- **`WarpedSplineAnsatz`, a spline slab on a moving coordinate warp, and its coupling
+  `TangentAdjoint`.** The field is `u(t̂, Φ(t̂, ξ)) = ∑ c_{k,j} φ_k(t̂) B_j(ξ)` on the reference
+  B-spline basis of `CoMovingSplineAnsatz`, with the warp `Φ(t̂, ξ) = ξ + ∑ g_m(t̂) ψ_m(ξ)`: a
+  `Periodic()` warp has a shift and `nwarp` Fourier harmonics, and a `Dirichlet()` warp has `nwarp`
+  sine modes that fix both ends of the interval. The action is the density at the physical point
+  times the Jacobian `J = ∂Φ/∂ξ`, plus the mesh inertia `½ ε_α ‖ġ‖²`, `eps_alpha` in the
+  constructor; a slab whose warp folds (`J ≤ 0` at a quadrature node) has a residual of `NaN`. A
+  `Dirichlet()` warp takes a density whose parameters carry `:x`, such as `LinearLayer`, whose
+  slope in `x` comes from ForwardDiff; a `Periodic()` warp takes a translation-invariant density.
+  The solution on `xgrid(problem)` is the physical field, found by inverting the warp, and a
+  step's trace holds the field at the quadrature nodes with `J`, the physical points `x` and the
+  mesh energy, which `energy_error` adds. The ansatz pairs with `CoefficientRestriction()` and
+  `TangentAdjoint()`, refuses the weak couplings and forced problems, and runs in `Float32` and
+  `Float64`. `TangentAdjoint()` replaces the shift's test row by the dynamic-orthogonality gauge
+  `∫∫ (∂_ξ û ψ₁) ∂_t̂ û = 0` for the doubled-field density of `LinearTransport`, on a `Periodic()`
+  warp with `nwarp = 0` and one time cell of degree 1: it tracks the shift `c t` of a transported
+  field whose slope does not vanish (on a constant field the gauge is zero for every shift), which
+  the restricted coupling leaves to the inertia (it freezes the shift at `ε_α > 0`) or to the
+  solver (at `ε_α = 0`, see K179).
+
+- **`MovingAtomAnsatz`, a few moving atoms as a second ansatz of `MethodOfLines`.**
+  `MovingAtomAnsatz(:gaussian; atoms = K, nq)` is the field
+  `Σ_k a_k exp(−sin²(π(x − x_k)/L) / w_k²)` of `K` periodic Gaussian wavepackets, `3K`
+  parameters, and `MovingAtomAnsatz(:breather; nq)` the sine-Gordon breather
+  `4 atan(A / cosh(η x))`, centred at `x = 0`, with the two parameters `(A, η)`, both on the
+  uniform rule of `nq` nodes `a + L(j − 1)/nq` and weights `L/nq`. `MethodOfLines(ansatz, θ⁰)`
+  steps them by the same midpoint discrete action, with the anchor on the centres and the widths,
+  or on both parameters of the breather, and refuses parameters of another length, entries that
+  are not real numbers or are `Bool`, and parameters that are not finite, widths or an `η` that
+  are not positive; its cache repeats the last checks in the element type of the problem and
+  refuses a problem of more than one component. The start check refuses coincident atoms, a zero
+  amplitude and a width far below the node spacing, with the noun "a gauge of the moving-atom
+  ansatz", and lets a near overlap run. `fit_parameters` fits the initial `u` by a variable
+  projection over the amplitudes, or a Gauss–Newton of both parameters of the breather, and
+  refuses an initial `u` that is not finite at a node. On two pulses of the wave equation
+  (6 parameters, 10 steps of `h = 0.02`) the relative `L²` error is `2.4e-7` and the energy
+  deviation `4.0e-9` in `Float64`, and on a sine-Gordon breather (2 parameters, 80 steps of
+  `h = 0.05`, to `t = 4`, before the amplitude passes through zero near `t = 4.74`) `2.1e-3` and
+  `2.6e-4`, of observed order `2.00` and `1.91` against the run at `h = 0.025` (errors `5.3e-4`
+  and `7.0e-5`). The docs page *The moving-atom ansatz* holds `src/ansatz/moving_atoms.jl`.
+
+- **Every trace of a `MethodOfLines` run carries its midpoint parameters `θₘ` as `θ`.**
+  `top_trace` returns `(u, v, w, anchor, θ)`, with `θ` zero in a new or reset cache. It monitors
+  the overlap of moving atoms: the singular values of their equilibrated mass at `θ`, `atom_mass`,
+  each nonzero column of `diag(√w) ∂u/∂θ` scaled to unit norm, which `legendre_nondegeneracy`
+  reads. For Gaussian atoms, whose amplitudes each scale a column by a nonzero factor, the
+  equilibration makes the monitor independent of the amplitudes; the breather's `A` enters
+  nonlinearly, and the ratio changes with it (`0.218` at `A = 0.1`, `0.026` at `A = 10`, for
+  `η = 0.8`). The equilibration also hides an amplitude near zero: the columns the amplitude
+  multiplies come back at unit norm, so the ratio falls to zero only where the amplitude is zero.
+  The internal `atom_amplitude(ansatz, θ)` reads that collapse: it returns the smallest absolute
+  amplitude, `min_k |a_k|` of the Gaussian atoms and `|A|` of the breather, which falls to zero
+  with an amplitude where `atom_mass` stays away from zero until the amplitude is zero, and which
+  scales with the amplitudes. It throws a `DimensionMismatch` for `θ` of the wrong length.
 
 - **`SpatialELMAnsatz` and `InflowOutflow()` coverage in the Wave, Klein–Gordon, Transport &
   Separable PDE physics benchmark suite (`scripts/nonvlasov_benchmark.jl`,
@@ -549,6 +661,32 @@ keeping.
   of `PeriodicVectorWave` at second order, and it joins `QUALITY_METHODS` of the inference and JET
   checks.
 
+- **`NestedSymbolicAnsatz(chain; …, derivatives = :forwarddiff)` selects how `MethodOfLines`
+  takes the chain's first derivatives.** With `:forwarddiff`, the default, the values and the
+  allocations of the method are unchanged, while the type `NestedSymbolicAnsatz` gains a fifth
+  parameter `K` and the field `kernels`, whose type holds the selection: `Nothing` for
+  `:forwarddiff`, the `ChainKernels` of the chain for `:symbolic`. The positional constructor takes
+  seven arguments, and `show` ends with `, derivatives = :forwarddiff` or
+  `, derivatives = :symbolic`. With
+  `derivatives = :symbolic`, the constructor builds three kernels of SymbolicNeuralNetworks from
+  `SymbolicNeuralNetwork(chain)` once, the chain's value and its derivatives in the input and in the
+  flat parameters, and stores them in the ansatz; the method evaluates them at each node, with the
+  chain rule of the embedding, for the node state, the tangent map, the gauge check and the initial
+  velocity. Every higher derivative stays ForwardDiff's over them, and the round-off bound of a step
+  evaluates them in `RunningError` arithmetic. Any other value of `derivatives` throws an
+  `ArgumentError`, and a chain that SymbolicNeuralNetworks cannot trace, such as one that branches
+  on its input or calls `mod2pi`, throws its error from the constructor. The two selections agree
+  to round-off and never bit for bit: the node state and the tangent map agree within
+  `1.07 eps(T) max|fd|` on the chains of the tests, in `Float64` and `Float32`
+  (SymbolicNeuralNetworks 0.11.0, Julia 1.13.5). Outside the domain of a function of the chain the
+  kernels return `NaN`, where ForwardDiff throws a `DomainError`. The
+  kink, the rotating wave and the Airy layer run with `:symbolic` within the bounds of their
+  ForwardDiff runs, and `QUALITY_METHODS` holds `"method of lines (symbolic)"`.
+  `scripts/method_of_lines_derivatives.jl` measures, for each of the three cases and each selection,
+  the build of the ansatz, the first call of `integrate` and the warm time per step, one fresh
+  process per run. A chain with no parameters under `gauge_check = false` throws a `MethodError`
+  in either selection, K175 in `KNOWN_ISSUES.md`.
+
 - **The separable φ⁴ Klein–Gordon problem on a periodic box of any dimension
   (`SeparableLagrangianPDEProblem`) and the variational functional tensor train ansatz
   (`VariationalFTTAnsatz`).**
@@ -567,6 +705,31 @@ keeping.
   is refused; the keyword `inertia` regularises the widths and centres of a rank whose amplitude
   is zero, and not its amplitude, so two ranks of equal centres and widths stay degenerate.
   `energy_error` has a method for the result.
+
+- **The zoom-composed ansatz (`ZoomComposedAnsatz`), and Dirichlet sides and a harmonic trap for
+  `SeparableLagrangianPDEProblem`.** The problem takes `x_boundary = Periodic()` or
+  `Dirichlet()`, and `trap`, one frequency `ω_μ ≥ 0` per axis, which adds
+  `−½ Σ_μ (ω_μ² (x_μ − x̄_μ)² − c ω_μ) u²` to the density, centred on the box; the shift `c ω_μ`
+  puts the ground level of `−c² ∂² + ω_μ² (x_μ − x̄_μ)²` on the line at zero, and on a side much
+  longer than `√(c / ω_μ)` near zero. `parameters` returns `(c, m, β, trap)`; the defaults are the
+  periodic box with no trap, so a problem built without the new keywords has the action it had.
+  `integrate` and the helpers `vftt_lagrangian`, `vftt_field`, `vftt_mass_matrix` and `vftt_step`
+  refuse a `VariationalFTTAnsatz` on a Dirichlet box or with a nonzero trap.
+  `ZoomComposedAnsatz(q₀, q̇₀; nq, width, zoom_max = 0.82,
+  inertia = 2e-3)` composes, on each axis of a Dirichlet box of one or two dimensions, a warp that
+  fixes both sides and refines the resolution around a moving centre with a sine series in the
+  reference coordinates; its state is the centre and the zoom parameter of each axis and the
+  `M^d` coefficients. Its Lagrangian is the pullback of the density to the `nq^d` midpoint nodes,
+  plus an inertia on the warp entries that keeps the mass matrix nonsingular where the field
+  vanishes. `integrate(problem, ZoomComposedAnsatz(…))` steps it with the midpoint variational
+  integrator of the tensor train, whose step, stop and run it shares, and returns its fields and
+  `R_perp`, the normal-manifold residual of each state at the physical nodes, with the curvature
+  of the field along the velocity. On the 1+1D packet of `M = 10`, `nq = 96` and 35 steps of
+  `h = 0.04`, measured on Julia 1.13.5 in `Float64`: every step converges, the relative energy
+  deviation stays below `1.4e-3`, the condition number of the mass matrix below `842`, and the
+  relative L² error of the final field against a spectral Yoshida-4 reference of 96 modes is
+  `0.085`, in `Float32` too; the 2+1D trapped pulse of `M = 7`, `nq = 28` and 25 steps gives
+  `1.3e-3`, `718` and `0.180`. `energy_error` has a method for the result.
 
 - **The classical Koopman–van Hove wavefunction of a 1D1V Vlasov–Poisson problem
   (`RationalChebyshevKvHAnsatz`).** `integrate(problem::LowVlasovProblem,
@@ -1506,8 +1669,8 @@ keeping.
 - **Every method type of the package keeps the contract of `GeometricBase.AbstractMethod`, and a
   test checks it.** `test/quality/interface.jl`, in the `quality` group, asserts that
   `GeometricBase.interface_violations` finds no entry on one instance of each concrete method type
-  the package owns: the eleven methods of the inference and JET checks at `Float64` and `D = 1`, the
-  B-spline ansatz under the coefficient restriction with `linear_solver = true`,
+  the package owns: the thirteen methods of the inference and JET checks at `Float64` and `D = 1`,
+  the B-spline ansatz under the coefficient restriction with `linear_solver = true`,
   `LevenbergMarquardt(variable_projection = true)`, and `T()` of each owned type with a
   constructor of no argument, which are `BoxScheme` and `LevenbergMarquardt`. The methods are
   built and never run. A second testset walks the subtypes of `AbstractMethod` and fails for a
@@ -1540,6 +1703,200 @@ keeping.
 
 ### Changed
 
+- **Fixed-boundary networks, symbolic slabs, and initial-guess fits eliminate redundant
+  transcendentals, reversed array strides, and per-step cache rebuilds; K90 is closed.**
+  - `FixedBoundarySlab` preallocates `ST`-typed scratch vectors and matrices for bubble unit
+    coordinates `(α, β, γ, r)` (computed with `sincos`) and for spatial and bubble `tanh`
+    activations so `slab_field!` evaluates each `exp`/`sincos` once per bubble unit and each
+    `tanh` once per node-unit pair, keeping `residual!` at 0 B allocation and 0 JET reports in
+    `Float32` and `Float64`. `top_values!` and `top_velocity!` at `t̂ = 1` reuse the same unit
+    coordinates and skip `ψt` and `ψŝ` (which multiply `b(1) = 0`) while keeping `-bump * ψ` in
+    `ut`. `side_derivative` uses a one-partial `ForwardDiff.Dual` and allocates 0 B, replacing the
+    allocating `gradient(x -> f(x[1]), [t])[1]` call.
+  - `slab_weak_form!` for `FixedBoundarySlab`, `NetworkSlab`, and `SymbolicSlab` iterates the
+    unknown index outermost and the contiguous time-quadrature index innermost, and `slab_field!`
+    and `top_values!` hoist `inv(hh)`. In `SymbolicAnsatz`, `edge!` invokes only `(a.u, a.Ju)` and
+    `top_values!` invokes only `(a.u, a.ut, a.ux)` instead of all six symbolic kernels.
+  - `fit_bubble!` checks all seven `BubbleGreedy` fields and workspace dimensions before calling
+    `bubble_atoms`, closing K90 (removed from `KNOWN_ISSUES.md`), and hoists `spatial_network` out
+    of the time-node loop. `FixedBoundaryData` lazily caches `predictor_mass` (cleared on
+    `reset!`) and the eight predictor scratch arrays across steps; `predictor_force!` dispatches
+    statically on `D ∈ (1, 2, 3)` with a `Val(D)` barrier for `D > 3` and evaluates coupled
+    `derivatives` once per grid point; `side_row!` iterates `axes(data.ga, 2)` without slicing.
+  - `OrthogonalGreedy` stores `f.table` column-major (`N × m`), caches `sqrt_weights`, computes
+    `f.correlations` once before selection, skips recomputation on rejected atoms, and updates
+    `f.correlations` after each atom taken. With one component (`D = 1`), `fit_network!`
+    recomputes it as one product `transpose(f.table) * f.residual`, which costs the same `m × N`
+    work as the projection of a rank-1 update. With several components (`D ≥ 2`), it keeps rank-1
+    updates using the orthonormalised unit vector and refreshes a component when its untaken peak
+    falls below a quarter of the peak at its last refresh, which bounds the rounding of the
+    updates, relative to the peak that picks the next atom, at 4 times its size relative to that
+    earlier peak. `TrainedHiddenLayer` caches `sqrt_measure` and preallocated column-pivoted QR
+    scratch buffers in `TrainedFit`, fixes column-major stride in `hidden_features!`, fuses `misfit`
+    into `misfit_gradient!`, and computes post-fit `f.misfit` and unweighted `f.values` from
+    `f.features * f.weights` without a trailing `misfit_gradient!` pass. `PreviousSlab` evaluates
+    the B-spline top-cell Taylor extrapolation in nested Horner form with hoisted spatial
+    contractions and `0 B` allocation, and `apply_guess!` reuses `cache.u` as the sample buffer.
+  - Timings, from an A/B of the shipped functions against the base commit `c915a28`: two cold
+    processes per tree, `--check-bounds=auto`, one BLAS thread, `Float64`, Julia 1.13.5, the
+    median of 40 samples each folded to at least 20 µs after a warm-up call, on a loaded machine
+    (load average 31–58), so a figure moves by about 10 %. Both trees allocate 0 B in every case
+    below, and the ranges are the two runs. `residual!` of a `FixedBoundaryNetwork` for `Wave`
+    with `ncells = 3` (28 unknowns) takes 31.8–32.0 µs (`:abg`) and 47.8 µs (`:tsr`) on the base
+    and 15.3–15.4 µs and 15.5 µs on the branch (one branch run of `:tsr` read 45.2 µs during a
+    load spike); with 64 unknowns it takes 501–503 µs (`:abg`) and 768 µs (`:tsr`) on the base and
+    232–235 µs and 233–243 µs on the branch. `fit_network!` of `OrthogonalGreedy` with `D = 1`
+    takes 23.8 µs on the base (one base run read 73.2 µs during a load spike) and 25.5–26.1 µs on
+    the branch for `m = 121` atoms and `S = 8`, and 444–453 µs and 440–441 µs for `m = 961` and
+    `S = 20`; at both sizes the two trees agree within the 10 % that load moves a figure. With
+    `D = 2` it takes 50.3–50.8 µs on the base and 46.4–48.4 µs on the branch for `m = 121` atoms
+    and `S = 8`, and 963–973 µs and 753–755 µs for `m = 961` and `S = 20`.
+
+- **Preallocated in-place Jacobians in Levenberg–Marquardt, zero-allocation `BoxScheme`
+  `residual!`, concrete `SpaceTimeGalerkinCache.linear_solver`, and core trace/roundoff cleanups
+  (closes K61 and K102).**
+  - `jacobian_of(f!, x, n)` now writes into a concrete `Matrix{eltype(x)}` via
+    `ForwardDiff.jacobian!` and `JacobianConfig`, inferring `Matrix{T}` in `Float32` and `Float64`
+    (closing K102). A new `lm_functions(f!, x, n, N = n)` overload (preserving the 2/3-argument
+    `lm_functions(f!, n, N = n)` signature) and `initsolver(::LevenbergMarquardt, ...)` preallocate
+    their residual buffer and `JacobianConfig` once and reuse them in place across Jacobian
+    evaluations.
+  - `box_residual!`, `box_tangent_steps` and `check_box_density` dispatch statically for
+    `D ∈ (1, 2, 3)` via literal `Val(1)`, `Val(2)` and `Val(3)` (with `Val(D)` fallbacks for
+    `D > 3`, and a `Val`-free scalar `LagrangianDensity` fallback in `box_residual!`).
+    `BoxSchemeCache{ST, T}` caches `grid`, `nx`, `inv_2h` and `residual_scratch`; `residual!`
+    guards its six `copyto!` calls with `c !== data`; `box_residual!` hoists corner means and
+    coupled `derivatives` calls out of the component loop; and `box_potential_hessian!` batches all
+    `D` partials into one `D`-partial `Dual` evaluation for coupled densities. Warm `BoxScheme`
+    `residual!` allocates `0 B` for `D = 1, 2, 3` in `Float32` and `Float64`, `test/quality/jet.jl`
+    passes all box-scheme `residual!` checks without `@test_broken`, and `test/core/roundoff.jl`
+    asserts `0 B` for the box-scheme `RunningError` residual and `roundoff_bound` (closing K61).
+    K61 and K102 are removed from `KNOWN_ISSUES.md`.
+  - `SpaceTimeGalerkinCache{ST, AD, CD, LS}` types `linear_solver::Union{Nothing, LS}` concretely
+    from `direct_method`, leaving 0 non-concrete struct fields across the package. `LS` is
+    `GeometricSolvers.linear_solver_type(direct_method(ansatz, T), T)`, GeometricSolvers' public
+    (not exported) function, from 0.1.10, for the type of the `LinearSolver` that `init` returns
+    for a square `Matrix{T}`, computed from types alone. The package's
+    `linear_solver_type(ansatz, problem, ST)` calls it in the cache of the problem's element type
+    and gives `Nothing` in any other cache, a `RunningError` cache for one, and for an ansatz
+    without a direct method, so the package imports no non-public name of GeometricSolvers or
+    LinearAlgebra for the type. `test/core/slab_integrator.jl` tests these three cases;
+    GeometricSolvers' own suite tests its function.
+    `SpaceTimeGalerkinCache` and `BoxSchemeCache` preallocate `residual_scratch` so warm
+    `guess_residual` allocates `0 B`, and the direct linear step (`linear_solver = true`) skips the
+    redundant `slab_residual!` in `update!` after its final residual evaluation.
+  - `TraceCallback` replaces `deepcopy(top_trace(c))` with a type-stable `copy_trace` helper. For a
+    `NamedTuple` trace it copies each plain `Array` of numbers with `copy` and deep-copies every
+    other entry, a view or a nested array included. The stored trace keeps its type, so a
+    view-backed `top_trace` can still be stored, and no stored trace aliases the cache.
+  - `src/core/roundoff.jl` removes the unused local `logtwo` and `logten` bindings from the
+    generated 1-argument `RunningError` rules (`DiffRules` embeds `IrrationalConstants.logtwo` and
+    `IrrationalConstants.logten` directly as values), clearing `fatou lint` `unused-binding`
+    warnings and unnecessary `BigFloat` `log` evaluations.
+
+- **Hot-loop and allocation reductions across `VlasovMaxwellSplitting`, `VariationalFTTAnsatz`,
+  `RationalChebyshevKvHAnsatz`, `FibredSchurCoupling`, diagnostics, and plotting.** All exported
+  signatures and return layouts are unchanged, and numerical results agree with direct reference
+  formulas to round-off in `Float32` and `Float64`. Each figure below compares the old and the new
+  code of the same function, at main (cceed55) against this branch, on Julia 1.13.5 with one BLAS
+  thread, each tree in a fresh `julia --check-bounds=auto` process after a warm-up: the median
+  time, and the minimum of `@allocated` over warm calls. Three cold runs per tree for
+  `VlasovMaxwellSplitting` and `VariationalFTTAnsatz`, two for the rest, on a host under heavy
+  load, so a time is a rough factor:
+  - `VlasovMaxwellSplitting` caches `(sin(k x_p), cos(k x_p))` per particle on `_VMState`
+    (resynced if `s.x` changes externally), generates the harmonics `m = 2..K` by angle-addition
+    recurrence instead of repeated `sincos(k_m x)` calls, hoists `/ (m * k)` out of the
+    `_vm_flow_px!` particle loop, and fuses the potential and density passes in `_vm_diagnostics`.
+    At N = 4096 particles, `_vm_step!` is about 4× faster at `K = 4` and `K = 16` modes (610 to
+    155 µs at `K = 4`), `_vm_diagnostics` about 9× faster, and both still allocate 0 bytes on warm
+    calls, as before.
+  - `VariationalFTTAnsatz` evaluates the node factors in one fused pass per `_vftt_lagrangian`
+    call, skips the quartic contraction when `iszero(model.β)`, uses the 4-index permutation
+    symmetry (`1 ≤ r₁ ≤ r₂ ≤ r₃ ≤ r₄ ≤ R` with multinomial weights `1, 4, 6, 12, 24`) when
+    `β ≠ 0`, and exploits symmetry in the 1D mass and stiffness contractions. At `d = 2`, `R = 4`,
+    `nq = 48`, `_vftt_lagrangian` is about 3.5× faster in `Float64` with 24 % fewer bytes (14 400 to
+    10 912 B), and the ForwardDiff gradient of the step action is 4 to 5× faster or more, with
+    894 912 to 685 376 B.
+  - `RationalChebyshevKvHAnsatz` precomputes the step's windowed phase matrix `E` once per
+    `kvh_step` (reusing `conj(E)` in `kvh_gradient!`), accumulates the Fourier density modes in
+    stride-1 order, skips `Dx * χ` and `χ * Dvᵀ` when `vanhove = false`, and hoists the `breaks`
+    construction out of the spatial loop in `kvh_initial_state`. `kvh_initial_state` allocates 56 %
+    fewer bytes. With `vanhove = false`, `kvh_step` allocates 17 % fewer bytes and `kvh_gradient!`
+    24 % fewer. With `vanhove = true`, `kvh_step` and `kvh_gradient!(g, basis, z, t)` allocate
+    `Nx · Nv` complex numbers more per call, the matrix `E` (8 KB at 16 × 32). With
+    `vanhove = false`, one `kvh_step` at 16 × 32 is about 2 to 3× faster (724 and 881 µs on main,
+    373, 289 and 263 µs on this branch). `kvh_initial_state` and, with `vanhove = true`, `kvh_step`
+    and `kvh_gradient!` show no measurable change in time.
+  - `FibredSchurCoupling` stores internal modal arrays column-major as `(r_dim, nx)` (transposing
+    on return to preserve `(nx, r_dim)` outputs), computes the modal kinetic energy as
+    `dot(pidot_buf, pm)` without an extra `M_effs` product, updates the modal momentum with one
+    `K_effs` product (`p₁ = p₀ − (h/2) K_m (P₀ + P₁)`), and hoists the `V_r'` projections out of
+    the spatial mode loop during setup. `integrate` allocates 3 % fewer bytes on the full basis and
+    30 % fewer on a reduced rank-12 basis, with no measurable change in time.
+  - `src/diagnostics.jl` uses strided BLAS views (`F_B.Vt`) and a full-support fast path in
+    `saddle_inf_sup`, replaces dense `_canonical_J` products with an `O(n²)` block loop in
+    `caustic_margin` and a single half-size block product `Uᵀ L` plus an `O(n²)` skew-difference
+    scan in `symplecticity_defect`, returns `(det, sign)` from `_lu_det` (dropping the redundant
+    `logabsdet` call and its now-unused import), adds an in-place `_scaled_extreme_svdvals!` at the
+    consuming call sites, adds `energy_density(::LagrangianDensity, ...)` calling `derivative_v`
+    directly, reduces `normal_manifold_residual` from five `N × p` matrices to one in-place scaled
+    matrix plus a single `rank`-length buffer with `mul!`, and loops time outermost in
+    `solution_data`. For `n` between 40 and 100, `caustic_margin` allocates 34 to 47 % fewer bytes,
+    `saddle_inf_sup` 22 to 27 %, `normal_manifold_residual` 39 to 47 % and `symplecticity_defect`
+    16 to 17 %, with no measurable change in time. `solution_data` throws a `DimensionMismatch`
+    ("solution_data: state at step n has length …, expected at least …") for a state shorter than
+    `D * nx`, and an `ArgumentError` from `Base.require_one_based_indexing` for a state with offset
+    axes, in both cases before it writes.
+  - `MultisymplecticIntegratorsPlots` avoids redundant `collect` copies of 1-based `AbstractVector`
+    series across panels (normalising offset-axis vectors) and updates the `Observable` buffer in
+    place in `animate_solution`.
+
+- **A warm `residual!` of `HardConstraintLifting` and `SpatialELMAnsatz` allocates nothing, and the
+  weak-multiplier couplings and `CoMovingSplineAnsatz` repeat less work.**
+  The figures are measured in cold processes on Julia 1.13.5 with `--check-bounds=auto` and one
+  BLAS thread, over two runs per tree, against `main` at `cceed55`, on a loaded machine (load
+  average 32–46); so the times are stated as directions, with no ratio.
+  `HardConstraintLifting` stores its six coefficient-slab reduction buffers (`a`, `b`, `ca_u`,
+  `cb_u`, `cu`, `cw`) and its slab boundary values, a `SideTable` tabulated at `[0; tnodes; 1]`, in
+  `HardConstraintLiftingData`, refreshed in `slab_bottom!` and copied across caches in
+  `copy_coupling_data!`; `lifting_datum` takes an `O(1)` direct index on quadrature nodes and
+  `searchsortedlast` off them, and `lifting_end_value` leaves the spatial loop. Its warm
+  `residual!` on `TensorBSplineAnsatz` allocates `0 B`, from `5440 B` at `ncells = (2, 5)` and
+  `7168 B` at `(2, 40)` in `Float64` (`5312 B` and `6208 B` in `Float32`), and takes less time at
+  both sizes; on `NetworkAnsatz(mode = :all)` it allocates `0 B`, from `6048 B` in both element
+  types, with no measurable change in time. `SpatialELMAnsatz` tabulates the same `SideTable` in
+  `slab_bottom!`, copies it in `copy_ansatz_data!`, runs `_lift!` in
+  column-major order and reuses `a.Φ`/`a.Φx` (and `a.Φ2`/`a.Φx2`) for the trace; its warm `residual!`
+  allocates `0 B` under `Dirichlet()`, from `672 B`, and under `InflowOutflow()`, from `768 B` in
+  `Float64` and `672 B` in `Float32`, with no measurable change in time.
+  `WeakInitialCondition`, `WeakInitialAndBoundaryConditions` and `CoMovingSplineAnsatz` already
+  allocate `0 B` per `residual!` on `main`, and still do; what changes there is repeated work, with
+  no measurable change in the time of `residual!`. The weak couplings split `end_coefficients!`
+  so that `coupling_term!` computes edge values without the unused edge slopes (`end_slopes!` runs in
+  `coupling_guess!` alone), compute `lambda_bottom` once per step in `slab_bottom!` and not once per
+  residual for `SymbolicAnsatz` and `NetworkAnsatz`, drop the unused `bottom_load` work for
+  `NetworkAnsatz`, and loop in column-major order; the weak-multiplier `slab_bottom!` of
+  `SymbolicAnsatz` is the method of `TensorBSplineAnsatz`, and `HardConstraintLifting` sizes its
+  reduction buffers by dispatch. `CoMovingSplineAnsatz` loops in column-major order
+  with hoisted time factors in `slab_weak_form!`, and `top_values!` hoists the top time derivatives
+  out of the output-point loop and evaluates only the active periodic basis functions through
+  `evaluate_all!` and `basis_index`; `top_values!` takes an order of magnitude or more less time, at
+  8 and 64 cells and 23 output points. The residuals agree with `main` to round-off: the largest
+  difference is about `20 eps` relative to the largest residual entry (`HardConstraintLifting` on
+  `NetworkAnsatz`), and most configurations agree to `0`–`9 eps`.
+  `LagrangianDensity` carries the parameter names in its `Names` type parameter, so
+  `parameter_values` infers a concrete tuple with no runtime fallback on heterogeneous, reordered or
+  struct parameter containers. `field_exact` evaluates its closed form once per spatial point and not
+  `D` times; `Wave.side_data`, the `bcs` of `Wave.problem` and the `bcs` and `solutions` of
+  `VectorWave.problem` evaluate `Wave.solution_u/v/w` directly, without rebuilding the
+  `Wave.solutions` closures or chaining `vcat`; `VectorDensity` skips the quartic term when
+  `β == 0` and uses `sum(abs2, u)`. A direct call of a problem's `bcs_function` allocates less, in
+  `Float64`: `Wave.problem()` `384 B` from `672 B`, `VectorWave.problem()` `480 B` from `1824 B`,
+  `SineGordon.problem()` `384 B` from `672 B` and `LinearTransport.problem()` `672 B` from `768 B`.
+  The slab couplings and `SpatialELMAnsatz` no longer call `bcs_function` inside `residual!`; they
+  tabulate the boundary values in `slab_bottom!` once per step. `K163` in `KNOWN_ISSUES.md` records
+  the allocation that remains.
+
 - **`LowVariationalCoupling` runs the 3D3V field solve faster.** The 3D Kronecker contraction
   (`_apply_kronecker_3d!`) runs its three mode contractions as BLAS `mul!` calls over reshaped
   and viewed buffers instead of nested scalar loops. In cold processes with one BLAS thread on
@@ -1559,6 +1916,7 @@ keeping.
   version to round-off: 1D1V and 2D2V results are bitwise identical, and the 3D3V runs differ by at
   most 36 ulp of each field's maximum, in `Float32` and `Float64`. All public constructors,
   `integrate` signatures and returned history fields are unchanged.
+
 - **The network ansatz runs on AbstractNeuralNetworks 0.11 and SymbolicNeuralNetworks 0.11.** The
   bounds rise from `AbstractNeuralNetworks = "0.10"` and `SymbolicNeuralNetworks = "0.10"` to
   `"0.11"` each. The two move together, because SymbolicNeuralNetworks 0.10 requires
@@ -1947,6 +2305,12 @@ keeping.
   that resolves with it.
 
 ### Bug Fixes
+
+- **`Wave.density` preserves `Float32` element types when `m` or `β` is passed as `Float64`.**
+  `Wave.density` converts `m` and `β` to `float(typeof(params.c))` before building the symbolic
+  Lagrangian, so `Wave.density(; params = (c = 0.5f0,), m = 1.0, β = 0.5)` returns `Float32` from
+  the density and all three partial derivatives instead of promoting to `Float64`, while integer
+  `params.c` (such as `c = 1`) still accepts floating-point `m` and `β`.
 
 - **`TensorBSplineAnsatz` refuses `x_boundary = InflowOutflow()` with an `ArgumentError`, and the
   known issue K164 is closed.** The constructor throws "TensorBSplineAnsatz does not take
