@@ -1,6 +1,8 @@
 using ForwardDiff: ForwardDiff
 using GeometricBase: ntime, parameters, timestep
-using GeometricIntegratorsBase: GeometricIntegrator, cache, nlsolution, residual!
+using GeometricIntegratorsBase: GeometricIntegrator, cache, nlsolution, residual!,
+                                solutionstep
+using GeometricSolutions: GeometricSolution
 using LinearAlgebra: cond
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: RunningError, box_grid, xgrid
@@ -499,6 +501,32 @@ end
                 b_edge, xbad, c_edge, prob_edge, nothing)
             @test eltype(b_edge) === T
             @test any(!isfinite, b_edge)
+        end
+
+        # Non-finite forcing stays out of ForwardDiff.jacobian partials via `value(λ)`
+        J_unforced = ForwardDiff.jacobian(
+            (b, y) -> residual!(b, y, nothing, parameters(prob_edge), int_edge),
+            similar(x0), x0)
+        for bad in (T(NaN), T(Inf), -T(Inf))
+            prob_badf = LagrangianPDEProblem(prob_edge.density; D = 1,
+                ics_function = prob_edge.ics_function,
+                bcs_function = prob_edge.bcs_function,
+                forcing = (t, x, p) -> bad,
+                timespan = prob_edge.timespan, timestep = prob_edge.timestep,
+                xspan = prob_edge.xspan, xstep = prob_edge.xstep,
+                params = prob_edge.params)
+            int_badf = GeometricIntegrator(prob_badf, BoxScheme())
+            c_badf = cache(int_badf)
+            c_badf.u .= u0
+            c_badf.v .= v0
+            c_badf.w .= w0
+            sol_badf = solutionstep(int_badf, GeometricSolution(prob_badf)[0])
+            J_badf = ForwardDiff.jacobian(
+                (b, y) -> residual!(b, y, sol_badf, parameters(prob_badf), int_badf),
+                similar(x0), x0)
+            @test eltype(J_badf) === T
+            @test all(isfinite, J_badf)
+            @test isapprox(J_badf, J_unforced; rtol = 8 * eps(T))
         end
     end
 end

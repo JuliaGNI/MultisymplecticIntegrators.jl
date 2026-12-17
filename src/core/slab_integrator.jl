@@ -539,6 +539,42 @@ mutable struct SpaceTimeGalerkinCache{ST, AD, CD <: CouplingData, LS} <: Integra
     linear_solver::Union{Nothing, LS}
     ansatz::AD
     coupling::CD
+
+    # Explicit inner constructor suppresses the default unparameterised positional constructor,
+    # whose `linear_solver::Union{Nothing, LS}` argument would leave `LS` unbound when `nothing`.
+    function SpaceTimeGalerkinCache{ST, AD, CD, LS}(
+            x::Vector{ST},
+            u::Array{ST, 3},
+            v::Array{ST, 3},
+            w::Array{ST, 3},
+            du::Array{ST, 3},
+            dv::Array{ST, 3},
+            dw::Array{ST, 3},
+            trace_u::Matrix{ST},
+            trace_v::Matrix{ST},
+            trace_w::Matrix{ST},
+            iterations::Vector{Int},
+            residuals::Vector{ST},
+            initial_residuals::Vector{ST},
+            bounds::Vector{ST},
+            converged::Vector{Bool},
+            steps::Int,
+            factorisations::Int,
+            linear_held::Vector{ST},
+            linear_rhs::Vector{ST},
+            linear_zero::Vector{ST},
+            residual_scratch::Vector{ST},
+            roundoff_x::Vector{ST},
+            roundoff_b::Vector{ST},
+            linear_solver::Union{Nothing, LS},
+            ansatz::AD,
+            coupling::CD) where {ST, AD, CD <: CouplingData, LS}
+        return new{ST, AD, CD, LS}(
+            x, u, v, w, du, dv, dw, trace_u, trace_v, trace_w,
+            iterations, residuals, initial_residuals, bounds, converged,
+            steps, factorisations, linear_held, linear_rhs, linear_zero,
+            residual_scratch, roundoff_x, roundoff_b, linear_solver, ansatz, coupling)
+    end
 end
 
 function Cache{ST}(problem::LagrangianPDEProblem,

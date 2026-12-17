@@ -566,14 +566,14 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `linear_solver = true` the step takes the same dense Jacobian from `jacobian_of`
   and factorises it in a dense `GeometricSolvers.LinearSolver` (`src/core/slab_integrator.jl`
   `J = jacobian_of((b, z) -> residual!(b, z, sol, params, int)`). The fixed-boundary network's
-  `LevenbergMarquardt` takes `ForwardDiff`'s `jacobian` of the residual as well
-  (`src/core/levenberg_marquardt.jl` `function jacobian_of(`). Under a B-spline ansatz with a
-  coupling that adds no lifting, a coefficient reaches only the residual rows of its own support,
-  so the matrix is sparse there and is stored and factorised dense. Under `HardConstraintLifting`,
-  `transform_field!` subtracts `(1 - t̂)` times the coefficient-dependent bottom correction from
-  every time row, so a coefficient with a nonzero bottom trace also reaches the rows outside its
-  temporal support; a sparse pattern for that coupling holds these entries too. A sparse Jacobian
-  is deferred to a follow-up task.
+  `LevenbergMarquardt` builds the same dense `ForwardDiff` Jacobian in place with a preallocated
+  `JacobianConfig` (`src/core/levenberg_marquardt.jl` `function _lm_residual_jacobian(`). Under
+  a B-spline ansatz with a coupling that adds no lifting, a coefficient reaches only the residual
+  rows of its own support, so the matrix is sparse there and is stored and factorised dense.
+  Under `HardConstraintLifting`, `transform_field!` subtracts `(1 - t̂)` times the
+  coefficient-dependent bottom correction from every time row, so a coefficient with a nonzero
+  bottom trace also reaches the rows outside its temporal support; a sparse pattern for that
+  coupling holds these entries too. A sparse Jacobian is deferred to a follow-up task.
 - kind: defect
 - found: 2026-10-31
 
@@ -646,14 +646,16 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - location: `src/core/levenberg_marquardt.jl` `function lm_problem(` (the `BlockEliminated` problem);
   GeometricSolvers 0.1.0's `BlockEliminated`, which calls the problem's `J` for the whole system
 - evidence: `LevenbergMarquardt(variable_projection = true)` eliminates the bubble's output block
-  by `BlockEliminated` on the square problem whose `J` is `jacobian_of`, the `ForwardDiff`
-  Jacobian of the whole slab residual. `BlockEliminated` solves the block again at every outer
+  by `BlockEliminated` on the square problem whose `J` is `_lm_residual_jacobian`, the in-place
+  `ForwardDiff` Jacobian of the whole slab residual (`src/core/levenberg_marquardt.jl`
+  `function _lm_residual_jacobian(`). `BlockEliminated` solves the block again at every outer
   trial and evaluates that Jacobian at every inner Newton step. Its inner stop is the larger of
   `10 eps ‖F_y⁰‖` and `‖F_o‖² / 2` of the outer residual. Late in a solve the second falls below
   the first, which a slab residual does not reach, and the inner loop then runs to its cap of 50
   steps: GeometricSolvers 0.1.0 takes a step that does not lower the inner residual and goes on.
-  Under the profiler, 88 % of a projected run (`Wave`, `:tsr`, `Continuation()`, cap 3, two steps)
-  is in `jacobian_of`, 85 % from the inner Newton loop. The two projected runs from
+  In the 2026-11-30 profile (when `J` called `jacobian_of`), 88 % of a projected run (`Wave`,
+  `:tsr`, `Continuation()`, cap 3, two steps) was in the whole-slab `ForwardDiff` Jacobian, 85 %
+  from the inner Newton loop. The two projected runs from
   `Continuation()`, the guess of K52 (`Wave`, `h = 0.05`, two steps, cap 20; Julia 1.13.4, aarch64
   macOS, one run each), take 7.2 s (`:abg`) and 108.3 s (`:tsr`), where the hand-written solve
   took 3.0 s and 0.5 s. A copy of the inner loop that stops at the first step that does not lower

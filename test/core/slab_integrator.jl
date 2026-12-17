@@ -1,6 +1,7 @@
 using GeometricBase
 using GeometricIntegratorsBase
 using GeometricSolutions
+using GeometricSolvers: BlockEliminated
 using MultisymplecticIntegrators
 using Random
 using SimpleSplines
@@ -280,8 +281,9 @@ end
     end
 end
 
-# Concrete function barrier for warm allocation measurements.
+# Concrete function barriers for warm allocation measurements.
 _core_allocations(f::F, args...) where {F} = (f(args...); @allocated f(args...))
+_cache_at(int, ::Val{T}) where {T} = cache(int, T)
 
 @testset "Levenberg–Marquardt Jacobian, weak form, and cache core" begin
     @testset "jacobian_of inference and preallocated lm_functions, $T" for T in (Float64, Float32)
@@ -380,6 +382,23 @@ _core_allocations(f::F, args...) where {F} = (f(args...); @allocated f(args...))
         @test any(!iszero, lm_Jm)
         if Base.JLOptions().check_bounds != 1
             @test _core_allocations(lm_s.prob.J, lm_Jm, lm_x, lm_s.p) ≤ 64
+        end
+
+        # Projected LevenbergMarquardt(variable_projection = true) shares the same preallocated J!
+        vp_a = FixedBoundaryNetwork(Sx = 4, St = 4, xspan = (zero(T), one(T)),
+            ncells = 4, D = 1)
+        vp_int = GeometricIntegrator(lm_prob, SpaceTimeGalerkin(vp_a, FixedBoundary());
+            solver = LevenbergMarquardt(variable_projection = true))
+        vp_s = GeometricIntegratorsBase.solver(vp_int)
+        @test vp_s.prob isa BlockEliminated
+        vp_x = copy(cache(vp_int).x)
+        vp_Jm = Matrix{T}(undef, length(vp_x), length(vp_x))
+        vp_s.prob.prob.J(vp_Jm, vp_x, vp_s.p)
+        vp_ref = M.jacobian_of((b, y) -> M.residual!(b, y, vp_s.p), vp_x, length(vp_x))
+        @test isapprox(vp_Jm, vp_ref; rtol = 8 * eps(T))
+        @test any(!iszero, vp_Jm)
+        if Base.JLOptions().check_bounds != 1
+            @test _core_allocations(vp_s.prob.prob.J, vp_Jm, vp_x, vp_s.p) ≤ 64
         end
     end
 
@@ -529,6 +548,9 @@ _core_allocations(f::F, args...) where {F} = (f(args...); @allocated f(args...))
             SpaceTimeGalerkin(a, CoefficientRestriction(); linear_solver = true))
         c_lin = cache(int_lin)
         @test (@inferred cache(int_lin, T)) === c_lin
+        if Base.JLOptions().check_bounds != 1
+            @test _core_allocations(_cache_at, int_lin, Val(T)) == 0
+        end
         res_lin = integrate(int_lin)
         res_nl = integrate(int_nl)
         @test all(res_lin.stats.converged)
@@ -537,5 +559,12 @@ _core_allocations(f::F, args...) where {F} = (f(args...); @allocated f(args...))
         @test isconcretetype(typeof(c_lin.linear_solver))
         @test isapprox(res_lin.solution.u[end], res_nl.solution.u[end];
             rtol = 128 * eps(T))
+    end
+
+    @testset "SpaceTimeGalerkinCache has no unbound constructor parameters" begin
+        # Explicit inner constructor suppresses the unparameterised positional constructor whose
+        # `linear_solver::Union{Nothing, LS}` field would leave `LS` unbound when passed `nothing`.
+        @test isempty(methods(SpaceTimeGalerkinCache))
+        @test isempty(Test.detect_unbound_args(MultisymplecticIntegrators; recursive = true))
     end
 end
