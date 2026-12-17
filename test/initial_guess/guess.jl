@@ -269,7 +269,7 @@ end
         t = c.ansatz.tabulation.time
         x = c.ansatz.tabulation.space
         qt, qx = M.nquadrature(t), M.nquadrature(x)
-        sample = Array{T, 3}(undef, qt, qx, D)
+        sample = fill(T(NaN), qt, qx, D)
         M.evaluate!(sample, PreviousSlab(), c, ansatz, problem, nothing)
         @test eltype(sample) === T
         # independent direct Taylor expansion

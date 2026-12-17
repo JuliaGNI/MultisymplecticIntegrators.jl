@@ -1641,6 +1641,24 @@ function slab_field!(
     return nothing
 end
 
+@inline function accumulate_weak_form!(out::AbstractVector{ST}, Ju, Jv, Jw, ∂u, ∂v, ∂w,
+        tw, xw, hh::ST, D::Int) where {ST}
+    for k in eachindex(out)
+        for d in 1:D, r in eachindex(xw)
+
+            xwr = hh * xw[r]
+            acc = zero(ST)
+            for q in eachindex(tw)
+                acc += tw[q] * (∂u[q, r, d] * Ju[q, r, d, k] +
+                        ∂v[q, r, d] * Jv[q, r, d, k] +
+                        ∂w[q, r, d] * Jw[q, r, d, k])
+            end
+            out[k] += xwr * acc
+        end
+    end
+    return nothing
+end
+
 """
     slab_weak_form!(slab, ∂u, ∂v, ∂w, h)
 
@@ -1650,39 +1668,13 @@ respect to that equation's parameter, and the third block — the derivative wit
 level's free parameters — into the block's `momentum` buffer.
 """
 function slab_weak_form!(s::FixedBoundarySlab{ST}, ∂u, ∂v, ∂w, h) where {ST}
-    a = s.ansatz
-    D, nf = a.D, length(s.residual)
-    nfp = length(s.momentum)
+    D = s.ansatz.D
     hh = convert(ST, h)
     fill!(s.residual, zero(ST))
     fill!(s.momentum, zero(ST))
     tw, xw = s.tabulation.tweight, s.tabulation.xweight
-    for k in 1:nf
-        for d in 1:D, r in eachindex(xw)
-
-            xwr = hh * xw[r]
-            acc = zero(ST)
-            for q in eachindex(tw)
-                acc += tw[q] * (∂u[q, r, d] * s.Ju[q, r, d, k] +
-                        ∂v[q, r, d] * s.Jv[q, r, d, k] +
-                        ∂w[q, r, d] * s.Jw[q, r, d, k])
-            end
-            s.residual[k] += xwr * acc
-        end
-    end
-    for k in 1:nfp
-        for d in 1:D, r in eachindex(xw)
-
-            xwr = hh * xw[r]
-            acc = zero(ST)
-            for q in eachindex(tw)
-                acc += tw[q] * (∂u[q, r, d] * s.Jt_u[q, r, d, k] +
-                        ∂v[q, r, d] * s.Jt_v[q, r, d, k] +
-                        ∂w[q, r, d] * s.Jt_w[q, r, d, k])
-            end
-            s.momentum[k] += xwr * acc
-        end
-    end
+    accumulate_weak_form!(s.residual, s.Ju, s.Jv, s.Jw, ∂u, ∂v, ∂w, tw, xw, hh, D)
+    accumulate_weak_form!(s.momentum, s.Jt_u, s.Jt_v, s.Jt_w, ∂u, ∂v, ∂w, tw, xw, hh, D)
     return nothing
 end
 
@@ -1702,6 +1694,34 @@ end
 """A fixed-boundary level carries its parameters in the block: the guess continues them."""
 keep_top!(::FixedBoundarySlab) = nothing
 
+@inline function top_point_component(a::FixedBoundaryNetwork, d::Int, φ0, φ1, Θ,
+        bα, bβ, bγ, s0_t, s1_t, ŝ, bump, slope, bump_over_span, inv_span, hh::ST,
+        sides) where {ST}
+    Sx, St, D = a.Sx, a.St, a.D
+    ga0, gb0, ga1, gb1, _, _, dga, dgb = sides
+    m0 = zero(ST)
+    m1 = zero(ST)
+    m1ŝ = zero(ST)
+    for j in 1:Sx
+        m0 += φ0[2 * Sx + (j - 1) * D + d] * s0_t[j]
+        t1 = s1_t[j]
+        c1 = φ1[2 * Sx + (j - 1) * D + d]
+        m1 += c1 * t1
+        m1ŝ += c1 * φ1[j] * (one(t1) - t1 * t1)
+    end
+    n0 = (1 - ŝ) * ga0 + ŝ * gb0 + bump * m0
+    n1 = (1 - ŝ) * ga1 + ŝ * gb1 + bump * m1
+    n1x = (gb1 - ga1) * inv_span + slope * m1 + bump_over_span * m1ŝ
+    ψ = zero(ST)
+    for j in 1:St
+        ψ += Θ[3 * St + (j - 1) * D + d] * tanh(bα[j] + bβ[j] * ŝ + bγ[j])
+    end
+    rat = hh * dga + ga0 - ga1
+    rbt = hh * dgb + gb0 - gb1
+    ut = n1 - n0 + (1 - ŝ) * rat + ŝ * rbt - bump * ψ
+    return n1, ut, n1x
+end
+
 """
     top_values!(u, v, w, slab, evaluation, h)
 
@@ -1712,7 +1732,7 @@ while `∂ₜu = ut / h` keeps the bubble's time-slope term `-bump * ψ` (`b'(1)
 function top_values!(u::AbstractMatrix{ST}, v::AbstractMatrix{ST}, w::AbstractMatrix{ST},
         s::FixedBoundarySlab{ST}, evaluation::FixedBoundaryPoints, h) where {ST}
     a = s.ansatz
-    D, Sx, St = a.D, a.Sx, a.St
+    D, Sx = a.D, a.Sx
     xa, xb = a.xspan
     inv_span = inv(xb - xa)
     hh = convert(ST, h)
@@ -1737,27 +1757,8 @@ function top_values!(u::AbstractMatrix{ST}, v::AbstractMatrix{ST}, w::AbstractMa
             s1_t[j] = tanh(φ1[j] * ŝ + φ1[Sx + j])
         end
         for d in 1:D
-            ga0, gb0, ga1, gb1, _, _, dga, dgb = top_sides(s.datum, d)
-            m0 = zero(ST)
-            m1 = zero(ST)
-            m1ŝ = zero(ST)
-            for j in 1:Sx
-                m0 += φ0[2 * Sx + (j - 1) * D + d] * s0_t[j]
-                t1 = s1_t[j]
-                c1 = φ1[2 * Sx + (j - 1) * D + d]
-                m1 += c1 * t1
-                m1ŝ += c1 * φ1[j] * (one(t1) - t1 * t1)
-            end
-            n0 = (1 - ŝ) * ga0 + ŝ * gb0 + bump * m0
-            n1 = (1 - ŝ) * ga1 + ŝ * gb1 + bump * m1
-            n1x = (gb1 - ga1) * inv_span + slope * m1 + bump_over_span * m1ŝ
-            ψ = zero(ST)
-            for j in 1:St
-                ψ += Θ[3 * St + (j - 1) * D + d] * tanh(bα[j] + bβ[j] * ŝ + bγ[j])
-            end
-            rat = hh * dga + ga0 - ga1
-            rbt = hh * dgb + gb0 - gb1
-            ut = n1 - n0 + (1 - ŝ) * rat + ŝ * rbt - bump * ψ
+            n1, ut, n1x = top_point_component(a, d, φ0, φ1, Θ, bα, bβ, bγ, s0_t, s1_t,
+                ŝ, bump, slope, bump_over_span, inv_span, hh, top_sides(s.datum, d))
             u[i, d] = n1
             v[i, d] = ut * inv_hh
             w[i, d] = n1x

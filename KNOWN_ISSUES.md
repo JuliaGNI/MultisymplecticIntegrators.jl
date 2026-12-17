@@ -1388,3 +1388,27 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   gives an `ArgumentError`.
 - kind: found late
 - found: #127, the critic
+
+### K169 · `solve_output_layer!` still allocates `QRPivoted` workspace buffers inside `qr!(f.qr_features, ColumnNorm())`.
+
+- location: `src/initial_guess/trained_hidden_layer.jl` `F = qr!(f.qr_features, ColumnNorm())`
+- evidence: preallocating `f.qr_features`, `f.qr_rhs`, and `f.weights` avoids copying inputs into a
+  fresh dense `\` factorization, yet `LinearAlgebra.qr!(f.qr_features, ColumnNorm())` allocates its
+  internal `QRPivoted` workspace (`work`, `jpvt`, `tau`) on every call (`50,672 B` in `Float64` and
+  `21,456 B` in `Float32` on the `TrainedHiddenLayer` fit, vs `55,312 B` / `21,696 B` for
+  `f.features \ f.rhs`; Julia 1.13.5). Replacing `qr!` with preallocated LAPACK `geqp3!`/`ormqr!`/
+  `trsm!` buffers in `TrainedFit` would eliminate the remaining allocation if zero-allocation
+  `solve_output_layer!` is desired.
+- kind: not verified
+- found: 2026-12-17, the critic (limit of the `qr!(buf, ColumnNorm())` form)
+
+### K170 · Hoisting `inv(h)` and `inv(dx)` overflows to `Inf` for subnormal step sizes, turning `0 * inv(h)` into `NaN`.
+
+- location: `src/ansatz/network.jl` `gN_inv_hh = gN * inv_hh`
+- evidence: multiplying by precomputed `inv(hh)` or `inv(dx)` in `src/ansatz/network.jl`
+  (`gN_inv_hh = gN * inv_hh`), `src/ansatz/symbolic.jl` (`v[q, r, d] = s.utbuf[d] * inv_hh`), and
+  `src/couplings/fixed_boundary.jl` (`inv_dx = inv(dx)`) yields `Inf` when `h` or `dx` is subnormal
+  (`nextfloat(zero(T))`), so zero entries produce `0 * Inf == NaN` where direct division `/ h` was
+  finite. All normal step sizes (`h ≥ floatmin(T)`) stay finite.
+- kind: found late
+- found: 2026-12-17, the critic (limit of the `inv(hh)` hoisting form)

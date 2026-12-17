@@ -199,27 +199,11 @@ function evaluate!(sample::AbstractArray{ST, 3}, ::PreviousSlab,
     t = c.ansatz.tabulation.time
     x = c.ansatz.tabulation.space
     qt, qx = nquadrature(t), nquadrature(x)
-    # Horner evaluation of Σ_{k=0}^{order} (S_k(r, d) / k!) δ_q^k with the spatial contraction
-    # S_k(r, d) hoisted out of the time loop and 1 / k! computed once per Taylor order.
-    inv_fact = one(ST)
-    for m in 1:order
-        inv_fact /= m
-    end
-    for d in 1:D, r in 1:qx
-
-        sk = zero(ST)
-        for l in axes(x.index, 2)
-            j = x.index[r, l]
-            j == 0 && continue
-            sk += deriv[j, d, order + 1] * x.value[r, l]
-        end
-        coeff = sk * inv_fact
-        for q in 1:qt
-            sample[q, r, d] = coeff
-        end
-    end
-    for k in (order - 1):-1:0
-        inv_fact = k == 0 ? one(ST) : inv_fact * (k + 1)
+    # Nested Horner evaluation of Σ_{k=0}^{order} (S_k(r, d) / k!) δ_q^k via
+    # y_k = S_k + y_{k+1} * (δ_q / (k + 1)), hoisting S_k(r, d) out of the time loop and
+    # avoiding 1 / order! underflow at high orders.
+    for k in order:-1:0
+        inv_kp1 = k == order ? zero(ST) : inv(convert(ST, k + 1))
         for d in 1:D, r in 1:qx
 
             sk = zero(ST)
@@ -228,9 +212,15 @@ function evaluate!(sample::AbstractArray{ST, 3}, ::PreviousSlab,
                 j == 0 && continue
                 sk += deriv[j, d, k + 1] * x.value[r, l]
             end
-            coeff = sk * inv_fact
-            for q in 1:qt
-                sample[q, r, d] = sample[q, r, d] * convert(ST, t.node[q]) + coeff
+            if k == order
+                for q in 1:qt
+                    sample[q, r, d] = sk
+                end
+            else
+                for q in 1:qt
+                    sample[q, r, d] = sample[q, r, d] * (convert(ST, t.node[q]) * inv_kp1) +
+                                      sk
+                end
             end
         end
     end

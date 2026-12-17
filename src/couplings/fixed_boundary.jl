@@ -367,7 +367,7 @@ else
     function top_velocity!(data::FixedBoundaryData{ST}, s::FixedBoundarySlab{ST},
             ansatz::FixedBoundaryNetwork, problem::LagrangianPDEProblem) where {ST}
         a = ansatz
-        D, Sx, St = a.D, a.Sx, a.St
+        Sx = a.Sx
         xa, xb = a.xspan
         inv_span = inv(xb - xa)
         h = convert(ST, timestep(problem))
@@ -382,27 +382,15 @@ else
         for (r, xr) in enumerate(grid)
             ŝ = (xr - xa) * inv_span
             bump = (xr - xa) * (xb - xr)
+            slope = xa + xb - 2 * xr
+            bump_over_span = bump * inv_span
             for j in 1:Sx
                 s0_t[j] = tanh(φ0[j] * ŝ + φ0[Sx + j])
                 s1_t[j] = tanh(φ1[j] * ŝ + φ1[Sx + j])
             end
             for d in axes(data.v_top, 2)
-                ga0, gb0, ga1, gb1, _, _, dga, dgb = top_sides(data, d)
-                m0 = zero(ST)
-                m1 = zero(ST)
-                for j in 1:Sx
-                    m0 += φ0[2 * Sx + (j - 1) * D + d] * s0_t[j]
-                    m1 += φ1[2 * Sx + (j - 1) * D + d] * s1_t[j]
-                end
-                n0 = (1 - ŝ) * ga0 + ŝ * gb0 + bump * m0
-                n1 = (1 - ŝ) * ga1 + ŝ * gb1 + bump * m1
-                ψ = zero(ST)
-                for j in 1:St
-                    ψ += Θ[3 * St + (j - 1) * D + d] * tanh(bα[j] + bβ[j] * ŝ + bγ[j])
-                end
-                rat = h * dga + ga0 - ga1
-                rbt = h * dgb + gb0 - gb1
-                ut = n1 - n0 + (1 - ŝ) * rat + ŝ * rbt - bump * ψ
+                _, ut, _ = top_point_component(a, d, φ0, φ1, Θ, bα, bβ, bγ, s0_t, s1_t,
+                    ŝ, bump, slope, bump_over_span, inv_span, h, top_sides(data, d))
                 data.v_top[r, d] = ut * inv_h
             end
         end

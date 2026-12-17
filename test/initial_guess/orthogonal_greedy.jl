@@ -434,6 +434,19 @@ end
         direct_lin = transpose(f_lin.table) * f_lin.residual
         @test maximum(abs, f_lin.correlations - direct_lin) ≤
               8 * eps(T) * max(one(T), maximum(abs, direct_lin))
+        # deep greedy fit (S = 20 on Wave initial condition) avoids rank-1 cancellation drift:
+        # after 5+ orders of magnitude of correlation decay, f.correlations still agrees with
+        # transpose(f.table) * f.residual to 8 * eps(T) * norm(f.residual) in Float64 and Float32
+        ans20, c20, prob20 = greedy_slab(T; S = 20, D = 1)
+        s20, _ = greedy_sample(T, c20, prob20, (t, x) -> sin(π * x))
+        f20 = M.NetworkFit(T)
+        n20 = M.fit_network!(f20, OrthogonalGreedy(), s20, c20.ansatz.tabulation, 20, 1,
+            M.activation_function(ans20))
+        direct_20 = transpose(f20.table) * f20.residual
+        corr_scale_20 = max(norm(f20.residual), maximum(abs, direct_20))
+        @test allunique(view(f20.selected, 1:n20))
+        @test all(isfinite, view(f20.coefficients, 1:n20, :))
+        @test maximum(abs, f20.correlations - direct_20) ≤ 8 * eps(T) * corr_scale_20
         # zero allocations on warm repeat fit (with positive control)
         if Base.JLOptions().check_bounds != 1
             alloc_ctrl(x) = (collect(x); @allocated collect(x))

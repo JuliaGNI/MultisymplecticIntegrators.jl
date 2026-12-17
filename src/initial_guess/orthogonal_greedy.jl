@@ -82,6 +82,10 @@ function fit_network!(f::NetworkFit{ST}, method::OrthogonalGreedy,
     end
     fill!(f.taken, false)
     mul!(f.correlations, transpose(f.table), f.residual)
+    corr_scale = zero(ST)
+    for x in f.correlations
+        corr_scale = max(corr_scale, abs(x))
+    end
     s = 0
     while s < S
         best, k = zero(ST), 0
@@ -109,8 +113,29 @@ function fit_network!(f::NetworkFit{ST}, method::OrthogonalGreedy,
             axpy!(-f.coefficients[s, d], column, view(f.residual, :, d))
         end
         mul!(f.atom_proj, transpose(f.table), column)
+        cur_max = zero(ST)
         for d in 1:D
-            axpy!(-f.coefficients[s, d], f.atom_proj, view(f.correlations, :, d))
+            c = -f.coefficients[s, d]
+            for a in 1:m
+                val = f.correlations[a, d] + c * f.atom_proj[a]
+                f.correlations[a, d] = val
+                if !f.taken[a]
+                    cur_max = max(cur_max, abs(val))
+                end
+            end
+        end
+        # Refresh correlations from the residual once the untaken peak drops by 4x,
+        # preventing O(eps * initial_scale) cancellation drift in rank-1 updates.
+        if cur_max < corr_scale / 4
+            mul!(f.correlations, transpose(f.table), f.residual)
+            corr_scale = zero(ST)
+            for d in 1:D, a in 1:m
+
+                f.taken[a] && continue
+                corr_scale = max(corr_scale, abs(f.correlations[a, d]))
+            end
+        else
+            corr_scale = max(corr_scale, cur_max)
         end
     end
     ldiv!(UpperTriangular(view(f.gram, 1:s, 1:s)), view(f.coefficients, 1:s, :))

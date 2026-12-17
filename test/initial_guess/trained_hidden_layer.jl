@@ -934,5 +934,20 @@ same_states(x, y) = axes(x) == axes(y) && all(n -> x[n] == y[n], eachindex(x))
         W_got = [w_dup[3S + (u - 1) * D + d] for u in 1:S, d in 1:D]
         W_ref = f0.features \ f0.rhs
         @test isapprox(f0.features * W_got, f0.features * W_ref; rtol = 16 * eps(T))
+        # zero-weight sample point takes the direct evaluation branch in update_fit_misfit!
+        f0.measure[1] = zero(T)
+        f0.sqrt_measure[1] = zero(T)
+        f0.features[1, :] .= zero(T)
+        f0.rhs[1, :] .= zero(T)
+        M.update_fit_misfit!(f0, w_dup, S, M.activation_function(block0.ansatz))
+        copyto!(block0.params, w_dup)
+        M.evaluate_at!(block0, f0.points[1, 1], f0.points[2, 1])
+        w0_scale = max(one(T), maximum(abs, f0.weights))
+        for d in 1:D
+            @test isfinite(f0.values[1, d])
+            @test abs(f0.values[1, d] - block0.values[d]) ≤ 8 * eps(T) * w0_scale
+        end
+        direct_z = fitted_misfit(block0, copy(w_dup))
+        @test isapprox(f0.misfit, direct_z; rtol = 8 * eps(T) * w0_scale)
     end
 end

@@ -16,6 +16,17 @@ include("../helpers/testsetup.jl")
 # The helpers this file shares with the other files of `test/couplings/fixed_boundary*.jl`, which
 # hold the coupling's other testsets.
 include("../helpers/fixed_boundary_setup.jl")
+include("../helpers/step_allocations.jl")
+
+alloc_ctrl(x) = (collect(x); @allocated collect(x))
+function fit_alloc(w, m, a, data, sample, s)
+    (M.fit_bubble!(w, m, a, data, sample, s);
+        @allocated M.fit_bubble!(w, m, a, data, sample, s))
+end
+function pred_alloc(sample, s, c, p, st)
+    (M.predictor_sample!(sample, s, c, p, st);
+        @allocated M.predictor_sample!(sample, s, c, p, st))
+end
 
 # ---- FB17 ----------------------------------------------------------------------------
 
@@ -67,8 +78,6 @@ include("../helpers/fixed_boundary_setup.jl")
 end
 
 @testset "fit_bubble! workspace reuse and parameter-change rebuild" begin
-    fit_alloc(w, m, a, data, sample, s) = (M.fit_bubble!(w, m, a, data, sample, s);
-        @allocated M.fit_bubble!(w, m, a, data, sample, s))
     for T in (Float64, Float32)
         problem = clause_problem(:wave; T = T, steps = 2)
         ansatz = fixed_ansatz(problem; Sx = 4, St = 4)
@@ -95,13 +104,18 @@ end
         a_big = fit_alloc(w, big_m, ansatz, c.coupling, sample, c.ansatz)
         @test c.ansatz.fit.atoms === big_atoms
         if Base.JLOptions().check_bounds != 1
+            @test alloc_ctrl(w) > 0
             # difference is O(1) vs sizeof(big_atoms) (31680 B Float64 / 15840 B Float32)
             @test abs(a_big - a_small) < sizeof(big_atoms) ÷ 2
         end
-        # changing nα, nβ, or nγ rebuilds the dictionary to match a fresh workspace
+        # changing nα, nβ, nγ, α_range, β_range, or γ_range rebuilds the dictionary to match a
+        # fresh workspace
         for changed in (BubbleGreedy(nα = 4, nβ = 5, nγ = 5),
             BubbleGreedy(nα = 5, nβ = 4, nγ = 5),
-            BubbleGreedy(nα = 5, nβ = 5, nγ = 4))
+            BubbleGreedy(nα = 5, nβ = 5, nγ = 4),
+            BubbleGreedy(nα = 5, nβ = 5, nγ = 5, α_range = (-T(3), T(3))),
+            BubbleGreedy(nα = 5, nβ = 5, nγ = 5, β_range = (-T(3), T(3))),
+            BubbleGreedy(nα = 5, nβ = 5, nγ = 5, γ_range = (-T(2), T(2))))
             M.fit_bubble!(w, base_m, ansatz, c.coupling, sample, c.ansatz)
             before_atoms = c.ansatz.fit.atoms
             w_rebuilt = collect(c.ansatz.params)
@@ -242,8 +256,6 @@ end
 end
 
 @testset "two-step FixedBoundaryNetwork allocation bounds" begin
-    pred_alloc(sample, s, c, p, st) = (M.predictor_sample!(sample, s, c, p, st);
-        @allocated M.predictor_sample!(sample, s, c, p, st))
     for T in (Float64, Float32)
         problem = WF.problem(T = T, timespan = (zero(T), T(0.15)), timestep = T(0.05),
             xstep = T(0.05), xspan = (zero(T), one(T)))
@@ -261,21 +273,15 @@ end
         smp = zeros(T, length(a.tabulation.tnode), length(a.tabulation.xnode), 1)
         ap = pred_alloc(smp, cp.ansatz, cp, problem, current(slab_p.solstep))
         if Base.JLOptions().check_bounds != 1
+            @test alloc_ctrl(smp) > 0
             # reusing predictor_mass and the eight scratch arrays keeps repeat allocation below 20 KB
             @test ap < 20_000
             # later steps reuse cached buffers and stay below the per-step allocation ceiling
-            int_c = GeometricIntegrator(problem, m_cont; max_iterations = 2)
             integrate(GeometricIntegrator(problem, m_cont; max_iterations = 2))
-            sol = GeometricSolution(problem)
-            st = solutionstep(int_c, sol[0])
-            step_bytes = Int[]
-            for n in 1:3
-                reset!(st, timesteps(sol)[n])
-                push!(step_bytes, @allocated integrate!(st, int_c))
-                copy!(sol, current(st), n)
-            end
+            int_c = GeometricIntegrator(problem, m_cont; max_iterations = 2)
+            step_bytes = later_step_allocations(int_c)
             max_step_bytes = T === Float64 ? 35296 : 29728
-            @test minimum(step_bytes[2:end]) < max_step_bytes
+            @test minimum(step_bytes) < max_step_bytes
         end
     end
 end
