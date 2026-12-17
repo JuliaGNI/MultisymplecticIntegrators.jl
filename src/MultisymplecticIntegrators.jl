@@ -7,13 +7,16 @@ using GeometricSolutions
 using LinearAlgebra: ColumnNorm, Diagonal, I, Symmetric, UpperTriangular, axpy!,
                      bunchkaufman, cholesky, dot, eigen, eigvals, ldiv!, lu,
                      mul!, norm, qr, qr!, rdiv!, svd!, svdvals!
+using LinearAlgebra.LAPACK: gbtrf!, gbtrs!
 using SimpleSplines
 import GeometricSolvers
 import DiffRules: diffrule, diffrules
 import ForwardDiff: Chunk, Dual, GradientConfig, HessianConfig, JacobianConfig, Tag,
                     gradient, gradient!, hessian!, jacobian, partials as dual_partials,
                     value, ≺
-using SparseArrays
+using ADTypes: AutoForwardDiff, AutoSparse, KnownJacobianSparsityDetector
+using SparseArrays: SparseMatrixCSC, nonzeros, nzrange, rowvals, sparse
+using SparseMatrixColorings: GreedyColoringAlgorithm
 using Random: AbstractRNG, Xoshiro
 using SpecialFunctions: erfcinv
 using Symbolics
@@ -216,6 +219,9 @@ export integrate, top_trace, solve_stats
 # the baselines, which the diagnostics report on like any other method
 include("baselines/box_scheme.jl")
 export BoxScheme, box_grid, box_quadrature_weights
+
+# exact structural Jacobian sparsity patterns for sparse AD and sparse direct LU
+include("core/sparsity.jl")
 
 # the method of lines of a nested symbolic chain
 include("ansatz/nested_symbolic.jl")
