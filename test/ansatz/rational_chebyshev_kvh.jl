@@ -601,4 +601,46 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
     @testset "The type is not a SpaceTimeAnsatz" begin
         @test !(RationalChebyshevKvHAnsatz <: SpaceTimeAnsatz)
     end
+
+    @testset "vanhove = false mode/gradient/step accuracy and type stability, T = $T" for T in (
+        Float64, Float32)
+        problem = landau(T; tend = 0.2)
+        ansatz = RationalChebyshevKvHAnsatz(;
+            Nx = 6, Nv = 8, Lv = T(2), Vc = T(7), vanhove = false)
+        basis = M.kvh_basis(problem, ansatz)
+        z0 = M.kvh_initial_state(basis, problem)
+        t = T(1.3)
+        # Reference density modes directly from g = |χ|^2 without Dx * χ or χ * Dvᵀ.
+        χ = M._kvh_chi(basis, z0)
+        fhat_ref = (basis.F * abs2.(χ)) ./ basis.Nx
+        # Error source: both sides form the same Nv products in the same order; they differ in the
+        # rounding of the phase `kₘ vⱼ t` (|kₘ vⱼ t| eps) and in the roundings of the two sums
+        # (Nv + 4 of eps on each term), so mode m errs by at most `bound[m]`. Measured: 0.
+        ρ_ref = zeros(Complex{T}, basis.Nx)
+        bound = zeros(T, basis.Nx)
+        for m in 2:(basis.Nx)
+            iseven(basis.Nx) && m == basis.Nx ÷ 2 + 1 && continue
+            acc = zero(Complex{T})
+            for j in 1:(basis.Nv)
+                acc += basis.window[j] * cis(-basis.kx[m] * basis.vs[j] * t) *
+                       fhat_ref[m, j]
+                bound[m] += abs(basis.window[j] * fhat_ref[m, j]) *
+                            (abs(basis.kx[m] * basis.vs[j] * t) + basis.Nv + 4)
+            end
+            ρ_ref[m] = basis.wchi * acc
+            bound[m] *= basis.wchi * eps(T)
+        end
+        ρ = @inferred M.kvh_density_modes(basis, z0, t)
+        @test eltype(ρ) === Complex{T}
+        @test all(abs.(ρ .- ρ_ref) .≤ bound)
+        g = @inferred M.kvh_gradient!(similar(z0), basis, z0, t)
+        g_ad = ForwardDiff.gradient(z -> M.kvh_hamiltonian(basis, z, t), z0)
+        assert_no_upcast(g, T)
+        @test maximum(abs, g .- g_ad) ≤ (6 + 2 * 8) * eps(T) * maximum(abs, g_ad)
+        z1, res1, conv1, bnd1 = @inferred M.kvh_step(basis, z0, zero(T))
+        assert_no_upcast((; z1, res1, bnd1), T)
+        @test conv1
+        @test z1 != z0
+        @test res1 ≤ 8 * eps(T) + bnd1
+    end
 end

@@ -11,6 +11,14 @@ import MultisymplecticIntegrators.Diagnostics as Diagnostics
 
 include("helpers/testsetup.jl")
 
+# Zero-based AbstractVector fixture to pin offset-axis normalisation in plot recipes.
+struct ZeroBasedPlotVec{T} <: AbstractVector{T}
+    data::Vector{T}
+end
+Base.size(v::ZeroBasedPlotVec) = size(v.data)
+Base.axes(v::ZeroBasedPlotVec) = (0:(length(v.data) - 1),)
+Base.getindex(v::ZeroBasedPlotVec, i::Int) = v.data[i + 1]
+
 # Five steps of the wave equation. Loading CairoMakie above is what activates the `Makie` weak
 # dependency, and with it the extension: the stub alone has no method.
 function five_step_wave()
@@ -595,6 +603,8 @@ end
                 [[16, 32]], [[true, false]])
             @test_throws r"^ArgumentError: plot_conditioning_history:.*Bool" Diagnostics.plot_conditioning_history(
                 [0.0, 1.0], [[true, false]])
+            @test_throws r"^ArgumentError: plot_conditioning_history:.*Bool" Diagnostics.plot_conditioning_history(
+                [true, false], [[10.0, 12.0]])
             @test_throws r"^ArgumentError: plot_singular_spectrum:.*Bool" Diagnostics.plot_singular_spectrum(
                 [[true, false]])
             @test_throws r"^ArgumentError: plot_singular_spectrum:.*normalized" Diagnostics.plot_singular_spectrum(
@@ -618,6 +628,73 @@ end
                 [["a", "b"]])
             @test_throws r"^ArgumentError: plot_symplecticity_audit:.*real numeric" Diagnostics.plot_symplecticity_audit(
                 ["a", "b"], [1.0 + 0im, 2.0 + 0im])
+        end
+
+        @testset "AbstractVector views, ranges, and non-vector iterables in plot recipes" begin
+            # Ranges, SubArrays, and generators/tuples all work without errors and preserve values.
+            t_range = 0.0:0.25:1.0
+            mat_y = [1e-2 5e-3 2e-3 1e-3 5e-4; 2e-2 1e-2 4e-3 2e-3 1e-3]
+            y_views = [view(mat_y, 1, :), view(mat_y, 2, :)]
+            fig_v = Diagnostics.plot_vlasov_diagnostics(t_range, y_views;
+                labels = ["v1", "v2"], gauss_err = y_views, extra_invariant = y_views)
+            @test fig_v isa Figure
+            @test length(filter(x -> x isa Axis, fig_v.content)) == 3
+
+            fig_gen = Diagnostics.plot_pareto_frontier(
+                (16, 32, 64),
+                ((2e-2, 5e-3, 8e-4), (1e-2, 2e-3, 3e-4));
+                labels = ["g1", "g2"])
+            @test fig_gen isa Figure
+            @test length(filter(x -> x isa Axis, fig_gen.content)) == 1
+
+            # `animate_solution` updates the plotted profile in place across all frames.
+            anim_path = joinpath(directory, "inplace-anim.mp4")
+            fig_a = Diagnostics.animate_solution(problem, result; path = anim_path)
+            @test fig_a isa Figure
+            @test isfile(anim_path) && filesize(anim_path) > 0
+            ax_a = only(filter(x -> x isa Axis, fig_a.content))
+            line_pts = only(ax_a.scene.plots)[1][]
+            u_last = result.solution.u[ntime(result.solution)]
+            @test length(line_pts) == length(u_last)
+            @test isapprox([pt[2] for pt in line_pts], u_last; rtol = 16 * eps(Float64))
+        end
+
+        @testset "offset-axis vectors (OffsetVector and zero-based AbstractVector) in plot recipes" begin
+            prob_bx = Wave.problem(; T = Float64, D = 1, timespan = (0.0, 0.15),
+                timestep = 0.05, xspan = (0.0, 1.0), xstep = 0.25)
+            sol_bx = integrate(prob_bx, BoxScheme())
+            t_off = sol_bx.solution.t   # 0-based OffsetVector returned by `integrate`
+            t_1b = collect(t_off)
+            e_1b = [1e-3, 2e-3, 3e-3, 4e-3]
+            e_off = ZeroBasedPlotVec(e_1b)
+
+            @test Diagnostics.plot_energy_error(t_off, [e_1b]) isa Figure
+            @test Diagnostics.plot_energy_error(t_1b, [e_off]) isa Figure
+            @test Diagnostics.plot_conditioning_history(t_off, [e_1b]) isa Figure
+            @test Diagnostics.plot_conditioning_history(t_1b, [e_off]) isa Figure
+            @test Diagnostics.plot_pareto_frontier([t_off], [e_1b]) isa Figure
+            @test Diagnostics.plot_pareto_frontier([t_1b], [e_off]) isa Figure
+            @test Diagnostics.plot_pareto_frontier(
+                ZeroBasedPlotVec([16.0, 32.0, 64.0]), [[1e-2, 5e-3, 1e-3]];
+                labels = ["a"]) isa Figure
+            @test Diagnostics.plot_vlasov_diagnostics(
+                t_off, [e_1b]; gauss_err = [e_1b]) isa Figure
+            @test Diagnostics.plot_vlasov_diagnostics(
+                t_1b, [e_off]; gauss_err = [e_off]) isa Figure
+
+            fig_spec_off = Diagnostics.plot_singular_spectrum([e_off])
+            @test fig_spec_off isa Figure
+            ax_spec_off = only(filter(x -> x isa Axis, fig_spec_off.content))
+            pts_spec_off = only(ax_spec_off.scene.plots)[1][]
+            @test [p[1] for p in pts_spec_off] == [1.0, 2.0, 3.0, 4.0]
+
+            fig_symp_off = Diagnostics.plot_symplecticity_audit(
+                ["a", "b", "c", "d"], e_off; det_err = e_off)
+            @test fig_symp_off isa Figure
+            for ax_s in filter(x -> x isa Axis, fig_symp_off.content)
+                pts_s = only(ax_s.scene.plots)[1][]
+                @test [p[1] for p in pts_s] == [1.0, 2.0, 3.0, 4.0]
+            end
         end
     finally
         rm(directory; recursive = true, force = true)

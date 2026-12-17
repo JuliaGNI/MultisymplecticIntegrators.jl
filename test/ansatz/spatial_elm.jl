@@ -6,8 +6,9 @@ using SimpleSplines: Dirichlet, Free, Periodic
 using Test
 
 using GeometricBase: parameters
-using GeometricIntegratorsBase: GeometricIntegrator, solver
-using GeometricSolutions: ReturnCode
+using GeometricIntegratorsBase: GeometricIntegrator, cache, current, nlsolution,
+                                residual!, reset!, solutionstep, solver
+using GeometricSolutions: GeometricSolution, ReturnCode, timesteps
 using GeometricSolvers: DogLeg, LUFactorization, Newton
 
 const M = MultisymplecticIntegrators
@@ -493,13 +494,178 @@ end
         @test all(isconcretetype, fieldtypes(typeof(a)))
         block = M.ansatz_data(a, transport, T)
         @test block isa M.ansatz_data_type(a, transport, T)
-        for x in (block, block.output, first(block.tabulations))
+        for x in (block, block.output, first(block.tabulations), block.sides)
             @test all(isconcretetype, fieldtypes(typeof(x)))
         end
-        # the start time of the slab is the one datum that a copy of the block carries over
+        # the start time and the side table of the slab are carried over on copy
         other = M.ansatz_data(a, transport, T)
         block.start[1] = T(0.7)
+        fill!(block.sides.left_u, T(1.25))
+        fill!(block.sides.left_v, T(-0.5))
+        fill!(block.sides.right_u, T(2.5))
+        fill!(block.sides.right_v, T(-1.75))
         @test M.copy_ansatz_data!(other, block) === nothing
         @test other.start[1] === T(0.7)
+        @test other.sides.left_u == block.sides.left_u
+        @test other.sides.left_v == block.sides.left_v
+        @test other.sides.right_u == block.sides.right_u
+        @test other.sides.right_v == block.sides.right_v
+        # the lift reads the side table only at its times; any other time is refused
+        restriction = M.coupling_data(CoefficientRestriction(), a, transport, T)
+        nx = length(block.output.points)
+        fu, fv, fw = zeros(T, 1, nx, 2), zeros(T, 1, nx, 2), zeros(T, 1, nx, 2)
+        @test M.transform_field!(fu, fv, fw, restriction, block, (one(T),),
+            block.output.points, T(0.025), transport) === nothing
+        inflow_u = block.inflow_left ? block.sides.left_u : block.sides.right_u
+        @test fu[1, :, 1] == fill(inflow_u[end, 1], nx)
+        @test_throws r"^ArgumentError: SpatialELMAnsatz lifts its field only at the slab times" M.transform_field!(
+            fu, fv, fw, restriction, block, (T(0.3),), block.output.points, T(0.025),
+            transport)
+    end
+
+    @testset "pre-tabulated BCs and zero-allocation residual!, $T" for T in (Float64, Float32)
+        allocations(f::F, a...) where {F} = (f(a...); @allocated f(a...))
+        xa, xb = zero(T), one(T)
+        h = T(0.05)
+        # Non-zero time-dependent boundary values that change markedly across steps
+        ga(t) = T(0.4) + T(2.5) * t + T(1.5) * t^2
+        ga_t(t) = T(2.5) + T(3) * t
+        gb(t) = T(-0.2) + T(1.8) * t - T(0.7) * t^2
+        gb_t(t) = T(1.8) - T(1.4) * t
+        u_ex(t, x) = (one(T) - x) * ga(t) + x * gb(t)
+        v_ex(t, x) = (one(T) - x) * ga_t(t) + x * gb_t(t)
+        w_ex(t, x) = gb(t) - ga(t)
+        bc_calls = Ref(0)
+        td_ics(x, p) = (
+            u = reshape(T[u_ex(zero(T), xi) for xi in x], :, 1),
+            v = reshape(T[v_ex(zero(T), xi) for xi in x], :, 1),
+            w = reshape(T[w_ex(zero(T), xi) for xi in x], :, 1))
+        td_bcs(t, p) = begin
+            bc_calls[] += 1
+            (left = (u = T[ga(t)], v = T[ga_t(t)], w = T[w_ex(t, xa)]),
+                right = (u = T[gb(t)], v = T[gb_t(t)], w = T[w_ex(t, xb)]))
+        end
+        td_prob = LagrangianPDEProblem(Wave.density(; params = (c = T(0.5),));
+            D = 1, ics_function = td_ics, bcs_function = td_bcs,
+            timespan = (zero(T), T(0.15)), timestep = h, xspan = (xa, xb), xstep = T(0.1),
+            params = (c = T(0.5),))
+
+        for scheme in (:midpoint, :gauss2)
+            a = elm(T; nfeatures = 10, features = :tanh, time_scheme = scheme)
+            int = GeometricIntegrator(td_prob, SpaceTimeGalerkin(a, CoefficientRestriction()))
+            c = cache(int)
+            sol = GeometricSolution(td_prob)
+            ss = solutionstep(int, sol[0])
+            reset!(ss, timesteps(sol)[1])
+            M.slab_bottom!(c, c.coupling, td_prob, a, current(ss))
+            x = copy(nlsolution(c))
+            b = similar(x)
+            bc_calls[] = 0
+            residual!(b, x, nothing, parameters(td_prob), int)
+            @test bc_calls[] == 0
+            M.trace!(c, td_prob)
+            @test bc_calls[] == 0
+            if Base.JLOptions().check_bounds != 1
+                # skipped where a run forces --check-bounds=yes
+                @test allocations(collect, x) > 0
+                @test allocations(residual!, b, x, nothing, parameters(td_prob), int) == 0
+            end
+            # Multi-step integration: step 2 and step 3 must match the time-dependent BCs at both ends
+            res = integrate(td_prob, SpaceTimeGalerkin(a, CoefficientRestriction()))
+            @test all(res.stats.converged)
+            @test length(res.traces) == 3
+            # The Dirichlet envelope 4s(1 − s) vanishes exactly at s = 0 and s = 1, and the lift
+            # (1 − s) g_a + s g_b is exact there, so the end value is g at t₀ + h exactly. It
+            # differs from g(n h) only by the rounding of g at the two times (≤ 3 eps each on
+            # terms ≤ max(1, |g|)) and by |g′| · |t₀ + h − n h| ≤ 4 · 2 eps · 0.15: ≤ 8 eps.
+            # Step-0 tables give g(h) at every step, which misses by more than the bound.
+            for n in 1:3
+                tn = n * h
+                @test abs(res.solution.u[n][1] - ga(tn)) ≤
+                      8 * eps(T) * max(one(T), abs(ga(tn)))
+                @test abs(res.solution.u[n][end] - gb(tn)) ≤
+                      8 * eps(T) * max(one(T), abs(gb(tn)))
+                n > 1 && @test abs(ga(h) - ga(tn)) > 8 * eps(T) * max(one(T), abs(ga(tn)))
+            end
+        end
+
+        # InflowOutflow: zero allocations, zero BC calls in residual!, and multi-step inflow refresh
+        io_calls = Ref(0)
+        gin(t) = T(0.5) + T(3) * t
+        gin_t(t) = T(3)
+        c_spd = T(0.4)
+        io_ics(x, p) = (
+            u = hcat(T[gin(-xi / c_spd) for xi in x], zeros(T, length(x))),
+            v = hcat(T[gin_t(-xi / c_spd) for xi in x], zeros(T, length(x))),
+            w = hcat(T[-gin_t(-xi / c_spd) / c_spd for xi in x], zeros(T, length(x))))
+        io_bcs(t, p) = begin
+            io_calls[] += 1
+            (
+                left = (u = T[gin(t), zero(T)], v = T[gin_t(t), zero(T)],
+                    w = T[-gin_t(t) / c_spd, zero(T)]),
+                right = (u = T[gin(t - one(T) / c_spd), zero(T)],
+                    v = T[gin_t(t - one(T) / c_spd), zero(T)],
+                    w = T[-gin_t(t - one(T) / c_spd) / c_spd, zero(T)]))
+        end
+        io_prob = LagrangianPDEProblem(LinearTransport.density(; params = (c = c_spd,));
+            D = 2, ics_function = io_ics, bcs_function = io_bcs,
+            timespan = (zero(T), T(0.15)), timestep = h, xspan = (xa, xb), xstep = T(0.1),
+            params = (c = c_spd,))
+        a_io = SpatialELMAnsatz(xspan = (xa, xb), nfeatures = 8, features = :tanh,
+            x_boundary = InflowOutflow())
+        int_io = GeometricIntegrator(io_prob, SpaceTimeGalerkin(a_io, CoefficientRestriction()))
+        c_io = cache(int_io)
+        sol_io = GeometricSolution(io_prob)
+        ss_io = solutionstep(int_io, sol_io[0])
+        reset!(ss_io, timesteps(sol_io)[1])
+        M.slab_bottom!(c_io, c_io.coupling, io_prob, a_io, current(ss_io))
+        x_io = copy(nlsolution(c_io))
+        b_io = similar(x_io)
+        io_calls[] = 0
+        residual!(b_io, x_io, nothing, parameters(io_prob), int_io)
+        @test io_calls[] == 0
+        if Base.JLOptions().check_bounds != 1
+            # skipped where a run forces --check-bounds=yes
+            @test allocations(
+                residual!, b_io, x_io, nothing, parameters(io_prob), int_io) == 0
+        end
+        res_io = integrate(io_prob, SpaceTimeGalerkin(a_io, CoefficientRestriction()))
+        @test length(res_io.traces) == 3
+        # The inflow basis vanishes exactly at the inflow end and the lift there is the side
+        # value, so the end value is gin(t₀ + h) exactly: two roundings of gin at each of the two
+        # times and |gin′| · |t₀ + h − n h| ≤ 3 · 2 eps · 0.15, ≤ 8 eps. Step-0 tables give
+        # gin(h) at every step, which misses by more than the bound.
+        for n in 1:3
+            tn = n * h
+            @test abs(res_io.solution.u[n][1] - gin(tn)) ≤
+                  8 * eps(T) * max(one(T), abs(gin(tn)))
+            n > 1 && @test abs(gin(h) - gin(tn)) > 8 * eps(T) * max(one(T), abs(gin(tn)))
+        end
+        # Negative-speed InflowOutflow exercises side-2 trace evaluation (a.Φ2, a.Φx2) on component 1
+        neg_prob = LinearTransport.problem(
+            T = T, params = (c = -T(0.5),), timespan = (zero(T), T(0.1)), timestep = h)
+        a_neg = SpatialELMAnsatz(
+            xspan = neg_prob.xspan, nfeatures = 8, features = :tanh,
+            x_boundary = InflowOutflow())
+        int_neg = GeometricIntegrator(
+            neg_prob, SpaceTimeGalerkin(a_neg, CoefficientRestriction()))
+        c_neg = cache(int_neg)
+        te_neg = M.trace_evaluation(c_neg.ansatz)
+        @test te_neg.value[1] === a_neg.Φ2 && te_neg.value[2] === a_neg.Φ
+        @test te_neg.slope[1] === a_neg.Φx2 && te_neg.slope[2] === a_neg.Φx
+        res_neg = integrate(int_neg)
+        @test all(res_neg.stats.converged)
+        nn_neg = length(a_neg.nodes)
+        tr_neg = res_neg.traces[end]
+        @test eltype(tr_neg.u) === T && eltype(tr_neg.w) === T
+        e_ref = M._elm_evaluation(a_neg, a_neg.nodes, [2, 1])
+        u_ref = zeros(T, nn_neg, 2)
+        v_ref = zeros(T, nn_neg, 2)
+        w_ref = zeros(T, nn_neg, 2)
+        M.top_field!(u_ref, v_ref, w_ref, c_neg, e_ref, neg_prob)
+        @test isapprox(tr_neg.u[1:nn_neg], u_ref[:, 1]; rtol = 8 * eps(T))
+        @test isapprox(tr_neg.w[1:nn_neg], w_ref[:, 1]; rtol = 8 * eps(T))
+        u_ex_neg = neg_prob.solutions.u(T(0.1), a_neg.nodes, neg_prob.params)[1:nn_neg]
+        @test maximum(abs, tr_neg.u[1:nn_neg] .- u_ex_neg) < T(1e-3)
     end
 end

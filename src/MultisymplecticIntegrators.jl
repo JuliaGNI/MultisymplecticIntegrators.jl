@@ -5,7 +5,7 @@ using GeometricEquations
 using GeometricIntegratorsBase
 using GeometricSolutions
 using LinearAlgebra: Diagonal, I, Symmetric, UpperTriangular, axpy!,
-                     bunchkaufman, cholesky, dot, eigen, eigvals, ldiv!, logabsdet, lu,
+                     bunchkaufman, cholesky, dot, eigen, eigvals, ldiv!, lu,
                      mul!, norm, qr, rdiv!, svd!, svdvals!
 using SimpleSplines
 import GeometricSolvers
@@ -207,6 +207,10 @@ export BoxScheme, box_grid, box_quadrature_weights
 # the method of lines of a nested symbolic chain
 include("ansatz/nested_symbolic.jl")
 export NestedSymbolicAnsatz, fit_parameters
+
+# the moving atoms of a method of lines: Gaussian wavepackets and a breather
+include("ansatz/moving_atoms.jl")
+export MovingAtomAnsatz
 
 include("core/method_of_lines.jl")
 export MethodOfLines
