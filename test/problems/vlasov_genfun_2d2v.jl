@@ -428,5 +428,7 @@ end
         @test res_0.converged
         @test res_s.converged
         @test isapprox(res_s.electric_energy, res_0.electric_energy; rtol = 1e-10)
+        # The coefficients take the phase `k_m · (x - x_a)`, so the shift leaves them unchanged.
+        @test isapprox(res_s.coefficients, res_0.coefficients; rtol = 1e-10)
     end
 end
