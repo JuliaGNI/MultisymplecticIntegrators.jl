@@ -756,7 +756,7 @@ end
             @test all(!, P[(nfree + 1):end, (nfree + 1):end])
         end
 
-        # 4. TensorBSplineAnsatz + HardConstraintLifting (catches MU1: a = 1 couples to k = Nt)
+        # 4. TensorBSplineAnsatz + HardConstraintLifting (bottom row a = 1 couples to all test rows k = 1:Nt)
         for prob in (p_wave, p_vw_coupled)
             a = TensorBSplineAnsatz(degree = 2, ncells = (2, 6), xspan = xspan(prob),
                 x_boundary = Dirichlet())
@@ -775,7 +775,7 @@ end
             @test count(identity, P) < length(P)
         end
 
-        # 5. CoMovingSplineAnsatz + CoefficientRestriction (catches MU3: (c,s) and (s,c) borders)
+        # 5. CoMovingSplineAnsatz + CoefficientRestriction ((c, s) and (s, c) border blocks)
         p_per_vw = PeriodicVectorWave.problem(T = T, timespan = (zero(T), T(0.1)),
             timestep = T(0.05), xstep = T(0.25))
         for prob in (p_wave, p_per_vw)

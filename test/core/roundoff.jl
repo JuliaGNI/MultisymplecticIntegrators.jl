@@ -216,7 +216,7 @@ end
             SpaceTimeGalerkin(tbs((2, 4)), CoefficientRestriction(); linear_solver = true)),
         box = (wave(0.2, 0.05), BoxScheme()))
     for (name, (problem, method)) in pairs(cases)
-        # Explicit dense Newton keeps the tight pre-sparse ceilings; direct linear solve stays 0 B
+        # Explicit dense Newton keeps the dense ceilings; direct linear solve stays 0 B
         kw = name === :direct ? (;) : (; solver = dense_newton)
         integrate(GeometricIntegrator(problem, method; kw...))
         int = GeometricIntegrator(problem, method; kw...)

@@ -640,7 +640,7 @@ end
             p_onebox = Wave.problem(T = T, timespan = (zero(T), T(0.1)),
                 timestep = T(0.05), xstep = one(T))
 
-            # 1. Structural sparsity completeness against dense ForwardDiff.jacobian (catches MU4)
+            # 1. Structural sparsity completeness against dense ForwardDiff.jacobian
             for (label, prob) in (("Wave", p_wave), ("SineGordon", p_sg),
                 ("VectorWave scalar", p_vw_base), ("VectorWave coupled", p_vw_coupled),
                 ("single box nx=2", p_onebox))
@@ -698,7 +698,7 @@ end
             @test isapprox(res_chord.solution.u[end], res_ref.solution.u[end];
                 rtol = 8 * eps(T))
 
-            # 4. Sparse/banded box_tangent_steps vs dense reference (catches MU5 & Float32 upcast)
+            # 4. Sparse/banded box_tangent_steps vs dense reference (including Float32 native banded solve)
             for prob in (p_wave, p_sg, p_vw_coupled, p_onebox)
                 res = integrate(prob, BoxScheme())
                 λ, c² = M.check_box_density(prob)
