@@ -643,4 +643,117 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
         @test z1 != z0
         @test res1 ≤ 8 * eps(T) + bnd1
     end
+
+    @testset "Workspace kvh_gradient! and _kvh_residual! 0 B and accuracy, T = $T, vanhove = $vanhove" for T in (
+            Float64, Float32),
+        vanhove in (true, false)
+
+        problem = landau(T; tend = 0.25)
+        ansatz = RationalChebyshevKvHAnsatz(;
+            Nx = 6, Nv = 8, Lv = T(2), Vc = T(7), vanhove)
+        basis = M.kvh_basis(problem, ansatz)
+        z0 = M.kvh_initial_state(basis, problem)
+        t = T(1.3)
+        E = M._kvh_phase_matrix(basis, t)
+        work = M._KvHWorkspace{T}(basis.Nx, basis.Nv)
+        g_w = @inferred M.kvh_gradient!(similar(z0), basis, z0, E, work)
+        g_ad = ForwardDiff.gradient(z -> M.kvh_hamiltonian(basis, z, t), z0)
+        assert_no_upcast(g_w, T)
+        @test maximum(abs, g_ad) > zero(T)
+        tol = (basis.Nx + 2 * basis.Nv) * eps(T)
+        @test maximum(abs, g_w .- g_ad) < tol * maximum(abs, g_ad)
+
+        g_wt = @inferred M.kvh_gradient!(similar(z0), basis, z0, t, work)
+        @test maximum(abs, g_wt .- g_w) ≤ 8 * eps(T) * maximum(abs, g_w)
+
+        # Residual with workspace against independent ForwardDiff midpoint gradient.
+        z1 = z0 .+ T(0.03) .* g_w
+        p = (; basis, zn = copy(z0), E, work)
+        r_w = @inferred M._kvh_residual!(similar(z0), z1, p)
+        zm = (z0 .+ z1) ./ 2
+        g_mid_ad = ForwardDiff.gradient(z -> M.kvh_hamiltonian(basis, z, t), zm)
+        c = basis.h / (2 * basis.wx * basis.wchi)
+        n = length(z0) ÷ 2
+        r_ref = similar(z0)
+        for k in 1:n
+            r_ref[k] = z1[k] - z0[k] - c * g_mid_ad[n + k]
+            r_ref[n + k] = z1[n + k] - z0[n + k] + c * g_mid_ad[k]
+        end
+        @test maximum(abs, r_w .- r_ref) ≤ tol * max(maximum(abs, r_ref), maximum(abs, z1))
+
+        # RunningError and ForwardDiff.Dual through _kvh_residual! with persistent params.
+        p_full = M._kvh_step_params(basis, z0, t)
+        z_err = M.RunningError{T}.(z1, zero(T))
+        r_err = @inferred M._kvh_residual!(similar(z_err), z_err, p_full)
+        @test eltype(r_err) === M.RunningError{T}
+        @test all(x -> isfinite(x.value) && isfinite(x.bound), r_err)
+        J_res = ForwardDiff.jacobian(
+            zv -> M._kvh_residual!(similar(zv), zv, p_full), z1)
+        assert_no_upcast(J_res, T)
+        @test all(isfinite, J_res)
+
+        # Warm 0 B allocations through concrete function barriers.
+        alloc_ctrl(f::F, v::V) where {F, V} = (f(v); @allocated f(v))
+        alloc_g5(f::F, g::G, b::B, z::Z, e::E_, w::W) where {F, G, B, Z, E_, W} = (
+            f(g, b, z, e, w); @allocated f(g, b, z, e, w))
+        alloc_r3(f::F, r::R, z::Z, pr::P) where {F, R, Z, P} = (
+            f(r, z, pr); @allocated f(r, z, pr))
+        if Base.JLOptions().check_bounds != 1
+            @test alloc_ctrl(collect, z0) > 0
+            @test alloc_g5(M.kvh_gradient!, g_w, basis, z0, E, work) == 0
+            @test alloc_g5(M.kvh_gradient!, g_w, basis, z0, t, work) == 0
+            @test alloc_r3(M._kvh_residual!, r_w, z1, p) == 0
+            @test alloc_r3(M._kvh_residual!, r_w, z1, p_full) == 0
+            @test alloc_r3(M._kvh_residual!, r_err, z_err, p_full) == 0
+        end
+
+        # Gradient output buffer length guard (both short and long buffers).
+        @test_throws r"^DimensionMismatch: the gradient buffer has length" M.kvh_gradient!(
+            z0[1:(end - 1)], basis, z0, E, work)
+        @test_throws r"^DimensionMismatch: the gradient buffer has length" M.kvh_gradient!(
+            vcat(z0, one(T)), basis, z0, E, work)
+    end
+
+    @testset "Multi-step persistent integrate agrees with kvh_step, T = $T, vanhove = $vanhove" for T in (
+            Float64, Float32),
+        vanhove in (true, false)
+
+        problem = landau(T; tend = 0.25)
+        ansatz = RationalChebyshevKvHAnsatz(;
+            Nx = 6, Nv = 8, Lv = T(2), Vc = T(7), vanhove)
+        res = @inferred integrate(problem, ansatz)
+        @test res.converged
+        assert_no_upcast(Base.structdiff(res, NamedTuple{(:converged,)}), T)
+
+        basis = M.kvh_basis(problem, ansatz)
+        z_ref = M.kvh_initial_state(basis, problem)
+        z0 = copy(z_ref)
+        for n in 1:5
+            z_ref, _, ok, _ = M.kvh_step(basis, z_ref, convert(T, n - 1) * basis.h)
+            @test ok
+        end
+        @test res.state != z0
+        @test isapprox(res.state, z_ref; rtol = 8 * eps(T),
+            atol = 8 * eps(T) * maximum(abs, z_ref))
+        E_ref, K_ref, N_ref = M._kvh_record(basis, z_ref, convert(T, 5) * basis.h)
+        @test isapprox(res.electric_energy[end], E_ref; rtol = 8 * eps(T))
+        @test isapprox(res.kinetic_energy[end], K_ref; rtol = 8 * eps(T))
+        @test isapprox(res.norm[end], N_ref; rtol = 8 * eps(T))
+        if JET.JET_AVAILABLE
+            JET.@test_opt target_modules = (MultisymplecticIntegrators,) integrate(
+                problem, ansatz)
+        end
+
+        # Persistent solver and workspace keep per-step allocations to the output-vector entries.
+        if vanhove && Base.JLOptions().check_bounds != 1
+            alloc_int(f::F, pr::P, an::A) where {F, P, A} = (
+                f(pr, an); @allocated f(pr, an))
+            p2 = landau(T; tend = 0.1)
+            p10 = landau(T; tend = 0.5)
+            a8 = RationalChebyshevKvHAnsatz(; Nx = 8, Nv = 32, Lv = T(2.5), Vc = T(7))
+            b2 = alloc_int(integrate, p2, a8)
+            b10 = alloc_int(integrate, p10, a8)
+            @test b10 - b2 < 10_000
+        end
+    end
 end

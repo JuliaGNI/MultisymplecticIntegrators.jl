@@ -697,4 +697,147 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         @test isfinite(L_big) && isfinite(E_big)
         @test vftt_field(prob1, ans_big, q_big, (T(2.5),)) == T(1.5)
     end
+
+    @testset "Analytical _vftt_mass_matrix vs nested-AD oracle: d = $d, R = $R, ε = $ε, $T" for d in (
+            1, 2, 3),
+        R in (1, 3),
+        ε in (0.0, 1.7e-3),
+        T in (Float64, Float32)
+        all_sides = ((T(0.0), T(1.3)), (T(-0.4), T(1.7)), (T(0.2), T(1.5)))
+        sides = all_sides[1:d]
+        rng = Xoshiro(20261217 + 100 * d + 10 * R + (ε > 0 ? 1 : 0))
+        q, q̇ = random_state(rng, T, sides, R)
+        # Ensure every amplitude, centre and width is distinct and non-unit.
+        bs = 1 + 2d
+        for r in 1:R
+            off = (r - 1) * bs
+            q[off + 1] = T((isodd(r) ? 1 : -1) * (0.45 + 0.27 * r))
+        end
+        prob = SeparableLagrangianPDEProblem(; xspan = sides,
+            timespan = (zero(T), T(0.03)), timestep = T(0.015), c = T(0.7), m = T(0.4),
+            β = T(1.1))
+        ans = VariationalFTTAnsatz(q, q̇; nq = 12, inertia = T(ε))
+        model = vftt_model(prob, ans)
+        M_ana = @inferred vftt_mass_matrix(prob, ans, q)
+        M_ad = invoke(MultisymplecticIntegrators._vftt_mass_matrix,
+            Tuple{MultisymplecticIntegrators.SeparableModel{d, T}, AbstractVector},
+            model, q)
+        assert_no_upcast(M_ana, T)
+        @test size(M_ana) == (length(q), length(q))
+        @test M_ana == transpose(M_ana)
+        @test maximum(abs, M_ana .- M_ad) ≤ 8 * eps(T) * maximum(abs, M_ad)
+    end
+
+    @testset "Analytical _vftt_mass_matrix narrow width, nested Dual, and allocation ceiling: $T" for T in (
+        Float64, Float32)
+
+        # Narrow finite width `w = sqrt(floatmin(T))` stays finite and matches AD oracle.
+        for d in (1, 2)
+            sides = ntuple(μ -> (zero(T), T(1.0 + 0.3 * μ)), d)
+            bs = 1 + 2d
+            q_narrow = zeros(T, bs)
+            q_narrow[1] = T(0.8)
+            for μ in 1:d
+                q_narrow[1 + μ] = T(0.35 + 0.1 * μ)
+                q_narrow[1 + d + μ] = sqrt(floatmin(T))
+            end
+            prob = SeparableLagrangianPDEProblem(; xspan = sides,
+                timespan = (zero(T), T(0.03)), timestep = T(0.015), c = T(0.5), m = T(0.5),
+                β = T(1.0))
+            ans = VariationalFTTAnsatz(q_narrow, zero(q_narrow); nq = 8, inertia = T(1e-3))
+            model = vftt_model(prob, ans)
+            M_ana = @inferred vftt_mass_matrix(prob, ans, q_narrow)
+            M_ad = invoke(MultisymplecticIntegrators._vftt_mass_matrix,
+                Tuple{MultisymplecticIntegrators.SeparableModel{d, T}, AbstractVector},
+                model, q_narrow)
+            assert_no_upcast(M_ana, T)
+            @test all(isfinite, M_ana)
+            @test maximum(abs, M_ana .- M_ad) ≤ 8 * eps(T) * max(one(T), maximum(abs, M_ad))
+        end
+
+        # Nested ForwardDiff.Dual through analytical vftt_mass_matrix in both precisions.
+        prob_d = collision_problem(T)
+        ans_d = VariationalFTTAnsatz(COLLISION_Q0, COLLISION_V0; nq = 12)
+        q_d = T.(COLLISION_Q0)
+        q̇_d = T.(COLLISION_V0)
+        δ_d = T[0.01, 0.02, -0.01, 0.003, -0.002, 0.0, 0.01, 0.02, 0.001, 0.0]
+        kin(s) = q̇_d' * vftt_mass_matrix(prob_d, ans_d, q_d .+ s .* δ_d) * q̇_d / 2
+        d2 = ForwardDiff.derivative(s -> ForwardDiff.derivative(kin, s), zero(T))
+        @test d2 isa T
+        @test isfinite(d2)
+        kin64(s) = COLLISION_V0' *
+                   vftt_mass_matrix(collision_problem(Float64),
+                       VariationalFTTAnsatz(COLLISION_Q0, COLLISION_V0; nq = 12),
+                       COLLISION_Q0 .+ s .* Float64.(δ_d)) * COLLISION_V0 / 2
+        d2_ref = ForwardDiff.derivative(s -> ForwardDiff.derivative(kin64, s), 0.0)
+        @test isapprox(d2, d2_ref; rtol = T === Float64 ? 1e-12 : 1e-4)
+
+        # Analytical mass matrix at d = 2, R = 4, nq = 16 stays below 50 kB.
+        if Base.JLOptions().check_bounds != 1
+            sides2 = ((zero(T), T(1.0)), (zero(T), T(1.3)))
+            rng = Xoshiro(20261217)
+            q4, q̇4 = random_state(rng, T, sides2, 4)
+            prob4 = SeparableLagrangianPDEProblem(; xspan = sides2,
+                timespan = (zero(T), T(0.03)), timestep = T(0.015), c = T(0.5), m = T(0.5),
+                β = T(1.0))
+            ans4 = VariationalFTTAnsatz(q4, q̇4; nq = 16, inertia = T(1e-4))
+            @test allocations(collect, (q4,)) > 0
+            @test allocations(vftt_mass_matrix, (prob4, ans4, q4)) < 50_000
+        end
+    end
+
+    @testset "diagnostics_every for VariationalFTTAnsatz: $T" for T in (Float64, Float32)
+        for nsteps in (1, 4, 5)
+            h = T(0.015)
+            prob = SeparableLagrangianPDEProblem(; xspan = unit_box(T, 2),
+                timespan = (zero(T), nsteps * h), timestep = h, c = T(0.5), m = T(0.5),
+                β = T(1.0))
+            ans = VariationalFTTAnsatz(COLLISION_Q0, COLLISION_V0; nq = 16, inertia = T(1e-4))
+            r_def = integrate(prob, ans)
+            r1 = @inferred integrate(prob, ans; diagnostics_every = 1)
+            @test r1.cond_M == r_def.cond_M
+            @test length(r1.cond_M) == nsteps + 1
+
+            r0 = @inferred integrate(prob, ans; diagnostics_every = 0)
+            @test r0.cond_M isa Vector{T}
+            @test isempty(r0.cond_M)
+            @test r0.times == r1.times
+            @test r0.q == r1.q
+            @test r0.p == r1.p
+            @test r0.energy == r1.energy
+            @test r0.residual == r1.residual
+            @test r0.bound == r1.bound
+            @test r0.converged === r1.converged
+
+            for k in (2, Int32(2), 100)
+                rk = @inferred integrate(prob, ans; diagnostics_every = k)
+                ki = Int(k)
+                expected_idx = [1; [n + 1 for n in 1:nsteps if n % ki == 0 || n == nsteps]]
+                @test length(rk.cond_M) == length(expected_idx)
+                @test rk.cond_M isa Vector{T}
+                @test rk.cond_M == r1.cond_M[expected_idx]
+                @test rk.q == r1.q
+                @test rk.p == r1.p
+                @test rk.energy == r1.energy
+                @test rk.times == r1.times
+                @test rk.residual == r1.residual
+                @test rk.bound == r1.bound
+                @test rk.converged === r1.converged
+            end
+        end
+
+        prob_g = SeparableLagrangianPDEProblem(; xspan = unit_box(T, 2),
+            timespan = (zero(T), T(0.03)), timestep = T(0.015), c = T(0.5), m = T(0.5),
+            β = T(1.0))
+        ans_g = VariationalFTTAnsatz(COLLISION_Q0, COLLISION_V0; nq = 16, inertia = T(1e-4))
+        @test_throws r"^ArgumentError: diagnostics_every must be ≥ 0, got -1$" integrate(
+            prob_g, ans_g; diagnostics_every = -1)
+        @test_throws r"^ArgumentError: diagnostics_every must be an integer, not a Bool, got true$" integrate(
+            prob_g, ans_g; diagnostics_every = true)
+        @test_throws r"^ArgumentError: diagnostics_every must be an integer, not a Bool, got false$" integrate(
+            prob_g, ans_g; diagnostics_every = false)
+        @test_throws Regex(
+            "^ArgumentError: diagnostics_every must be ≤ typemax\\(Int\\), got $(typemax(UInt64))\$") integrate(
+            prob_g, ans_g; diagnostics_every = typemax(UInt64))
+    end
 end
