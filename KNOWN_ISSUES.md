@@ -1380,7 +1380,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 ### K163 · The `bcs_function` of the example problems allocates arrays at every call.
 
 - location: `src/problems/lagrangian_problem.jl` `function field_side_data(`,
-  `src/problems/wave.jl` `function side_data(` and `VectorWave.problem`
+  `src/problems/wave.jl` `function side_data(` and `bcs = function (t, p)`
 - evidence: `field_side_data` and the direct `Wave` and `VectorWave` boundary helpers evaluate
   `u`, `v` and `w` of the exact solution at both ends per call and return them as freshly
   allocated vectors. After a warm-up in a cold process (`--check-bounds=auto`, Julia 1.13.5, 1
