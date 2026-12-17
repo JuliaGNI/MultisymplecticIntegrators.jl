@@ -250,48 +250,39 @@ function _seed_low_3d_particles(problem::LowVlasov3DProblem{T},
     return X, Y, Z, Vx, Vy, Vz, w
 end
 
-# Zero-allocation 3-mode tensor contraction:
+@noinline function _kronecker_3d_dim_error(name::Symbol, got::NTuple{N, Int},
+        expected::NTuple{N, Int}) where {N}
+    throw(DimensionMismatch(
+        "_apply_kronecker_3d!: $name has size $got, expected $expected"))
+end
+
+# 3-mode tensor contraction via BLAS `mul!` over reshaped/viewed buffers:
 #   Out[a, b, c] = (add ? Out[a, b, c] : 0) + ∑_{i,j,k} A[a,i] B[b,j] C[c,k] In[i,j,k]
 function _apply_kronecker_3d!(Out::Array{T, 3}, Tmp1::Array{T, 3}, Tmp2::Array{T, 3},
         A::Matrix{T}, B::Matrix{T}, C::Matrix{T}, In::Array{T, 3},
         add::Bool = false) where {T <: AbstractFloat}
-    nx, ny, nz = size(In)
-    @inbounds for k in 1:nz, j in 1:ny, a in 1:nx
-        s = zero(T)
-        for i in 1:nx
-            s += A[a, i] * In[i, j, k]
-        end
-        Tmp1[a, j, k] = s
+    dims = size(In)
+    size(Out) == dims || _kronecker_3d_dim_error(:Out, size(Out), dims)
+    size(Tmp1) == dims || _kronecker_3d_dim_error(:Tmp1, size(Tmp1), dims)
+    size(Tmp2) == dims || _kronecker_3d_dim_error(:Tmp2, size(Tmp2), dims)
+    nx, ny, nz = dims
+    size(A) == (nx, nx) || _kronecker_3d_dim_error(:A, size(A), (nx, nx))
+    size(B) == (ny, ny) || _kronecker_3d_dim_error(:B, size(B), (ny, ny))
+    size(C) == (nz, nz) || _kronecker_3d_dim_error(:C, size(C), (nz, nz))
+    mul!(reshape(Tmp1, nx, ny * nz), A, reshape(In, nx, ny * nz))
+    Bt = transpose(B)
+    @inbounds for k in 1:nz
+        mul!(view(Tmp2, :, :, k), view(Tmp1, :, :, k), Bt)
     end
-    @inbounds for k in 1:nz, b in 1:ny, a in 1:nx
-        s = zero(T)
-        for j in 1:ny
-            s += B[b, j] * Tmp1[a, j, k]
-        end
-        Tmp2[a, b, k] = s
-    end
-    if add
-        @inbounds for c in 1:nz, b in 1:ny, a in 1:nx
-            s = zero(T)
-            for k in 1:nz
-                s += C[c, k] * Tmp2[a, b, k]
-            end
-            Out[a, b, c] += s
-        end
-    else
-        @inbounds for c in 1:nz, b in 1:ny, a in 1:nx
-            s = zero(T)
-            for k in 1:nz
-                s += C[c, k] * Tmp2[a, b, k]
-            end
-            Out[a, b, c] = s
-        end
-    end
+    β = add ? one(T) : zero(T)
+    mul!(reshape(Out, nx * ny, nz), reshape(Tmp2, nx * ny, nz), transpose(C), one(T), β)
     return Out
 end
 
 # Deposit 3D particle weights onto tensor periodic B-splines and solve the zero-mean 3D Poisson
 # equation `(Kx ⊗ My ⊗ Mz + Mx ⊗ Ky ⊗ Mz + Mx ⊗ My ⊗ Kz) Phi = b1_3d - R` in place.
+# When `compute_residual` is false, skips the Gauss-residual contractions and returns
+# `(T(0.5) * ep, zero(T))`.
 function _low3d_deposit_and_poisson!(
         Phi::Array{T, 3}, R::Array{T, 3}, G::Array{T, 3},
         Tmp1::Array{T, 3}, Tmp2::Array{T, 3}, Hat::Array{T, 3},
@@ -303,7 +294,8 @@ function _low3d_deposit_and_poisson!(
         UxT::Matrix{T}, UyT::Matrix{T}, UzT::Matrix{T},
         lam_x::Vector{T}, lam_y::Vector{T}, lam_z::Vector{T},
         b1_3d::Array{T, 3}, inv_lam::Array{T, 3},
-        X::Vector{T}, Y::Vector{T}, Z::Vector{T}, w::Vector{T}) where {T <: AbstractFloat}
+        X::Vector{T}, Y::Vector{T}, Z::Vector{T}, w::Vector{T};
+        compute_residual::Bool = true) where {T <: AbstractFloat}
     dx = degree(xbasis)
     dy = degree(ybasis)
     dz = degree(zbasis)
@@ -341,6 +333,9 @@ function _low3d_deposit_and_poisson!(
         end
     end
     _apply_kronecker_3d!(Phi, Tmp1, Tmp2, Ux, Uy, Uz, Hat, false)
+    if !compute_residual
+        return T(0.5) * ep, zero(T)
+    end
     # Exact 3D discrete Gauss residual
     _apply_kronecker_3d!(Hat, Tmp1, Tmp2, Kx, My, Mz, Phi, false)
     _apply_kronecker_3d!(Hat, Tmp1, Tmp2, Mx, Ky, Mz, Phi, true)
@@ -574,7 +569,8 @@ function _low3d_step_midpoint!(
         _low3d_deposit_and_poisson!(
             Phi, R, G, Tmp1, Tmp2, Hat, bx_vals, by_vals, bz_vals,
             xbasis, ybasis, zbasis, Mx, Kx, My, Ky, Mz, Kz,
-            Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam, Xb, Yb, Zb, w)
+            Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam, Xb, Yb, Zb, w;
+            compute_residual = false)
         # The change of the displacement X̄ - X is `h²/4` times the change of ∇ϕ̄, which carries
         # no rounding of `|X|`, so the test stays meaningful far from the origin.
         max_diff = zero(T)
@@ -663,7 +659,8 @@ function _low3d_step_energy_conserving!(
         _low3d_deposit_and_poisson!(
             Phi1, R, G, Tmp1, Tmp2, Hat, bx_vals, by_vals, bz_vals,
             xbasis, ybasis, zbasis, Mx, Kx, My, Ky, Mz, Kz,
-            Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam, X1, Y1, Z1, w)
+            Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam, X1, Y1, Z1, w;
+            compute_residual = false)
         @inbounds for idx in eachindex(Phi0, Phi1, Phi_avg)
             Phi_avg[idx] = T(0.5) * (Phi0[idx] + Phi1[idx])
         end
@@ -775,11 +772,13 @@ function _low3d_step_gauss4!(
         _low3d_deposit_and_poisson!(
             Phi1, R, G, Tmp1, Tmp2, Hat, bx_vals, by_vals, bz_vals,
             xbasis, ybasis, zbasis, Mx, Kx, My, Ky, Mz, Kz,
-            Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam, X1, Y1, Z1, w)
+            Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam, X1, Y1, Z1, w;
+            compute_residual = false)
         _low3d_deposit_and_poisson!(
             Phi2, R, G, Tmp1, Tmp2, Hat, bx_vals, by_vals, bz_vals,
             xbasis, ybasis, zbasis, Mx, Kx, My, Ky, Mz, Kz,
-            Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam, X2, Y2, Z2, w)
+            Ux, Uy, Uz, UxT, UyT, UzT, lam_x, lam_y, lam_z, b1_3d, inv_lam, X2, Y2, Z2, w;
+            compute_residual = false)
         # The change of each stage displacement Xᵢ - X is `h²` times the change of `A² F`,
         # which carries no rounding of `|X|`, so the test stays meaningful far from the origin.
         max_diff = zero(T)
