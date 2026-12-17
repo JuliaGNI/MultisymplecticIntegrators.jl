@@ -386,4 +386,44 @@ end
                 target_modules = (M,))))
         end
     end
+
+    @testset "Column-major storage, one-matvec momentum update, and return shapes: $T" for T in (
+        Float32, Float64)
+        # Verify full-rank and low-rank FibredSchurCoupling return `(nx, r_dim)` shapes,
+        # concrete element types, type inference, free-energy conservation, and Gauss residual.
+        prob = LinearisedParityVlasov.maxwellian(;
+            T = T, timespan = (zero(T), T(0.5)), timestep = T(0.05))
+        vm = resonant_velocity_mesh(8, T(6.0); v_res = T(2.83))
+        for rank in (nothing, 6)
+            a = FibredSpaceTimeAnsatz(;
+                degree = (3, 3), ncells = (8, 8), xspan = xspan(prob), vmesh = vm,
+                velocity_rank = rank)
+            r = @inferred integrate(prob, SpaceTimeGalerkin(a))
+            r_dim = rank === nothing ? M.nvelocity_functions(a) : rank
+            @test size(r.pi_coeffs) == (8, r_dim)
+            @test size(r.momentum_coeffs) == (8, r_dim)
+            @test length(r.phi_coeffs) == 8
+            @test eltype(r.times) === T
+            @test eltype(r.electric_energy) === T
+            @test eltype(r.free_energy) === T
+            @test eltype(r.gauss_residual) === T
+            @test eltype(r.pi_coeffs) === T
+            @test eltype(r.momentum_coeffs) === T
+            @test eltype(r.phi_coeffs) === T
+            @test all(isfinite, r.electric_energy)
+            @test all(isfinite, r.free_energy)
+            dFKO = maximum(abs.(r.free_energy .- r.free_energy[1])) /
+                   abs(r.free_energy[1])
+            # Error source: the scheme conserves the free energy and the Gauss law exactly, so
+            # only rounding moves them: per step, the r_dim-term products and solves of each
+            # mode, counted as r_dim roundings of eps on |F| and on S_p = max_m Σ|p̂_m|. A count
+            # with the condition number of the velocity mass matrix (about 4e6) is vacuous; the
+            # measured drift shows it does not enter: at most 5.6 eps (dFKO) and 17 eps S_p
+            # (Gauss) over 10 steps, against n r_dim = 60 and 110 eps.
+            nsteps = length(r.times) - 1
+            S_p = maximum(m -> sum(abs, view(r.momentum_coeffs, m, :)), axes(r.momentum_coeffs, 1))
+            @test dFKO ≤ nsteps * r_dim * eps(T)
+            @test maximum(r.gauss_residual) ≤ nsteps * r_dim * eps(T) * S_p
+        end
+    end
 end
