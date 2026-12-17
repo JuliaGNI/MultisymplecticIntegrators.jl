@@ -38,7 +38,8 @@ The ansatz is no `SpaceTimeAnsatz`: `integrate(problem, ansatz)` takes it direct
 
 The method holds for boxes of moderate scale, a width above the node spacing `L / nq` and a field
 that the `M` modes resolve. Boxes of a side near `1e±8`, `floatmax` or `floatmin`, a width below
-the node spacing and amplitudes beyond the resolvable frequency lie outside it.
+the node spacing or of the order of `floatmax`, and amplitudes beyond the resolvable frequency lie
+outside it.
 
 Throws a `DimensionMismatch` where `q̇₀` and `q₀` differ in length, and an `ArgumentError` for an
 empty state, for a `Bool`, non-real or non-finite entry, for `nq < 2`, for a `width` that is not
@@ -300,6 +301,9 @@ function _zoom_inverse(model::ZoomModel{d, T}, μ::Int, c::T, β::T, x::T) where
     b = model.upper[μ]
     a ≤ x ≤ b ||
         throw(ArgumentError("zoom_field: x must lie in the box, got $x on side $μ, [$a, $b]"))
+    # a comparison with NaN is false, so the bisection would walk a NaN warp to the side `a`
+    (isfinite(c) && isfinite(β)) || throw(ArgumentError(
+        "zoom_field: the warp entries must be finite, got c = $c and β = $β on side $μ"))
     lo, hi = a, b
     tol = 4 * eps(T) * max(abs(a), abs(b))
     while hi - lo > tol
@@ -320,7 +324,7 @@ end
 The reference coordinate `ξ` of the point `x` of axis `μ` under the warp of a
 [`ZoomComposedAnsatz`](@ref) at the state `q`, by bisection on the side `[a, b]` in the problem's
 element type `T`, to a bracket of `4 eps(T) max(|a|, |b|)`. Throws an `ArgumentError` for an `x`
-outside the side.
+outside the side, and for a warp entry `q[2μ - 1]` or `q[2μ]` that is not finite in `T`.
 """
 function zoom_inverse(problem::SeparableLagrangianPDEProblem{d, T},
         ansatz::ZoomComposedAnsatz, q::AbstractVector{<:AbstractFloat}, μ::Integer,
@@ -355,7 +359,7 @@ The field `u(x)` of the state `q` of a [`ZoomComposedAnsatz`](@ref) at the point
 the box, in the problem's element type `T`: the reference point by bisection of the inverse warp of
 each axis, as [`zoom_inverse`](@ref) gives it, and the sine series there. The bisection makes the
 field no differentiable function of `q`: `q` takes float entries only, converted to `T`. Throws an
-`ArgumentError` for a point outside the box.
+`ArgumentError` for a point outside the box, and for a warp entry of `q` that is not finite in `T`.
 """
 function zoom_field(problem::SeparableLagrangianPDEProblem{d, T},
         ansatz::ZoomComposedAnsatz, q::AbstractVector{<:AbstractFloat},
@@ -507,7 +511,9 @@ round-off bound, `f_reltol = 0`, in the max norm and with at least two Newton st
 Returns the fields of the `VariationalFTTAnsatz` run and `R_perp`: the normal-manifold residual
 `‖(I - P)(a_pde - a_curv)‖ / ‖a_pde‖` of [`normal_manifold_residual`](@ref) at the physical nodes
 `x(ξ_i)` with the weights `w Π_μ J_μ`, at the states of `energy` — `(q₀, q̇₀)`, then the midpoint
-state and the difference velocity of each step — and `NaN` at a state that is not finite. `a_pde`
+state and the difference velocity of each step — and `NaN` at a state that is not finite. Where
+`a_pde` vanishes, as at a state with `C = 0`, the entry is the absolute residual
+`‖(I - P)(a_pde - a_curv)‖`, as `normal_manifold_residual` returns it. `a_pde`
 is the field's acceleration that the PDE asks for, `a_curv` the second derivative of the field at
 the fixed nodes along the velocity, and `P` the projection on the tangent space of the ansatz.
 Every field but `converged` is in the element type `T` of the problem.

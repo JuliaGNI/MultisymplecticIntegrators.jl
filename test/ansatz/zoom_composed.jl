@@ -281,6 +281,17 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
                     problem, ansatz, q, 1, zoom_inverse(problem, ansatz, q, 1, x))[1] - x)
             end
             @test maximum(round_trip) ≤ 8 * eps(T) * scale
+            # the field against its sine series on the shifted box, at the reference point of
+            # the inverse: the gap is the rounding of the series, measured at 0.03 of the bound
+            series(ξ) = sum(Float64(q[2 + k]) * sqrt(2 / Float64(b - a)) *
+                            sin(k * π * (Float64(ξ) - Float64(a)) / Float64(b - a))
+            for k in 1:2)
+            field_gap = map(points[1:50:end]) do x
+                abs(zoom_field(problem, ansatz, q, (x,)) -
+                    series(zoom_inverse(problem, ansatz, q, 1, x)))
+            end
+            @test maximum(field_gap) ≤ 8 * eps(T) * scale
+            assert_no_upcast(zoom_field(problem, ansatz, q, (T(3),)), T)
             assert_no_upcast(zoom_map(problem, ansatz, q, 1, a)[2], T)
             assert_no_upcast(zoom_inverse(problem, ansatz, q, 1, b), T)
         end
@@ -288,6 +299,14 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         ansatz = ZoomComposedAnsatz(q, zero(q); nq = 16, width = T(0.9))
         @test_throws r"^ArgumentError: zoom_field: x must lie in the box, got" zoom_field(
             problem, ansatz, q, (b + 1,))
+        for (j, value) in Iterators.product(1:2, (T(NaN), T(Inf), -T(Inf)))
+            bad = copy(q)
+            bad[j] = value
+            @test_throws r"^ArgumentError: zoom_field: the warp entries must be finite, got" zoom_field(
+                problem, ansatz, bad, (T(3),))
+            @test_throws r"^ArgumentError: zoom_field: the warp entries must be finite, got" zoom_inverse(
+                problem, ansatz, bad, 1, T(3))
+        end
         # The first and second derivatives of the warp in β at β = +0 and -0, where the logistic
         # switches form, against central differences of the warp in Float64, whose error is
         # `O(δ²)` and `eps |x| / δ` (first) or `eps |x| / δ²` (second), relative to the
@@ -398,8 +417,9 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         @test all(isfinite, result.cond_M)
         @test maximum(result.cond_M) < 2e3
         @test final_error(problem, ansatz, result, REFERENCE_1D) < 0.12
-        # measured 7.9e-6; the bound sits an order of magnitude above it
-        @test trace_deviation(result.energy, runs_1d[Float64].energy) < 1e-4
+        # measured 7.9e-6, and 7.3e-5 with a single Newton step allowed per solve: the bound
+        # lies between the two
+        @test trace_deviation(result.energy, runs_1d[Float64].energy) < 3e-5
         @test all(isfinite, result.R_perp)
         @test all(≥(0), result.R_perp)
         @test length(result.R_perp) == 36
@@ -423,8 +443,9 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         @test all(isfinite, result.cond_M)
         @test maximum(result.cond_M) < 2e3
         @test final_error(problem, ansatz, result, REFERENCE_2D) < 0.25
-        # measured 3.5e-6; the bound sits an order of magnitude above it
-        @test trace_deviation(result.energy, runs_2d[Float64].energy) < 1e-4
+        # measured 3.5e-6, and 1.2e-4 with a single Newton step allowed per solve: the bound
+        # lies between the two
+        @test trace_deviation(result.energy, runs_2d[Float64].energy) < 3e-5
         @test all(isfinite, result.R_perp)
         @test all(≥(0), result.R_perp)
         assert_no_upcast(typed_fields(result), T)
@@ -463,6 +484,46 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         # The differences are of second order in δ: the gap to `R_perp` measured 7.7e-3, 6.9e-4,
         # 7.7e-5 and 7.0e-6 at δ = 1e-2, 3e-3, 1e-3 and 3e-4.
         @test result.R_perp[end] ≈ R rtol=5e-5
+    end
+
+    # The differences run in Float64 at the last state of the run of each precision.
+    @testset "R_perp against finite differences of the field, with the trap, $T" for T in (
+        Float64, Float32)
+        problem = problem_2d(Float64)
+        ansatz = ansatz_2d(Float64)
+        result = runs_2d[T]
+        h = timestep(problem)
+        q_n, q_next = Float64.(result.q[:, end - 1]), Float64.(result.q[:, end])
+        q = (q_n .+ q_next) ./ 2
+        q̇ = (q_next .- q_n) ./ h
+        (; c, m, β, trap) = parameters(problem)
+        ξ = [(2i - 1) * 2π / 56 for i in 1:28]
+        X = [zoom_map(problem, ansatz, q, 1, ξi) for ξi in ξ]
+        Y = [zoom_map(problem, ansatz, q, 2, ξi) for ξi in ξ]
+        points = [(X[i][1], Y[j][1]) for i in 1:28, j in 1:28]
+        weights = [(2π / 28)^2 * X[i][2] * Y[j][2] for i in 1:28, j in 1:28]
+        u(p, x) = zoom_field(problem, ansatz, p, x)
+        V(x) = m^2 + sum(trap[μ]^2 * (x[μ] - π)^2 - c * trap[μ] for μ in 1:2)
+        δx, δs = 3e-4, 3e-4
+        a_pde = map(points) do x
+            uxx = (u(q, (x[1] + δx, x[2])) - 2u(q, x) + u(q, (x[1] - δx, x[2]))) / δx^2
+            uyy = (u(q, (x[1], x[2] + δx)) - 2u(q, x) + u(q, (x[1], x[2] - δx))) / δx^2
+            c^2 * (uxx + uyy) - V(x) * u(q, x) - β * u(q, x)^3
+        end
+        a_curv = [(u(q .+ δs .* q̇, x) - 2u(q, x) + u(q .- δs .* q̇, x)) / δs^2
+                  for x in points]
+        J_u = zeros(28^2, length(q))
+        for j in eachindex(q)
+            δ = 1e-6 * max(1, abs(q[j]))
+            e = zero(q)
+            e[j] = δ
+            J_u[:, j] = vec([(u(q .+ e, x) - u(q .- e, x)) / (2δ) for x in points])
+        end
+        R = normal_manifold_residual(vec(a_pde), vec(a_curv), J_u, vec(weights)).residual
+        # The bound of the differences at d = 1: the gap measured 3.8e-6 at the Float64 state and
+        # 5.5e-6 at the Float32 state; without the shift `- c ω` of the trap, R_perp is off by 0.17.
+        @test result.R_perp[end] ≈ R rtol=5e-5
+        assert_no_upcast(result.R_perp[end], T)
     end
 
     @testset "the records with their conditions" begin
@@ -645,9 +706,6 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         dm(
             r"^ArgumentError: integrate: nq must exceed the number of modes per axis M = 10, got 10",
             () -> integrate(problem, ZoomComposedAnsatz(q, q̇; nq = 10, width = 0.9)))
-        @test integrate(problem, ZoomComposedAnsatz(q, q̇; nq = 11, width = 0.9)).converged
-        @test integrate(problem, ZoomComposedAnsatz(q, q̇; nq = 96, width = 0.9,
-            zoom_max = 0.95)).converged
         # Float32 starts that overflow: an amplitude, a trap, an entry, a width, an inertia, and a
         # zoom_max that rounds to 1.
         problem32 = SeparableLagrangianPDEProblem(; xspan = ((0.0f0, Float32(2π)),),
@@ -688,9 +746,17 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         dm(
             r"^ArgumentError: legendre_nondegeneracy: element type BigFloat is not supported",
             () -> integrate(big_problem, ZoomComposedAnsatz(q, q̇; nq = 96, width = 0.9)))
-        # The accepted entries: Int and Vector{Any} real entries and an Int32 nq, converted.
+        # The accepted entries: Int and Vector{Any} real entries and an Int32 nq, converted; and
+        # the accepted edges nq = M + 1 and zoom_max = 0.95.
         for T in (Float64, Float32)
             problem_T = problem_1d(T; steps = 1)
+            for kw in ((; nq = 11), (; nq = 96, zoom_max = T(0.95)))
+                result = integrate(problem_T,
+                    ZoomComposedAnsatz(T.(q), T.(q̇); width = T(0.9), kw...))
+                @test result.converged
+                @test result.q[:, end] != result.q[:, 1]
+                assert_no_upcast(typed_fields(result), T)
+            end
             accepted = ZoomComposedAnsatz([2, 2, 1, 0], Any[1, 0, 0.5, 0]; nq = Int32(8),
                 width = 1)
             @test accepted.nq === 8
