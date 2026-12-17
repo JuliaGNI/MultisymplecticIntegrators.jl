@@ -1638,6 +1638,37 @@ keeping.
 
 ### Changed
 
+- **`MethodOfLines` uses chunked `ForwardDiff` differentiation, cached spatial embeddings, and
+  preallocated per-step scratch buffers (updates K147).**
+  - `action_gradient!`, `velocity_gradient!`, and `tangent_map!(J, ::ForwardDiffAnsatz, ...)`
+    propagate up to 8 parameter partials per pass (`Val(8)`, `Val(4)`, `Val(2)`, `Val(1)`) while
+    preserving the tag order `ExtTag < GradientTag < StateTag` (keeping inner chunk width 1 when
+    an outer `ForwardDiff.Dual` already carries partials or under `RunningError`, and computing
+    only `u` without a wasted spatial partial in `tangent_map!`). `MovingAtomAnsatz` uses
+    stack-allocated indexed parameter views (`ChunkActionParams`, `ChunkVelocityParams`,
+    `ChunkTangentParams`) so warm `residual!` allocates `0 B` in `Float32` and `Float64` at both 96
+    and 384 nodes (down from 4 288 B for 2-atom `:gaussian` and 800 B for `:breather` in `Float64`
+    on base `5890184`).
+  - `SpatialEmbeddings{ST}` precomputes static `(input, slope, B, B′)` tables on
+    `MethodOfLinesCache{ST}` at the quadrature nodes and output grid for `NestedSymbolicAnsatz`
+    (`Free()`, `Dirichlet()`, `Periodic()`), keeping `MethodOfLinesCache{ST}` a 1-parameter
+    concrete struct. `nested_input(::Periodic, ...)` computes `(s, c) = sincos(k * φ)` once per
+    mode. `residual!` falls back to uncached embeddings when the element type carries
+    `RunningError`, preserving full round-off propagation through `cos`, `sin`, and the Dirichlet
+    bubble.
+  - `_node_state` returns `NTuple{D, S}` for `D ∈ (1, 2, 3)` (with a preallocated buffer fallback
+    for `D > 3`) and `field_state!` writes directly into output vectors, eliminating the per-node
+    `u`, `v`, `w` vector comprehensions. `MethodOfLinesCache{ST}` preallocates `residual_scratch`
+    (reused by `_residual_scratch` in `guess_residual`), `momentum_scratch`, `θm_scratch`, and
+    `θ̇_scratch` so `update!` allocates no per-step parameter vectors. Warm `residual!`
+    allocations on the 2-parameter kink (`--check-bounds=auto`, Julia 1.13.5, against `5890184`)
+    drop from 154 880 B to 49 760 B at 96 nodes and from 615 680 B to 197 216 B at 384 nodes
+    (`:forwarddiff`), and from 261 984 B to 80 096 B at 96 nodes and 1 045 344 B to 319 712 B at
+    384 nodes (`:symbolic`); 2-step `integrate` on the 8-parameter periodic rotating wave allocates
+    3.99 MB (3 985 216 B; cold process, `--check-bounds=auto`, 1 BLAS thread, Julia 1.13.5). K147
+    in `KNOWN_ISSUES.md` is updated to record the remaining upstream
+    `AbstractNeuralNetworks.Chain` and `SymbolicNeuralNetworks` out-of-place per-node allocations.
+
 - **Fixed-boundary networks, symbolic slabs, and initial-guess fits eliminate redundant
   transcendentals, reversed array strides, and per-step cache rebuilds; K90 is closed.**
   - `FixedBoundarySlab` preallocates `ST`-typed scratch vectors and matrices for bubble unit

@@ -1216,3 +1216,343 @@ end
     # ast-grep-ignore: test-throws-bare-type
     @test_throws DomainError state!(:forwarddiff)
 end
+
+@testset "Chunked action_gradient!, velocity_gradient!, and tangent_map! across nθ" begin
+    # Build precision-independent ansätze once so SymbolicNeuralNetworks compiles each chain once.
+    ansatz0_map = Dict(
+        deriv => NestedSymbolicAnsatz(
+            NestedSymbolicChain(PolynomialLayer(1, 1)); x_boundary = Free(), ncells = 4,
+            derivatives = deriv)
+    for deriv in (:forwarddiff, :symbolic))
+
+    chain_specs = (
+        ("nθ = 1, Free()", NestedSymbolicChain(Linear(1, 1)), (; x_boundary = Free()), 1,
+            :sg, :kinetic, 0.0),
+        ("nθ = 2, Free()", kink_chain(), (; x_boundary = Free()), 2,
+            :sg, :kinetic, 0.0),
+        ("nθ = 5, Dirichlet(), kinetic", airy_chain(), (; x_boundary = Dirichlet()), 5,
+            :layer, :kinetic, 0.3),
+        ("nθ = 5, Dirichlet(), positional",
+            airy_chain(), (; x_boundary = Dirichlet()), 5,
+            :layer, :positional, 0.4),
+        ("nθ = 10, Periodic()", NestedSymbolicChain(Linear(10, 1)),
+            (; x_boundary = Periodic(), modes = (1, 2, 3, 4, 5)), 10,
+            :sg, :kinetic, 0.2),
+        ("nθ = 12, D = 2, Periodic(), coupled", NestedSymbolicChain(Linear(6, 2)),
+            (; x_boundary = Periodic(), modes = (1, 2, 3)), 12,
+            :coupled, :positional, 0.25)
+    )
+    ansatz_specs = [(name, nθ, pkind, anchor, μ, deriv,
+                        NestedSymbolicAnsatz(
+                            chain; ncells = 4, nq = 4, derivatives = deriv, emb...))
+                    for (name, chain, emb, nθ, pkind, anchor, μ) in chain_specs
+                    for deriv in (:forwarddiff, :symbolic)]
+
+    function coupled_periodic_problem(::Type{T}, span) where {T}
+        d = VectorWave.vector_density(; params = (c = T(0.7),), D = 2, m = T(0.3), β = T(0.4))
+        a, b = span
+        L = b - a
+        ics = (x, p) -> begin
+            φ = 2 * T(π) .* (x .- a) ./ L
+            (u = hcat(T(0.5) .* cos.(φ), T(0.4) .* sin.(φ)),
+                v = hcat(-T(0.3) .* sin.(φ), T(0.2) .* cos.(φ)),
+                w = hcat(-T(0.5) .* (2 * T(π) / L) .* sin.(φ),
+                    T(0.4) .* (2 * T(π) / L) .* cos.(φ)))
+        end
+        bcs = (t, p) -> (left = (u = T[0.5, 0.0], v = T[0.0, 0.2], w = T[0.0, 0.4]),
+            right = (u = T[0.5, 0.0], v = T[0.0, 0.2], w = T[0.0, 0.4]))
+        return LagrangianPDEProblem(d; D = 2, ics_function = ics, bcs_function = bcs,
+            timespan = (zero(T), T(0.1)), timestep = T(0.05), xspan = span,
+            xstep = L / 16, params = (c = T(0.7),),
+            forcing = (t, x, p) -> (T(0.2) * cos(t + x), T(-0.15) * sin(t - x)))
+    end
+
+    @testset "T = $T" for T in (Float64, Float32)
+        span = (T(0.5), T(2.0))
+        rng = Xoshiro(20261217)
+        randT(n) = T[randn(rng) for _ in 1:n]
+        probs = (
+            sg = SineGordon.problem(
+                T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+                xspan = span),
+            layer = LinearLayer.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05)),
+            coupled = coupled_periodic_problem(T, span)
+        )
+
+        # nθ = 0: zero-parameter chain integrates cleanly under gauge_check = false and explicit f_abstol
+        @testset "nθ = 0, derivatives = $deriv" for deriv in (:forwarddiff, :symbolic)
+            ansatz0 = ansatz0_map[deriv]
+            prob0 = probs.sg
+            m0 = MethodOfLines(ansatz0, T[]; gauge_check = false)
+            nodes0, weights0 = MSI.nested_quadrature(ansatz0, prob0)
+            g0 = T[]
+            MSI.action_gradient!(
+                g0, m0, prob0, nodes0, weights0, T[], T[], T[], T(0.025), Val(1))
+            MSI.action_gradient!(
+                g0, m0, prob0, nodes0, weights0, T[], T[], T[], T(0.025), Val(2))
+            MSI.velocity_gradient!(g0, m0, prob0, nodes0, weights0, T[], T[], T[], zero(T))
+            J0 = MSI.tangent_map(m0, prob0, nodes0, T[])
+            @test size(J0) == (length(nodes0), 0)
+            assert_no_upcast(J0, T)
+            res0 = integrate(prob0, m0; f_abstol = 16 * eps(T))
+            @test length(res0.stats.converged) == 2
+            @test all(res0.stats.converged)
+            assert_no_upcast(res0.solution.u[end], T)
+        end
+
+        @testset "$name, deriv = $deriv" for (name, nθ, pkind, anchor, μ, deriv, ansatz) in ansatz_specs
+            prob = getproperty(probs, pkind)
+            θ0 = T(0.35) .+ T(0.2) .* randT(nθ)
+            θa = θ0 .+ T(0.15) .* randT(nθ)
+            θb = θa .+ T(0.12) .* randT(nθ)
+            θ̇ = T(0.25) .* randT(nθ)
+            tm = T(0.025)
+            m = MethodOfLines(ansatz, θ0; anchor, μ = T(μ), gauge_check = false)
+            nodes, weights = MSI.nested_quadrature(ansatz, prob)
+
+            # action_gradient! Val(1) and Val(2) vs scalar 1-partial ForwardDiff.gradient(step_action)
+            g1 = similar(θa)
+            g2 = similar(θb)
+            MSI.action_gradient!(g1, m, prob, nodes, weights, θ0, θa, θb, tm, Val(1))
+            MSI.action_gradient!(g2, m, prob, nodes, weights, θ0, θa, θb, tm, Val(2))
+            f_a = ϑ -> step_action(m, prob, nodes, weights, θ0, ϑ, θb, tm)
+            f_b = ϑ -> step_action(m, prob, nodes, weights, θ0, θa, ϑ, tm)
+            ref1 = ForwardDiff.gradient(f_a, θa,
+                ForwardDiff.GradientConfig(f_a, θa, ForwardDiff.Chunk{1}()))
+            ref2 = ForwardDiff.gradient(f_b, θb,
+                ForwardDiff.GradientConfig(f_b, θb, ForwardDiff.Chunk{1}()))
+            @test agrees(g1, ref1, 8 * eps(T))
+            @test !agrees(moved_largest(ref1, 9 * eps(T)), ref1, 8 * eps(T))
+            @test agrees(g2, ref2, 8 * eps(T))
+            @test !agrees(moved_largest(ref2, 9 * eps(T)), ref2, 8 * eps(T))
+            assert_no_upcast(g1, T)
+            assert_no_upcast(g2, T)
+
+            # velocity_gradient! vs scalar 1-partial ForwardDiff.gradient(averaged_lagrangian)
+            gv = similar(θ̇)
+            MSI.velocity_gradient!(gv, m, prob, nodes, weights, θ0, θa, θ̇, tm)
+            f_v = ϑ̇ -> MSI.averaged_lagrangian(m, prob, nodes, weights, θ0, θa, ϑ̇, tm)
+            refv = ForwardDiff.gradient(f_v, θ̇,
+                ForwardDiff.GradientConfig(f_v, θ̇, ForwardDiff.Chunk{1}()))
+            @test agrees(gv, refv, 8 * eps(T))
+            assert_no_upcast(gv, T)
+
+            # tangent_map vs scalar 1-partial ForwardDiff.jacobian on nested_field
+            J = MSI.tangent_map(m, prob, nodes, θa)
+            D = components(prob)
+            n = length(nodes)
+            layout = m.layout
+            pspan = prob.xspan
+            f_field = ϑ -> begin
+                ps = unflatten(layout, ϑ)
+                out = Vector{eltype(ϑ)}(undef, D * n)
+                for i in 1:n
+                    u = MSI.nested_field(ansatz, ps, nodes[i], pspan)
+                    for d in 1:D
+                        out[(d - 1) * n + i] = u[d]
+                    end
+                end
+                out
+            end
+            Jref = ForwardDiff.jacobian(f_field, θa,
+                ForwardDiff.JacobianConfig(f_field, θa, ForwardDiff.Chunk{1}()))
+            @test agrees(J, Jref, 8 * eps(T))
+            @test !agrees(moved_largest(Jref, 9 * eps(T)), Jref, 8 * eps(T))
+            assert_no_upcast(J, T)
+
+            # ForwardDiff.hessian(averaged_lagrangian) and ForwardDiff.jacobian(residual!)
+            hcfg = ForwardDiff.HessianConfig(f_v, θ̇, ForwardDiff.Chunk{1}())
+            H = ForwardDiff.hessian(f_v, θ̇, hcfg)
+            @test size(H) == (nθ, nθ)
+            @test all(isfinite, H)
+            assert_no_upcast(H, T)
+
+            if nθ ≤ 5 || (nθ == 10 && deriv === :forwarddiff)
+                int = GeometricIntegrator(prob, m)
+                c = cache(int)
+                sol = current(solutionstep(int, GeometricSolution(prob)[0]))
+                ps_prob = parameters(gproblem(int))
+                copyto!(c.θ, θa)
+                tm_step = MSI.step_midtime(prob, sol)
+                res_f = (b, y) -> MSI.residual!(b, y, sol, ps_prob, int)
+                jcfg = ForwardDiff.JacobianConfig(res_f, similar(θb), θb,
+                    ForwardDiff.Chunk{1}())
+                Jres = ForwardDiff.jacobian(res_f, similar(θb), θb, jcfg)
+                ref_f = y -> begin
+                    inner_f = ϑ -> step_action(
+                        m, prob, c.nodes, c.weights, c.θ0, ϑ, y, tm_step)
+                    ForwardDiff.gradient(inner_f, c.θ,
+                        ForwardDiff.GradientConfig(inner_f, c.θ, ForwardDiff.Chunk{1}()))
+                end
+                jref_cfg = ForwardDiff.JacobianConfig(ref_f, θb, ForwardDiff.Chunk{1}())
+                Jres_ref = ForwardDiff.jacobian(ref_f, θb, jref_cfg)
+                @test agrees(Jres, Jres_ref, 16 * eps(T))
+                assert_no_upcast(Jres, T)
+            end
+        end
+    end
+end
+
+@testset "Cached spatial embeddings, sincos, RunningError, and update! safety" begin
+    panz = periodic_ansatz(; modes = (1, 3, 5), chain = NestedSymbolicChain(Linear(6, 1)))
+    cached_specs = [(name, pkind, θ64, deriv,
+                        NestedSymbolicAnsatz(
+                            chain; ncells = 6, nq = 4, derivatives = deriv, emb...))
+                    for (name, chain, emb, pkind, θ64) in (
+        ("Free()", kink_chain(), (; x_boundary = Free()), :sg, [1.2, -0.3]),
+        ("Dirichlet()", airy_chain(), (; x_boundary = Dirichlet()), :layer,
+        [-1.2, 2.2, 0.3, -0.4, 0.5]),
+        ("Periodic()", periodic_chain(), (; x_boundary = Periodic(), modes = (1, 3)), :per,
+        [0.5, 0.1, -0.2, 0.4, 0.05, -0.1, 0.15, -0.05]))
+                    for deriv in (:forwarddiff, :symbolic)]
+    lin_ansatz = NestedSymbolicAnsatz(NestedSymbolicChain(Linear(1, 1)); ncells = 4)
+
+    @testset "T = $T" for T in (Float64, Float32)
+        span = (T(0.5), T(2.0))
+
+        # nested_input(::Periodic, ...) uses sincos cleanly on T, Dual, and RunningError{T}
+        x0 = T(1.13)
+        φ0 = 2 * T(π) * (x0 - span[1]) / (span[2] - span[1])
+        expected_feat = T[cos(φ0), sin(φ0), cos(3φ0), sin(3φ0), cos(5φ0), sin(5φ0)]
+        feat = MSI.nested_input(Periodic(), panz, x0, span)
+        @test agrees(feat, expected_feat, 8 * eps(T))
+        assert_no_upcast(feat, T)
+        re_x = MSI.RunningError{T}(x0, abs(x0))
+        feat_re = MSI.nested_input(Periodic(), panz, re_x, span)
+        @test feat_re isa Vector{MSI.RunningError{T}}
+        @test all(e -> e.bound > 0, feat_re)
+
+        probs = (
+            sg = SineGordon.problem(
+                T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+                xspan = span),
+            layer = LinearLayer.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05)),
+            per = PeriodicVectorWave.problem(T = T, timespan = (zero(T), T(0.1)),
+                timestep = T(0.05))
+        )
+
+        @testset "$name, deriv = $deriv" for (name, pkind, θ64, deriv, ansatz) in cached_specs
+            prob = getproperty(probs, pkind)
+            θ = T.(θ64)
+            m = MethodOfLines(ansatz, θ; gauge_check = false)
+            int = GeometricIntegrator(prob, m)
+            c = cache(int)
+            sol = current(solutionstep(int, GeometricSolution(prob)[0]))
+            ps_prob = parameters(gproblem(int))
+            x = c.θ .+ T(0.02) .* T[isodd(i) ? one(T) : -one(T) for i in eachindex(c.θ)]
+            b_cached = similar(x)
+            MSI.residual!(b_cached, x, sol, ps_prob, int)
+            tm = MSI.step_midtime(prob, sol)
+            b_uncached = ForwardDiff.gradient(
+                ϑ -> step_action(m, prob, c.nodes, c.weights, c.θ0, ϑ, x, tm), c.θ) .+ c.p
+            @test agrees(b_cached, b_uncached, 8 * eps(T))
+            assert_no_upcast(b_cached, T)
+
+            # field_state! with cached embeddings matches uncached field_state! on u, v, w
+            D = components(prob)
+            n = length(c.nodes)
+            uc, vc, wc = zeros(T, D * n), zeros(T, D * n), zeros(T, D * n)
+            uu, vu, wu = zeros(T, D * n), zeros(T, D * n), zeros(T, D * n)
+            θ̇ = T[T(0.1) * (isodd(i) ? 1 : -1) for i in eachindex(c.θ)]
+            MSI.field_state!(uc, vc, wc, m, prob, c.nodes, x, θ̇, c.node_embeddings)
+            MSI.field_state!(uu, vu, wu, m, prob, c.nodes, x, θ̇)
+            @test agrees(uc, uu, 8 * eps(T))
+            @test agrees(vc, vu, 8 * eps(T))
+            @test agrees(wc, wu, 8 * eps(T))
+
+            # RunningError roundoff_bound matches uncached running_bound (no 15x-50x underestimation)
+            β_cached = MSI.roundoff_bound(x, sol, ps_prob, int)
+            b_re = zeros(MSI.RunningError{T}, length(x))
+            z_re = zeros(MSI.RunningError{T}, length(x))
+            F_uncached = (b, z) -> begin
+                MSI.action_gradient!(
+                    b, m, prob, c.nodes, c.weights, c.θ0, c.θ, z, tm, Val(1))
+                b .+= c.p
+            end
+            β_uncached = MSI.running_bound(F_uncached, b_re, z_re, x, Inf)
+            @test β_cached isa T
+            @test isapprox(β_cached, β_uncached; rtol = 8 * eps(T))
+
+            # Cache scratch buffers are pairwise distinct from state vectors (no aliasing)
+            @test c.residual_scratch !== c.x
+            @test c.momentum_scratch !== c.p
+            @test c.θm_scratch !== c.θ
+            @test c.θ̇_scratch !== c.θ
+            @test c.θm_scratch !== c.θ̇_scratch
+            @test c.momentum_scratch !== c.θm_scratch
+
+            # Atomic update!: if writing sol fails mid-update, c.p, c.θ, and c.steps stay intact
+            p_before = copy(c.p)
+            θ_before = copy(c.θ)
+            steps_before = c.steps
+            bad_sol = (t = sol.t, u = T[], v = T[], w = T[])
+            # ast-grep-ignore: test-throws-bare-type
+            @test_throws BoundsError MSI.update!(bad_sol, ps_prob, x, int)
+            @test c.p == p_before
+            @test c.θ == θ_before
+            @test c.steps == steps_before
+        end
+
+        # Extreme values (floatmax/1.5, Inf, NaN) preserve element type T in chunked AD
+        prob_ext = SineGordon.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05))
+        m_ext = MethodOfLines(lin_ansatz, T[1]; gauge_check = false)
+        nodes_ext, weights_ext = MSI.nested_quadrature(lin_ansatz, prob_ext)
+        for bad in (floatmax(T) / T(1.5), T(Inf), T(NaN))
+            g_ext = zeros(T, 1)
+            MSI.action_gradient!(g_ext, m_ext, prob_ext, nodes_ext, weights_ext,
+                T[1], T[1], T[bad], T(0.025), Val(1))
+            assert_no_upcast(g_ext, T)
+            J_ext = MSI.tangent_map(m_ext, prob_ext, nodes_ext, T[bad])
+            assert_no_upcast(J_ext, T)
+        end
+    end
+end
+
+@testset "MethodOfLines allocation regressions" begin
+    if Base.JLOptions().check_bounds != 1
+        # Concrete function barriers and positive control
+        alloc_collect(v::Vector{Float64}) = (collect(v); @allocated collect(v))
+        @test alloc_collect([1.0, 2.0, 3.0]) > 0
+
+        function res_alloc(b::B, x::X, sol::S, ps::P, int::I) where {B, X, S, P, I}
+            MSI.residual!(b, x, sol, ps, int)
+            return @allocated MSI.residual!(b, x, sol, ps, int)
+        end
+
+        function kink_residual_bytes(ncells)
+            p = SineGordon.problem(T = Float64, timespan = (0.0, 0.1), timestep = 0.05)
+            γ = SineGordon.lorentz_factor(p.params)
+            a = NestedSymbolicAnsatz(kink_chain(); x_boundary = Free(), ncells, nq = 6,
+                quadrature_span = (-16, 16))
+            m = MethodOfLines(a, [γ, 0.0])
+            int = GeometricIntegrator(p, m)
+            x = copy(nlsolution(cache(int)))
+            b = similar(x)
+            return res_alloc(b, x, nothing, parameters(gproblem(int)), int)
+        end
+
+        # Residual allocations on the 2-parameter kink stay below the upstream chain-evaluation
+        # ceiling (K147 in KNOWN_ISSUES.md; measured 49 760 B at 96 nodes and 197 216 B at 384).
+        b96 = kink_residual_bytes(16)
+        b384 = kink_residual_bytes(64)
+        @test b96 < 90_000
+        @test b384 < 350_000
+
+        # guess_residual reuses c.residual_scratch (no extra Vector allocation over residual!)
+        function guess_alloc(x::X, sol::S, ps::P, int::I) where {X, S, P, I}
+            MSI.guess_residual(x, sol, ps, int)
+            return @allocated MSI.guess_residual(x, sol, ps, int)
+        end
+        p_g = SineGordon.problem(T = Float64, timespan = (0.0, 0.1), timestep = 0.05)
+        γ_g = SineGordon.lorentz_factor(p_g.params)
+        m_g = MethodOfLines(
+            NestedSymbolicAnsatz(kink_chain(); x_boundary = Free(), ncells = 16, nq = 6,
+                quadrature_span = (-16, 16)),
+            [γ_g, 0.0])
+        int_g = GeometricIntegrator(p_g, m_g)
+        x_g = copy(nlsolution(cache(int_g)))
+        b_g = similar(x_g)
+        @test guess_alloc(x_g, nothing, parameters(gproblem(int_g)), int_g) ≤
+              res_alloc(b_g, x_g, nothing, parameters(gproblem(int_g)), int_g) + 64
+    end
+end

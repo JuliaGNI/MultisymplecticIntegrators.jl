@@ -880,3 +880,83 @@ end
         end
     end
 end
+
+@testset "Chunked MovingAtomAnsatz across chunk boundary (nθ = 9), T = $T" for T in (
+    Float64, Float32)
+    # 3 Gaussian atoms => 9 parameters (> chunk cap 8, exercising chunk 8 + remainder 1)
+    problem = pulse_problem(T; timespan = (0, 0.04), timestep = 0.02)
+    ansatz = MovingAtomAnsatz(:gaussian; atoms = 3, nq = 48)
+    θ0 = T[0.4, 0.35, 0.3, 0.2, 0.5, 0.8, 0.12, 0.14, 0.13]
+    θa = θ0 .+ T[0.01, -0.01, 0.02, -0.01, 0.01, -0.01, 0.005, -0.005, 0.003]
+    θb = θa .+ T[-0.01, 0.015, -0.01, 0.015, -0.01, 0.01, -0.004, 0.004, 0.002]
+    θ̇ = (θb .- θa) ./ problem.timestep
+    m = MethodOfLines(ansatz, θ0; anchor = :kinetic, μ = T(0.1))
+    nodes, weights = MSI.nested_quadrature(ansatz, problem)
+    tm = T(0.01)
+
+    g1, g2, gv = similar(θa), similar(θb), similar(θ̇)
+    MSI.action_gradient!(g1, m, problem, nodes, weights, θ0, θa, θb, tm, Val(1))
+    MSI.action_gradient!(g2, m, problem, nodes, weights, θ0, θa, θb, tm, Val(2))
+    MSI.velocity_gradient!(gv, m, problem, nodes, weights, θ0, θa, θ̇, tm)
+    ref1 = ForwardDiff.gradient(
+        ϑ -> step_action(m, problem, nodes, weights, θ0, ϑ, θb, tm), θa)
+    ref2 = ForwardDiff.gradient(
+        ϑ -> step_action(m, problem, nodes, weights, θ0, θa, ϑ, tm), θb)
+    refv = ForwardDiff.gradient(
+        ϑ̇ -> MSI.averaged_lagrangian(m, problem, nodes, weights, θ0, θa, ϑ̇, tm), θ̇)
+    @test maximum(abs, g1 .- ref1) ≤ 8 * eps(T) * maximum(abs, ref1)
+    @test maximum(abs, g2 .- ref2) ≤ 8 * eps(T) * maximum(abs, ref2)
+    @test maximum(abs, gv .- refv) ≤ 8 * eps(T) * maximum(abs, refv)
+    assert_no_upcast(g1, T)
+    assert_no_upcast(g2, T)
+    assert_no_upcast(gv, T)
+
+    J = MSI.tangent_map(m, problem, nodes, θa)
+    Jref = gaussian_tangent(θa, nodes, problem.xspan[2] - problem.xspan[1])
+    @test maximum(abs, J .- Jref) ≤ 8 * eps(T) * maximum(abs, Jref)
+    assert_no_upcast(J, T)
+
+    res = integrate(problem, m)
+    @test length(res.stats.converged) == 2
+    @test all(res.stats.converged)
+    assert_no_upcast(res.solution.u[end], T)
+end
+
+@testset "MovingAtomAnsatz residual! allocations are O(1) in node count, T = $T" for T in (
+    Float64, Float32)
+    if Base.JLOptions().check_bounds != 1
+        alloc_collect(v::Vector{S}) where {S} = (collect(v); @allocated collect(v))
+        @test alloc_collect(T[1, 2, 3]) > 0
+
+        function res_alloc(b::B, x::X, sol::S, ps::P, int::I) where {B, X, S, P, I}
+            residual!(b, x, sol, ps, int)
+            return @allocated residual!(b, x, sol, ps, int)
+        end
+
+        function atom_residual_bytes(kind, nq)
+            if kind === :gaussian
+                p = pulse_problem(T; timespan = (0, 0.04), timestep = 0.02)
+                a = MovingAtomAnsatz(:gaussian; atoms = 2, nq)
+                m = MethodOfLines(a, T.(PULSE_θ))
+            else
+                p = breather_problem(T)
+                a = MovingAtomAnsatz(:breather; nq)
+                m = MethodOfLines(a, breather_start(T))
+            end
+            int = GeometricIntegrator(p, m)
+            x = copy(nlsolution(cache(int)))
+            b = similar(x)
+            return res_alloc(b, x, nothing, parameters(gproblem(int)), int)
+        end
+
+        # MovingAtomAnsatz residual! allocations are O(1) in node count and stay within 256 B
+        # (0 B measured on both :gaussian and :breather in Float64 and Float32).
+        for kind in (:gaussian, :breather)
+            a96 = atom_residual_bytes(kind, 96)
+            a384 = atom_residual_bytes(kind, 384)
+            @test abs(a384 - a96) ≤ 128
+            @test a96 ≤ 256
+            @test a384 ≤ 256
+        end
+    end
+end
