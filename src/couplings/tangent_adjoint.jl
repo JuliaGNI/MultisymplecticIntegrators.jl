@@ -48,6 +48,10 @@ function check_coupling(::LagrangianPDEProblem, ::TangentAdjoint, a::FixedBounda
     throw(ArgumentError("TangentAdjoint takes a WarpedSplineAnsatz, got $(nameof(typeof(a)))"))
 end
 
+function check_coupling(::LagrangianPDEProblem, ::TangentAdjoint, a::SpatialELMAnsatz)
+    throw(ArgumentError("TangentAdjoint takes a WarpedSplineAnsatz, got $(nameof(typeof(a)))"))
+end
+
 function coupling_data(coupling::TangentAdjoint, ansatz::WarpedSplineAnsatz,
         problem::LagrangianPDEProblem, ::Type{ST}) where {ST}
     return WarpedCouplingData{ST}(coupling, ansatz, problem)

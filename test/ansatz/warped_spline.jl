@@ -394,6 +394,9 @@ end
             lt, SpaceTimeGalerkin(cm, TangentAdjoint()))
         @test_throws r"^ArgumentError: TangentAdjoint takes a WarpedSplineAnsatz, got TensorBSplineAnsatz$" GeometricIntegrator(
             lt, SpaceTimeGalerkin(tb, TangentAdjoint()))
+        elm = SpatialELMAnsatz(; xspan = (zero(T), T(2π)), nfeatures = 6, features = :tanh)
+        @test_throws r"^ArgumentError: TangentAdjoint takes a WarpedSplineAnsatz, got SpatialELMAnsatz$" GeometricIntegrator(
+            lt, SpaceTimeGalerkin(elm, TangentAdjoint()))
         int = GeometricIntegrator(lt, SpaceTimeGalerkin(lt_ansatz(T; nwarp = 0), TangentAdjoint()))
         @test length(nlsolution(cache(int))) == 2 * 18 + 1
     end
