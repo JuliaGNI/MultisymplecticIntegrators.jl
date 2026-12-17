@@ -1378,18 +1378,21 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: #127, the branch verifier
 
-### K164 · `InflowOutflow()` is a `BoundaryCondition` that the other ansätze accept by type, and a `TensorBSplineAnsatz` with it throws a `MethodError` from SimpleSplines.
+### K169 · `TensorBSplineAnsatz` accepts any `BoundaryCondition` other than `InflowOutflow()`, and a subtype that SimpleSplines cannot build fails late with a `MethodError`.
 
-- location: `src/ansatz/spatial_elm.jl` `struct InflowOutflow <: BoundaryCondition end`
-- evidence: the constructor `TensorBSplineAnsatz(degree = 2, ncells = (2, 10),
-  xspan = (-0.5, 0.0), x_boundary = InflowOutflow())` throws
-  `MethodError: no method matching constraint_coefficients(::InflowOutflow)`, so no integrator of
-  `LinearTransport.problem()` with it is built, where a boundary kind that the ansatz does not take
-  gives an `ArgumentError`.
-- kind: found late
-- found: #127, the critic
+- location: `src/ansatz/tensor_bspline.jl` `x_boundary isa InflowOutflow &&`
+- evidence: the guard refuses `InflowOutflow()` alone; every other subtype reaches the
+  SimpleSplines basis. With `struct Foreign <: SimpleSplines.BoundaryCondition end`,
+  `TensorBSplineAnsatz(degree = 2, ncells = (2, 10), xspan = (0.0, 1.0), x_boundary = Foreign())`
+  throws `MethodError: no method matching constraint_coefficients(::Foreign)` (Julia 1.13.5,
+  SimpleSplines 0.6.6). `SpatialELMAnsatz` and `NestedSymbolicAnsatz` check `x_boundary` against
+  an allowlist instead. A fix lists the accepted conditions, `Dirichlet()`, `Free()`,
+  `Periodic()`, `Natural()` and `Neumann()`, and throws an `ArgumentError` for any other; the
+  list decides which conditions the ansatz accepts.
+- kind: defect
+- found: #132, the review
 
-### K169 · `solve_output_layer!` still allocates `QRPivoted` workspace buffers inside `qr!(f.qr_features, ColumnNorm())`.
+### K170 · `solve_output_layer!` still allocates `QRPivoted` workspace buffers inside `qr!(f.qr_features, ColumnNorm())`.
 
 - location: `src/initial_guess/trained_hidden_layer.jl` `F = qr!(f.qr_features, ColumnNorm())`
 - evidence: preallocating `f.qr_features`, `f.qr_rhs`, and `f.weights` avoids copying inputs into a
@@ -1400,9 +1403,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `trsm!` buffers in `TrainedFit` would eliminate the remaining allocation if zero-allocation
   `solve_output_layer!` is desired.
 - kind: not verified
-- found: 2026-12-17, the critic (limit of the `qr!(buf, ColumnNorm())` form)
+- found: 2026-12-17, the critic; a limit of the `qr!(buf, ColumnNorm())` form in the `TrainedHiddenLayer` preallocated QR scratch requirement
 
-### K170 · Hoisting `inv(h)` and `inv(dx)` overflows to `Inf` for subnormal step sizes, turning `0 * inv(h)` into `NaN`.
+### K171 · Hoisting `inv(h)` and `inv(dx)` overflows to `Inf` for subnormal step sizes, turning `0 * inv(h)` into `NaN`.
 
 - location: `src/ansatz/network.jl` `gN_inv_hh = gN * inv_hh`
 - evidence: multiplying by precomputed `inv(hh)` or `inv(dx)` in `src/ansatz/network.jl`
@@ -1411,4 +1414,4 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   (`nextfloat(zero(T))`), so zero entries produce `0 * Inf == NaN` where direct division `/ h` was
   finite. All normal step sizes (`h ≥ floatmin(T)`) stay finite.
 - kind: found late
-- found: 2026-12-17, the critic (limit of the `inv(hh)` hoisting form)
+- found: 2026-12-17, the critic; a limit of the "hoist `inv(hh)` out of inner loops" and "hoist `inv(hh)` in `slab_field!` and `top_values!`" clauses
