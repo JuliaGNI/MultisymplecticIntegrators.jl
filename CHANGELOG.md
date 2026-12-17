@@ -403,7 +403,126 @@ keeping.
   `∫∫ (∂_ξ û ψ₁) ∂_t̂ û = 0` for the doubled-field density of `LinearTransport`, on a `Periodic()`
   warp with `nwarp = 0` and one time cell of degree 1: it tracks the shift `c t`, which the
   restricted coupling leaves to the inertia (it freezes the shift at `ε_α > 0`) or to the solver
-  (at `ε_α = 0`, see K172).
+  (at `ε_α = 0`, see K174).
+
+- **`SpatialELMAnsatz` and `InflowOutflow()` coverage in the Wave, Klein–Gordon, Transport &
+  Separable PDE physics benchmark suite (`scripts/nonvlasov_benchmark.jl`,
+  `scripts/physics_diagnostics.jl`, `scripts/README.md`).**
+  Extends the benchmark suite and its step-map diagnostics to `SpatialELMAnsatz` with
+  `CoefficientRestriction()`:
+  - `slab_step_map` in `scripts/physics_diagnostics.jl` now accepts `SpatialELMAnsatz`, reading its
+    `(bottom, flux)` canonical coordinates through the same branch as `TensorBSplineAnsatz`, and
+    `selfcheck_physics_diagnostics()` checks `symplecticity_defect` (`< 1e-10`) and
+    `time_reversibility_defect` (`< 1e-11` over 4 steps) on a `Wave` `:silu`/`:gauss2` slab. Check 7
+    has a negative control: a damped step map (momenta scaled by 0.95 after each step) must exceed
+    both bounds, `symplecticity_defect > 1e-10` and `time_reversibility_defect > 1e-11`. Both bounds
+    are empirical literals (measured 8.6e-12 and 2.3e-14 on Julia 1.13.5).
+  - `scripts/nonvlasov_benchmark.jl` adds `--tag wave2_elm` and 13 `SpatialELMAnsatz` cases
+    (`--method spatial_elm`) across all six 1+1D problem families: two `:smoke` runs
+    (`wave-dir-elm-smoke` on `Wave`, and `transport-inflow-elm-smoke` on `LinearTransport` with
+    `InflowOutflow()`), one `:reversibility` run (`rev-elm-default-vs-tight`, comparing default
+    tolerances against `f_abstol = 1e-13, f_reltol = 0.0` over 20 steps), and ten `:wave2_elm`
+    runs with `:gauss2` covering inhomogeneous Dirichlet `Wave`, periodic and nonlinear Dirichlet
+    `VectorWave`/`PeriodicVectorWave` (with Yoshida-4 spectral oracles), `SineGordon` kink,
+    Hirota collision, and breather, periodic `LinearTransport`, and Airy (`:chebykan`) and
+    periodic (`:fourier`, with Yoshida-4 oracle) `LinearLayer`.
+  - `scripts/README.md` documents `SpatialELMAnsatz`, `InflowOutflow()`, and `--tag wave2_elm` in
+    the `nonvlasov_benchmark.jl` entry.
+
+- **Non-Vlasov physics and structure-preservation benchmark suite (`scripts/nonvlasov_benchmark.jl`,
+  `scripts/physics_diagnostics.jl`, `scripts/spectral_oracles.jl`,
+  `scripts/vftt_2d_resolution.jl`).** Adds an independent
+  physics and geometric-structure benchmark harness for the six non-Vlasov problem families (`Wave`,
+  `VectorWave`/`PeriodicVectorWave`, `SineGordon`, `LinearTransport`, `LinearLayer`, and
+  `SeparableLagrangianPDEProblem`), kept separate from the existing benchmark matrix; wall-time
+  and allocation measurements are not part of the suite; no package source or test file changes:
+  - `scripts/spectral_oracles.jl` provides pure-`LinearAlgebra` fourth-order symplectic Yoshida-4
+    spectral reference integrators (`yoshida4_periodic_1d`, `yoshida4_dirichlet_1d` via DST-I, and
+    separable `yoshida4_periodic_2d`) for nonlinear and non-exact PDEs, with
+    `selfcheck_spectral_oracles()` verifying closed-form solutions and a wrong-sign negative control.
+    The driver measures each reference against a second one with twice the modes and half the time
+    step, and archives the difference as `oracle_refinement_diff`.
+  - `scripts/physics_diagnostics.jl` provides `energy_oscillation_and_drift`, problem-specific
+    diagnostics for all six families (including exact `hirota_kink_antikink` and
+    `sine_gordon_breather` solutions, Poynting and inhomogeneous momentum-balance checks, and
+    grid-free `d`-dimensional `VariationalFTTAnsatz` contractions), raw and symmetrically
+    diagonally equilibrated mass-matrix audits (`equilibrated_mass_audit`, supplying data for K131),
+    canonical step-map extractors (`slab_step_map`, `mol_step_map`, `vftt_step_map`) with
+    `time_reversibility_defect`, a non-symplectic `rk4_manifold_integrate` control on the identical
+    reduced manifold, and `selfcheck_physics_diagnostics()` with failing negative controls.
+  - `scripts/nonvlasov_benchmark.jl` drives `BoxScheme`, `TensorBSplineAnsatz`,
+    `CoMovingSplineAnsatz`, `NestedSymbolicAnsatz` with `MethodOfLines`, and `VariationalFTTAnsatz`,
+    plus the RK4 manifold control, across
+    `--tag selfcheck|smoke|wave1|longtime|anchor_sweep|reversibility|all` (with `--problem`,
+    `--method`, `--figures`, `--runs-dir`, and `--results-dir`), archiving into `runs/nonvlasov/`
+    and writing Markdown summary tables (`summary_<tag>.md`) and `CairoMakie` figures
+    (`energy_<tag>.pdf`, `anchor_bias_<tag>.pdf`) into `results/nonvlasov/`. Field errors against
+    an exact solution or an oracle are taken at every stored time (maximum and final), and the
+    table names their norm in the column `error kind` (`exact_max_abs`, `oracle_max_abs`,
+    `oracle_rel_l2`) beside a column `ms residual`. For each `Wave`, `SineGordon` and
+    `LinearTransport` case with an exact solution, each physics metric is archived on the exact
+    solution as `<key>_exact`, so that a metric the solution itself moves is visible as such.
+    `MethodOfLines` runs archive the energy of their midpoint traces at the midpoint times, as the
+    `VariationalFTTAnsatz` runs do, and the RK4 control's energy is that of the same reduced
+    Lagrangian. The driver exits 1 when any run's status is not `ok` (`unconverged`, or `failed`
+    for a case that throws) and names those runs on stderr. A case whose registry entry expects
+    another status (the keywords `expected` and `reason`) does not count: the driver lists it with
+    its reason on stderr, the summary table marks its status `(expected)`, and the archive holds
+    `expected_status` and `expected_reason`. The anchor sweep's three `MethodOfLines` cases at
+    `μ ≤ 1e-6` (`anchor-airy-kinetic-mu0`, `anchor-airy-kinetic-mu1e-08`,
+    `anchor-airy-kinetic-mu1e-06`) expect `unconverged`. A run whose status is not `ok` is left
+    out of the figures. `scripts/Project.toml` adds `AbstractNeuralNetworks = "0.11"` for the
+    benchmark's symbolic chains.
+  - `scripts/vftt_2d_resolution.jl` splits the field error of the case `sep-2d-vftt-smoke` into
+    three parts, at each `nq` it is given (default 24, 48, 96): the error of the tensor rule (the
+    energy of the initial state on `nq` and on 256 nodes per axis), the time error of the midpoint
+    rule (against an RK4 integration of the same reduced Lagrangian), and the error of the reduced
+    model (both integrations against the spectral reference, whose own error it prints). On this
+    tree (Julia 1.13.5), at `nq = 24` the rule's energy is 1.3 % off (0.466306 against 0.472397)
+    and the field error at `t = 0.3` is 2.68; at `nq = 48` and `96` the rule is exact to six
+    digits and the error is 1.73 for both integrators; the reference's own error is 4.1e-6. The
+    case's tensor rule is therefore set to resolve its factors: `sep-2d-vftt-smoke` uses
+    `nq = 48`.
+  - `scripts/README.md` documents all four scripts.
+
+- **1D2V Vlasov–Maxwell: `VlasovMaxwell1D2VProblem` and `VlasovMaxwellSplitting`.** The problem
+  is the Weibel instability of two counter-streaming beams, Maxwellians that drift in `v_y` by
+  `±v_beam`, periodic on `(0, 2π/k)`, with the keywords `k`, `v_beam`, `sigma` and `beta0` and the
+  magnetic seed `B_z(x, 0) = beta0 cos(k x)`, in the units `q = +1`, `m = 1`, `c = 1`. The method
+  holds `nmodes` Fourier modes of `A_y`, `E_y` and `E_x` and no grid, and loads `2 nx nv`
+  particles by a four-fold symmetric quiet start, whose normal quantile is `-√2 erfcinv(2p)` with
+  `erfcinv` of SpecialFunctions, now a direct dependency. `integrate(problem, method)` steps the
+  symmetric splitting into the exact flows of `H_E`, `H_B`, `H_{p_y}` and `H_{p_x}`, whose current
+  `J_x` is integrated exactly along each straight path, and returns the energy histories, the Gauss
+  and `p_y` residuals, and the final particles. In `Float64`, the default problem over `(0, 35)`
+  with `timestep = 0.1` and the default method grow the magnetic energy `31 487`-fold, keep the
+  relative drift of the total energy at `1.29e-4`, the Gauss residual at `1.8e-15` and the `p_y`
+  residual at `2.7e-15`. The test composes the package's sub-flows with a midpoint-current
+  `H_{p_x}`, whose Gauss residual rises above `1e-5`. `Float32` runs stay `Float32`; `BigFloat`
+  and `Float16` throw an `ArgumentError`, as does an invalid `timespan`, `timestep`, `k`, `sigma`,
+  `v_beam` or `beta0`, in the keyword and in the positional constructors alike.
+
+- **A hard-boundary spatial ELM ansatz (`SpatialELMAnsatz`) and the boundary kind
+  `InflowOutflow()`.** `SpatialELMAnsatz(; xspan, nfeatures, features, x_boundary = Dirichlet(),
+  time_scheme = :midpoint, ncells = 32, n = 4, seed = 1234, rtol)` expands each component on a
+  slab in a time basis of `:midpoint`, `:gauss2` or `:newmark_beta16` times a fixed spatial basis:
+  raw features of one of ten families (seven AbstractNeuralNetworks activations, `:periodic_rbf`,
+  `:fourier`, `:chebykan`), shaped by the envelope of the boundary kind and orthonormalised by a
+  weighted SVD that cuts at `max(rtol, min(q, nfeatures) eps(T)) σ₁`, with `q` the number of nodes
+  and a floor that is the default cut of `LinearAlgebra.rank`, so `rtol = 0` keeps no round-off
+  direction, followed by a weighted QR pass that makes `ΦᵀWΦ = I` hold
+  to round-off, which the projection of the first slab's data relies on. A basis without a function
+  (rank 0), as on a `Float32` span whose nodes coincide or a span whose weights underflow, throws an
+  `ArgumentError` at construction. It pairs with `CoefficientRestriction` alone, refuses a
+  `FitTo` guess when the integrator is built, imposes Dirichlet side data by a linear lift, and
+  converges at the round-off bound of its residual.
+  `InflowOutflow()` takes the transport density of `LinearTransport`, with the inflow end chosen by
+  the sign of `c`; its two bases are cut to their common rank. The tests check the orthonormality
+  of the basis, the basis against closed forms and ForwardDiff, the moving
+  sine-Gordon kink, every family on the wave, the fourth-order `:gauss2` scheme, symplecticity and
+  the discrete charge of the vector waves, a state-dependent negative control, the transported
+  Gaussian for both signs of `c`, and record an equal-DOF comparison with a B-spline ansatz on the
+  quadratic time basis.
 
 - **`MethodOfLines`, the method of lines of a nested symbolic chain, with `NestedSymbolicAnsatz`
   and `fit_parameters`.** The field is `u(t, x) = chain(embed(x); θ(t))` for an
@@ -573,6 +692,44 @@ keeping.
   schemes stop their fixed-point iteration on the change of the displacement from the step's start
   position, so the default `tol = 100 * eps(T)` is also met on an `xspan` far from the origin. On
   the 2D2V slab this stop includes the Lorentz solve, so it holds for `B0 ≠ 0` too.
+- **1D1V Fourier-field particle integrators of a `LowVlasovProblem` with no phase-space grid
+  (`GeneratingFunctionVlasovAnsatz`, `HaltonSampler`, `QuietStartSampler`, `sample_particles`,
+  `ComposedFlowMapVlasov`, `PoincareGeneratingVlasov`, `Type2GeneratingVlasov`).** The ansatz puts
+  the potential on `nmodes` Fourier modes and the distribution on a frozen particle quadrature
+  from a sampler: the reflection-paired `HaltonSampler` or the stratified `QuietStartSampler`, each
+  with a normal velocity proposal centred at the midpoint of `vspan` and weights `f₀ / g` read at
+  each node and scaled to sum to the length of `xspan`. The inverse normal CDF of the proposal is
+  `-√2 erfcinv(2p)`, so `SpecialFunctions = "2.2"` is a direct dependency. A node outside `vspan`
+  is refused, not clipped; so is a node count past `typemax(Int)` (`2 npairs` of the
+  `HaltonSampler`, `nx nv` of the `QuietStartSampler`), and `integrate` refuses sampled vectors
+  that are empty or of unequal length, each with an `ArgumentError`. The three couplings pair with
+  this ansatz alone, as
+  `SpaceTimeGalerkin(ansatz, coupling)`; each step attempts to solve the slab's Fourier
+  coefficients for the midpoint Gauss law with GeometricSolvers' `Newton` (`LUFactorization`,
+  `Backtracking`, a ForwardDiff Jacobian) and moves the particles by a kick-drift-kick composition
+  of shears, by the Poincaré generating function of order 2 or 4
+  (`PoincareGeneratingVlasov(; order)`), or by the type-2 generating function. A solve that does
+  not converge, whether it reaches `max_iterations` or GeometricSolvers ends it with `STALLED`
+  when a Newton step falls below its relative step tolerance before the residual test holds, sets
+  the `converged` of the result to `false` and the run goes on, so check `converged`, and
+  `gauss_residual` where the residual matters. `integrate` returns the energy, momentum and Gauss-residual
+  histories, the coefficients of every step, the final particles, and the smallest caustic margin
+  of the particle steps, `det(I - (h/2) J H_G)` for the Poincaré couplings, as `min_caustic` and
+  `caustic_free`; a step across a caustic is reported, not refused, but `Type2GeneratingVlasov`
+  refuses a step whose Jacobian determinant `1 + (h²/2) φ''(xₙ)` is zero or not finite at the
+  field that moves the particles, after the field solve, with an `ArgumentError`. Inside the field
+  solve, a trial field at which a Type-2 step is singular or not finite gives a `NaN` residual, so
+  GeometricSolvers' line search backtracks from it; when the Poisson guess `P(Xₙ)` itself gives
+  one, so that the solve ends `NONFINITE` at 0 iterations, the step solves again from the zero
+  field, where every Type-2 determinant is 1. A slab whose guess is singular but that has a
+  regular root is therefore solved, not refused: one particle with `(x, v, w) = (0, π + 1, 2π)`
+  on `xspan = (0, 2π)`, one mode, `h = 1`, reaches the field `(a₁, b₁) = (0, 2)`. The potential `φ` of these couplings is `-ϕ` of the Low
+  problems. The methods
+  run in `Float32` and `Float64`; a `BigFloat` problem is refused.
+  On strong Landau damping (`alpha = 0.25`, 3000 Halton particles, 6 modes, `h = 0.1` to
+  `t = 15`) the relative energy drift of the four couplings is between `7.3e-5` and `2.8e-4`, and
+  the electric energy is within `0.019` (relative 2-norm) of a Fourier–Fourier Strang-splitting
+  reference.
 - **2+1D (`t + x + v`) fibred variational slab for linearised split-parity Vlasov–Poisson
   (`FibredLagrangianProblem`, `LinearisedParityVlasov`, `FibredSpaceTimeAnsatz`,
   `FibredSchurCoupling`, `resonant_velocity_mesh`, `vspan`).** Implements periodic-in-`x` ×
@@ -1771,6 +1928,23 @@ keeping.
   that resolves with it.
 
 ### Bug Fixes
+
+- **`TensorBSplineAnsatz` refuses `x_boundary = InflowOutflow()` with an `ArgumentError`, and the
+  known issue K164 is closed.** The constructor throws "TensorBSplineAnsatz does not take
+  x_boundary = InflowOutflow(), which only SpatialELMAnsatz supports" before any work; it threw a
+  `MethodError: no method matching constraint_coefficients(::InflowOutflow)` from SimpleSplines.
+  `SpatialELMAnsatz` is the only ansatz that supports `InflowOutflow()`; `NestedSymbolicAnsatz`
+  already refused it with an `ArgumentError`, which a test now covers. The other SimpleSplines
+  boundary conditions of `TensorBSplineAnsatz` are unchanged. K164 is removed from
+  `KNOWN_ISSUES.md`.
+
+- **The nonlinear Dirichlet `VectorWave` benchmark problem follows the side-data contract of
+  `LagrangianPDEProblem`.** `_nonlinear_dirichlet_vector_wave_problem` in
+  `scripts/nonvlasov_benchmark.jl` returned `(u = (z, z), v = (z, z), w = (z, z))` from
+  `bcs_function`, a layout that did not follow the documented contract: `left` and `right`, each
+  `(u, v, w)` of `D` vectors. It now returns
+  `(left = (u = z, v = z, w = z), right = (u = z, v = z, w = z))`. A method that reads
+  `bcs_function`, such as the Dirichlet lift of `SpatialELMAnsatz`, needs the new layout.
 
 - **`SimpleSplines` 0.4 is the floor, from 0.3.5, and the known issue K114 is closed.** The Low
   Vlasov slabs evaluate a spline in place with `evaluate!`, which the package imports from

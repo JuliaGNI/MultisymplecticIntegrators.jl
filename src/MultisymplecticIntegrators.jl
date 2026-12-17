@@ -14,6 +14,7 @@ import ForwardDiff: Chunk, Dual, GradientConfig, HessianConfig, Tag, gradient, g
                     hessian!, jacobian, partials as dual_partials, value, ≺
 using SparseArrays
 using Random: AbstractRNG, Xoshiro
+using SpecialFunctions: erfcinv
 using Symbolics
 
 import SimpleSplines: SplineQuadrature, TensorProductBasis, TensorProductQuadrature,
@@ -24,6 +25,8 @@ import SimpleSplines: SplineQuadrature, TensorProductBasis, TensorProductQuadrat
                       quadrature_weights, l2_projection!, nodes as spline_nodes
 import AbstractNeuralNetworks: Chain, Dense, NeuralNetwork, input_dimension, layers,
                                output_dimension, parameter_partition, params
+import AbstractNeuralNetworks: MishActivation, RationalActivation, SiLUActivation,
+                               SinActivation, SnakeActivation, SwishActivation
 import NeuralNetworkParameters: flatten, mapparameters, unflatten
 import SymbolicNeuralNetworks: SymbolicNeuralNetwork, Jacobian, derivative,
                                build_flat_function, flat_parameter_gradient
@@ -75,6 +78,9 @@ export FibredLagrangianProblem, LinearisedParityVlasov, vspan
 
 include("problems/low_vlasov_problem.jl")
 export LowVlasovProblem, LowVlasov2DProblem, LowVlasov3DProblem, NonlinearVlasovPoisson
+
+include("problems/vlasov_maxwell_1d2v.jl")
+export VlasovMaxwell1D2VProblem
 
 include("problems/separable_problem.jl")
 export SeparableLagrangianPDEProblem
@@ -145,6 +151,10 @@ export WarpedSplineAnsatz
 include("couplings/tangent_adjoint.jl")
 export TangentAdjoint
 
+# the hard-boundary spatial ELM ansatz (pairs with CoefficientRestriction)
+include("ansatz/spatial_elm.jl")
+export SpatialELMAnsatz, InflowOutflow
+
 # the 2+1D fibred space-time ansatz and base-potential Schur-complement coupling
 include("ansatz/fibred_spline.jl")
 export FibredSpaceTimeAnsatz, resonant_velocity_mesh
@@ -167,6 +177,17 @@ export LowVariationalCoupling
 
 include("couplings/low_variational_2d.jl")
 include("couplings/low_variational_3d.jl")
+
+# the exact Hamiltonian splitting of 1D2V Vlasov–Maxwell with Fourier fields
+include("couplings/vlasov_maxwell_splitting.jl")
+export VlasovMaxwellSplitting
+
+# the 1D1V Fourier-field particle ansatz, its samplers and its generating-function couplings
+include("ansatz/vlasov_genfun.jl")
+export GeneratingFunctionVlasovAnsatz, HaltonSampler, QuietStartSampler, sample_particles
+
+include("couplings/vlasov_genfun.jl")
+export ComposedFlowMapVlasov, PoincareGeneratingVlasov, Type2GeneratingVlasov
 
 # the gauge-fixed variational functional tensor train of a separable problem, with its own integrate
 include("ansatz/variational_ftt.jl")
