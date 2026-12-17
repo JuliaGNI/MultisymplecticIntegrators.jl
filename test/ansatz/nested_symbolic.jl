@@ -1413,10 +1413,19 @@ end
         # nested_input(::Periodic, ...) uses sincos cleanly on T, Dual, and RunningError{T}
         x0 = T(1.13)
         φ0 = 2 * T(π) * (x0 - span[1]) / (span[2] - span[1])
+        φ′ = 2 * T(π) / (span[2] - span[1])
         expected_feat = T[cos(φ0), sin(φ0), cos(3φ0), sin(3φ0), cos(5φ0), sin(5φ0)]
+        expected_slope = T[
+            -sin(φ0) * φ′, cos(φ0) * φ′, -3sin(3φ0) * φ′, 3cos(3φ0) * φ′,
+            -5sin(5φ0) * φ′, 5cos(5φ0) * φ′]
         feat = MSI.nested_input(Periodic(), panz, x0, span)
         @test agrees(feat, expected_feat, 8 * eps(T))
         assert_no_upcast(feat, T)
+        dx = ForwardDiff.Dual(x0, one(T))
+        feat_d = MSI.nested_input(Periodic(), panz, dx, span)
+        @test feat_d isa Vector{ForwardDiff.Dual{Nothing, T, 1}}
+        @test agrees(ForwardDiff.value.(feat_d), expected_feat, 8 * eps(T))
+        @test agrees(ForwardDiff.partials.(feat_d, 1), expected_slope, 8 * eps(T))
         re_x = MSI.RunningError{T}(x0, abs(x0))
         feat_re = MSI.nested_input(Periodic(), panz, re_x, span)
         @test feat_re isa Vector{MSI.RunningError{T}}
