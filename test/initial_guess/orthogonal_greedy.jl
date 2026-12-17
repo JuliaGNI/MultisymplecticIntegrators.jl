@@ -478,7 +478,7 @@ end
         M.nquadrature(c.ansatz.tabulation.space)
         N, m = qt * qx, 11 * 11
         @test size(f.table) == (N, m)
-        # worst measured 1.01 of the bound's unit, Float64 and Float32; the correlations of the
+        # worst measured 0.45 of the bound's unit, Float64 and Float32; the correlations of the
         # step before the last update must fail at the same bound
         n_main = count(>(0), f.selected)
         for d in 1:2
@@ -493,7 +493,7 @@ end
             c.ansatz.tabulation, 6, 2, identity)
         @test n_lin == 3
         @test all(isfinite, view(f_lin.coefficients, 1:3, :))
-        # worst measured 0.14 of the bound's unit
+        # measured 0 in the bound's unit
         for d in 1:2
             @test correlation_error(f_lin.correlations, f_lin, d) ≤ correlation_bound(n_lin)
             @test !(correlation_error(stale_correlations(f_lin, n_lin), f_lin, d) ≤
@@ -501,8 +501,9 @@ end
         end
         # deep greedy fit (S = 20 on the Wave initial condition): the correlations decay by 5+
         # orders of magnitude and stay within the bound; component 2 is zero, so component 1
-        # takes the rank-1 updates and refreshes of `D ≥ 2`. Worst measured 0.23 of the bound's
-        # unit; without the refreshes 2.6e3 (Float32) and 2.4e4 (Float64), against a bound of 244
+        # takes the rank-1 updates and refreshes of `D ≥ 2`. Worst measured 0.28 of the bound's
+        # unit; without the refreshes 2.6e3 (Float32) and 2.4e4 (Float64), against a bound of
+        # 232 (Float32, 19 atoms) and 244 (Float64, 20 atoms)
         ans20, c20, prob20 = greedy_slab(T; S = 20, D = 1)
         s20_1, _ = greedy_sample(T, c20, prob20, (t, x) -> sin(π * x))
         s20 = zeros(T, size(s20_1, 1), size(s20_1, 2), 2)
@@ -550,15 +551,15 @@ end
         end
         n_unbal = M.fit_network!(f_unbal, OrthogonalGreedy(), s_unbal, tb_u, 2, 2, tanh)
         @test n_unbal == 2
-        # worst measured 6.4 of the bound's unit (component 2, Float32) against a bound of 28;
-        # without the refreshes component 2 is off by 3.5e7
+        # worst measured 1.2 of the bound's unit (component 2, Float32) against a bound of 28;
+        # without the refreshes component 2 is off by 9.2e6 to 6.6e7
         for d in 1:2
             @test correlation_error(f_unbal.correlations, f_unbal, d) ≤ correlation_bound(2)
         end
         @test !(correlation_error(unrefreshed_correlations(f_unbal, s_unbal, 2), f_unbal, 2) ≤
                 correlation_bound(2))
         # zero component 1 with decaying component 2 checks per-component f.corr_scale[d];
-        # worst measured 4.8, and 3.5e7 without the refreshes
+        # worst measured 1.2, and 9.2e6 to 2.2e8 without the refreshes
         s_zero1 = copy(s_unbal)
         s_zero1[:, :, 1] .= zero(T)
         @test M.fit_network!(f_unbal, OrthogonalGreedy(), s_zero1, tb_u, 2, 2, tanh) == 2
@@ -567,8 +568,8 @@ end
                 correlation_bound(2))
         # two consecutive >4x correlation drops of component 1 (component 2 is zero, so the
         # rank-1 updates of `D ≥ 2` run): step 1 triggers the first refresh and updates
-        # f.corr_scale[1], so step 2 still triggers the second refresh. Worst measured 0.64,
-        # and 1.3e5 without the refreshes, against a bound of 28
+        # f.corr_scale[1], so step 2 still triggers the second refresh. Measured 0, and 1.3e5
+        # to 2.6e5 without the refreshes, against a bound of 28
         og_2r = OrthogonalGreedy(bias_interval = (-0.5, 0.5), Nw = 2, Nb = 2)
         f_2r = M.NetworkFit(T)
         M.fit_network!(f_2r, og_2r, zeros(T, qt_u, qx_u, 2), tb_u, 2, 2, tanh)

@@ -134,12 +134,12 @@ function fit_network!(f::NetworkFit{ST}, method::OrthogonalGreedy,
                 end
             end
             # Each rank-1 update rounds with an error of order `eps(ST) * corr_scale[d]`, the
-            # peak at the last refresh, while the correlations shrink with the residual. A
-            # refresh from the residual once the untaken peak falls below `corr_scale[d] / 4`
-            # bounds that error, relative to the peak that picks the next atom, at 4 times its
-            # size relative to `corr_scale[d]`, for one product per fourfold drop of the peak.
-            # The greedy tests measure at most 6.4 eps(ST) ‖r_d‖ max_a ‖t_a‖ with the refresh,
-            # and up to 3.5e7 times that without it.
+            # largest untaken peak since the last refresh, while the correlations shrink with
+            # the residual. A refresh from the residual once the untaken peak falls below
+            # `corr_scale[d] / 4` bounds that error, relative to the peak that picks the next
+            # atom, at 4 times its size relative to `corr_scale[d]`, for one product per
+            # fourfold drop of the peak. In units of eps(ST) ‖r_d‖ max_a ‖t_a‖, the greedy tests
+            # measure an error of at most 1.2 with the refresh and 2.6e3 to 2.2e8 without it.
             if cur_max < f.corr_scale[d] / 4
                 mul!(view(f.correlations, :, d), transpose(f.table), view(f.residual, :, d))
                 s_d = zero(ST)
