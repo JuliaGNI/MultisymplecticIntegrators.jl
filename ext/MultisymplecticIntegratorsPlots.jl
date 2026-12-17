@@ -129,8 +129,8 @@ function Diagnostics.plot_energy_error(times, errors; labels = nothing, path = n
         ax = Axis(fig[1, 1]; xlabel = "t", ylabel = "|ΔH / H₀|", yscale = log10)
         drawn = 0
         for (i, series) in enumerate(errors)
-            t = collect(eltype(times) <: AbstractVector ? times[i] : times)
-            e = collect(series)
+            t = _as_vector(eltype(times) <: AbstractVector ? times[i] : times)
+            e = _as_vector(series)
             length(t) == length(e) || throw(ArgumentError(
                 "series $(i) has $(length(e)) errors against $(length(t)) times"))
             # A logarithmic axis cannot carry a zero, and the first point of every series is one by
@@ -175,7 +175,8 @@ function Diagnostics.animate_solution(problem::M.LagrangianPDEProblem, result; p
         profile = Observable(collect(view(u, 1, :)))
         lines!(ax, fields.x, profile)
         record(fig, path, axes(u, 1); framerate = framerate) do n
-            profile[] = collect(view(u, n, :))
+            copyto!(profile.val, view(u, n, :))
+            notify(profile)
             ax.title = isempty(heading) ? "t = $(fields.t[n])" :
                        "$(heading), t = $(fields.t[n])"
             return nothing
@@ -194,8 +195,11 @@ function _validate_title(fn::AbstractString, title)
     return String(title)
 end
 
+_as_vector(vals::AbstractVector) = vals
+_as_vector(vals) = collect(vals)
+
 function _validate_real_series(fn::AbstractString, name::AbstractString, vals)
-    v = collect(vals)
+    v = _as_vector(vals)
     for x in v
         x isa Bool && throw(ArgumentError("$fn: $name must not contain Bool entries"))
         x isa Real || throw(ArgumentError(
@@ -212,9 +216,9 @@ function _series_x(xs, i::Int, nseries::Int, fn::AbstractString, xname::Abstract
     if _is_nested_series(xs)
         length(xs) == nseries || throw(ArgumentError(
             "$fn: $nseries series against $(length(xs)) $xname vectors"))
-        return collect(xs[i])
+        return _as_vector(xs[i])
     end
-    return collect(xs)
+    return _as_vector(xs)
 end
 
 function _validate_series_panel(
@@ -223,8 +227,16 @@ function _validate_series_panel(
     isempty(ys) && throw(ArgumentError("$fn: $yname must be non-empty"))
     length(ys) == nseries || throw(ArgumentError(
         "$fn: $nseries primary series against $(length(ys)) $yname series"))
+    nested = _is_nested_series(xs)
+    if nested
+        length(xs) == nseries || throw(ArgumentError(
+            "$fn: $nseries series against $(length(xs)) $xname vectors"))
+        x_shared = nothing
+    else
+        x_shared = _validate_real_series(fn, xname, xs)
+    end
     for (i, series) in enumerate(ys)
-        x = _validate_real_series(fn, xname, _series_x(xs, i, nseries, fn, xname))
+        x = nested ? _validate_real_series(fn, xname, xs[i]) : x_shared
         y = _validate_real_series(fn, yname, series)
         length(x) == length(y) || throw(ArgumentError(
             "$fn: series $i has $(length(y)) $yname values against $(length(x)) $xname values"))
@@ -239,9 +251,11 @@ function _draw_log_panel!(fig, row::Int, xs, ys, labels, fn::AbstractString,
         yscale = log10)
     drawn = 0
     nseries = length(ys)
+    nested = _is_nested_series(xs)
+    x_shared = nested ? nothing : _as_vector(xs)
     for (i, series) in enumerate(ys)
-        x = _series_x(xs, i, nseries, fn, xname)
-        y = collect(series)
+        x = nested ? _series_x(xs, i, nseries, fn, xname) : x_shared
+        y = _as_vector(series)
         keep = if xscale === log10
             [k
              for k in eachindex(y)
