@@ -171,6 +171,19 @@ function energy_error(problem::LagrangianPDEProblem{T}, method::MethodOfLines,
 end
 
 """
+    energy_error(problem, method::TangentBubbleMethod, traces)
+
+The relative deviation of a [`TangentBubbleMethod`](@ref) run's energy from its value at the first
+stored step, one value per stored step, the first of which is zero: `Σ_r w_r H(u_r, v_r, w_r) + E_A`
+on the rule of the ansatz, as for the [`MethodOfLines`](@ref) of the same arguments, with the
+state `(u, v, w)` of the trace at the middle of the slab, `τ = ½`, and the anchor's energy `E_A`
+there.
+"""
+function energy_error(problem::LagrangianPDEProblem, method::TangentBubbleMethod, traces)
+    return energy_error(problem, method.lines, traces)
+end
+
+"""
     energy_error(problem::SeparableLagrangianPDEProblem, ansatz::VariationalFTTAnsatz, result)
 
 The deviation of the energies of a [`VariationalFTTAnsatz`](@ref) run, the `energy` of the result
