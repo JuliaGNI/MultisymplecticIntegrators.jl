@@ -75,6 +75,12 @@ end
             degree = (2, 0), ncells = (2, 4), xspan = (zero(T), one(T)))
     end
 
+    @testset "A2d the refusal of InflowOutflow" for T in (Float64, Float32)
+        @test_throws r"^ArgumentError: TensorBSplineAnsatz does not take x_boundary = InflowOutflow\(\)" TensorBSplineAnsatz(
+            degree = 2, ncells = (2, 10), xspan = (-T(0.5), zero(T)),
+            x_boundary = InflowOutflow())
+    end
+
     @testset "A1a the FEM equivalence at degree 1" for T in (Float64, Float32)
         problem, _, result = wave_run(T; degree = 1, ncells = (1, 20), n = 2)
         grid, stencil = fem_stencil(problem; steps = 5)
