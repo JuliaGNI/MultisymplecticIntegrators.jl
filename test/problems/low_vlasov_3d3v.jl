@@ -1194,7 +1194,7 @@ include("../helpers/nonlinear_vp_reference.jl")
         end
     end
 
-    @testset "SpectralOperator 3D Poisson vs dense, allocations, high-AR, and mixed-mesh fallback" begin
+    @testset "SpectralOperator 3D Poisson vs dense, allocations, and mixed-mesh fallback" begin
         _alloc_mul3d(y::Y, op::O, x::X) where {Y, O, X} = (
             mul!(y, op, x); @allocated mul!(y, op, x))
         _alloc_ctrl3d(a::A) where {A} = (collect(a); @allocated collect(a))
