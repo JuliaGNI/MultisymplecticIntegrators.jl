@@ -447,6 +447,48 @@ end
         @test allunique(view(f20.selected, 1:n20))
         @test all(isfinite, view(f20.coefficients, 1:n20, :))
         @test maximum(abs, f20.correlations - direct_20) ≤ 8 * eps(T) * corr_scale_20
+        # unbalanced D = 2 decay: component 1 stays near 0.8 * initial peak while component 2
+        # drops by 10^5x on step 1; per-component refresh keeps component 2 within 8 * eps(T)
+        tb_u = c.ansatz.tabulation
+        qt_u, qx_u = M.nquadrature(tb_u.time), M.nquadrature(tb_u.space)
+        f_unbal = M.NetworkFit(T)
+        M.fit_network!(
+            f_unbal, OrthogonalGreedy(), zeros(T, qt_u, qx_u, 2), tb_u, 2, 2, tanh)
+        tbl_u, sw_u = f_unbal.table, f_unbal.sqrt_weights
+        kmax_u = argmax([norm(view(tbl_u, :, k)) for k in axes(tbl_u, 2)])
+        a1_u = tbl_u[:, kmax_u] ./ norm(view(tbl_u, :, kmax_u))
+        a2_u = tbl_u[:, 1] .- dot(a1_u, view(tbl_u, :, 1)) .* a1_u
+        a2_u ./= norm(a2_u)
+        r2_u = T(100) .* a1_u .+ T(1e-5) .* a2_u
+        c2_u = maximum(abs, transpose(tbl_u) * r2_u)
+        r1_u = T[isodd(q + r) ? one(T) : -one(T) for q in 1:qt_u for r in 1:qx_u]
+        r1_u .*= T(0.8) * c2_u / maximum(abs, transpose(tbl_u) * r1_u)
+        s_unbal = Array{T, 3}(undef, qt_u, qx_u, 2)
+        for q in 1:qt_u, r in 1:qx_u
+
+            n_idx = (q - 1) * qx_u + r
+            s_unbal[q, r, 1] = r1_u[n_idx] / sw_u[n_idx]
+            s_unbal[q, r, 2] = r2_u[n_idx] / sw_u[n_idx]
+        end
+        n_unbal = M.fit_network!(f_unbal, OrthogonalGreedy(), s_unbal, tb_u, 2, 2, tanh)
+        @test n_unbal == 2
+        direct_unbal = transpose(f_unbal.table) * f_unbal.residual
+        for d in 1:2
+            err_d = maximum(abs, view(f_unbal.correlations, :, d) -
+                                 view(direct_unbal, :, d))
+            scale_d = max(norm(view(f_unbal.residual, :, d)),
+                maximum(abs, view(direct_unbal, :, d)))
+            @test err_d ≤ 8 * eps(T) * scale_d
+        end
+        # zero component 1 with decaying component 2 checks per-component f.corr_scale[d]
+        s_zero1 = copy(s_unbal)
+        s_zero1[:, :, 1] .= zero(T)
+        @test M.fit_network!(f_unbal, OrthogonalGreedy(), s_zero1, tb_u, 2, 2, tanh) == 2
+        direct_z1 = transpose(f_unbal.table) * f_unbal.residual
+        err_z1 = maximum(abs, view(f_unbal.correlations, :, 2) - view(direct_z1, :, 2))
+        scale_z1 = max(norm(view(f_unbal.residual, :, 2)),
+            maximum(abs, view(direct_z1, :, 2)))
+        @test err_z1 ≤ 8 * eps(T) * scale_z1
         # zero allocations on warm repeat fit (with positive control)
         if Base.JLOptions().check_bounds != 1
             alloc_ctrl(x) = (collect(x); @allocated collect(x))

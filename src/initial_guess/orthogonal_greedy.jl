@@ -12,13 +12,14 @@ mutable struct NetworkFit{ST}
     coefficients::Matrix{ST}
     sqrt_weights::Vector{ST}
     atom_proj::Vector{ST}
+    corr_scale::Vector{ST}
     selected::Vector{Int}
     taken::Vector{Bool}
 end
 
 function NetworkFit(::Type{ST}) where {ST}
     NetworkFit{ST}(
-        nothing, (zeros(ST, 0, 0) for _ in 1:7)..., ST[], ST[], Int[], Bool[])
+        nothing, (zeros(ST, 0, 0) for _ in 1:7)..., ST[], ST[], ST[], Int[], Bool[])
 end
 
 """
@@ -60,7 +61,7 @@ function fit_network!(f::NetworkFit{ST}, method::OrthogonalGreedy,
         f.table, f.chosen = zeros(ST, N, m), zeros(ST, N, S)
         f.gram, f.residual = zeros(ST, S, S), zeros(ST, N, D)
         f.coefficients, f.correlations = zeros(ST, S, D), zeros(ST, m, D)
-        f.sqrt_weights, f.atom_proj = zeros(ST, N), zeros(ST, m)
+        f.sqrt_weights, f.atom_proj, f.corr_scale = zeros(ST, N), zeros(ST, m), zeros(ST, D)
         for q in 1:qt, r in 1:qx
 
             f.sqrt_weights[(q - 1) * qx + r] = sqrt(t.weight[q] * x.weight[r])
@@ -82,9 +83,12 @@ function fit_network!(f::NetworkFit{ST}, method::OrthogonalGreedy,
     end
     fill!(f.taken, false)
     mul!(f.correlations, transpose(f.table), f.residual)
-    corr_scale = zero(ST)
-    for x in f.correlations
-        corr_scale = max(corr_scale, abs(x))
+    for d in 1:D
+        s_d = zero(ST)
+        for a in 1:m
+            s_d = max(s_d, abs(f.correlations[a, d]))
+        end
+        f.corr_scale[d] = s_d
     end
     s = 0
     while s < S
@@ -113,9 +117,9 @@ function fit_network!(f::NetworkFit{ST}, method::OrthogonalGreedy,
             axpy!(-f.coefficients[s, d], column, view(f.residual, :, d))
         end
         mul!(f.atom_proj, transpose(f.table), column)
-        cur_max = zero(ST)
         for d in 1:D
             c = -f.coefficients[s, d]
+            cur_max = zero(ST)
             for a in 1:m
                 val = f.correlations[a, d] + c * f.atom_proj[a]
                 f.correlations[a, d] = val
@@ -123,19 +127,19 @@ function fit_network!(f::NetworkFit{ST}, method::OrthogonalGreedy,
                     cur_max = max(cur_max, abs(val))
                 end
             end
-        end
-        # Refresh correlations from the residual once the untaken peak drops by 4x,
-        # preventing O(eps * initial_scale) cancellation drift in rank-1 updates.
-        if cur_max < corr_scale / 4
-            mul!(f.correlations, transpose(f.table), f.residual)
-            corr_scale = zero(ST)
-            for d in 1:D, a in 1:m
-
-                f.taken[a] && continue
-                corr_scale = max(corr_scale, abs(f.correlations[a, d]))
+            # Refresh component d's correlations from its residual once its untaken peak drops
+            # by 4x, preventing O(eps * initial_scale) cancellation drift in rank-1 updates.
+            if cur_max < f.corr_scale[d] / 4
+                mul!(view(f.correlations, :, d), transpose(f.table), view(f.residual, :, d))
+                s_d = zero(ST)
+                for a in 1:m
+                    f.taken[a] && continue
+                    s_d = max(s_d, abs(f.correlations[a, d]))
+                end
+                f.corr_scale[d] = s_d
+            else
+                f.corr_scale[d] = max(f.corr_scale[d], cur_max)
             end
-        else
-            corr_scale = max(corr_scale, cur_max)
         end
     end
     ldiv!(UpperTriangular(view(f.gram, 1:s, 1:s)), view(f.coefficients, 1:s, :))

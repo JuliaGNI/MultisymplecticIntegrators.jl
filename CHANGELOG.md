@@ -1543,10 +1543,10 @@ keeping.
     `derivatives` once per grid point; `side_row!` iterates `axes(data.ga, 2)` without slicing.
   - `OrthogonalGreedy` stores `f.table` column-major (`N × m`), caches `sqrt_weights`, computes
     `f.correlations` once before selection, skips recomputation on rejected atoms, and maintains
-    `f.correlations` via rank-1 updates using the orthonormalised unit vector with a full refresh
-    whenever the untaken peak correlation drops by 4× to prevent cancellation drift.
-    `TrainedHiddenLayer` caches `sqrt_measure` and preallocated column-pivoted QR scratch buffers in
-    `TrainedFit`, fixes column-major stride in `hidden_features!`, fuses `misfit` into
+    `f.correlations` via rank-1 updates using the orthonormalised unit vector with a per-component
+    refresh whenever a component's untaken peak correlation drops by 4× to prevent cancellation
+    drift. `TrainedHiddenLayer` caches `sqrt_measure` and preallocated column-pivoted QR scratch
+    buffers in `TrainedFit`, fixes column-major stride in `hidden_features!`, fuses `misfit` into
     `misfit_gradient!`, and computes post-fit `f.misfit` and unweighted `f.values` from
     `f.features * f.weights` without a trailing `misfit_gradient!` pass. `PreviousSlab` evaluates
     the B-spline top-cell Taylor extrapolation in nested Horner form with hoisted spatial
