@@ -38,6 +38,7 @@ makedocs(;
         "The zoom-composed ansatz" => "zoom_composed.md",
         "The Koopman–van Hove wavefunction" => "rational_chebyshev_kvh.md",
         "The method of lines" => "method_of_lines.md",
+        "The moving-atom ansatz" => "moving_atoms.md",
         "Couplings and initial guesses" => "couplings.md",
         "Example problems and diagnostics" => "problems.md"
     ]

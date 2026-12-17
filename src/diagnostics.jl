@@ -14,6 +14,11 @@ function energy_density(density, u, v, w, params = density_params(density))
     return dot(v, derivatives(density, u, v, w, params).v) - density(u, v, w, params)
 end
 
+function energy_density(density::LagrangianDensity, u, v, w,
+        params = density_params(density))
+    return dot(v, derivative_v(density, u, v, w, params)) - density(u, v, w, params)
+end
+
 """
     space_quadrature_weights(ansatz)
 
@@ -570,7 +575,21 @@ function solution_data(problem::LagrangianPDEProblem{T}, result) where {T}
     steps = min(ntime(solution), length(result.traces))
     t = T[solution.t[n] for n in 0:steps]
     # A step's state is component-major: the `nx` entries of component `d` follow those of `d - 1`.
-    u = [T[solution.u[n][(d - 1) * nx + j] for n in 0:steps, j in 1:nx] for d in 1:D]
+    u = [Matrix{T}(undef, steps + 1, nx) for _ in 1:D]
+    for n in 0:steps
+        state = solution.u[n]
+        Base.require_one_based_indexing(state)
+        length(state) >= D * nx || throw(DimensionMismatch(
+            "solution_data: state at step $n has length $(length(state)), expected at least $(D * nx)"))
+        row = n + 1
+        for d in 1:D
+            ud = u[d]
+            off = (d - 1) * nx
+            @inbounds for j in 1:nx
+                ud[row, j] = state[off + j]
+            end
+        end
+    end
     return t, x, u
 end
 
@@ -784,21 +803,13 @@ function _resolve_positive_step(
     return v
 end
 
-function _canonical_J(::Type{T}, d::Int) where {T <: AbstractFloat}
-    J = zeros(T, 2 * d, 2 * d)
-    for i in 1:d
-        J[i, d + i] = one(T)
-        J[d + i, i] = -one(T)
-    end
-    return J
-end
-
-function _scaled_extreme_svdvals(A::Matrix{T}) where {T <: AbstractFloat}
+function _scaled_extreme_svdvals!(A::Matrix{T}) where {T <: AbstractFloat}
     scale = maximum(abs, A)
     if iszero(scale)
         return (zero(T), zero(T), T(Inf), zero(T), zero(T))
     end
-    s_scaled = svdvals!(A ./ scale)
+    A ./= scale
+    s_scaled = svdvals!(A)
     smax_scaled = s_scaled[1]
     smin_scaled = s_scaled[end]
     smin = smin_scaled * scale
@@ -807,21 +818,27 @@ function _scaled_extreme_svdvals(A::Matrix{T}) where {T <: AbstractFloat}
     return (smin, smax, cnd, smin_scaled, smax_scaled)
 end
 
-# `det(F)` with the binary exponent kept apart from the mantissa, so that pivots of reciprocal
-# scale cancel before the one final rounding instead of overflowing or underflowing on the way.
+function _scaled_extreme_svdvals(A::Matrix{T}) where {T <: AbstractFloat}
+    iszero(maximum(abs, A)) && return (zero(T), zero(T), T(Inf), zero(T), zero(T))
+    return _scaled_extreme_svdvals!(copy(A))
+end
+
+# `(det(F), sign(det(F)))` with the binary exponent kept apart from the mantissa, so that pivots of
+# reciprocal scale cancel before the one final rounding instead of overflowing or underflowing on
+# the way, and the sign survives when `ldexp(m, e)` underflows to zero.
 function _lu_det(F)
     T = eltype(F)
     m = one(T)
     e = 0
     for i in axes(F.factors, 1)
         u = F.factors[i, i]
-        iszero(u) && return zero(T)
+        iszero(u) && return (zero(T), zero(T))
         mu, eu = frexp(u)
         m, em = frexp(m * mu)
         e += eu + em
         F.ipiv[i] == i || (m = -m)
     end
-    return ldexp(m, e)
+    return (ldexp(m, e), m > zero(T) ? one(T) : -one(T))
 end
 
 @inline function _scaled_diff(a::T, b::T, h::T) where {T <: AbstractFloat}
@@ -936,11 +953,20 @@ function _symplecticity_defect_typed(::Type{T}, step_map::F, q0::AbstractVector,
             DPhi[i, j] = d1 + _scaled_diff(d1, d2, three)
         end
     end
-    J = _canonical_J(T, d)
-    defect = T(norm(transpose(DPhi) * J * DPhi - J, Inf))
+    # With `DPhi = [U; L]`, `transpose(DPhi) * J * DPhi = Uᵀ L - Lᵀ U = P - Pᵀ` for `P = Uᵀ L`.
+    U_blk = view(DPhi, 1:d, :)
+    L_blk = view(DPhi, (d + 1):n2, :)
+    P = transpose(U_blk) * L_blk
+    defect = zero(T)
+    @inbounds for j in 1:n2, i in 1:n2
+
+        j_ij = j == i + d ? one(T) : (i == j + d ? -one(T) : zero(T))
+        defect = max(defect, abs((P[i, j] - P[j, i]) - j_ij))
+    end
     isfinite(defect) || throw(ArgumentError(
         "symplecticity_defect: the symplectic product DPhi' * J * DPhi overflowed to a non-finite value"))
-    det_err = abs(_lu_det(lu(DPhi; check = false)) - one(T))
+    det_val, _ = _lu_det(lu(DPhi; check = false))
+    det_err = abs(det_val - one(T))
     return (; defect, det_err, DPhi)
 end
 
@@ -977,7 +1003,7 @@ function _legendre_nondegeneracy_typed(
     Mf = _to_finite_matrix(T, "legendre_nondegeneracy", "M", M)
     n = size(Mf, 1)
     rtol_val = _resolve_rtol(T, "legendre_nondegeneracy", rtol, n)
-    smin, smax, cnd, smin_scaled, smax_scaled = _scaled_extreme_svdvals(Mf)
+    smin, smax, cnd, smin_scaled, smax_scaled = _scaled_extreme_svdvals!(Mf)
     nondegenerate = !iszero(smax_scaled) && (smin_scaled > rtol_val * smax_scaled)
     return (; smin, smax, cond = cnd, nondegenerate)
 end
@@ -1007,6 +1033,20 @@ function legendre_nondegeneracy(M::AbstractMatrix; rtol = nothing)
     return _legendre_nondegeneracy_typed(T, M, rtol)
 end
 
+# Smallest singular value and condition number of the reduced operator
+# `transpose(Z_mat) * A_src * Z_mat`, with `A_src` scaled to unit size in place.
+function _reduced_saddle_svd!(A_src::Matrix{T}, Z_mat) where {T}
+    scale_sub = maximum(abs, A_src)
+    if iszero(scale_sub)
+        return zero(T), T(Inf)
+    end
+    A_src ./= scale_sub
+    AZ = A_src * Z_mat
+    A_red_unit = transpose(Z_mat) * AZ
+    smin_red_unit, _, reduced_cond, _, _ = _scaled_extreme_svdvals!(A_red_unit)
+    return smin_red_unit * scale_sub, reduced_cond
+end
+
 function _saddle_inf_sup_typed(
         ::Type{T}, A::AbstractMatrix, B::AbstractMatrix, rtol) where {T <: AbstractFloat}
     Af = _to_finite_matrix(T, "saddle_inf_sup", "A", A)
@@ -1015,7 +1055,7 @@ function _saddle_inf_sup_typed(
     m = size(Bf, 1)
     rtol_val = _resolve_rtol(T, "saddle_inf_sup", rtol, max(m, n))
     if m == 0
-        smin_A, _, cond_A, _, _ = _scaled_extreme_svdvals(Af)
+        smin_A, _, cond_A, _, _ = _scaled_extreme_svdvals!(Af)
         return (;
             m,
             n,
@@ -1045,29 +1085,32 @@ function _saddle_inf_sup_typed(
         inf_sup = m > n ? zero(T) : sB_scaled[m] * scale_B
         null_dim = n - rank_B
         if null_dim > 0
-            Z = view(F_B.V, :, (rank_B + 1):n)
+            # `Zt` is a strided view of `F_B.Vt` so `transpose(Zt)` and `Zt` hit BLAS `gemm!`.
+            Zt = view(F_B.Vt, (rank_B + 1):n, :)
             idx = Int[]
             sizehint!(idx, n)
-            for i in 1:n
+            @inbounds for i in 1:n
                 has_nz = false
                 for j in 1:null_dim
-                    if !iszero(Z[i, j])
+                    if !iszero(Zt[j, i])
                         has_nz = true
                         break
                     end
                 end
                 has_nz && push!(idx, i)
             end
-            Z_sub = view(Z, idx, :)
-            A_sub = Af[idx, idx]
-            scale_sub = maximum(abs, A_sub)
-            if iszero(scale_sub)
-                reduced_smin = zero(T)
-                reduced_cond = T(Inf)
+            if length(idx) == n
+                reduced_smin, reduced_cond = _reduced_saddle_svd!(copy(Af), transpose(Zt))
             else
-                A_red_unit = transpose(Z_sub) * (A_sub ./ scale_sub) * Z_sub
-                smin_red_unit, _, reduced_cond, _, _ = _scaled_extreme_svdvals(A_red_unit)
-                reduced_smin = smin_red_unit * scale_sub
+                n_sub = length(idx)
+                Z_sub = Matrix{T}(undef, n_sub, null_dim)
+                @inbounds for j in 1:null_dim
+                    for ii in 1:n_sub
+                        Z_sub[ii, j] = Zt[j, idx[ii]]
+                    end
+                end
+                A_sub = Af[idx, idx]
+                reduced_smin, reduced_cond = _reduced_saddle_svd!(A_sub, Z_sub)
             end
         else
             reduced_smin = T(NaN)
@@ -1090,7 +1133,7 @@ function _saddle_inf_sup_typed(
     K[1:n, 1:n] .= Af
     K[1:n, (n + 1):(n + m)] .= transpose(Bf)
     K[(n + 1):(n + m), 1:n] .= Bf
-    full_smin, _, full_cond, _, _ = _scaled_extreme_svdvals(K)
+    full_smin, _, full_cond, _, _ = _scaled_extreme_svdvals!(K)
     return (;
         m,
         n,
@@ -1192,17 +1235,11 @@ function _normal_manifold_residual_typed(::Type{T}, a_pde::AbstractVector,
             v_nz[i] && (v_dir[i] = ldexp(v_m[i], v_e[i] - e_v_max))
         end
     end
-    Jw_m = Matrix{T}(undef, N, p)
-    Jw_e = Matrix{Int}(undef, N, p)
-    Jw_nz = Matrix{Bool}(undef, N, p)
     has_J = false
     e_J_max = 0
-    for j in 1:p
+    @inbounds for j in 1:p
         for i in 1:N
-            mj, ej, nzj = _weighted_split(sw_m[i], sw_e[i], Jf[i, j])
-            Jw_m[i, j] = mj
-            Jw_e[i, j] = ej
-            Jw_nz[i, j] = nzj
+            _, ej, nzj = _weighted_split(sw_m[i], sw_e[i], Jf[i, j])
             if nzj
                 e_J_max = has_J ? max(e_J_max, ej) : ej
                 has_J = true
@@ -1213,22 +1250,26 @@ function _normal_manifold_residual_typed(::Type{T}, a_pde::AbstractVector,
         rank = 0
         r_perp_dir = v_dir
     else
-        Jw_unit = zeros(T, N, p)
-        for j in 1:p
+        @inbounds for j in 1:p
             for i in 1:N
-                Jw_nz[i, j] && (Jw_unit[i, j] = ldexp(Jw_m[i, j], Jw_e[i, j] - e_J_max))
+                mj, ej, nzj = _weighted_split(sw_m[i], sw_e[i], Jf[i, j])
+                Jf[i, j] = nzj ? ldexp(mj, ej - e_J_max) : zero(T)
             end
         end
-        F = svd!(Jw_unit)
+        F = svd!(Jf)
         smax = F.S[1]
         rank = count(s -> s > rtol_val * smax, F.S)
         if rank == 0 || !has_v
             r_perp_dir = v_dir
         else
             U = view(F.U, :, 1:rank)
-            r_perp_dir = v_dir .- U * (transpose(U) * v_dir)
+            r_perp_dir = v_dir
+            coeff = Vector{T}(undef, rank)
+            mul!(coeff, transpose(U), r_perp_dir)
+            mul!(r_perp_dir, U, coeff, -one(T), one(T))
             # Second projection pass keeps tangent cancellation at machine round-off.
-            r_perp_dir = r_perp_dir .- U * (transpose(U) * r_perp_dir)
+            mul!(coeff, transpose(U), r_perp_dir)
+            mul!(r_perp_dir, U, coeff, -one(T), one(T))
         end
     end
     num_dir = has_v ? T(norm(r_perp_dir)) : zero(T)
@@ -1290,26 +1331,33 @@ function _caustic_margin_typed(::Type{T}, H_G::AbstractMatrix, h) where {T <: Ab
     h_T = _resolve_positive_step(T, "caustic_margin", "h", h)
     n = size(Hf, 1)
     d = n ÷ 2
-    J = _canonical_J(T, d)
-    JH = J * Hf
-    # Halving a subnormal step rounds it. Such a step times any finite entry stays below 8, so it
+    # Form `M_c = I - (h / 2) * J * Hf` in `O(n²)` using `J = [0 I_d; -I_d 0]`.
+    # Halving a subnormal step rounds it; such a step times any finite entry stays below 8, so it
     # is halved after the product.
-    hJH = h_T ≥ 2 * floatmin(T) ? (h_T / T(2)) * JH : (h_T * JH) / T(2)
-    M_c = Matrix{T}(I, n, n) - hJH
+    M_c = Matrix{T}(undef, n, n)
+    use_half = h_T ≥ 2 * floatmin(T)
+    half_h = use_half ? h_T / T(2) : h_T
+    @inbounds for j in 1:n
+        for i in 1:d
+            v_top = Hf[d + i, j]
+            v_bot = -Hf[i, j]
+            t_top = use_half ? half_h * v_top : (h_T * v_top) / T(2)
+            t_bot = use_half ? half_h * v_bot : (h_T * v_bot) / T(2)
+            M_c[i, j] = (i == j ? one(T) : zero(T)) - t_top
+            M_c[d + i, j] = (d + i == j ? one(T) : zero(T)) - t_bot
+        end
+    end
     all(isfinite, M_c) || throw(ArgumentError(
         "caustic_margin: generating-function Jacobian overflowed to non-finite entries"))
     F = lu(M_c; check = false)
-    det_margin = _lu_det(F)
+    det_margin, det_sign = _lu_det(F)
     isfinite(det_margin) || throw(ArgumentError(
         "caustic_margin: determinant overflowed to a non-finite value"))
-    # The sign comes from the log form, because the magnitude of a nonsingular `M_c` of large
-    # dimension can underflow to zero.
-    det_sign = T(last(logabsdet(F)))
     eigs = eigvals(M_c)
     min_real_eig = T(minimum(real, eigs))
     isfinite(min_real_eig) || throw(ArgumentError(
         "caustic_margin: eigenvalues overflowed to non-finite values"))
-    smin, _, _, _, _ = _scaled_extreme_svdvals(M_c)
+    smin, _, _, _, _ = _scaled_extreme_svdvals!(M_c)
     caustic_free = (det_sign > zero(T)) && (min_real_eig > zero(T))
     return (; det_margin, min_real_eig, smin, caustic_free)
 end
@@ -1324,8 +1372,8 @@ Returns `(; det_margin, min_real_eig, smin, caustic_free)` in concrete floating 
 with `det_margin = det(M_c)`, `min_real_eig = minimum(real, eigvals(M_c))`, smallest singular value
 `smin`, and `caustic_free = (det(M_c) > 0) && (min_real_eig > 0)`. Checking both signs prevents
 even-multiplicity eigenvalue sign flips in higher dimensions from passing as caustic-free. The sign
-of `det(M_c)` is read from `logabsdet`, so a nonsingular `M_c` whose `det_margin` underflows to
-zero keeps its sign.
+of `det(M_c)` is tracked separately from its exponent, so a nonsingular `M_c` whose `det_margin`
+underflows to zero keeps its sign.
 
 Throws `DimensionMismatch` if `H_G` is not square, and `ArgumentError` if `H_G` is empty, has odd
 dimension, contains `Bool`, non-real, or non-finite entries, if the promoted element type is not

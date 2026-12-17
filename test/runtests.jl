@@ -53,7 +53,8 @@ const TESTS = [
         "Variational functional tensor train" => "ansatz/variational_ftt.jl",
         "Zoom-composed ansatz" => "ansatz/zoom_composed.jl",
         "Rational-Chebyshev KvH ansatz" => "ansatz/rational_chebyshev_kvh.jl",
-        "Nested symbolic ansatz" => "ansatz/nested_symbolic.jl"
+        "Nested symbolic ansatz" => "ansatz/nested_symbolic.jl",
+        "Moving-atom ansatz" => "ansatz/moving_atoms.jl"
     ],
     "couplings" => [
         "Weak multipliers" => "couplings/weak_multipliers.jl",

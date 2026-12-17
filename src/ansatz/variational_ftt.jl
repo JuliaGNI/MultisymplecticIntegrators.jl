@@ -83,88 +83,173 @@ function vftt_model(problem::SeparableLagrangianPDEProblem{d, T},
         problem.c, problem.m, problem.β, convert(T, ansatz.inertia))
 end
 
+# Evaluate `(φ, ∂ₓφ, ∂_w φ)` from `(s, c) = sincos(θ)` with `u = s / w`, `φ = exp(-u²)` and
+# `c_x = -2 ∂ₓθ`.
+@inline function _vftt_eval_factor(s, c, c_x, w)
+    u = s / w
+    e = exp(-(u * u))
+    e_x = c_x * e * u * c / w
+    e_w = 2 * e * u * u / w
+    return e, e_x, e_w
+end
+
 # The value of the factor `φ` of the rank whose block starts after `off` at the coordinate `x` of
 # axis `μ`, and its partial derivatives in `x` and in the width.
 @inline function _vftt_factor(model::VFTTModel, q, off::Int, μ::Int, x)
     d = length(model.lengths)
     L = model.lengths[μ]
     w = q[off + 1 + d + μ]
-    θ = π * (x - q[off + 1 + μ]) / L
+    pi_over_L = oftype(L, π) / L
+    θ = pi_over_L * (x - q[off + 1 + μ])
     s, c = sincos(θ)
-    e = exp(-s * s / (w * w))
-    return e, -2 * e * s * c * (π / L) / (w * w), 2 * e * s * s / (w * w * w)
+    return _vftt_eval_factor(s, c, -2 * pi_over_L, w)
 end
 
-# The values `Φ[i, r, μ]` of the factors at the nodes, and either their derivatives in `x`
-# (`q̇ === nothing`) or their time derivatives along `q̇`.
-function _vftt_nodes(model::VFTTModel{d, T}, q, q̇) where {d, T}
-    R = length(q) ÷ (1 + 2d)
+# The values `Φ[i, r, μ]` of the factors at the nodes, and their derivatives in `x`
+# (`q̇ === nothing`), their time derivatives along `q̇` (`Val(false)`), or both `(Φ, Φx, Φt)` in
+# one pass (`Val(true)`).
+function _vftt_nodes(
+        model::VFTTModel{d, T}, q, q̇, ::Val{both} = Val(false)) where {d, T, both}
+    bs = 1 + 2d
+    R = length(q) ÷ bs
     nq = model.nq
     S = promote_type(T, eltype(q))
     Φ = Array{S}(undef, nq, R, d)
-    D = Array{q̇ === nothing ? S : promote_type(S, eltype(q̇))}(undef, nq, R, d)
-    for μ in 1:d, r in 1:R
-
-        off = (r - 1) * (1 + 2d)
-        for i in 1:nq
-            x = model.lower[μ] + (i - 1) * model.lengths[μ] / nq
-            e, e_x, e_w = _vftt_factor(model, q, off, μ, x)
-            Φ[i, r, μ] = e
-            D[i, r, μ] = q̇ === nothing ? e_x :
-                         -e_x * q̇[off + 1 + μ] + e_w * q̇[off + 1 + d + μ]
+    Φx = (both || q̇ === nothing) ? Array{S}(undef, nq, R, d) : nothing
+    Φt = q̇ === nothing ? nothing : Array{promote_type(S, eltype(q̇))}(undef, nq, R, d)
+    for μ in 1:d
+        x0 = model.lower[μ]
+        L = model.lengths[μ]
+        dx = L / nq
+        pi_over_L = oftype(L, π) / L
+        c_x = -2 * pi_over_L
+        for r in 1:R
+            off = (r - 1) * bs
+            xr = q[off + 1 + μ]
+            w = q[off + 1 + d + μ]
+            if q̇ === nothing
+                @inbounds for i in 1:nq
+                    x = x0 + (i - 1) * dx
+                    s, c = sincos(pi_over_L * (x - xr))
+                    e, e_x, _ = _vftt_eval_factor(s, c, c_x, w)
+                    Φ[i, r, μ] = e
+                    Φx[i, r, μ] = e_x
+                end
+            else
+                ẋr = q̇[off + 1 + μ]
+                ẇr = q̇[off + 1 + d + μ]
+                @inbounds for i in 1:nq
+                    x = x0 + (i - 1) * dx
+                    s, c = sincos(pi_over_L * (x - xr))
+                    e, e_x, e_w = _vftt_eval_factor(s, c, c_x, w)
+                    Φ[i, r, μ] = e
+                    if both
+                        Φx[i, r, μ] = e_x
+                    end
+                    Φt[i, r, μ] = -e_x * ẋr + e_w * ẇr
+                end
+            end
         end
     end
-    return Φ, D
+    if both
+        return Φ, Φx, Φt
+    elseif q̇ === nothing
+        return Φ, Φx
+    else
+        return Φ, Φt
+    end
 end
 
 # The 1D integrals `C[r, s, μ] = (L_μ / nq) Σ_i A[i, r, μ] B[i, s, μ]`.
 function _vftt_integrals(model::VFTTModel, A, B)
     nq, R, d = size(A)
     C = Array{promote_type(eltype(A), eltype(B))}(undef, R, R, d)
-    for μ in 1:d, s in 1:R, r in 1:R
-        acc = zero(eltype(C))
-        for i in 1:nq
-            acc += A[i, r, μ] * B[i, s, μ]
+    for μ in 1:d
+        dx = model.lengths[μ] / nq
+        for s in 1:R, r in 1:R
+
+            acc = zero(eltype(C))
+            @inbounds for i in 1:nq
+                acc += A[i, r, μ] * B[i, s, μ]
+            end
+            @inbounds C[r, s, μ] = dx * acc
         end
-        C[r, s, μ] = model.lengths[μ] / nq * acc
     end
     return C
+end
+
+# Symmetric 1D integrals `C[r, s, μ] = C[s, r, μ] = (L_μ / nq) Σ_i A[i, r, μ] A[i, s, μ]`.
+function _vftt_integrals_sym(model::VFTTModel, A)
+    nq, R, d = size(A)
+    C = Array{eltype(A)}(undef, R, R, d)
+    for μ in 1:d
+        dx = model.lengths[μ] / nq
+        for s in 1:R, r in 1:s
+
+            acc = zero(eltype(C))
+            @inbounds for i in 1:nq
+                acc += A[i, r, μ] * A[i, s, μ]
+            end
+            val = dx * acc
+            @inbounds C[r, s, μ] = val
+            @inbounds C[s, r, μ] = val
+        end
+    end
+    return C
+end
+
+# Multinomial count of distinct permutations of a sorted 4-tuple `r1 ≤ r2 ≤ r3 ≤ r4`.
+@inline function _vftt_quartic_mult(r1::Int, r2::Int, r3::Int, r4::Int)
+    e12 = r1 == r2
+    e23 = r2 == r3
+    e34 = r3 == r4
+    if e12 && e23 && e34
+        return 1
+    elseif (e12 && e23) || (e23 && e34)
+        return 4
+    elseif e12 && e34
+        return 6
+    elseif e12 || e23 || e34
+        return 12
+    else
+        return 24
+    end
 end
 
 # The product of `M[r, s, ν]` over the axes `ν` other than `skip1` and `skip2`.
 @inline function _axis_product(M, r::Int, s::Int, skip1::Int, skip2::Int)
     val = one(eltype(M))
-    for ν in axes(M, 3)
+    @inbounds for ν in axes(M, 3)
         (ν == skip1 || ν == skip2) && continue
         val *= M[r, s, ν]
     end
     return val
 end
 
-# The kinetic energy `½ ∫ u_t²` of the tensor rule at `(q, q̇)`, plus the inertia.
-function _vftt_kinetic(model::VFTTModel{d, T}, q, q̇) where {d, T}
+# The kinetic energy `½ ∫ u_t²` of the tensor rule from precomputed `(Φ, Φt, M)`, plus the inertia.
+function _vftt_kinetic(model::VFTTModel{d, T}, q, q̇, Φ, Φt, M) where {d, T}
     bs = 1 + 2d
     R = length(q) ÷ bs
-    Φ, Φt = _vftt_nodes(model, q, q̇)
-    M = _vftt_integrals(model, Φ, Φ)
     Mt = _vftt_integrals(model, Φt, Φ)
-    Mtt = _vftt_integrals(model, Φt, Φt)
+    Mtt = _vftt_integrals_sym(model, Φt)
     kinetic = zero(promote_type(T, eltype(q), eltype(q̇)))
-    for s in 1:R, r in 1:R
+    for s in 1:R, r in 1:s
 
+        weight = r == s ? 1 : 2
         c_r, c_s = q[(r - 1) * bs + 1], q[(s - 1) * bs + 1]
         ċ_r, ċ_s = q̇[(r - 1) * bs + 1], q̇[(s - 1) * bs + 1]
-        kinetic += ċ_r * ċ_s * _axis_product(M, r, s, 0, 0)
+        term = ċ_r * ċ_s * _axis_product(M, r, s, 0, 0)
         for ν in 1:d
             others = _axis_product(M, r, s, ν, 0)
-            kinetic += (ċ_r * c_s * Mt[s, r, ν] + c_r * ċ_s * Mt[r, s, ν]) * others
-            kinetic += c_r * c_s * Mtt[r, s, ν] * others
+            term += (ċ_r * c_s * Mt[s, r, ν] + c_r * ċ_s * Mt[r, s, ν]) * others
+            term += c_r * c_s * Mtt[r, s, ν] * others
             for λ in 1:d
                 λ == ν && continue
-                kinetic += c_r * c_s * Mt[r, s, ν] * Mt[s, r, λ] *
-                           _axis_product(M, r, s, ν, λ)
+                term += c_r * c_s * Mt[r, s, ν] * Mt[s, r, λ] *
+                        _axis_product(M, r, s, ν, λ)
             end
         end
+        kinetic += weight * term
     end
     kinetic /= 2
     for r in 1:R, j in 2:bs
@@ -174,46 +259,73 @@ function _vftt_kinetic(model::VFTTModel{d, T}, q, q̇) where {d, T}
     return kinetic
 end
 
-# The potential energy `∫ ½c²|∇u|² + ½m²u² + ¼βu⁴` of the tensor rule at `q`.
-function _vftt_potential(model::VFTTModel{d, T}, q) where {d, T}
+# The kinetic energy `½ ∫ u_t²` of the tensor rule at `(q, q̇)`, plus the inertia.
+function _vftt_kinetic(model::VFTTModel{d, T}, q, q̇) where {d, T}
+    Φ, Φt = _vftt_nodes(model, q, q̇)
+    M = _vftt_integrals_sym(model, Φ)
+    return _vftt_kinetic(model, q, q̇, Φ, Φt, M)
+end
+
+# The potential energy `∫ ½c²|∇u|² + ½m²u² + ¼βu⁴` from precomputed `(Φ, Φx, M)`.
+function _vftt_potential(model::VFTTModel{d, T}, q, Φ, Φx, M) where {d, T}
     bs = 1 + 2d
     R = length(q) ÷ bs
     nq = model.nq
-    Φ, Φx = _vftt_nodes(model, q, nothing)
-    M = _vftt_integrals(model, Φ, Φ)
-    K = _vftt_integrals(model, Φx, Φx)
+    K = _vftt_integrals_sym(model, Φx)
     S = promote_type(T, eltype(q))
     gradient_term = zero(S)
     mass_term = zero(S)
-    quartic_term = zero(S)
-    for s in 1:R, r in 1:R
+    for s in 1:R, r in 1:s
 
-        cc = q[(r - 1) * bs + 1] * q[(s - 1) * bs + 1]
+        weight = r == s ? 1 : 2
+        cc = weight * q[(r - 1) * bs + 1] * q[(s - 1) * bs + 1]
         mass_term += cc * _axis_product(M, r, s, 0, 0)
         for ν in 1:d
             gradient_term += cc * K[r, s, ν] * _axis_product(M, r, s, ν, 0)
         end
     end
-    for r4 in 1:R, r3 in 1:R, r2 in 1:R, r1 in 1:R
-        p4 = one(S)
-        for μ in 1:d
-            acc = zero(S)
-            for i in 1:nq
-                acc += Φ[i, r1, μ] * Φ[i, r2, μ] * Φ[i, r3, μ] * Φ[i, r4, μ]
+    quartic_term = zero(S)
+    if !iszero(model.β)
+        dxs = ntuple(μ -> model.lengths[μ] / nq, Val(d))
+        for r1 in 1:R
+            c1 = q[(r1 - 1) * bs + 1]
+            for r2 in r1:R
+                c12 = c1 * q[(r2 - 1) * bs + 1]
+                for r3 in r2:R
+                    c123 = c12 * q[(r3 - 1) * bs + 1]
+                    for r4 in r3:R
+                        mult = _vftt_quartic_mult(r1, r2, r3, r4)
+                        p4 = one(S)
+                        for μ in 1:d
+                            acc = zero(S)
+                            @inbounds for i in 1:nq
+                                acc += Φ[i, r1, μ] * Φ[i, r2, μ] * Φ[i, r3, μ] * Φ[i, r4, μ]
+                            end
+                            p4 *= dxs[μ] * acc
+                        end
+                        quartic_term += mult * c123 * q[(r4 - 1) * bs + 1] * p4
+                    end
+                end
             end
-            p4 *= model.lengths[μ] / nq * acc
         end
-        quartic_term += q[(r1 - 1) * bs + 1] * q[(r2 - 1) * bs + 1] * q[(r3 - 1) * bs + 1] *
-                        q[(r4 - 1) * bs + 1] * p4
     end
     return model.c^2 * gradient_term / 2 + model.m^2 * mass_term / 2 +
            model.β * quartic_term / 4
 end
 
+# The potential energy `∫ ½c²|∇u|² + ½m²u² + ¼βu⁴` of the tensor rule at `q`.
+function _vftt_potential(model::VFTTModel{d, T}, q) where {d, T}
+    Φ, Φx = _vftt_nodes(model, q, nothing)
+    M = _vftt_integrals_sym(model, Φ)
+    return _vftt_potential(model, q, Φ, Φx, M)
+end
+
 # The Lagrangian and the energy of the tensor rule at `(q, q̇)`.
 function _vftt_lagrangian(model::VFTTModel, q, q̇)
-    kinetic = _vftt_kinetic(model, q, q̇)
-    potential = _vftt_potential(model, q)
+    Φ, Φx, Φt = _vftt_nodes(model, q, q̇, Val(true))
+    M = _vftt_integrals_sym(model, Φ)
+    kinetic = _vftt_kinetic(model, q, q̇, Φ, Φt, M)
+    potential = _vftt_potential(model, q, Φ, Φx, M)
     return kinetic - potential, kinetic + potential
 end
 
