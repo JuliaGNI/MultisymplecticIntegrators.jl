@@ -175,7 +175,7 @@ function Diagnostics.animate_solution(problem::M.LagrangianPDEProblem, result; p
         profile = Observable(collect(view(u, 1, :)))
         lines!(ax, fields.x, profile)
         record(fig, path, axes(u, 1); framerate = framerate) do n
-            copyto!(profile.val, view(u, n, :))
+            copyto!(profile[], view(u, n, :))
             notify(profile)
             ax.title = isempty(heading) ? "t = $(fields.t[n])" :
                        "$(heading), t = $(fields.t[n])"

@@ -317,7 +317,7 @@ where the stop `8 eps(T)` moves it by `3.3e-6`. The Hamiltonian is invariant und
 function kvh_step(basis::KvHBasis{T}, zn::AbstractVector{T}, tn::Real) where {T}
     tm = convert(T, tn) + basis.h / 2
     E = _kvh_phase_matrix(basis, tm)
-    p = (; basis, zn, tm, E)
+    p = (; basis, zn, E)
     problem = GeometricSolvers.NonlinearProblem(_kvh_residual!)
     method = GeometricSolvers.Newton(; linsolve = GeometricSolvers.GMRES())
     options = GeometricSolvers.Options(T; f_abstol = 8 * eps(T), f_reltol = zero(T),
@@ -383,7 +383,8 @@ function _kvh_adaptive_integral(integrand::I, breaks::Vector{T}, nodes::Vector{T
             if sum_err ≤ best / 2
                 best, nbest = sum_err, length(lo)
             end
-        elseif length(lo) ≥ 2 * nbest
+        end
+        if length(lo) ≥ 2 * nbest
             sum_err = sum(err)
             sum_fine = sum(fine)
             if sum_err ≤ best / 2

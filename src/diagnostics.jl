@@ -645,7 +645,9 @@ end
         ntotal::Integer) where {T <: AbstractFloat}
     S = typeof(state)
     if hasfield(S, :u) && hasfield(S, :v) && hasfield(S, :w)
-        u, v, w = state.u, state.v, state.w
+        u = getfield(state, :u)
+        v = getfield(state, :v)
+        w = getfield(state, :w)
         if u isa AbstractVector && v isa AbstractVector && w isa AbstractVector &&
            eltype(u) === T && eltype(v) === T && eltype(w) === T &&
            length(u) == ntotal && length(v) == ntotal && length(w) == ntotal &&
