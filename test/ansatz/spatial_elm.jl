@@ -413,6 +413,9 @@ end
         end
         @test_throws r"^ArgumentError: x_boundary must be Dirichlet\(\), Periodic\(\), Free\(\) or InflowOutflow\(\)" elm(
             Float64; nfeatures = 6, features = :tanh, x_boundary = ForeignBoundary())
+        # the one ansatz that takes InflowOutflow()
+        @test elm(Float64; nfeatures = 6, features = :tanh, x_boundary = InflowOutflow()).x_boundary ===
+              InflowOutflow()
         for rtol in (-1, 1, NaN, Inf)
             @test_throws r"^ArgumentError: rtol must be finite and in \[0, 1\)" elm(
                 Float64; nfeatures = 6, features = :tanh, rtol)
