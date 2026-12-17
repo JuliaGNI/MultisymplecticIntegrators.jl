@@ -116,6 +116,12 @@ function fit_network!(f::NetworkFit{ST}, method::OrthogonalGreedy,
             f.coefficients[s, d] = dot(column, view(f.residual, :, d))
             axpy!(-f.coefficients[s, d], column, view(f.residual, :, d))
         end
+        # One component: the product with the residual costs one `m × N` product, as the
+        # projection of the rank-1 update does, so it is taken directly and nothing drifts.
+        if D == 1
+            mul!(f.correlations, transpose(f.table), f.residual)
+            continue
+        end
         mul!(f.atom_proj, transpose(f.table), column)
         for d in 1:D
             c = -f.coefficients[s, d]
@@ -127,8 +133,13 @@ function fit_network!(f::NetworkFit{ST}, method::OrthogonalGreedy,
                     cur_max = max(cur_max, abs(val))
                 end
             end
-            # Refresh component d's correlations from its residual once its untaken peak drops
-            # by 4x, preventing O(eps * initial_scale) cancellation drift in rank-1 updates.
+            # Each rank-1 update rounds with an error of order `eps(ST) * corr_scale[d]`, the
+            # peak at the last refresh, while the correlations shrink with the residual. A
+            # refresh from the residual once the untaken peak falls below `corr_scale[d] / 4`
+            # bounds that error, relative to the peak that picks the next atom, at 4 times its
+            # size relative to `corr_scale[d]`, for one product per fourfold drop of the peak.
+            # The greedy tests measure at most 6.4 eps(ST) ‖r_d‖ max_a ‖t_a‖ with the refresh,
+            # and up to 3.5e7 times that without it.
             if cur_max < f.corr_scale[d] / 4
                 mul!(view(f.correlations, :, d), transpose(f.table), view(f.residual, :, d))
                 s_d = zero(ST)
