@@ -1,8 +1,11 @@
-using GeometricBase: parameters
-using GeometricIntegratorsBase: GeometricIntegrator, cache, nlsolution, residual!
+using GeometricBase: parameters, timestep
+using GeometricIntegratorsBase: GeometricIntegrator, cache, current, nlsolution,
+                                residual!, reset!, solutionstep
+using GeometricSolutions: GeometricSolution, timesteps
 using JET
 using LinearAlgebra: norm
 using MultisymplecticIntegrators
+using Random: Xoshiro
 using SimpleSplines
 using Symbolics
 using Test
@@ -310,6 +313,152 @@ end
             reports = JET.get_reports(JET.report_opt(residual!, typeof.(args);
                 target_modules = (MultisymplecticIntegrators,)))
             @test isempty(reports)
+        end
+    end
+
+    @testset "shifted periodic output evaluation, scales, and NaN propagation, $T" for T in (
+        Float64, Float32)
+        allocations(f::F, a...) where {F} = (f(a...); @allocated f(a...))
+        L = T(2π)
+        for (name, a) in (
+            ("uniform p=2",
+            CoMovingSplineAnsatz(degree = (2, 2), ncells = (1, 8), xspan = (zero(T), L))),
+            ("graded p=3",
+            CoMovingSplineAnsatz(degree = (2, 3), ncells = 1,
+                xmesh = graded_periodic_mesh(T, 8, T(π); beta = T(0.45)))))
+            u0(t, x, p) = T(0.4) * cos(x) + T(0.15) * sin(2 * x)
+            v0(t, x, p) = T(0.2) * sin(x)
+            w0(t, x, p) = -T(0.4) * sin(x) + T(0.3) * cos(2 * x)
+            sols = (u = field_exact(u0, 1), v = field_exact(v0, 1), w = field_exact(w0, 1))
+            prob = LagrangianPDEProblem(Wave.density(; params = (c = T(0.5),));
+                ics_function = (x, p) -> field_initial_data(sols, x, p, 1, zero(T)),
+                bcs_function = (t, p) -> field_side_data(sols, t, p, 1, (zero(T), L)),
+                timespan = (zero(T), T(0.1)), timestep = T(0.05),
+                xspan = (zero(T), L), xstep = L / 23, params = (c = T(0.5),))
+            int = GeometricIntegrator(prob, SpaceTimeGalerkin(a, CoefficientRestriction()))
+            c = cache(int)
+            s = c.ansatz
+            rng = Xoshiro(20261222)
+            for idx in eachindex(s.coeffs)
+                s.coeffs[idx] = T(2 * rand(rng) - 1)
+            end
+            # Shift across both periodic boundaries so periodic wrapping is exercised
+            for shift_val in (T(0.37), T(-0.83), T(L - 0.01), zero(T))
+                s.shifts .= T[shift_val * T(k) / T(length(s.shifts))
+                              for k in eachindex(s.shifts)]
+                s.shifts[end] = shift_val
+                n_out = length(s.output.points)
+                u_got = zeros(T, n_out, 1)
+                v_got = zeros(T, n_out, 1)
+                w_got = zeros(T, n_out, 1)
+                h = timestep(prob)
+                MultisymplecticIntegrators.top_values!(u_got, v_got, w_got, s, s.output, h)
+                @test eltype(u_got) === T && eltype(v_got) === T && eltype(w_got) === T
+                # Independent dense reference via evaluate(xb, j, ξ) over 1:nx
+                u_ref = zeros(T, n_out, 1)
+                v_ref = zeros(T, n_out, 1)
+                w_ref = zeros(T, n_out, 1)
+                nt, nx, _ = size(s.coeffs)
+                s_dot = MultisymplecticIntegrators._top_shift_velocity(s, h)
+                xb = s.xbasis
+                for i in 1:n_out
+                    ξ = MultisymplecticIntegrators.wrap_periodic(
+                        s.output.points[i] -
+                        shift_val, zero(T), L)
+                    for j in 1:nx
+                        vj = T(evaluate(xb, j, ξ))
+                        sj = T(evaluate(xb, j, ξ, 1))
+                        td = sum(s.coeffs[k, j, 1] * s.top_derivatives[k, 2]
+                        for k in 1:nt) / h
+                        ct = s.coeffs[nt, j, 1]
+                        u_ref[i, 1] += ct * vj
+                        w_ref[i, 1] += ct * sj
+                        v_ref[i, 1] += td * vj - s_dot * ct * sj
+                    end
+                end
+                @test maximum(abs, u_got .- u_ref) ≤
+                      8 * eps(T) * max(one(T), maximum(abs, u_ref))
+                @test maximum(abs, v_got .- v_ref) ≤
+                      8 * eps(T) * max(one(T), maximum(abs, v_ref))
+                @test maximum(abs, w_got .- w_ref) ≤
+                      8 * eps(T) * max(one(T), maximum(abs, w_ref))
+            end
+            # Zero allocations on warm residual! and top_values!
+            sol = GeometricSolution(prob)
+            ss = solutionstep(int, sol[0])
+            reset!(ss, timesteps(sol)[1])
+            MultisymplecticIntegrators.slab_bottom!(c, c.coupling, prob, a, current(ss))
+            x = T[0.5 * (2 * rand(rng) - 1) for _ in 1:length(nlsolution(c))]
+            b = zeros(T, length(x))
+            u_buf = zeros(T, length(s.output.points), 1)
+            v_buf = similar(u_buf)
+            w_buf = similar(u_buf)
+            if Base.JLOptions().check_bounds != 1
+                # skipped where a run forces --check-bounds=yes
+                @test allocations(collect, x) > 0
+                @test allocations(residual!, b, x, nothing, parameters(prob), int) == 0
+                @test allocations(MultisymplecticIntegrators.top_values!,
+                    u_buf, v_buf, w_buf, s, s.output, timestep(prob)) == 0
+            end
+            # Extreme scales 3e8 and 3e-8 on linear wave residual (hold shift = 0 for linearity)
+            if name == "uniform p=2"
+                nf = MultisymplecticIntegrators.free_rows(CoefficientRestriction(), a)
+                nx = MultisymplecticIntegrators.nspace_functions(a)
+                x_lin = copy(x)
+                x_lin[(nf * nx + 1):end] .= zero(T)
+                c.coupling.bottom_c .= zero(T)
+                c.coupling.flux_c .= zero(T)
+                c.coupling.flux_s .= zero(T)
+                b_unit = zeros(T, length(x_lin))
+                residual!(b_unit, x_lin, nothing, parameters(prob), int)
+                for scale in (T(3e8), T(3e-8))
+                    b_sc = zeros(T, length(x_lin))
+                    residual!(b_sc, scale .* x_lin, nothing, parameters(prob), int)
+                    @test eltype(b_sc) === T
+                    @test all(isfinite, b_sc)
+                    # The rows are linear and homogeneous in x_lin, so the bound is relative to
+                    # the scaled rows alone: a floor of 1 would make it vacuous at 3e-8. The
+                    # scale is no power of two, so the two runs round each row's quadrature sum
+                    # independently, by ≤ 2 n eps of the sum of its n terms; that worst case is
+                    # above the literal, the difference measures ≤ 3 eps of the largest row, and
+                    # the literal keeps a margin of 10 over it.
+                    @test maximum(abs, b_sc[1:(nf * nx)] .- scale .* b_unit[1:(nf * nx)]) ≤
+                          32 * eps(T) * maximum(abs, scale .* b_unit[1:(nf * nx)])
+                end
+                # NaN propagation in residual!
+                x_nan = copy(x)
+                x_nan[1] = T(NaN)
+                b_nan = zeros(T, length(x_nan))
+                @test residual!(b_nan, x_nan, nothing, parameters(prob), int) === nothing
+                @test any(isnan, b_nan)
+            end
+            # NaN and ±Inf shift propagation in top_values! and top_field!
+            fill!(s.coeffs, T(0.1))
+            n_out = length(s.output.points)
+            u_nf = zeros(T, n_out, 1)
+            v_nf = zeros(T, n_out, 1)
+            w_nf = zeros(T, n_out, 1)
+            h_nf = timestep(prob)
+            for bad_shift in (T(NaN), T(Inf), T(-Inf))
+                s.shifts .= bad_shift
+                @test MultisymplecticIntegrators.top_values!(
+                    u_nf, v_nf, w_nf, s, s.output, h_nf) === nothing
+                @test eltype(u_nf) === T && eltype(v_nf) === T && eltype(w_nf) === T
+                @test all(isnan, u_nf) && all(isnan, v_nf) && all(isnan, w_nf)
+                @test MultisymplecticIntegrators.top_field!(
+                    u_nf, v_nf, w_nf, c,
+                    MultisymplecticIntegrators.output_evaluation(s), prob) === nothing
+                @test all(isnan, u_nf) && all(isnan, v_nf) && all(isnan, w_nf)
+            end
+            # Non-finite output point propagates NaN only at that point while finite points stay finite
+            s.shifts .= zero(T)
+            pts_nf = copy(s.output.points)
+            pts_nf[2] = T(NaN)
+            e_nf = MultisymplecticIntegrators.ShiftedOutputEvaluation(pts_nf)
+            @test MultisymplecticIntegrators.top_values!(
+                u_nf, v_nf, w_nf, s, e_nf, h_nf) === nothing
+            @test isnan(u_nf[2, 1]) && isnan(v_nf[2, 1]) && isnan(w_nf[2, 1])
+            @test isfinite(u_nf[1, 1]) && isfinite(v_nf[1, 1]) && isfinite(w_nf[1, 1])
         end
     end
 end

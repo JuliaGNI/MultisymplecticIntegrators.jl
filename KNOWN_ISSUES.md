@@ -1377,15 +1377,17 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: missing test
 - found: #127, the critic
 
-### K163 · The `bcs_function` of the example problems allocates at every call, and the lifts of the slab couplings call it once per time node.
+### K163 · The `bcs_function` of the example problems allocates arrays at every call.
 
-- location: `src/problems/lagrangian_problem.jl` `function field_side_data(`
-- evidence: `field_side_data` evaluates `u`, `v` and `w` of the exact solution at both ends per
-  call, and returns them as arrays. After a warm-up,
-  `@allocated` of one call is 672 bytes for `Wave.problem()` and `SineGordon.problem()` and 768
-  bytes for `LinearTransport.problem()` (Julia 1.13.5). The lifts of the hard-constraint lifting,
-  of the weak multipliers and of `SpatialELMAnsatz` under `Dirichlet()` and `InflowOutflow()` call
-  it at each time node of each residual evaluation.
+- location: `src/problems/lagrangian_problem.jl` `function field_side_data(`,
+  `src/problems/wave.jl` `function side_data(` and `bcs = function (t, p)`
+- evidence: `field_side_data` and the direct `Wave` and `VectorWave` boundary helpers evaluate
+  `u`, `v` and `w` of the exact solution at both ends per call and return them as freshly
+  allocated vectors. After a warm-up in a cold process (`--check-bounds=auto`, Julia 1.13.5, 1
+  BLAS thread), `@allocated` of one call is 384 bytes for `Wave.problem()`, 480 bytes for
+  `VectorWave.problem()`, 384 bytes for `SineGordon.problem()` and 672 bytes for
+  `LinearTransport.problem()`. The slab couplings and `SpatialELMAnsatz` pre-tabulate boundary
+  values in `slab_bottom!` once per step, so `bcs_function` is not called during `residual!`.
 - kind: defect
 - found: #127, the branch verifier
 
@@ -1435,6 +1437,22 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `isfinite(max_diff) && max_diff ≤ tol` closes the early-exit path.
 - kind: defect
 - found: 2026-12-16
+
+### K173 · `fit_parameters` throws on a `NestedSymbolicAnsatz` whose chain has only linear parameters.
+
+- location: `src/ansatz/nested_symbolic.jl` `function fit_parameters(ansatz::NestedSymbolicAnsatz`
+- evidence: the fit passes the chain's linear block to GeometricSolvers' `VariableProjection`
+  whenever that block is not empty, and a chain such as `NestedSymbolicChain(Linear(6, 1))` has
+  every parameter in it, so the outer problem has no variables. On `Wave.problem(timespan =
+  (0.0, 0.2), timestep = 0.1)` with `NestedSymbolicAnsatz(NestedSymbolicChain(Linear(6, 1));
+  x_boundary = Periodic(), modes = (1, 2, 3), ncells = 24, nq = 4)` and `start = ones(6)`
+  (Julia 1.13.5, GeometricSolvers 0.1.9):
+  `ArgumentError: iterate length must exceed inner dimension so outer variables are non-empty`.
+  The fit of such a chain is a linear weighted least-squares problem; the equal-DOF baseline of
+  `test/ansatz/moving_atoms.jl` solves it through the tangent map in the test. A fix solves an
+  all-linear chain without `VariableProjection`.
+- kind: defect
+- found: 2026-12-16, by the moving-atom ansatz's Pareto record
 
 ### K175 · The shift of a `CoMovingSplineAnsatz` is a gauge direction that the solver chooses.
 

@@ -513,7 +513,9 @@ The cache block of a [`SpatialELMAnsatz`](@ref): the coefficient array `coeffs` 
 `tabulations`, the assembly tables of each component's basis; `output` and `trace`, each
 component's basis at the output grid and at the nodes of the space rule; the values and the slopes
 of the time functions at the top of the slab; the space interval, the boundary condition, whether
-the inflow end is the left one, and `start`, the start time of the slab, which the lift reads.
+the inflow end is the left one, `start`, the start time of the slab, and `sides`, the
+[`SideTable`](@ref) of the slab's side values at `[0; tnodes; 1]` in `T`, which has no column where
+the boundary condition carries no lift.
 """
 struct SpatialELMSlab{ST, T, BC <: BoundaryCondition}
     coeffs::Array{ST, 3}
@@ -528,6 +530,7 @@ struct SpatialELMSlab{ST, T, BC <: BoundaryCondition}
     x_boundary::BC
     inflow_left::Bool
     start::Vector{T}
+    sides::SideTable{T}
 end
 
 # The basis of component `d`: the first one, except under `InflowOutflow`, where component 1 takes the
@@ -571,6 +574,23 @@ function _elm_evaluation(a::SpatialELMAnsatz{T}, points::AbstractVector,
     return SpatialELMEvaluation{T}(collect(T, points), value, slope)
 end
 
+# Reuse the ansatz's orthonormal basis matrices at its quadrature nodes `a.nodes`.
+function _elm_trace_evaluation(a::SpatialELMAnsatz{T}, sides::Vector{Int}) where {T}
+    value = Matrix{T}[side == 1 ? a.Φ : a.Φ2 for side in sides]
+    slope = Matrix{T}[side == 1 ? a.Φx : a.Φx2 for side in sides]
+    return SpatialELMEvaluation{T}(a.nodes, value, slope)
+end
+
+# The boundary conditions that lift the field read the problem's side values, and the others none.
+const LiftedBoundary = Union{Dirichlet, InflowOutflow}
+elm_side_components(::LiftedBoundary, D::Integer) = D
+elm_side_components(::BoundaryCondition, ::Integer) = 0
+function elm_tabulate_sides!(s::SpatialELMSlab{ST, T, <:LiftedBoundary}, problem) where {
+        ST, T}
+    tabulate_sides!(s.sides, problem, s.start[1])
+end
+elm_tabulate_sides!(::SpatialELMSlab, problem) = nothing
+
 function ansatz_data(a::SpatialELMAnsatz{T, BC}, problem::LagrangianPDEProblem,
         ::Type{ST}) where {T, BC, ST}
     nt = ntime_functions(a)
@@ -582,14 +602,17 @@ function ansatz_data(a::SpatialELMAnsatz{T, BC}, problem::LagrangianPDEProblem,
     spaces = Dict(side => _space_tabulation(a, side) for side in unique(sides))
     coeffs = zeros(ST, nt, nx, D)
     p = _time_degree(a.time_scheme)
-    return SpatialELMSlab{ST, T, BC}(
+    slab = SpatialELMSlab{ST, T, BC}(
         coeffs, similar(coeffs), zeros(ST, nx, D),
         [SlabTabulation{T}(time, spaces[side]) for side in sides],
         _elm_evaluation(a, collect(xgrid(problem)), sides),
-        _elm_evaluation(a, a.nodes, sides),
+        _elm_trace_evaluation(a, sides),
         [_time_function(p, k, one(T))[1] for k in 1:nt],
         [_time_function(p, k, one(T))[2] for k in 1:nt],
-        xspan(a), a.x_boundary, inflow, [timespan(problem)[1]])
+        xspan(a), a.x_boundary, inflow, [timespan(problem)[1]],
+        SideTable{T}(time.node, elm_side_components(a.x_boundary, D)))
+    elm_tabulate_sides!(slab, problem)
+    return slab
 end
 
 function ansatz_data_type(::SpatialELMAnsatz{T, BC}, ::LagrangianPDEProblem,
@@ -597,9 +620,11 @@ function ansatz_data_type(::SpatialELMAnsatz{T, BC}, ::LagrangianPDEProblem,
     return SpatialELMSlab{ST, T, BC}
 end
 
-# The start time of the slab is the one datum the block keeps outside the solver's vector.
+# The start time and the side table of the slab are the data carried across caches.
 function copy_ansatz_data!(c::SpatialELMSlab, d::SpatialELMSlab)
+    c === d && return nothing
     c.start[1] = d.start[1]
+    copy_sides!(c.sides, d.sides)
     return nothing
 end
 
@@ -702,9 +727,6 @@ function inflow_lift(sides, inflow_left::Bool, ::Type{T}) where {T}
     return convert(T, side.u[1]), convert(T, side.v[1]), zero(T)
 end
 
-# The time of the slab's normalised time node `t̂`.
-_lift_time(s::SpatialELMSlab{ST, T}, t̂, h) where {ST, T} = s.start[1] + convert(T, h) * T(t̂)
-
 function transform_field!(u, v, w, ::RestrictionData, block::SpatialELMSlab, t̂, x, h,
         problem::LagrangianPDEProblem)
     _lift!(u, v, w, block, block.x_boundary, t̂, x, h, problem)
@@ -713,12 +735,24 @@ end
 
 _lift!(u, v, w, block, ::BoundaryCondition, t̂, x, h, problem) = nothing
 
+# The row of the slab's side table at `t̂[q]`. The core evaluates the slab at the time nodes of its
+# rule and at its top, `t̂ = 1`, which are all rows of the table; any other time is refused.
+@inline function elm_side_row(block::SpatialELMSlab, t̂, q::Integer)
+    i = side_index(block.sides, t̂[q], q)
+    i == 0 && elm_untabulated_time(t̂[q])
+    return side_row(block.sides, i)
+end
+
+@noinline function elm_untabulated_time(t̂)
+    throw(ArgumentError("SpatialELMAnsatz lifts its field only at the slab times 0, 1 and the " *
+                        "time nodes of its rule, where the side values are tabulated, not at t̂ = $t̂"))
+end
+
 function _lift!(u, v, w, block::SpatialELMSlab, ::Dirichlet, t̂, x, h,
         problem::LagrangianPDEProblem)
-    params = parameters(problem)
     for q in axes(u, 1)
-        sides = problem.bcs_function(_lift_time(block, t̂[q], h), params)
-        for r in axes(u, 2), d in axes(u, 3)
+        sides = elm_side_row(block, t̂, q)
+        for d in axes(u, 3), r in axes(u, 2)
 
             ℓu, ℓv, ℓw = dirichlet_lift(sides, d, x[r], block.xspan)
             u[q, r, d] += ℓu
@@ -731,10 +765,8 @@ end
 
 function _lift!(u, v, w, block::SpatialELMSlab{ST, T}, ::InflowOutflow, t̂, x, h,
         problem::LagrangianPDEProblem) where {ST, T}
-    params = parameters(problem)
     for q in axes(u, 1)
-        sides = problem.bcs_function(_lift_time(block, t̂[q], h), params)
-        ℓu, ℓv, ℓw = inflow_lift(sides, block.inflow_left, T)
+        ℓu, ℓv, ℓw = inflow_lift(elm_side_row(block, t̂, q), block.inflow_left, T)
         for r in axes(u, 2)
             u[q, r, 1] += ℓu
             v[q, r, 1] += ℓv
@@ -757,6 +789,7 @@ end
 function slab_bottom!(c::SpaceTimeGalerkinCache, data::RestrictionData,
         problem::LagrangianPDEProblem, a::SpatialELMAnsatz{T}, sol) where {T}
     c.ansatz.start[1] = convert(T, slab_start(problem, sol))
+    elm_tabulate_sides!(c.ansatz, problem)
     if c.steps == 0
         elm_initial_trace!(data, c, problem, a)
     else

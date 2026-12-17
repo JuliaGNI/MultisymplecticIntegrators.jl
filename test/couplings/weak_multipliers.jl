@@ -1,3 +1,4 @@
+using ForwardDiff
 using GeometricBase
 using GeometricIntegratorsBase
 using GeometricSolutions
@@ -5,6 +6,7 @@ using LinearAlgebra: rank, svdvals
 using MultisymplecticIntegrators
 using Random
 using SimpleSplines
+using Symbolics
 using Test
 
 import GeometricEquations: problem
@@ -744,5 +746,193 @@ end
         ∇S = oracle_residual(oracle, first_datum(oracle), θ)
         @test maximum(abs, ∇S) ≥ T(1 // 100)
         @test maximum(abs, b - ∇S) ≤ 100 * eps(T) * maximum(abs, ∇S)
+    end
+
+    @testset "precomputed lambda_bottom, split end_coefficients!, and zero-allocation residual!, $T" for T in (
+        Float64, Float32)
+        allocations(f::F, a...) where {F} = (f(a...); @allocated f(a...))
+        prob = wave_problem(T; timespan = (zero(T), T(0.15)))
+
+        # 1. TensorBSpline: end_coefficients! in coupling_term! leaves left_slopes / right_slopes
+        #    untouched, while coupling_guess! updates them; warm residual! allocates 0 B.
+        a_bs = wave_ansatz(T; ncells = (2, 5), x_boundary = Free())
+        int_bs = GeometricIntegrator(prob, SpaceTimeGalerkin(a_bs, WeakInitialAndBoundaryConditions()))
+        c_bs = cache(int_bs)
+        sol = GeometricSolution(prob)
+        ss_bs = solutionstep(int_bs, sol[0])
+        reset!(ss_bs, timesteps(sol)[1])
+        M.slab_bottom!(c_bs, c_bs.coupling, prob, a_bs, current(ss_bs))
+        fill!(c_bs.coupling.work.left_slopes, T(42))
+        fill!(c_bs.coupling.work.right_slopes, T(-42))
+        x_bs = copy(nlsolution(c_bs))
+        b_bs = similar(x_bs)
+        M.residual!(b_bs, x_bs, nothing, parameters(prob), int_bs)
+        @test all(==(T(42)), c_bs.coupling.work.left_slopes)
+        @test all(==(T(-42)), c_bs.coupling.work.right_slopes)
+        if Base.JLOptions().check_bounds != 1
+            # skipped where a run forces --check-bounds=yes
+            @test allocations(collect, x_bs) > 0
+            @test allocations(M.residual!, b_bs, x_bs, nothing, parameters(prob), int_bs) ==
+                  0
+        end
+        # coupling_guess! DOES compute left_slopes / right_slopes
+        M.coupling_guess!(c_bs.coupling, c_bs, a_bs, prob, current(ss_bs))
+        @test !all(==(T(42)), c_bs.coupling.work.left_slopes)
+
+        # 2. SymbolicAnsatz: precomputed lambda_bottom refreshes on step 2+ and Dual copy works
+        @variables τ ξ q[1:2]
+        a_sym = SymbolicAnsatz(q[1] * sin(q[2] * ξ - τ), τ, ξ, collect(q);
+            xspan = (zero(T), one(T)), start = T[1, 1], degree = 2, ncells = (2, 4))
+        int_sym = GeometricIntegrator(prob, SpaceTimeGalerkin(a_sym, WeakInitialAndBoundaryConditions()))
+        c_sym = cache(int_sym)
+        ss_sym = solutionstep(int_sym, sol[0])
+        reset!(ss_sym, timesteps(sol)[1])
+        M.slab_bottom!(c_sym, c_sym.coupling, prob, a_sym, current(ss_sym))
+        x_sym = copy(nlsolution(c_sym))
+        b_sym = similar(x_sym)
+        if Base.JLOptions().check_bounds != 1
+            # skipped where a run forces --check-bounds=yes
+            @test allocations(
+                M.residual!, b_sym, x_sym, nothing, parameters(prob), int_sym) == 0
+        end
+        # Run step 1, then step 2: step 2's residual must use step 1's top_multiplier, not step 0's
+        M.integrate_step!(current(ss_sym), history(ss_sym), parameters(ss_sym), int_sym)
+        step1_top = copy(c_sym.coupling.top_multiplier)
+        step0_init = copy(c_sym.coupling.initial_multiplier)
+        @test maximum(abs, step1_top .- step0_init) > T(1e-3)
+        reset!(ss_sym, timesteps(sol)[2])
+        M.slab_bottom!(c_sym, c_sym.coupling, prob, a_sym, current(ss_sym))
+        @test c_sym.coupling.initial_multiplier == step1_top
+        # Verify residual! at step 2 matches exact formula with step1_top (and NOT step0_init)
+        rng = Xoshiro(20261221)
+        θ_sym = T[0.5 * (2 * rand(rng) - 1) for _ in 1:length(x_sym)]
+        b_step2 = zeros(T, length(θ_sym))
+        M.residual!(b_step2, θ_sym, nothing, parameters(prob), int_sym)
+        # Mutating initial_multiplier after slab_bottom! must NOT change residual! (reads cached lambda_bottom)
+        saved_init = copy(c_sym.coupling.initial_multiplier)
+        c_sym.coupling.initial_multiplier .+= T(100)
+        b_mut = zeros(T, length(θ_sym))
+        M.residual!(b_mut, θ_sym, nothing, parameters(prob), int_sym)
+        @test b_mut == b_step2
+        c_sym.coupling.initial_multiplier .= saved_init
+        # Independent check of the bottom multiplier load contribution on parameter row 1
+        s_sym = c_sym.ansatz
+        xq = s_sym.tabulation.space
+        expected_lb = transpose(c_sym.coupling.multiplier_basis) * step1_top
+        stale_lb = transpose(c_sym.coupling.multiplier_basis) * step0_init
+        # Compare residual difference against replacing lambda_bottom with stale step-0 values
+        Δ_expected = [sum(xq.weight[r] * (expected_lb[r, 1] - stale_lb[r, 1]) *
+                          s_sym.bottom_J[r, 1, i]
+                      for r in 1:M.nquadrature(xq)) for i in 1:a_sym.num_params]
+        # a cache that kept the stale bottom multiplier would give a difference of 0, which the
+        # check below must reject: Δ exceeds its pass bound
+        @test maximum(abs, Δ_expected) > 32 * eps(T) * max(one(T), maximum(abs, Δ_expected))
+        # Re-evaluate via oracle or direct recomputation using step1_top
+        int_sym_ref = GeometricIntegrator(prob,
+            SpaceTimeGalerkin(a_sym, WeakInitialAndBoundaryConditions()))
+        c_ref = cache(int_sym_ref)
+        c_ref.steps = 1
+        c_ref.trace_u .= c_sym.trace_u
+        c_ref.coupling.top_multiplier .= step1_top
+        M.slab_bottom!(c_ref, c_ref.coupling, prob, a_sym, current(ss_sym))
+        b_ref = zeros(T, length(θ_sym))
+        M.residual!(b_ref, θ_sym, nothing, parameters(prob), int_sym_ref)
+        @test b_step2 == b_ref
+        # Direct check of parameter rows using step1_top vs step0_init: compute residual with
+        # step0_init installed via slab_bottom! on a step-1 cache
+        int_sym_stale = GeometricIntegrator(prob,
+            SpaceTimeGalerkin(a_sym, WeakInitialAndBoundaryConditions()))
+        c_stale = cache(int_sym_stale)
+        c_stale.steps = 1
+        c_stale.trace_u .= c_sym.trace_u
+        c_stale.coupling.top_multiplier .= step0_init
+        M.slab_bottom!(c_stale, c_stale.coupling, prob, a_sym, current(ss_sym))
+        b_stale = zeros(T, length(θ_sym))
+        M.residual!(b_stale, θ_sym, nothing, parameters(prob), int_sym_stale)
+        # The two residuals differ only in the bottom term of each parameter row's running sum
+        # of the 2(qx + qt) surface loads. Their difference then misses Δ (summed here in another
+        # order) by ≤ 2(qx + qt) eps of the loads plus one rounding of each row. That bound needs
+        # the loads' size, which the test does not compute; the difference measures ≤ 4 eps of
+        # max(1, |Δ|) in both precisions, and the literal keeps a margin of 8 over it.
+        @test maximum(abs, (b_step2[1:a_sym.num_params] .- b_stale[1:a_sym.num_params]) .-
+                           Δ_expected) ≤
+              32 * eps(T) * max(one(T), maximum(abs, Δ_expected))
+        # ForwardDiff Jacobian at step 2 agrees with finite differences (Dual cache copies lambda_bottom)
+        J_sym_ad = ForwardDiff.jacobian(
+            z -> begin
+                out = similar(z)
+                M.residual!(out, z, nothing, parameters(prob), int_sym)
+                out
+            end, θ_sym)
+        δ_fd = cbrt(eps(T))
+        J_sym_fd = zeros(T, length(θ_sym), length(θ_sym))
+        fp = zeros(T, length(θ_sym))
+        fm = zeros(T, length(θ_sym))
+        z_tmp = copy(θ_sym)
+        for k in eachindex(θ_sym)
+            z_tmp[k] = θ_sym[k] + δ_fd
+            M.residual!(fp, z_tmp, nothing, parameters(prob), int_sym)
+            z_tmp[k] = θ_sym[k] - δ_fd
+            M.residual!(fm, z_tmp, nothing, parameters(prob), int_sym)
+            J_sym_fd[:, k] .= (fp .- fm) ./ (2 * δ_fd)
+            z_tmp[k] = θ_sym[k]
+        end
+        # central differences with the step δ_fd: truncation O(δ_fd²), rounding O(eps/δ_fd)
+        @test maximum(abs, J_sym_ad .- J_sym_fd) ≤
+              10 * (δ_fd^2 + eps(T) / δ_fd) * maximum(abs, J_sym_ad)
+
+        # 3. NetworkAnsatz: precomputed lambda_bottom refreshes on step 2+ and residual! allocates 0 B
+        a_nn = NetworkAnsatz(S = 4, xspan = (zero(T), one(T)), degree = 2, ncells = (2, 4),
+            quadrature_order = 4)
+        int_nn = GeometricIntegrator(prob, SpaceTimeGalerkin(a_nn, WeakInitialAndBoundaryConditions()))
+        c_nn = cache(int_nn)
+        ss_nn = solutionstep(int_nn, sol[0])
+        reset!(ss_nn, timesteps(sol)[1])
+        M.slab_bottom!(c_nn, c_nn.coupling, prob, a_nn, current(ss_nn))
+        x_nn = copy(nlsolution(c_nn))
+        b_nn = similar(x_nn)
+        if Base.JLOptions().check_bounds != 1
+            # skipped where a run forces --check-bounds=yes
+            @test allocations(M.residual!, b_nn, x_nn, nothing, parameters(prob), int_nn) ==
+                  0
+        end
+        M.integrate_step!(current(ss_nn), history(ss_nn), parameters(ss_nn), int_nn)
+        nn_step1_top = copy(c_nn.coupling.top_multiplier)
+        nn_step0_init = copy(c_nn.coupling.initial_multiplier)
+        @test maximum(abs, nn_step1_top .- nn_step0_init) > T(1e-3)
+        reset!(ss_nn, timesteps(sol)[2])
+        M.slab_bottom!(c_nn, c_nn.coupling, prob, a_nn, current(ss_nn))
+        θ_nn = T[0.5 * (2 * rand(rng) - 1) for _ in 1:length(x_nn)]
+        b_nn2 = zeros(T, length(θ_nn))
+        M.residual!(b_nn2, θ_nn, nothing, parameters(prob), int_nn)
+        # Mutating initial_multiplier after slab_bottom! must NOT change residual!
+        saved_nn = copy(c_nn.coupling.initial_multiplier)
+        c_nn.coupling.initial_multiplier .+= T(100)
+        b_nn_mut = zeros(T, length(θ_nn))
+        M.residual!(b_nn_mut, θ_nn, nothing, parameters(prob), int_nn)
+        @test b_nn_mut == b_nn2
+        c_nn.coupling.initial_multiplier .= saved_nn
+        # Verify step 2 residual matches action with nn_step1_top (not nn_step0_init)
+        s_nn = c_nn.ansatz
+        xt = s_nn.trace_tabulation.space
+        lb_new = transpose(c_nn.coupling.multiplier_basis) * nn_step1_top
+        lb_old = transpose(c_nn.coupling.multiplier_basis) * nn_step0_init
+        Δ_nn = [sum(xt.weight[r] * (lb_new[r, 1] - lb_old[r, 1]) * s_nn.bottom_J[r, 1, k]
+                for r in 1:M.nquadrature(xt)) for k in 1:M.nfree(a_nn)]
+        int_nn_stale = GeometricIntegrator(prob,
+            SpaceTimeGalerkin(a_nn, WeakInitialAndBoundaryConditions()))
+        c_nn_stale = cache(int_nn_stale)
+        c_nn_stale.steps = 1
+        c_nn_stale.trace_u .= c_nn.trace_u
+        c_nn_stale.coupling.top_multiplier .= nn_step0_init
+        M.slab_bottom!(c_nn_stale, c_nn_stale.coupling, prob, a_nn, current(ss_nn))
+        b_nn_stale = zeros(T, length(θ_nn))
+        M.residual!(b_nn_stale, θ_nn, nothing, parameters(prob), int_nn_stale)
+        # the derivation of the symbolic case above; the difference measures ≤ 2 eps of
+        # max(1, |Δ|), and a stale bottom multiplier gives 0, which Δ's size rejects
+        @test maximum(abs, Δ_nn) > 32 * eps(T) * max(one(T), maximum(abs, Δ_nn))
+        @test maximum(abs, (b_nn2[1:M.nfree(a_nn)] .- b_nn_stale[1:M.nfree(a_nn)]) .-
+                           Δ_nn) ≤
+              32 * eps(T) * max(one(T), maximum(abs, Δ_nn))
     end
 end
