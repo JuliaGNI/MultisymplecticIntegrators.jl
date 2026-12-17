@@ -413,7 +413,7 @@ keeping.
   warp with `nwarp = 0` and one time cell of degree 1: it tracks the shift `c t` of a transported
   field whose slope does not vanish (on a constant field the gauge is zero for every shift), which
   the restricted coupling leaves to the inertia (it freezes the shift at `ε_α > 0`) or to the
-  solver (at `ε_α = 0`, see K175).
+  solver (at `ε_α = 0`, see K179).
 
 - **`MovingAtomAnsatz`, a few moving atoms as a second ansatz of `MethodOfLines`.**
   `MovingAtomAnsatz(:gaussian; atoms = K, nq)` is the field
