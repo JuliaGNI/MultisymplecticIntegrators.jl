@@ -562,20 +562,24 @@ residual_agrees(a, b, T, scale) = all(abs.(a .- b) .<= 8 * eps(T) * scale)
             (Float16(0), Float16(1)), Float16(0.1), Float16(1.25), Float16(0.3),
             (Float16(0.02), Float16(0.02)), Float16(1.0e-3))
 
-        @testset "$name = $n" for name in (:nmodes, :nx, :nv), n in (0, -2, true)
+        @testset "$name = $n" for name in (:nmodes, :nx, :nv), n in (0, -2)
 
-            pattern = Regex("^ArgumentError: $name must be an integer of at least 1, " *
-                            "not a Bool, got $n\$")
+            pattern = Regex("^ArgumentError: $name must be ≥ 1, got $n\$")
             @test_throws pattern VlasovMaxwellSplitting(; (name => n,)...)
+        end
+        @testset "$name = true" for name in (:nmodes, :nx, :nv)
+            pattern = Regex("^ArgumentError: $name must be an integer, not a Bool, got true\$")
+            @test_throws pattern VlasovMaxwellSplitting(; (name => true,)...)
         end
         @test_throws r"^ArgumentError: nv must be even, got 63$" VlasovMaxwellSplitting(;
             nv = 63)
         @testset "$name = typemax(UInt64)" for name in (:nmodes, :nx, :nv)
-            pattern = Regex("^ArgumentError: $name must fit in Int, got $(typemax(UInt64))\$")
+            pattern = Regex(
+                "^ArgumentError: $name must be ≤ typemax\\(Int\\), got $(typemax(UInt64))\$")
             @test_throws pattern VlasovMaxwellSplitting(; (name => typemax(UInt64),)...)
         end
         @testset "nx = $nx, nv = $nv" for (nx, nv) in ((2^61, 4), (2, 2^62), (2^30, 2^32))
-            @test_throws r"^ArgumentError: the particle count 2 nx nv must fit in Int, got nx = " VlasovMaxwellSplitting(;
+            @test_throws r"^ArgumentError: 2 nx nv must be ≤ typemax\(Int\), got nx = " VlasovMaxwellSplitting(;
                 nx, nv)
         end
         @test VlasovMaxwellSplitting(; nx = 2^30, nv = 2^31).nx == 2^30

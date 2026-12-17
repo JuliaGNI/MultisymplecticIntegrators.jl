@@ -56,26 +56,14 @@ struct VlasovMaxwellSplitting
     nv::Int
 
     function VlasovMaxwellSplitting(nmodes::Integer, nx::Integer, nv::Integer)
-        _vm_count(nmodes, :nmodes)
-        _vm_count(nx, :nx)
-        _vm_count(nv, :nv)
-        iseven(nv) || throw(ArgumentError("nv must be even, got $nv"))
-        (nv <= typemax(Int) ÷ 2 && nx <= typemax(Int) ÷ (2 * Int(nv))) ||
-            throw(ArgumentError(
-                "the particle count 2 nx nv must fit in Int, got nx = $nx, nv = $nv"))
-        return new(nmodes, nx, nv)
+        K = _positive_count(nmodes, :nmodes)
+        nx_i, nv_i = _quiet_start_counts(nx, nv, 2)
+        return new(K, nx_i, nv_i)
     end
 end
 
 function VlasovMaxwellSplitting(; nmodes::Integer = 4, nx::Integer = 32, nv::Integer = 64)
     return VlasovMaxwellSplitting(nmodes, nx, nv)
-end
-
-function _vm_count(n::Integer, name::Symbol)
-    (n isa Bool || n < 1) && throw(ArgumentError(
-        "$name must be an integer of at least 1, not a Bool, got $n"))
-    n <= typemax(Int) || throw(ArgumentError("$name must fit in Int, got $n"))
-    return nothing
 end
 
 # The particles, the Fourier coefficients of the fields, the invariants `p_y(t₀)`, the two
@@ -236,9 +224,9 @@ function _vm_setup(problem::VlasovMaxwell1D2VProblem{T},
         for j in 1:nh
             r2 = _radical_inverse(j, 2, Float64)
             r3 = _radical_inverse(j, 3, Float64)
-            # Φ⁻¹(p) = -√2 erfcinv(2p), at p = ½ + ½ r₂ and p = r₃
-            dvx = convert(T, Float64(σx) * abs(sqrt(2.0) * erfcinv(1.0 + r2)))
-            dvy = convert(T, Float64(vb) - Float64(σy) * sqrt(2.0) * erfcinv(2.0 * r3))
+            # Φ⁻¹(p) at p = ½ + ½ r₂ and p = r₃
+            dvx = convert(T, Float64(σx) * abs(_norminv(0.5 + 0.5 * r2)))
+            dvy = convert(T, Float64(vb) + Float64(σy) * _norminv(r3))
             for sx in (-1, 1), sy in (-1, 1)
 
                 p += 1
