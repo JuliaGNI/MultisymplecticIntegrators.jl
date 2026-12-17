@@ -37,13 +37,16 @@ whose parameter is `c`. A non-zero mass `m` or coupling `β` adds `−½m²u² �
 expression, with `m` and `β` fixed at construction.
 """
 function density(; params = default_parameters(), m = 0.0, β = 0.0)
+    T = float(typeof(params.c))
+    mT = convert(T, m)
+    βT = convert(T, β)
     u = Symbolics.variable(:u)
     v = Symbolics.variable(:v)
     w = Symbolics.variable(:w)
     c = Symbolics.variable(:c)
     L = v^2 / 2 - c^2 * w^2 / 2
-    m == 0 || (L -= m^2 * u^2 / 2)
-    β == 0 || (L -= β * u^4 / 4)
+    iszero(mT) || (L -= mT^2 * u^2 / 2)
+    iszero(βT) || (L -= βT * u^4 / 4)
     return LagrangianDensity(L, u, v, w; params = (c = params.c,))
 end
 
@@ -95,10 +98,18 @@ end
 """
     side_data(t, xspan, params, D = 1)
 
-The side data of the slab at the one time `t`, as [`field_side_data`](@ref) gives it.
+The side data of the slab at the one time `t`: `left` and `right`, each `(u = …, v = …, w = …)` of
+`D`-vectors evaluated directly from `solution_u`, `solution_v` and `solution_w`.
 """
 function side_data(t, xspan, params = default_parameters(), D::Integer = 1)
-    field_side_data(solutions(D), t, params, D, xspan)
+    a, b = first(xspan), last(xspan)
+    return (
+        left = (u = fill(solution_u(t, a, params), D),
+            v = fill(solution_v(t, a, params), D),
+            w = fill(solution_w(t, a, params), D)),
+        right = (u = fill(solution_u(t, b, params), D),
+            v = fill(solution_v(t, b, params), D),
+            w = fill(solution_w(t, b, params), D)))
 end
 
 """
@@ -120,7 +131,7 @@ function problem(; T::Type = Float64, D::Integer = 1, params = default_parameter
     xsp = (T(xspan[1]), T(xspan[2]))
     s = solutions(D)
     ics = (x, p) -> field_initial_data(s, x, p, D, tspan[1])
-    bcs = (t, p) -> field_side_data(s, t, p, D, xsp)
+    bcs = (t, p) -> side_data(t, xsp, p, D)
     return LagrangianPDEProblem(d;
         D = D,
         ics_function = ics,
@@ -216,9 +227,12 @@ end
 function (density::VectorDensity{DT, BT, D})(u, v, w, params) where {DT, BT, D}
     length(u) == D ||
         throw(ArgumentError("expected $(D) components, got $(length(u))"))
-    r² = sum(i -> abs2(u[i]), 1:D)
-    return sum(i -> density.density(u[i], v[i], w[i], params), 1:D) -
-           oftype(r², density.β) * r²^2 / 4
+    L = sum(i -> density.density(u[i], v[i], w[i], params), 1:D)
+    if !iszero(density.β)
+        r² = sum(abs2, u)
+        L -= oftype(r², density.β) * r²^2 / 4
+    end
+    return L
 end
 
 """
@@ -228,13 +242,20 @@ The derivatives of a vector density, component by component: those of the scalar
 function derivatives(density::VectorDensity{DT, BT, D}, u, v, w, params) where {DT, BT, D}
     length(u) == D ||
         throw(ArgumentError("expected $(D) components, got $(length(u))"))
-    r² = sum(i -> abs2(u[i]), 1:D)
-    β = oftype(r², density.β)
-    T = typeof(r²)
+    T = eltype(u)
+    du = if iszero(density.β)
+        ntuple(i -> T(derivative_u(density.density, u[i], v[i], w[i], params)), Val(D))
+    else
+        r² = sum(abs2, u)
+        β = oftype(r², density.β)
+        TR = typeof(r²)
+        ntuple(
+            i -> TR(derivative_u(density.density, u[i], v[i], w[i], params) -
+                    β * r² * u[i]),
+            Val(D))
+    end
     return (
-        u = ntuple(
-            i -> T(derivative_u(density.density, u[i], v[i], w[i], params) - β * r² * u[i]),
-            Val(D)),
+        u = du,
         v = ntuple(
             i -> T(derivative_v(density.density, u[i], v[i], w[i], params)),
             Val(D)),
@@ -298,18 +319,31 @@ function problem(; T::Type = Float64, params = default_parameters(),
     params = map(value -> T.(value), params)
     tspan = (T(timespan[1]), T(timespan[2]))
     xsp = (T(xspan[1]), T(xspan[2]))
-    # `map(hcat, …)` over the components' named tuples lays each entry's column side by side, and
-    # `map(vcat, …)` the side data's `D`-vectors. The closures capture the component count as
-    # `Val(D)`, so that `ntuple` builds a tuple of known length and their return type is inferred.
+    # Component-major exact helper evaluating `Wave.solution_*` directly per component.
+    function _vector_exact(f, ncomp::Int)
+        return function (t, x, p)
+            if x isa AbstractVector
+                return vec([f(t, xi, component_parameters(p, i)) for xi in x, i in 1:ncomp])
+            end
+            return [f(t, x, component_parameters(p, i)) for i in 1:ncomp]
+        end
+    end
     val_D = Val(D)
+    xa, xb = xsp
     ics = (x, p) -> map(hcat,
         ntuple(i -> Wave.initial_data(x, component_parameters(p, i), 1, tspan[1]), val_D)...)
-    bcs = (t, p) -> map((sides...) -> map(vcat, sides...),
-        ntuple(i -> Wave.side_data(t, xsp, component_parameters(p, i), 1), val_D)...)
-    exact(f) = (t, x, p) -> mapreduce(i -> f(t, x, component_parameters(p, i)), vcat, 1:D)
-    s = (u = exact(field_exact(Wave.solution_u, 1)),
-        v = exact(field_exact(Wave.solution_v, 1)),
-        w = exact(field_exact(Wave.solution_w, 1)))
+    bcs = function (t, p)
+        lu = [Wave.solution_u(t, xa, component_parameters(p, i)) for i in 1:D]
+        lv = [Wave.solution_v(t, xa, component_parameters(p, i)) for i in 1:D]
+        lw = [Wave.solution_w(t, xa, component_parameters(p, i)) for i in 1:D]
+        ru = [Wave.solution_u(t, xb, component_parameters(p, i)) for i in 1:D]
+        rv = [Wave.solution_v(t, xb, component_parameters(p, i)) for i in 1:D]
+        rw = [Wave.solution_w(t, xb, component_parameters(p, i)) for i in 1:D]
+        return (left = (u = lu, v = lv, w = lw), right = (u = ru, v = rv, w = rw))
+    end
+    s = (u = _vector_exact(Wave.solution_u, D),
+        v = _vector_exact(Wave.solution_v, D),
+        w = _vector_exact(Wave.solution_w, D))
     return LagrangianPDEProblem(density(; params = params);
         D = D,
         ics_function = ics,

@@ -386,7 +386,51 @@ keeping.
   - The tests that read SimpleSolvers' Jacobian of a default-built solver take `jacobian_of`, and
     the unused imports of `jacobian!` and `jacobianmatrix` go, which removes K103.
 
+- **`transform_field!` of `SpatialELMAnsatz` lifts its field only at tabulated times, and
+  `SymbolicSlab` and `NetworkSlab` lose their field `lambda_bottom`.** Under `Dirichlet` and
+  `InflowOutflow`, a normalised time other than 0, 1 and the time nodes of the ansatz's rule now
+  raises an `ArgumentError`, where `main` called `bcs_function` at that time. The integrator
+  evaluates only at the tabulated times, so a run is unchanged; a direct call at another time is
+  the one that sees it. `HardConstraintLifting` keeps its `bcs_function` path off the tabulated
+  times. `lambda_bottom` of the two slabs, which nothing read, is gone; the weak-multiplier coupling
+  keeps its own in its work buffers. Both are internal API.
+
 ### New Features
+
+- **`MovingAtomAnsatz`, a few moving atoms as a second ansatz of `MethodOfLines`.**
+  `MovingAtomAnsatz(:gaussian; atoms = K, nq)` is the field
+  `Σ_k a_k exp(−sin²(π(x − x_k)/L) / w_k²)` of `K` periodic Gaussian wavepackets, `3K`
+  parameters, and `MovingAtomAnsatz(:breather; nq)` the sine-Gordon breather
+  `4 atan(A / cosh(η x))`, centred at `x = 0`, with the two parameters `(A, η)`, both on the
+  uniform rule of `nq` nodes `a + L(j − 1)/nq` and weights `L/nq`. `MethodOfLines(ansatz, θ⁰)`
+  steps them by the same midpoint discrete action, with the anchor on the centres and the widths,
+  or on both parameters of the breather, and refuses parameters of another length, entries that
+  are not real numbers or are `Bool`, and parameters that are not finite, widths or an `η` that
+  are not positive; its cache repeats the last checks in the element type of the problem and
+  refuses a problem of more than one component. The start check refuses coincident atoms, a zero
+  amplitude and a width far below the node spacing, with the noun "a gauge of the moving-atom
+  ansatz", and lets a near overlap run. `fit_parameters` fits the initial `u` by a variable
+  projection over the amplitudes, or a Gauss–Newton of both parameters of the breather, and
+  refuses an initial `u` that is not finite at a node. On two pulses of the wave equation
+  (6 parameters, 10 steps of `h = 0.02`) the relative `L²` error is `2.4e-7` and the energy
+  deviation `4.0e-9` in `Float64`, and on a sine-Gordon breather (2 parameters, 80 steps of
+  `h = 0.05`, to `t = 4`, before the amplitude passes through zero near `t = 4.74`) `2.1e-3` and
+  `2.6e-4`, of observed order `2.00` and `1.91` against the run at `h = 0.025` (errors `5.3e-4`
+  and `7.0e-5`). The docs page *The moving-atom ansatz* holds `src/ansatz/moving_atoms.jl`.
+
+- **Every trace of a `MethodOfLines` run carries its midpoint parameters `θₘ` as `θ`.**
+  `top_trace` returns `(u, v, w, anchor, θ)`, with `θ` zero in a new or reset cache. It monitors
+  the overlap of moving atoms: the singular values of their equilibrated mass at `θ`, `atom_mass`,
+  each nonzero column of `diag(√w) ∂u/∂θ` scaled to unit norm, which `legendre_nondegeneracy`
+  reads. For Gaussian atoms, whose amplitudes each scale a column by a nonzero factor, the
+  equilibration makes the monitor independent of the amplitudes; the breather's `A` enters
+  nonlinearly, and the ratio changes with it (`0.218` at `A = 0.1`, `0.026` at `A = 10`, for
+  `η = 0.8`). The equilibration also hides an amplitude near zero: the columns the amplitude
+  multiplies come back at unit norm, so the ratio falls to zero only where the amplitude is zero.
+  The internal `atom_amplitude(ansatz, θ)` reads that collapse: it returns the smallest absolute
+  amplitude, `min_k |a_k|` of the Gaussian atoms and `|A|` of the breather, which falls to zero
+  with an amplitude where `atom_mass` stays away from zero until the amplitude is zero, and which
+  scales with the amplitudes. It throws a `DimensionMismatch` for `θ` of the wrong length.
 
 - **`SpatialELMAnsatz` and `InflowOutflow()` coverage in the Wave, Klein–Gordon, Transport &
   Separable PDE physics benchmark suite (`scripts/nonvlasov_benchmark.jl`,
@@ -1565,6 +1609,109 @@ keeping.
     `IrrationalConstants.logten` directly as values), clearing `fatou lint` `unused-binding`
     warnings and unnecessary `BigFloat` `log` evaluations.
 
+- **Hot-loop and allocation reductions across `VlasovMaxwellSplitting`, `VariationalFTTAnsatz`,
+  `RationalChebyshevKvHAnsatz`, `FibredSchurCoupling`, diagnostics, and plotting.** All exported
+  signatures and return layouts are unchanged, and numerical results agree with direct reference
+  formulas to round-off in `Float32` and `Float64`. Each figure below compares the old and the new
+  code of the same function, at main (cceed55) against this branch, on Julia 1.13.5 with one BLAS
+  thread, each tree in a fresh `julia --check-bounds=auto` process after a warm-up: the median
+  time, and the minimum of `@allocated` over warm calls. Three cold runs per tree for
+  `VlasovMaxwellSplitting` and `VariationalFTTAnsatz`, two for the rest, on a host under heavy
+  load, so a time is a rough factor:
+  - `VlasovMaxwellSplitting` caches `(sin(k x_p), cos(k x_p))` per particle on `_VMState`
+    (resynced if `s.x` changes externally), generates the harmonics `m = 2..K` by angle-addition
+    recurrence instead of repeated `sincos(k_m x)` calls, hoists `/ (m * k)` out of the
+    `_vm_flow_px!` particle loop, and fuses the potential and density passes in `_vm_diagnostics`.
+    At N = 4096 particles, `_vm_step!` is about 4× faster at `K = 4` and `K = 16` modes (610 to
+    155 µs at `K = 4`), `_vm_diagnostics` about 9× faster, and both still allocate 0 bytes on warm
+    calls, as before.
+  - `VariationalFTTAnsatz` evaluates the node factors in one fused pass per `_vftt_lagrangian`
+    call, skips the quartic contraction when `iszero(model.β)`, uses the 4-index permutation
+    symmetry (`1 ≤ r₁ ≤ r₂ ≤ r₃ ≤ r₄ ≤ R` with multinomial weights `1, 4, 6, 12, 24`) when
+    `β ≠ 0`, and exploits symmetry in the 1D mass and stiffness contractions. At `d = 2`, `R = 4`,
+    `nq = 48`, `_vftt_lagrangian` is about 3.5× faster in `Float64` with 24 % fewer bytes (14 400 to
+    10 912 B), and the ForwardDiff gradient of the step action is 4 to 5× faster or more, with
+    894 912 to 685 376 B.
+  - `RationalChebyshevKvHAnsatz` precomputes the step's windowed phase matrix `E` once per
+    `kvh_step` (reusing `conj(E)` in `kvh_gradient!`), accumulates the Fourier density modes in
+    stride-1 order, skips `Dx * χ` and `χ * Dvᵀ` when `vanhove = false`, and hoists the `breaks`
+    construction out of the spatial loop in `kvh_initial_state`. `kvh_initial_state` allocates 56 %
+    fewer bytes. With `vanhove = false`, `kvh_step` allocates 17 % fewer bytes and `kvh_gradient!`
+    24 % fewer. With `vanhove = true`, `kvh_step` and `kvh_gradient!(g, basis, z, t)` allocate
+    `Nx · Nv` complex numbers more per call, the matrix `E` (8 KB at 16 × 32). With
+    `vanhove = false`, one `kvh_step` at 16 × 32 is about 2 to 3× faster (724 and 881 µs on main,
+    373, 289 and 263 µs on this branch). `kvh_initial_state` and, with `vanhove = true`, `kvh_step`
+    and `kvh_gradient!` show no measurable change in time.
+  - `FibredSchurCoupling` stores internal modal arrays column-major as `(r_dim, nx)` (transposing
+    on return to preserve `(nx, r_dim)` outputs), computes the modal kinetic energy as
+    `dot(pidot_buf, pm)` without an extra `M_effs` product, updates the modal momentum with one
+    `K_effs` product (`p₁ = p₀ − (h/2) K_m (P₀ + P₁)`), and hoists the `V_r'` projections out of
+    the spatial mode loop during setup. `integrate` allocates 3 % fewer bytes on the full basis and
+    30 % fewer on a reduced rank-12 basis, with no measurable change in time.
+  - `src/diagnostics.jl` uses strided BLAS views (`F_B.Vt`) and a full-support fast path in
+    `saddle_inf_sup`, replaces dense `_canonical_J` products with an `O(n²)` block loop in
+    `caustic_margin` and a single half-size block product `Uᵀ L` plus an `O(n²)` skew-difference
+    scan in `symplecticity_defect`, returns `(det, sign)` from `_lu_det` (dropping the redundant
+    `logabsdet` call and its now-unused import), adds an in-place `_scaled_extreme_svdvals!` at the
+    consuming call sites, adds `energy_density(::LagrangianDensity, ...)` calling `derivative_v`
+    directly, reduces `normal_manifold_residual` from five `N × p` matrices to one in-place scaled
+    matrix plus a single `rank`-length buffer with `mul!`, and loops time outermost in
+    `solution_data`. For `n` between 40 and 100, `caustic_margin` allocates 34 to 47 % fewer bytes,
+    `saddle_inf_sup` 22 to 27 %, `normal_manifold_residual` 39 to 47 % and `symplecticity_defect`
+    16 to 17 %, with no measurable change in time. `solution_data` throws a `DimensionMismatch`
+    ("solution_data: state at step n has length …, expected at least …") for a state shorter than
+    `D * nx`, and an `ArgumentError` from `Base.require_one_based_indexing` for a state with offset
+    axes, in both cases before it writes.
+  - `MultisymplecticIntegratorsPlots` avoids redundant `collect` copies of 1-based `AbstractVector`
+    series across panels (normalising offset-axis vectors) and updates the `Observable` buffer in
+    place in `animate_solution`.
+
+- **A warm `residual!` of `HardConstraintLifting` and `SpatialELMAnsatz` allocates nothing, and the
+  weak-multiplier couplings and `CoMovingSplineAnsatz` repeat less work.**
+  The figures are measured in cold processes on Julia 1.13.5 with `--check-bounds=auto` and one
+  BLAS thread, over two runs per tree, against `main` at `cceed55`, on a loaded machine (load
+  average 32–46); so the times are stated as directions, with no ratio.
+  `HardConstraintLifting` stores its six coefficient-slab reduction buffers (`a`, `b`, `ca_u`,
+  `cb_u`, `cu`, `cw`) and its slab boundary values, a `SideTable` tabulated at `[0; tnodes; 1]`, in
+  `HardConstraintLiftingData`, refreshed in `slab_bottom!` and copied across caches in
+  `copy_coupling_data!`; `lifting_datum` takes an `O(1)` direct index on quadrature nodes and
+  `searchsortedlast` off them, and `lifting_end_value` leaves the spatial loop. Its warm
+  `residual!` on `TensorBSplineAnsatz` allocates `0 B`, from `5440 B` at `ncells = (2, 5)` and
+  `7168 B` at `(2, 40)` in `Float64` (`5312 B` and `6208 B` in `Float32`), and takes less time at
+  both sizes; on `NetworkAnsatz(mode = :all)` it allocates `0 B`, from `6048 B` in both element
+  types, with no measurable change in time. `SpatialELMAnsatz` tabulates the same `SideTable` in
+  `slab_bottom!`, copies it in `copy_ansatz_data!`, runs `_lift!` in
+  column-major order and reuses `a.Φ`/`a.Φx` (and `a.Φ2`/`a.Φx2`) for the trace; its warm `residual!`
+  allocates `0 B` under `Dirichlet()`, from `672 B`, and under `InflowOutflow()`, from `768 B` in
+  `Float64` and `672 B` in `Float32`, with no measurable change in time.
+  `WeakInitialCondition`, `WeakInitialAndBoundaryConditions` and `CoMovingSplineAnsatz` already
+  allocate `0 B` per `residual!` on `main`, and still do; what changes there is repeated work, with
+  no measurable change in the time of `residual!`. The weak couplings split `end_coefficients!`
+  so that `coupling_term!` computes edge values without the unused edge slopes (`end_slopes!` runs in
+  `coupling_guess!` alone), compute `lambda_bottom` once per step in `slab_bottom!` and not once per
+  residual for `SymbolicAnsatz` and `NetworkAnsatz`, drop the unused `bottom_load` work for
+  `NetworkAnsatz`, and loop in column-major order; the weak-multiplier `slab_bottom!` of
+  `SymbolicAnsatz` is the method of `TensorBSplineAnsatz`, and `HardConstraintLifting` sizes its
+  reduction buffers by dispatch. `CoMovingSplineAnsatz` loops in column-major order
+  with hoisted time factors in `slab_weak_form!`, and `top_values!` hoists the top time derivatives
+  out of the output-point loop and evaluates only the active periodic basis functions through
+  `evaluate_all!` and `basis_index`; `top_values!` takes an order of magnitude or more less time, at
+  8 and 64 cells and 23 output points. The residuals agree with `main` to round-off: the largest
+  difference is about `20 eps` relative to the largest residual entry (`HardConstraintLifting` on
+  `NetworkAnsatz`), and most configurations agree to `0`–`9 eps`.
+  `LagrangianDensity` carries the parameter names in its `Names` type parameter, so
+  `parameter_values` infers a concrete tuple with no runtime fallback on heterogeneous, reordered or
+  struct parameter containers. `field_exact` evaluates its closed form once per spatial point and not
+  `D` times; `Wave.side_data`, the `bcs` of `Wave.problem` and the `bcs` and `solutions` of
+  `VectorWave.problem` evaluate `Wave.solution_u/v/w` directly, without rebuilding the
+  `Wave.solutions` closures or chaining `vcat`; `VectorDensity` skips the quartic term when
+  `β == 0` and uses `sum(abs2, u)`. A direct call of a problem's `bcs_function` allocates less, in
+  `Float64`: `Wave.problem()` `384 B` from `672 B`, `VectorWave.problem()` `480 B` from `1824 B`,
+  `SineGordon.problem()` `384 B` from `672 B` and `LinearTransport.problem()` `672 B` from `768 B`.
+  The slab couplings and `SpatialELMAnsatz` no longer call `bcs_function` inside `residual!`; they
+  tabulate the boundary values in `slab_bottom!` once per step. `K163` in `KNOWN_ISSUES.md` records
+  the allocation that remains.
+
 - **`LowVariationalCoupling` runs the 3D3V field solve faster.** The 3D Kronecker contraction
   (`_apply_kronecker_3d!`) runs its three mode contractions as BLAS `mul!` calls over reshaped
   and viewed buffers instead of nested scalar loops. In cold processes with one BLAS thread on
@@ -1584,6 +1731,7 @@ keeping.
   version to round-off: 1D1V and 2D2V results are bitwise identical, and the 3D3V runs differ by at
   most 36 ulp of each field's maximum, in `Float32` and `Float64`. All public constructors,
   `integrate` signatures and returned history fields are unchanged.
+
 - **The network ansatz runs on AbstractNeuralNetworks 0.11 and SymbolicNeuralNetworks 0.11.** The
   bounds rise from `AbstractNeuralNetworks = "0.10"` and `SymbolicNeuralNetworks = "0.10"` to
   `"0.11"` each. The two move together, because SymbolicNeuralNetworks 0.10 requires
@@ -1972,6 +2120,12 @@ keeping.
   that resolves with it.
 
 ### Bug Fixes
+
+- **`Wave.density` preserves `Float32` element types when `m` or `β` is passed as `Float64`.**
+  `Wave.density` converts `m` and `β` to `float(typeof(params.c))` before building the symbolic
+  Lagrangian, so `Wave.density(; params = (c = 0.5f0,), m = 1.0, β = 0.5)` returns `Float32` from
+  the density and all three partial derivatives instead of promoting to `Float64`, while integer
+  `params.c` (such as `c = 1`) still accepts floating-point `m` and `β`.
 
 - **`TensorBSplineAnsatz` refuses `x_boundary = InflowOutflow()` with an `ArgumentError`, and the
   known issue K164 is closed.** The constructor throws "TensorBSplineAnsatz does not take

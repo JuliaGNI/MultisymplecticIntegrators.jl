@@ -651,4 +651,177 @@ residual_agrees(a, b, T, scale) = all(abs.(a .- b) .<= 8 * eps(T) * scale)
             @test isempty(JET.get_reports(rep))
         end
     end
+
+    @testset "Harmonic recurrence accuracy, K = 1, cache sync, and 0 B _vm_step!: $T" for T in (
+        Float32, Float64)
+        # Direct `sincos(m * k * x)` reference implementation of one symmetric step.
+        function direct_step!(s, h)
+            R = eltype(s.x)
+            K = length(s.Ac)
+            half = h / 2
+            function flow_E!(τ)
+                for p in eachindex(s.x)
+                    Ex = zero(R)
+                    Ey = s.Ey0
+                    xp = s.x[p]
+                    for m in 1:K
+                        sm, cm = sincos(m * s.k * xp)
+                        Ex += s.Exc[m] * cm + s.Exs[m] * sm
+                        Ey += s.Eyc[m] * cm + s.Eys[m] * sm
+                    end
+                    s.vx[p] += τ * Ex
+                    s.vy[p] += τ * Ey
+                end
+                s.A0 -= τ * s.Ey0
+                for m in 1:K
+                    s.Ac[m] -= τ * s.Eyc[m]
+                    s.As[m] -= τ * s.Eys[m]
+                end
+            end
+            function flow_B!(τ)
+                for m in 1:K
+                    km2 = (m * s.k)^2
+                    s.Eyc[m] += τ * km2 * s.Ac[m]
+                    s.Eys[m] += τ * km2 * s.As[m]
+                end
+            end
+            function flow_py!(τ)
+                fill!(s.cbuf, zero(R))
+                fill!(s.sbuf, zero(R))
+                j0 = zero(R)
+                for p in eachindex(s.x)
+                    wy = s.w[p] * s.vy[p]
+                    j0 += wy
+                    Bz = zero(R)
+                    xp = s.x[p]
+                    for m in 1:K
+                        km = m * s.k
+                        sm, cm = sincos(km * xp)
+                        Bz += km * (s.As[m] * cm - s.Ac[m] * sm)
+                        s.cbuf[m] += wy * cm
+                        s.sbuf[m] += wy * sm
+                    end
+                    s.vx[p] += τ * s.vy[p] * Bz
+                end
+                s.Ey0 -= τ * j0 / s.L
+                jscale = 2 * τ / s.L
+                for m in 1:K
+                    s.Eyc[m] -= jscale * s.cbuf[m]
+                    s.Eys[m] -= jscale * s.sbuf[m]
+                end
+            end
+            function flow_px!(τ)
+                fill!(s.cbuf, zero(R))
+                fill!(s.sbuf, zero(R))
+                for p in eachindex(s.x)
+                    xo = s.x[p]
+                    xn = xo + τ * s.vx[p]
+                    Ay_old = s.A0
+                    Ay_new = s.A0
+                    for m in 1:K
+                        km = m * s.k
+                        so, co = sincos(km * xo)
+                        sn, cn = sincos(km * xn)
+                        Ay_old += s.Ac[m] * co + s.As[m] * so
+                        Ay_new += s.Ac[m] * cn + s.As[m] * sn
+                        s.cbuf[m] += s.w[p] * (sn - so) / km
+                        s.sbuf[m] += s.w[p] * (co - cn) / km
+                    end
+                    s.vy[p] += Ay_old - Ay_new
+                    s.x[p] = mod(xn, s.L)
+                end
+                escale = 2 / s.L
+                for m in 1:K
+                    s.Exc[m] -= escale * s.cbuf[m]
+                    s.Exs[m] -= escale * s.sbuf[m]
+                end
+            end
+            flow_E!(half)
+            flow_B!(half)
+            flow_py!(half)
+            flow_px!(h)
+            flow_py!(half)
+            flow_B!(half)
+            flow_E!(half)
+            return nothing
+        end
+
+        # Compare multi-step trajectories and invariants against direct `sincos(m * k * x)` for
+        # minimal K = 1 and multi-harmonic K = 8 (well inside stability limit h * K * k < 2).
+        for K in (1, 8)
+            kval = K == 1 ? T(1.25) : T(0.7)
+            h = T(0.1)
+            problem = VlasovMaxwell1D2VProblem(; timespan = (T(0), T(0.5)), timestep = h,
+                k = kval, beta0 = T(2.0e-2))
+            method = VlasovMaxwellSplitting(; nmodes = K, nx = 4, nv = 4)
+            s = M._vm_setup(problem, method)
+            s_ref = deepcopy(s)
+            for _ in 1:5
+                @test M._vm_step!(s, h) === true
+                direct_step!(s_ref, h)
+            end
+            # Error source: the recurrence rounds harmonic m at most 3(m - 1)/2 eps from a
+            # correctly rounded `sincos`, and the reference's own phase `m k x` rounds by m π eps
+            # (`k L = 2π`), so a K-term field sum differs by at most about 5K eps on its coefficient
+            # scale. Four field evaluations per step and five steps add up to about 100K eps. The
+            # literal 32K eps sits below that worst case and above the measured maximum: 4e-4 eps
+            # at K = 1 and 5.4 eps (Float32) and 1.4 eps (Float64) at K = 8.
+            tol = 32 * K * eps(T)
+            @test all(isapprox.(s.x, s_ref.x; rtol = tol, atol = tol * s.L))
+            @test all(isapprox.(s.vx, s_ref.vx; rtol = tol,
+                atol = tol * max(one(T), maximum(abs, s_ref.vx))))
+            @test all(isapprox.(s.vy, s_ref.vy; rtol = tol,
+                atol = tol * max(one(T), maximum(abs, s_ref.vy))))
+            for fname in (:Ac, :As, :Eyc, :Eys, :Exc, :Exs)
+                a = getfield(s, fname)
+                b = getfield(s_ref, fname)
+                @test eltype(a) === T
+                @test all(isapprox.(a, b; rtol = tol,
+                    atol = tol * max(one(T), maximum(abs, b))))
+            end
+            Ekin, EEx, EEy, EBz, g, py = M._vm_diagnostics(s)
+            @test Ekin isa T && EEx isa T && EEy isa T && EBz isa T && g isa T && py isa T
+            r_int = integrate(problem, method)
+            assert_no_upcast(r_int, T)
+            @test maximum(r_int.gauss_residual) <= gauss_bound(r_int, problem, method)
+            @test maximum(r_int.py_residual) <= py_bound(r_int, problem, method)
+            @test relative_drift(r_int.total_energy) < 1.0e-3
+        end
+
+        # Direct mutation of `s.x` after `_vm_setup` must stay transparent to trig caching.
+        problem_mut = VlasovMaxwell1D2VProblem(;
+            timespan = (T(0), T(1)), timestep = T(0.1),
+            k = T(0.7))
+        s_mut = M._vm_setup(problem_mut, VlasovMaxwellSplitting(; nmodes = 4, nx = 2, nv = 2))
+        rng = Xoshiro(99)
+        s_mut.x .= s_mut.L .* rand(rng, length(s_mut.x))
+        M._vm_solve_gauss!(s_mut)
+        @test M._vm_gauss_residual(s_mut) <= 32 * 4 * eps(T)
+        # Verify the solved Ex modes against direct `sincos(m * k * s_mut.x[p])` (not the cache).
+        for m in 1:4
+            km = m * s_mut.k
+            rhoc = zero(T)
+            rhos = zero(T)
+            for p in eachindex(s_mut.x)
+                sm, cm = sincos(km * s_mut.x[p])
+                rhoc += s_mut.w[p] * cm
+                rhos += s_mut.w[p] * sm
+            end
+            scale = 2 / s_mut.L
+            @test isapprox(s_mut.Exc[m], -scale * rhos / km; rtol = 32 * eps(T),
+                atol = 32 * eps(T))
+            @test isapprox(s_mut.Exs[m], scale * rhoc / km; rtol = 32 * eps(T),
+                atol = 32 * eps(T))
+        end
+
+        # Warm `@allocated == 0` on `_vm_step!` through a concrete function barrier.
+        alloc_step(f::F, st::S, dt::D) where {F, S, D} = (f(st, dt); @allocated f(st, dt))
+        alloc_ctrl(f::F, v::V) where {F, V} = (f(v); @allocated f(v))
+        if Base.JLOptions().check_bounds != 1
+            prob_a = VlasovMaxwell1D2VProblem(; timespan = (T(0), T(1)), timestep = T(0.1))
+            s_a = M._vm_setup(prob_a, VlasovMaxwellSplitting(; nmodes = 6, nx = 8, nv = 8))
+            @test alloc_ctrl(collect, s_a.x) > 0
+            @test alloc_step(M._vm_step!, s_a, T(0.1)) == 0
+        end
+    end
 end
