@@ -1,8 +1,8 @@
-# The entry points of the inference and JET checks: thirteen methods — ten of the eleven pairs of an
-# ansatz and a coupling that the slab integrator accepts, with a network's two modes counted apart,
-# all but the `:last_layer` network under the hard-constraint lifting, the box scheme and the
+# The entry points of the inference and JET checks: fourteen methods — ten of the eleven pairs of
+# an ansatz and a coupling that the slab integrator accepts, with a network's two modes counted
+# apart, all but the `:last_layer` network under the hard-constraint lifting, the box scheme, the
 # method of lines of a nested symbolic chain with the derivatives of ForwardDiff and with those of
-# SymbolicNeuralNetworks — each
+# SymbolicNeuralNetworks, and the tangent bubble method of the same chain — each
 # built as a `GeometricIntegrator` at `T ∈ (Float64, Float32)` and `D ∈ (1, 2)`, unforced and
 # forced. The unforced problem is `Wave.problem` for `D = 1` and `VectorWave.problem` for `D = 2`;
 # the forced one is the manufactured problem of `manufactured.jl`, whose forcing returns a real
@@ -101,6 +101,11 @@ const QUALITY_METHODS = [
         (T, D) -> MethodOfLines(
             NestedSymbolicAnsatz(NestedSymbolicChain(PolynomialLayer(1, 2), Linear(2, D));
                 x_boundary = Free(), ncells = 4, derivatives = :symbolic),
+            fill(T(0.1), 2D)),
+    "tangent bubble" =>
+        (T, D) -> TangentBubbleMethod(
+            NestedSymbolicAnsatz(NestedSymbolicChain(PolynomialLayer(1, 2), Linear(2, D));
+                x_boundary = Free(), ncells = 4),
             fill(T(0.1), 2D))
 ]
 

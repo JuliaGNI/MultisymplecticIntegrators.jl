@@ -55,7 +55,8 @@ const TESTS = [
         "Zoom-composed ansatz" => "ansatz/zoom_composed.jl",
         "Rational-Chebyshev KvH ansatz" => "ansatz/rational_chebyshev_kvh.jl",
         "Nested symbolic ansatz" => "ansatz/nested_symbolic.jl",
-        "Moving-atom ansatz" => "ansatz/moving_atoms.jl"
+        "Moving-atom ansatz" => "ansatz/moving_atoms.jl",
+        "Tangent bubble method" => "ansatz/tangent_bubble.jl"
     ],
     "couplings" => [
         "Weak multipliers" => "couplings/weak_multipliers.jl",
