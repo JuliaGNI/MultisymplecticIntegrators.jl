@@ -78,8 +78,8 @@ function _vm_count(n::Integer, name::Symbol)
     return nothing
 end
 
-# The particles, the Fourier coefficients of the fields, the invariants `p_y(t₀)` and the two
-# deposit buffers of one run.
+# The particles, the Fourier coefficients of the fields, the invariants `p_y(t₀)`, the two
+# deposit buffers and the cached fundamental trig values `(sin(k x_p), cos(k x_p))` of one run.
 mutable struct _VMState{T <: AbstractFloat}
     x::Vector{T}
     vx::Vector{T}
@@ -96,31 +96,65 @@ mutable struct _VMState{T <: AbstractFloat}
     Exs::Vector{T}
     cbuf::Vector{T}
     sbuf::Vector{T}
+    x_cached::Vector{T}
+    sin_x::Vector{T}
+    cos_x::Vector{T}
     k::T
     L::T
 end
 
+# Angle-addition step `(sin(mθ), cos(mθ))` from `(sin((m-1)θ), cos((m-1)θ))` and `(sin θ, cos θ)`.
+@inline function _vm_next_harmonic(sm::T, cm::T, s1::T, c1::T) where {T}
+    return sm * c1 + cm * s1, cm * c1 - sm * s1
+end
+
+# Refresh cached `(sin(k x_p), cos(k x_p))` for any particle whose stored position changed outside
+# `_vm_flow_px!`.
+function _vm_sync_trig!(s::_VMState{T}) where {T}
+    (; x, x_cached, sin_x, cos_x, k) = s
+    @inbounds for p in eachindex(x)
+        xp = x[p]
+        if xp != x_cached[p]
+            sp, cp = sincos(k * xp)
+            sin_x[p] = sp
+            cos_x[p] = cp
+            x_cached[p] = xp
+        end
+    end
+    return nothing
+end
+
 # `(A_y(x), B_z(x))`.
 function _vm_potential(s::_VMState{T}, x::T) where {T}
+    (; Ac, As, k) = s
     Ay = s.A0
     Bz = zero(T)
-    @inbounds for m in eachindex(s.Ac)
-        km = m * s.k
-        sm, cm = sincos(km * x)
-        Ay += s.Ac[m] * cm + s.As[m] * sm
-        Bz += km * (s.As[m] * cm - s.Ac[m] * sm)
+    s1, c1 = sincos(k * x)
+    sm, cm = s1, c1
+    @inbounds for m in eachindex(Ac)
+        if m > 1
+            sm, cm = _vm_next_harmonic(sm, cm, s1, c1)
+        end
+        km = m * k
+        Ay += Ac[m] * cm + As[m] * sm
+        Bz += km * (As[m] * cm - Ac[m] * sm)
     end
     return Ay, Bz
 end
 
 # `(E_x(x), E_y(x))`.
 function _vm_electric(s::_VMState{T}, x::T) where {T}
+    (; Exc, Exs, Eyc, Eys, k) = s
     Ex = zero(T)
     Ey = s.Ey0
-    @inbounds for m in eachindex(s.Exc)
-        sm, cm = sincos(m * s.k * x)
-        Ex += s.Exc[m] * cm + s.Exs[m] * sm
-        Ey += s.Eyc[m] * cm + s.Eys[m] * sm
+    s1, c1 = sincos(k * x)
+    sm, cm = s1, c1
+    @inbounds for m in eachindex(Exc)
+        if m > 1
+            sm, cm = _vm_next_harmonic(sm, cm, s1, c1)
+        end
+        Ex += Exc[m] * cm + Exs[m] * sm
+        Ey += Eyc[m] * cm + Eys[m] * sm
     end
     return Ex, Ey
 end
@@ -128,19 +162,28 @@ end
 # The Fourier coefficients `(2/L) Σ w (cos, sin)(k_m x)` of the particles' charge density, in the
 # two buffers.
 function _vm_density!(s::_VMState{T}) where {T}
-    (; x, w, cbuf, sbuf, k, L) = s
-    c2 = 2 / L
-    @inbounds for m in eachindex(cbuf)
-        km = m * k
-        rc = zero(T)
-        rs = zero(T)
-        for p in eachindex(x)
-            sm, cm = sincos(km * x[p])
-            rc += w[p] * cm
-            rs += w[p] * sm
+    _vm_sync_trig!(s)
+    (; w, cbuf, sbuf, sin_x, cos_x, L) = s
+    fill!(cbuf, zero(T))
+    fill!(sbuf, zero(T))
+    K = length(cbuf)
+    @inbounds for p in eachindex(w)
+        wp = w[p]
+        s1 = sin_x[p]
+        c1 = cos_x[p]
+        sm, cm = s1, c1
+        cbuf[1] += wp * cm
+        sbuf[1] += wp * sm
+        for m in 2:K
+            sm, cm = _vm_next_harmonic(sm, cm, s1, c1)
+            cbuf[m] += wp * cm
+            sbuf[m] += wp * sm
         end
-        cbuf[m] = c2 * rc
-        sbuf[m] = c2 * rs
+    end
+    c2 = 2 / L
+    @inbounds for m in 1:K
+        cbuf[m] *= c2
+        sbuf[m] *= c2
     end
     return nothing
 end
@@ -205,12 +248,18 @@ function _vm_setup(problem::VlasovMaxwell1D2VProblem{T},
             end
         end
     end
+    sin_x = Vector{T}(undef, N)
+    cos_x = Vector{T}(undef, N)
+    @inbounds for q in eachindex(x)
+        sin_x[q], cos_x[q] = sincos(k * x[q])
+    end
     As = zeros(T, K)
     As[1] = problem.beta0 / k
     s = _VMState{T}(x, vx, vy, w, similar(x), zero(T), zeros(T, K), As, zero(T),
-        zeros(T, K), zeros(T, K), zeros(T, K), zeros(T, K), zeros(T, K), zeros(T, K), k, L)
+        zeros(T, K), zeros(T, K), zeros(T, K), zeros(T, K), zeros(T, K), zeros(T, K),
+        copy(x), sin_x, cos_x, k, L)
     @inbounds for q in eachindex(x)
-        s.py0[q] = vy[q] + first(_vm_potential(s, x[q]))
+        s.py0[q] = vy[q] + As[1] * sin_x[q]
     end
     _vm_solve_gauss!(s)
     return s
@@ -218,15 +267,26 @@ end
 
 # The exact flow of `H_E = ½ ∫ (E_x² + E_y²) dx`.
 function _vm_flow_E!(s::_VMState{T}, τ::T) where {T}
-    (; x, vx, vy, Ac, As, Eyc, Eys) = s
+    _vm_sync_trig!(s)
+    (; x, vx, vy, Ac, As, Exc, Exs, Eyc, Eys, sin_x, cos_x) = s
     Ey0 = s.Ey0
+    K = length(Ac)
     @inbounds for p in eachindex(x)
-        Ex, Ey = _vm_electric(s, x[p])
+        s1 = sin_x[p]
+        c1 = cos_x[p]
+        sm, cm = s1, c1
+        Ex = Exc[1] * cm + Exs[1] * sm
+        Ey = Ey0 + Eyc[1] * cm + Eys[1] * sm
+        for m in 2:K
+            sm, cm = _vm_next_harmonic(sm, cm, s1, c1)
+            Ex += Exc[m] * cm + Exs[m] * sm
+            Ey += Eyc[m] * cm + Eys[m] * sm
+        end
         vx[p] += τ * Ex
         vy[p] += τ * Ey
     end
     s.A0 -= τ * Ey0
-    @inbounds for m in eachindex(Ac)
+    @inbounds for m in 1:K
         Ac[m] -= τ * Eyc[m]
         As[m] -= τ * Eys[m]
     end
@@ -246,17 +306,24 @@ end
 
 # The exact flow of `H_{p_y} = ½ Σ w (p_y - A_y(x))²`, along which `x`, `v_y` and `A_y` are fixed.
 function _vm_flow_py!(s::_VMState{T}, τ::T) where {T}
-    (; x, vx, vy, w, Ac, As, Eyc, Eys, cbuf, sbuf, k, L) = s
+    _vm_sync_trig!(s)
+    (; x, vx, vy, w, Ac, As, Eyc, Eys, cbuf, sbuf, sin_x, cos_x, k, L) = s
     fill!(cbuf, zero(T))
     fill!(sbuf, zero(T))
     j0 = zero(T)
+    K = length(cbuf)
     @inbounds for p in eachindex(x)
         wy = w[p] * vy[p]
         j0 += wy
-        Bz = zero(T)
-        for m in eachindex(cbuf)
+        s1 = sin_x[p]
+        c1 = cos_x[p]
+        sm, cm = s1, c1
+        Bz = k * (As[1] * cm - Ac[1] * sm)
+        cbuf[1] += wy * cm
+        sbuf[1] += wy * sm
+        for m in 2:K
+            sm, cm = _vm_next_harmonic(sm, cm, s1, c1)
             km = m * k
-            sm, cm = sincos(km * x[p])
             Bz += km * (As[m] * cm - Ac[m] * sm)
             cbuf[m] += wy * cm
             sbuf[m] += wy * sm
@@ -265,7 +332,7 @@ function _vm_flow_py!(s::_VMState{T}, τ::T) where {T}
     end
     s.Ey0 -= τ * j0 / L
     jscale = 2 * τ / L
-    @inbounds for m in eachindex(Eyc)
+    @inbounds for m in 1:K
         Eyc[m] -= jscale * cbuf[m]
         Eys[m] -= jscale * sbuf[m]
     end
@@ -278,33 +345,47 @@ end
 # Returns `false`, before it moves the particle, at the first `x'` whose highest phase
 # `k_K x'` is not finite.
 function _vm_flow_px!(s::_VMState{T}, τ::T) where {T}
-    (; x, vx, vy, w, Ac, As, Exc, Exs, cbuf, sbuf, k, L) = s
+    _vm_sync_trig!(s)
+    (; x, vx, vy, w, Ac, As, Exc, Exs, cbuf, sbuf, x_cached, sin_x, cos_x, k, L) = s
     fill!(cbuf, zero(T))
     fill!(sbuf, zero(T))
     A0 = s.A0
-    kK = length(cbuf) * k
+    K = length(cbuf)
+    kK = K * k
     @inbounds for p in eachindex(x)
         xo = x[p]
         xn = xo + τ * vx[p]
         isfinite(kK * xn) || return false
-        Ay_old = A0
-        Ay_new = A0
-        for m in eachindex(cbuf)
-            km = m * k
-            so, co = sincos(km * xo)
-            sn, cn = sincos(km * xn)
+        x_mod = mod(xn, L)
+        s1o = sin_x[p]
+        c1o = cos_x[p]
+        s1n, c1n = sincos(k * x_mod)
+        wp = w[p]
+        so, co = s1o, c1o
+        sn, cn = s1n, c1n
+        Ay_old = A0 + Ac[1] * co + As[1] * so
+        Ay_new = A0 + Ac[1] * cn + As[1] * sn
+        cbuf[1] += wp * (sn - so)
+        sbuf[1] += wp * (co - cn)
+        for m in 2:K
+            so, co = _vm_next_harmonic(so, co, s1o, c1o)
+            sn, cn = _vm_next_harmonic(sn, cn, s1n, c1n)
             Ay_old += Ac[m] * co + As[m] * so
             Ay_new += Ac[m] * cn + As[m] * sn
-            cbuf[m] += w[p] * (sn - so) / km
-            sbuf[m] += w[p] * (co - cn) / km
+            cbuf[m] += wp * (sn - so)
+            sbuf[m] += wp * (co - cn)
         end
         vy[p] += Ay_old - Ay_new
-        x[p] = mod(xn, L)
+        x[p] = x_mod
+        x_cached[p] = x_mod
+        sin_x[p] = s1n
+        cos_x[p] = c1n
     end
     escale = 2 / L
-    @inbounds for m in eachindex(Exc)
-        Exc[m] -= escale * cbuf[m]
-        Exs[m] -= escale * sbuf[m]
+    @inbounds for m in 1:K
+        scale_m = escale / (m * k)
+        Exc[m] -= scale_m * cbuf[m]
+        Exs[m] -= scale_m * sbuf[m]
     end
     return true
 end
@@ -331,17 +412,43 @@ end
 
 # The kinetic, `E_x`, `E_y` and `B_z` energies, the Gauss residual and the `p_y` residual.
 function _vm_diagnostics(s::_VMState{T}) where {T}
-    (; x, vx, vy, w, py0, Ac, As, Eyc, Eys, Exc, Exs, k, L) = s
+    _vm_sync_trig!(s)
+    (; x, vx, vy, w, py0, Ac, As, Eyc, Eys, Exc, Exs, cbuf, sbuf, sin_x, cos_x, k, L) = s
+    fill!(cbuf, zero(T))
+    fill!(sbuf, zero(T))
+    A0 = s.A0
+    K = length(Ac)
     Ekin = zero(T)
     py_res = zero(T)
     @inbounds for p in eachindex(x)
-        Ekin += w[p] * (vx[p]^2 + vy[p]^2) / 2
-        py_res = max(py_res, abs(vy[p] + first(_vm_potential(s, x[p])) - py0[p]))
+        wp = w[p]
+        Ekin += wp * (vx[p]^2 + vy[p]^2) / 2
+        s1 = sin_x[p]
+        c1 = cos_x[p]
+        sm, cm = s1, c1
+        Ay = A0 + Ac[1] * cm + As[1] * sm
+        cbuf[1] += wp * cm
+        sbuf[1] += wp * sm
+        for m in 2:K
+            sm, cm = _vm_next_harmonic(sm, cm, s1, c1)
+            Ay += Ac[m] * cm + As[m] * sm
+            cbuf[m] += wp * cm
+            sbuf[m] += wp * sm
+        end
+        py_res = max(py_res, abs(vy[p] + Ay - py0[p]))
     end
+    c2 = 2 / L
     sx = zero(T)
     sy = zero(T)
     sbz = zero(T)
-    @inbounds for m in eachindex(Ac)
+    g = zero(T)
+    @inbounds for m in 1:K
+        km = m * k
+        rhoc = c2 * cbuf[m]
+        rhos = c2 * sbuf[m]
+        cbuf[m] = rhoc
+        sbuf[m] = rhos
+        g = max(g, abs(km * Exs[m] - rhoc), abs(-km * Exc[m] - rhos))
         sx += Exc[m]^2 + Exs[m]^2
         sy += Eyc[m]^2 + Eys[m]^2
         sbz += (m * k)^2 * (Ac[m]^2 + As[m]^2)
@@ -349,7 +456,7 @@ function _vm_diagnostics(s::_VMState{T}) where {T}
     EEx = L / 4 * sx
     EEy = L / 2 * s.Ey0^2 + L / 4 * sy
     EBz = L / 4 * sbz
-    return Ekin, EEx, EEy, EBz, _vm_gauss_residual(s), py_res
+    return Ekin, EEx, EEy, EBz, g, py_res
 end
 
 """
