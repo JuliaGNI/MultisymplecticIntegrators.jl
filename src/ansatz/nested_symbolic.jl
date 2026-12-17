@@ -227,13 +227,36 @@ function nested_field(::Free, ansatz::NestedSymbolicAnsatz, ps, x, span)
 end
 
 function nested_field(boundary::Dirichlet, ansatz::NestedSymbolicAnsatz, ps, x, span)
-    input, _, bubble, _ = nested_embedding(boundary, ansatz, x, span)
+    input, bubble = nested_input(boundary, ansatz, x, span)
     return bubble .* ansatz.chain(input, ps)
 end
 
 function nested_field(boundary::Periodic, ansatz::NestedSymbolicAnsatz, ps, x, span)
-    features, _, _, _ = nested_embedding(boundary, ansatz, x, span)
-    return ansatz.chain(features, ps)
+    return ansatz.chain(nested_input(boundary, ansatz, x, span), ps)
+end
+
+"""
+    nested_input(x_boundary, ansatz, x, span)
+
+The chain's input at `x` on `span = (a, b)`, without its derivative in `x`: `(input, B)` for
+`Dirichlet()`, with the bubble `B` of the field `u = B chain(input)`, and the features alone for
+`Periodic()`.
+"""
+function nested_input(::Dirichlet, ::NestedSymbolicAnsatz, x, span)
+    a, b = span
+    len = b - a
+    bubble = 4 * (x - a) * (b - x) / len^2
+    ξ = 2 * (x - a) / len - 1
+    return [ξ], bubble
+end
+
+function nested_input(::Periodic, ansatz::NestedSymbolicAnsatz, x, span)
+    a, b = span
+    φ = 2 * oftype(x, π) * (x - a) / (b - a)
+    K = length(ansatz.modes)
+    return [isodd(i) ? cos(ansatz.modes[(i + 1) ÷ 2] * φ) :
+            sin(ansatz.modes[i ÷ 2] * φ)
+            for i in 1:(2K)]
 end
 
 """
@@ -251,23 +274,20 @@ function nested_embedding(::Free, ::NestedSymbolicAnsatz, x, span)
     return [x], [one(x)], one(x), zero(x)
 end
 
-function nested_embedding(::Dirichlet, ::NestedSymbolicAnsatz, x, span)
+function nested_embedding(boundary::Dirichlet, ansatz::NestedSymbolicAnsatz, x, span)
+    input, bubble = nested_input(boundary, ansatz, x, span)
     a, b = span
     len = b - a
-    bubble = 4 * (x - a) * (b - x) / len^2
     slope = 4 * (a + b - 2 * x) / len^2
-    ξ = 2 * (x - a) / len - 1
-    return [ξ], [2 / len + zero(x)], bubble, slope
+    return input, [2 / len + zero(x)], bubble, slope
 end
 
-function nested_embedding(::Periodic, ansatz::NestedSymbolicAnsatz, x, span)
+function nested_embedding(boundary::Periodic, ansatz::NestedSymbolicAnsatz, x, span)
+    features = nested_input(boundary, ansatz, x, span)
     a, b = span
     φ = 2 * oftype(x, π) * (x - a) / (b - a)
     φ′ = 2 * oftype(x, π) / (b - a)
     K = length(ansatz.modes)
-    features = [isodd(i) ? cos(ansatz.modes[(i + 1) ÷ 2] * φ) :
-                sin(ansatz.modes[i ÷ 2] * φ)
-                for i in 1:(2K)]
     slopes = [isodd(i) ?
               -ansatz.modes[(i + 1) ÷ 2] * sin(ansatz.modes[(i + 1) ÷ 2] * φ) * φ′ :
               ansatz.modes[i ÷ 2] * cos(ansatz.modes[i ÷ 2] * φ) * φ′

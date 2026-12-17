@@ -4,10 +4,11 @@
 # and the Airy layer, fitted and anchored. Beside them the discrete action against its definition,
 # the guards, the fits of a chain without and with a linear block, the status that a step returns
 # and the kink under `on_failure = :error`, the quality entries on the forced problem, the
-# embeddings, the composite rule, and the Pareto record of the three cases. Last, the symbolic
-# derivatives, `derivatives = :symbolic`: the selection, the build of the kernels, the node state,
-# the tangent map and the step equation against those of ForwardDiff, the three cases, the
-# round-off bound, the gauge check and a point outside a function's domain.
+# embeddings and the allocations of their field, the composite rule, and the Pareto record of the
+# three cases. Last, the symbolic derivatives, `derivatives = :symbolic`: the selection, the build
+# of the kernels, the node state, the tangent map and the step equation against those of
+# ForwardDiff, the three cases, the round-off bound, the gauge check and a point outside a
+# function's domain.
 
 using AbstractNeuralNetworks: Affine, DictionaryLayer, Linear, NestedSymbolicChain,
                               NeuralNetwork,
@@ -795,6 +796,45 @@ end
         bubble = 4 * (x - 0.5) * (2.0 - x) / 1.5^2
         @test only(MSI.nested_field(kink, unflatten(klayout, [0.7, 0.2]), x, span)) ≈
               bubble * 4atan(exp(0.7ξ + 0.2)) atol = 16eps()
+    end
+end
+
+# The bytes that one call of `f` allocates, measured after a first call and with the collector off.
+function call_allocations(f::F, ansatz::A, ps::P, x::X, span::S) where {F, A, P, X, S}
+    f(ansatz, ps, x, span)
+    GC.enable(false)
+    try
+        return @allocated f(ansatz, ps, x, span)
+    finally
+        GC.enable(true)
+    end
+end
+
+@testset "The field allocates what the chain at its input allocates, T = $T" for T in (
+    Float64, Float32)
+    # the field of the default selection computes the chain's input and, for Dirichlet(), the
+    # bubble, and none of the slopes that the symbolic kernels read
+    span = (T(0.5), T(2))
+    x = ForwardDiff.Dual{Nothing}(T(0.7), one(T), zero(T))
+    function dirichlet_reference(ansatz, ps, x, span)
+        input, bubble = MSI.nested_input(ansatz.x_boundary, ansatz, x, span)
+        return bubble .* ansatz.chain(input, ps)
+    end
+    function periodic_reference(ansatz, ps, x, span)
+        return ansatz.chain(MSI.nested_input(ansatz.x_boundary, ansatz, x, span), ps)
+    end
+    cases = (
+        ("Dirichlet()",
+            NestedSymbolicAnsatz(kink_chain(); x_boundary = Dirichlet(), ncells = 4),
+            dirichlet_reference),
+        ("Periodic(), modes = (1, 3)", periodic_ansatz(), periodic_reference))
+    @testset "$name" for (name, ansatz, reference) in cases
+        ps = params(NeuralNetwork(ansatz.chain, T))
+        u = MSI.nested_field(ansatz, ps, x, span)
+        @test u == reference(ansatz, ps, x, span)
+        @test eltype(u) === typeof(x)
+        @test call_allocations(MSI.nested_field, ansatz, ps, x, span) ≤
+              call_allocations(reference, ansatz, ps, x, span)
     end
 end
 
