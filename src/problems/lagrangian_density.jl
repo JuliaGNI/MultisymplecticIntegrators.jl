@@ -27,7 +27,7 @@ d(0.0, 1.0, 0.0, (c = 0.5,))   # the density, with the parameters named
 d.∂v(0.0, 1.0, 0.0, 0.5)       # ∂L/∂v, with the values in argument order
 ```
 """
-struct LagrangianDensity{LT, UT, VT, WT, NT, PT}
+struct LagrangianDensity{LT, UT, VT, WT, NT, PT, Names}
     L::LT
     ∂u::UT
     ∂v::VT
@@ -35,6 +35,12 @@ struct LagrangianDensity{LT, UT, VT, WT, NT, PT}
     names::NT
     params::PT
     linear::Bool
+    function LagrangianDensity(L::LT, ∂u::UT, ∂v::VT, ∂w::WT, names::NT, params::PT,
+            linear::Bool) where {LT, UT, VT, WT, NT, PT}
+        name_tuple = Tuple(Symbol(n) for n in names)
+        return new{LT, UT, VT, WT, NT, PT, name_tuple}(
+            L, ∂u, ∂v, ∂w, names, params, linear)
+    end
 end
 
 function LagrangianDensity(L, ∂u, ∂v, ∂w, names, params)
@@ -71,21 +77,19 @@ is_linear_density(density::LagrangianDensity) = density.linear
 is_linear_density(::Any) = false
 
 """
-The values of `params` in the order of the density's built functions.
-
-When the names of the default parameters are the density's `names`, in their order, the type of
-the defaults fixes that order for the compiler; otherwise each name is looked up in `params`.
+The values of `params` in the order of the density's built functions, resolved statically from the
+`Names` type parameter.
 """
 @inline function parameter_values(
-        density::LagrangianDensity{LT, UT, VT, WT, NT, PT}, params::NamedTuple) where {
-        LT, UT, VT, WT, NT, PT <: NamedTuple}
-    density.names === fieldnames(PT) ||
-        return map(name -> getfield(params, name), density.names)
-    return Tuple(NamedTuple{fieldnames(PT)}(params))
+        ::LagrangianDensity{LT, UT, VT, WT, NT, PT, Names}, params::NamedTuple) where {
+        LT, UT, VT, WT, NT, PT, Names}
+    return Tuple(NamedTuple{Names}(params))
 end
 
-@inline function parameter_values(density::LagrangianDensity, params)
-    return map(name -> getfield(params, name), density.names)
+@inline function parameter_values(
+        ::LagrangianDensity{LT, UT, VT, WT, NT, PT, Names}, params) where {
+        LT, UT, VT, WT, NT, PT, Names}
+    return ntuple(i -> getfield(params, Names[i]), Val(length(Names)))
 end
 
 """

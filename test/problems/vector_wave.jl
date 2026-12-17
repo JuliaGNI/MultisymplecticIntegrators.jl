@@ -120,4 +120,93 @@ include("../helpers/testsetup.jl")
         @test energy isa T
         @test energy > zero(T)
     end
+
+    @testset "Float32 Wave.density type preservation and direct BCs" begin
+        # Float64 m and β are converted to float(typeof(params.c)) so Float32 inputs stay Float32
+        for (m, β) in ((1.0, 0.5), (1.0, 0.0), (0.0, 0.5), (1.7, 0.0), (1.7, 0.5))
+            d32 = Wave.density(; params = (c = 0.5f0,), m = m, β = β)
+            u, v, w = 0.3f0, 0.7f0, -0.2f0
+            val = d32(u, v, w)
+            du = derivative_u(d32, u, v, w)
+            dv = derivative_v(d32, u, v, w)
+            dw = derivative_w(d32, u, v, w)
+            @test val isa Float32
+            @test du isa Float32
+            @test dv isa Float32
+            @test dw isa Float32
+            m32, β32 = Float32(m), Float32(β)
+            @test val ≈ v^2 / 2 - 0.25f0 * w^2 / 2 - m32^2 * u^2 / 2 - β32 * u^4 / 4 rtol = 8 *
+                                                                                            eps(Float32)
+            @test du ≈ -m32^2 * u - β32 * u^3 rtol = 8 * eps(Float32)
+            @test dv ≈ v rtol = 8 * eps(Float32)
+            @test dw ≈ -0.25f0 * w rtol = 8 * eps(Float32)
+        end
+        # Integer params.c widens via float(typeof(params.c)) so Float64 m and β do not throw InexactError
+        for c_int in (1, Int32(1))
+            for (m, β) in ((0.5, 0.0), (0.5, 0.25))
+                di = Wave.density(; params = (c = c_int,), m = m, β = β)
+                u, v, w = 0.3, 0.7, -0.2
+                @test di(u, v, w) ≈ v^2 / 2 - w^2 / 2 - m^2 * u^2 / 2 - β * u^4 / 4 rtol = 8 *
+                                                                                           eps(Float64)
+                @test derivative_u(di, u, v, w) ≈ -m^2 * u - β * u^3 rtol = 8 *
+                                                                            eps(Float64)
+                @test derivative_v(di, u, v, w) ≈ v rtol = 8 * eps(Float64)
+                @test derivative_w(di, u, v, w) ≈ -w rtol = 8 * eps(Float64)
+            end
+        end
+        # Wave.side_data and VectorWave bcs/solutions preserve element types in Float32 and Float64
+        for T in (Float32, Float64)
+            wp = Wave.problem(
+                T = T, D = 2, timespan = (zero(T), T(0.2)), timestep = T(0.1),
+                xspan = (T(0.1), T(0.9)), xstep = T(0.2))
+            sd = Wave.side_data(T(0.15), xspan(wp), wp.params, 2)
+            @test sd.left.u isa Vector{T} && length(sd.left.u) == 2
+            @test sd.left.u[1] == sd.left.u[2]
+            @test sd.left.u[1] ≈ Wave.solution_u(T(0.15), T(0.1), wp.params) rtol = 8 *
+                                                                                    eps(T)
+            @test sd.right.v[1] ≈ Wave.solution_v(T(0.15), T(0.9), wp.params) rtol = 8 *
+                                                                                     eps(T)
+            @test sd.right.w[1] ≈ Wave.solution_w(T(0.15), T(0.9), wp.params) rtol = 8 *
+                                                                                     eps(T)
+
+            vwp = VectorWave.problem(
+                T = T, timespan = (zero(T), T(0.2)), timestep = T(0.1),
+                xspan = (T(0.1), T(0.9)), xstep = T(0.2))
+            bcs = vwp.bcs_function(T(0.15), vwp.params)
+            for i in 1:2
+                pi = VectorWave.component_parameters(vwp.params, i)
+                @test bcs.left.u isa Vector{T} && bcs.right.w isa Vector{T}
+                @test bcs.left.u[i] ≈ Wave.solution_u(T(0.15), T(0.1), pi) rtol = 8 * eps(T)
+                @test bcs.left.v[i] ≈ Wave.solution_v(T(0.15), T(0.1), pi) rtol = 8 * eps(T)
+                @test bcs.right.u[i] ≈ Wave.solution_u(T(0.15), T(0.9), pi) rtol = 8 *
+                                                                                   eps(T)
+                @test bcs.right.w[i] ≈ Wave.solution_w(T(0.15), T(0.9), pi) rtol = 8 *
+                                                                                   eps(T)
+            end
+            @test Base.return_types(vwp.solutions.u, Tuple{T, T, typeof(vwp.params)}) ==
+                  Any[Vector{T}]
+            @test Base.return_types(vwp.solutions.u, Tuple{
+                T, Vector{T}, typeof(vwp.params)}) == Any[Vector{T}]
+
+            # VectorDensity with β = 0 and β != 0 on NTuple{2, T} inputs
+            for βv in (zero(T), T(0.5))
+                vd = VectorWave.vector_density(; params = (c = T(0.5),), m = T(0.7), β = βv, D = 2)
+                u_t = (T(0.3), T(-0.5))
+                v_t = (T(0.2), T(0.4))
+                w_t = (T(-0.1), T(0.6))
+                lv = vd(u_t, v_t, w_t, (c = T(0.5),))
+                dv = VectorWave.derivatives(vd, u_t, v_t, w_t, (c = T(0.5),))
+                @test lv isa T
+                @test dv.u isa NTuple{2, T} && dv.v isa NTuple{2, T} &&
+                      dv.w isa NTuple{2, T}
+                r² = u_t[1]^2 + u_t[2]^2
+                lv_want = (v_t[1]^2 + v_t[2]^2) / 2 -
+                          T(0.5)^2 * (w_t[1]^2 + w_t[2]^2) / 2 -
+                          T(0.7)^2 * r² / 2 - βv * r²^2 / 4
+                @test lv ≈ lv_want rtol = 8 * eps(T)
+                @test dv.u[1] ≈ -T(0.7)^2 * u_t[1] - βv * r² * u_t[1] rtol = 8 * eps(T)
+                @test dv.u[2] ≈ -T(0.7)^2 * u_t[2] - βv * r² * u_t[2] rtol = 8 * eps(T)
+            end
+        end
+    end
 end

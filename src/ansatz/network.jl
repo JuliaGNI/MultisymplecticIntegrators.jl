@@ -557,7 +557,6 @@ struct NetworkSlab{ST, T, A <: NetworkAnsatz{T}, P}
     top_J::Array{ST, 3}
     left_J::Array{ST, 3}
     right_J::Array{ST, 3}
-    lambda_bottom::Matrix{ST}
     lambda_top::Matrix{ST}
     mu_left::Matrix{ST}
     mu_right::Matrix{ST}
@@ -596,7 +595,7 @@ function ansatz_data(a::NetworkAnsatz{T}, problem::LagrangianPDEProblem,
         zeros(ST, qxt, D), zeros(ST, qxt, D), zeros(ST, qtt, D), zeros(ST, qtt, D),
         zeros(ST, qxt, D, nf), zeros(ST, qxt, D, nf), zeros(ST, qtt, D, nf),
         zeros(ST, qtt, D, nf),
-        zeros(ST, qxt, D), zeros(ST, qxt, D), zeros(ST, qtt, D), zeros(ST, qtt, D),
+        zeros(ST, qxt, D), zeros(ST, qtt, D), zeros(ST, qtt, D),
         tabulation, trace_tabulation,
         NetworkPoints(collect(T, xgrid(problem))),
         NetworkPoints(collect(T, trace_tabulation.space.node)),

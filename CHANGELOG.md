@@ -384,6 +384,15 @@ keeping.
   - The tests that read SimpleSolvers' Jacobian of a default-built solver take `jacobian_of`, and
     the unused imports of `jacobian!` and `jacobianmatrix` go, which removes K103.
 
+- **`transform_field!` of `SpatialELMAnsatz` lifts its field only at tabulated times, and
+  `SymbolicSlab` and `NetworkSlab` lose their field `lambda_bottom`.** Under `Dirichlet` and
+  `InflowOutflow`, a normalised time other than 0, 1 and the time nodes of the ansatz's rule now
+  raises an `ArgumentError`, where `main` called `bcs_function` at that time. The integrator
+  evaluates only at the tabulated times, so a run is unchanged; a direct call at another time is
+  the one that sees it. `HardConstraintLifting` keeps its `bcs_function` path off the tabulated
+  times. `lambda_bottom` of the two slabs, which nothing read, is gone; the weak-multiplier coupling
+  keeps its own in its work buffers. Both are internal API.
+
 ### New Features
 
 - **`MovingAtomAnsatz`, a few moving atoms as a second ansatz of `MethodOfLines`.**
@@ -1556,6 +1565,52 @@ keeping.
 
 ### Changed
 
+- **A warm `residual!` of `HardConstraintLifting` and `SpatialELMAnsatz` allocates nothing, and the
+  weak-multiplier couplings and `CoMovingSplineAnsatz` repeat less work.**
+  The figures are measured in cold processes on Julia 1.13.5 with `--check-bounds=auto` and one
+  BLAS thread, over two runs per tree, against `main` at `cceed55`, on a loaded machine (load
+  average 32–46); so the times are stated as directions, with no ratio.
+  `HardConstraintLifting` stores its six coefficient-slab reduction buffers (`a`, `b`, `ca_u`,
+  `cb_u`, `cu`, `cw`) and its slab boundary values, a `SideTable` tabulated at `[0; tnodes; 1]`, in
+  `HardConstraintLiftingData`, refreshed in `slab_bottom!` and copied across caches in
+  `copy_coupling_data!`; `lifting_datum` takes an `O(1)` direct index on quadrature nodes and
+  `searchsortedlast` off them, and `lifting_end_value` leaves the spatial loop. Its warm
+  `residual!` on `TensorBSplineAnsatz` allocates `0 B`, from `5440 B` at `ncells = (2, 5)` and
+  `7168 B` at `(2, 40)` in `Float64` (`5312 B` and `6208 B` in `Float32`), and takes less time at
+  both sizes; on `NetworkAnsatz(mode = :all)` it allocates `0 B`, from `6048 B` in both element
+  types, with no measurable change in time. `SpatialELMAnsatz` tabulates the same `SideTable` in
+  `slab_bottom!`, copies it in `copy_ansatz_data!`, runs `_lift!` in
+  column-major order and reuses `a.Φ`/`a.Φx` (and `a.Φ2`/`a.Φx2`) for the trace; its warm `residual!`
+  allocates `0 B` under `Dirichlet()`, from `672 B`, and under `InflowOutflow()`, from `768 B` in
+  `Float64` and `672 B` in `Float32`, with no measurable change in time.
+  `WeakInitialCondition`, `WeakInitialAndBoundaryConditions` and `CoMovingSplineAnsatz` already
+  allocate `0 B` per `residual!` on `main`, and still do; what changes there is repeated work, with
+  no measurable change in the time of `residual!`. The weak couplings split `end_coefficients!`
+  so that `coupling_term!` computes edge values without the unused edge slopes (`end_slopes!` runs in
+  `coupling_guess!` alone), compute `lambda_bottom` once per step in `slab_bottom!` and not once per
+  residual for `SymbolicAnsatz` and `NetworkAnsatz`, drop the unused `bottom_load` work for
+  `NetworkAnsatz`, and loop in column-major order; the weak-multiplier `slab_bottom!` of
+  `SymbolicAnsatz` is the method of `TensorBSplineAnsatz`, and `HardConstraintLifting` sizes its
+  reduction buffers by dispatch. `CoMovingSplineAnsatz` loops in column-major order
+  with hoisted time factors in `slab_weak_form!`, and `top_values!` hoists the top time derivatives
+  out of the output-point loop and evaluates only the active periodic basis functions through
+  `evaluate_all!` and `basis_index`; `top_values!` takes an order of magnitude or more less time, at
+  8 and 64 cells and 23 output points. The residuals agree with `main` to round-off: the largest
+  difference is about `20 eps` relative to the largest residual entry (`HardConstraintLifting` on
+  `NetworkAnsatz`), and most configurations agree to `0`–`9 eps`.
+  `LagrangianDensity` carries the parameter names in its `Names` type parameter, so
+  `parameter_values` infers a concrete tuple with no runtime fallback on heterogeneous, reordered or
+  struct parameter containers. `field_exact` evaluates its closed form once per spatial point and not
+  `D` times; `Wave.side_data`, the `bcs` of `Wave.problem` and the `bcs` and `solutions` of
+  `VectorWave.problem` evaluate `Wave.solution_u/v/w` directly, without rebuilding the
+  `Wave.solutions` closures or chaining `vcat`; `VectorDensity` skips the quartic term when
+  `β == 0` and uses `sum(abs2, u)`. A direct call of a problem's `bcs_function` allocates less, in
+  `Float64`: `Wave.problem()` `384 B` from `672 B`, `VectorWave.problem()` `480 B` from `1824 B`,
+  `SineGordon.problem()` `384 B` from `672 B` and `LinearTransport.problem()` `672 B` from `768 B`.
+  The slab couplings and `SpatialELMAnsatz` no longer call `bcs_function` inside `residual!`; they
+  tabulate the boundary values in `slab_bottom!` once per step. `K163` in `KNOWN_ISSUES.md` records
+  the allocation that remains.
+
 - **`LowVariationalCoupling` runs the 3D3V field solve faster.** The 3D Kronecker contraction
   (`_apply_kronecker_3d!`) runs its three mode contractions as BLAS `mul!` calls over reshaped
   and viewed buffers instead of nested scalar loops. In cold processes with one BLAS thread on
@@ -1963,6 +2018,12 @@ keeping.
   that resolves with it.
 
 ### Bug Fixes
+
+- **`Wave.density` preserves `Float32` element types when `m` or `β` is passed as `Float64`.**
+  `Wave.density` converts `m` and `β` to `float(typeof(params.c))` before building the symbolic
+  Lagrangian, so `Wave.density(; params = (c = 0.5f0,), m = 1.0, β = 0.5)` returns `Float32` from
+  the density and all three partial derivatives instead of promoting to `Float64`, while integer
+  `params.c` (such as `c = 1`) still accepts floating-point `m` and `β`.
 
 - **`TensorBSplineAnsatz` refuses `x_boundary = InflowOutflow()` with an `ArgumentError`, and the
   known issue K164 is closed.** The constructor throws "TensorBSplineAnsatz does not take
