@@ -21,7 +21,7 @@ of `-c² ∂² + ω_μ² (x_μ - x̄_μ)²` at zero, and `ω_μ = 0` is no trap 
 concrete `AbstractFloat` other than `Float16`. The density is polynomial in `u` and quadratic in
 `∇u` and `u_t`, so that an ansatz of separable form evaluates its integrals through
 one-dimensional contractions. The problem carries no initial data: the initial state is the
-ansatz's, as [`VariationalFTTAnsatz`](@ref) holds it.
+ansatz's, as [`VariationalFTTAnsatz`](@ref) and [`ZoomComposedAnsatz`](@ref) hold it.
 
 Throws an `ArgumentError` for a `T` that is not a concrete float or is `Float16`, for an empty
 `xspan` or one that is not a tuple, for a side or a time span that is not finite or not increasing,

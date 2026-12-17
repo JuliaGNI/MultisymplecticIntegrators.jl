@@ -574,7 +574,7 @@ keeping.
   `−½ Σ_μ (ω_μ² (x_μ − x̄_μ)² − c ω_μ) u²` to the density, centred on the box; the shift `c ω_μ`
   puts the ground level of the trap's oscillator at zero for every `c`. `parameters` returns
   `(c, m, β, trap)`; the defaults are the periodic box with no trap, so a problem built without the
-  new keywords has the fields and the action it had. `integrate` refuses a `VariationalFTTAnsatz` on
+  new keywords has the action it had. `integrate` refuses a `VariationalFTTAnsatz` on
   a Dirichlet box or with a nonzero trap. `ZoomComposedAnsatz(q₀, q̇₀; nq, width, zoom_max = 0.82,
   inertia = 2e-3)` composes, on each axis of a Dirichlet box of one or two dimensions, a warp that
   fixes both sides and refines the resolution around a moving centre with a sine series in the

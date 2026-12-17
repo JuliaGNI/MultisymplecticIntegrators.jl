@@ -226,7 +226,8 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         ansatz = ZoomComposedAnsatz(q, q̇; nq = 16, width = T(0.9), inertia = T(2e-3))
         L, E = zoom_lagrangian(problem, ansatz, q, q̇)
         L_ref, E_ref = pullback_sum(problem, 4, 16, T(0.9), T(0.82), T(2e-3), q, q̇)
-        # The Float32 bound is the Float64 bound times eps(Float32) / eps(Float64), rounded up.
+        # The Float32 bound is the Float64 bound times eps(Float32) / eps(Float64), 5.4e-4,
+        # rounded down to one digit.
         rtol = T === Float64 ? 1e-12 : 5e-4
         @test L ≈ L_ref rtol=rtol
         @test E ≈ E_ref rtol=rtol
