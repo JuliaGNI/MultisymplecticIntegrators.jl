@@ -447,14 +447,26 @@ function _vm_diagnostics(s::_VMState{T}) where {T}
     return Ekin, EEx, EEy, EBz, g, py_res
 end
 
+# Validate `diagnostics_every`: an integer `≥ 0`, not a `Bool`, and at most `typemax(Int)`.
+function _vm_diagnostics_every(n::Integer)
+    n isa Bool &&
+        throw(ArgumentError("diagnostics_every must be an integer, not a Bool, got $n"))
+    n ≥ 0 || throw(ArgumentError("diagnostics_every must be ≥ 0, got $n"))
+    n ≤ typemax(Int) ||
+        throw(ArgumentError("diagnostics_every must be ≤ typemax(Int), got $n"))
+    return Int(n)
+end
+
 """
-    integrate(problem::VlasovMaxwell1D2VProblem, method::VlasovMaxwellSplitting)
+    integrate(problem::VlasovMaxwell1D2VProblem, method::VlasovMaxwellSplitting;
+        diagnostics_every::Integer = 1)
 
 Integrate `problem` over its `timespan` with `ntimesteps` steps of its `timestep`, each one
 symmetric step of the exact Hamiltonian splitting of `method`, and return the histories, one entry
-per time, and the final particles:
+per diagnostic time, and the final particles:
 
-- `times`: `t₀ + n h` for `n = 0, …, nsteps`.
+- `times`: `t₀ + n h` at step `0`, multiples of `diagnostics_every` and `nsteps` when
+  `diagnostics_every ≥ 1`, and empty `Vector{T}()` when `diagnostics_every == 0`.
 - `kinetic_energy`: `½ Σ w (v_x² + v_y²)`.
 - `Ex_energy`: `(L/4) Σ (E^c_{x,m}² + E^s_{x,m}²)`.
 - `Ey_energy`: `(L/2) E_{y,0}² + (L/4) Σ (E^c_{y,m}² + E^s_{y,m}²)`.
@@ -467,18 +479,24 @@ per time, and the final particles:
 - `velocities`: the final velocities, a `2 × N` matrix of rows `v_x` and `v_y`.
 - `weights`: the particle weights, each `L/N`.
 
-A highest wave number `nmodes * k` that is not finite throws an `ArgumentError`, and so does a
-step after which the state is not finite; that error names the step. A finite state whose energy
-overflows gives `Inf` or `NaN` in the histories and throws no error.
+When `diagnostics_every == 0`, no diagnostic pass runs and all eight history vectors are empty
+`Vector{T}()` while `positions`, `velocities` and `weights` match `diagnostics_every == 1`.
+A `diagnostics_every` that is a `Bool`, negative or greater than `typemax(Int)` throws an
+`ArgumentError`, a highest wave number `nmodes * k` that is not finite throws an `ArgumentError`,
+and so does a step after which the state is not finite; that error names the step. A finite state
+whose energy overflows gives `Inf` or `NaN` in the histories and throws no error.
 """
 function integrate(problem::VlasovMaxwell1D2VProblem{T},
-        method::VlasovMaxwellSplitting) where {T}
+        method::VlasovMaxwellSplitting; diagnostics_every::Integer = 1) where {T}
+    diag_every = _vm_diagnostics_every(diagnostics_every)
     t0, t1 = timespan(problem)
     h = timestep(problem)
     nsteps = ntimesteps(t0, t1, h)
     s = _vm_setup(problem, method)
 
-    times = Vector{T}(undef, nsteps + 1)
+    n_diag = diag_every == 0 ? 0 :
+             1 + (nsteps ÷ diag_every) + (nsteps % diag_every == 0 ? 0 : 1)
+    times = Vector{T}(undef, n_diag)
     kinetic_energy = similar(times)
     Ex_energy = similar(times)
     Ey_energy = similar(times)
@@ -486,16 +504,23 @@ function integrate(problem::VlasovMaxwell1D2VProblem{T},
     gauss_residual = similar(times)
     py_residual = similar(times)
 
-    times[1] = t0
-    kinetic_energy[1], Ex_energy[1], Ey_energy[1], Bz_energy[1],
-    gauss_residual[1],
-    py_residual[1] = _vm_diagnostics(s)
+    diag_idx = 0
+    if diag_every > 0
+        diag_idx = 1
+        times[1] = t0
+        kinetic_energy[1], Ex_energy[1], Ey_energy[1], Bz_energy[1],
+        gauss_residual[1], py_residual[1] = _vm_diagnostics(s)
+    end
     for n in 1:nsteps
         _vm_step!(s, h) ||
             throw(ArgumentError("the state is not finite after step $n"))
-        times[n + 1] = t0 + n * h
-        kinetic_energy[n + 1], Ex_energy[n + 1], Ey_energy[n + 1], Bz_energy[n + 1],
-        gauss_residual[n + 1], py_residual[n + 1] = _vm_diagnostics(s)
+        if diag_every > 0 && (n % diag_every == 0 || n == nsteps)
+            diag_idx += 1
+            times[diag_idx] = t0 + n * h
+            kinetic_energy[diag_idx], Ex_energy[diag_idx], Ey_energy[diag_idx],
+            Bz_energy[diag_idx], gauss_residual[diag_idx],
+            py_residual[diag_idx] = _vm_diagnostics(s)
+        end
     end
     total_energy = kinetic_energy .+ Ex_energy .+ Ey_energy .+ Bz_energy
 
