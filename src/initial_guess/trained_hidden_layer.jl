@@ -15,8 +15,8 @@ the fit is taken on and the buffers of its two steps, which a fit of other sizes
 the weight the slab's measure gives that point, `sqrt_measure` its elementwise square root, and
 `target` and `values` the target and the field there, one row per point and one column per
 component. `features` holds the hidden layer's activations at the points, weighted by
-`sqrt_measure`, and `rhs` the target weighted the same way; `qr_features`, `qr_rhs` and `weights`
-are preallocated scratch buffers for the column-pivoted QR least-squares solve of the output layer.
+`sqrt_measure`, and `rhs` the target weighted the same way; `qr_features` and `weights` are
+preallocated scratch buffers for the column-pivoted QR least-squares solve of the output layer.
 `gradient` is the misfit's derivative with respect to the hidden parameters, and `misfit` the misfit
 of the fitted field.
 
@@ -32,7 +32,6 @@ mutable struct TrainedFit{ST}
     features::Matrix{ST}
     qr_features::Matrix{ST}
     rhs::Matrix{ST}
-    qr_rhs::Matrix{ST}
     weights::Matrix{ST}
     gradient::Vector{ST}
     misfit::ST
@@ -40,8 +39,8 @@ end
 
 function TrainedFit(::Type{ST}) where {ST}
     return TrainedFit{ST}(zeros(ST, 2, 0), ST[], ST[], zeros(ST, 0, 0), zeros(ST, 0, 0),
-        zeros(ST, 0, 0), zeros(ST, 0, 0), zeros(ST, 0, 0), zeros(ST, 0, 0),
-        zeros(ST, 0, 0), ST[], zero(ST))
+        zeros(ST, 0, 0), zeros(ST, 0, 0), zeros(ST, 0, 0), zeros(ST, 0, 0), ST[],
+        zero(ST))
 end
 
 # Whether the workspace has to be built again for these sizes.
@@ -69,8 +68,7 @@ function fit_layout!(f::TrainedFit{ST}, ansatz, s) where {ST}
         f.sqrt_measure = zeros(ST, N)
         f.target, f.values = zeros(ST, N, D), zeros(ST, N, D)
         f.rhs, f.features = zeros(ST, N, D), zeros(ST, N, S)
-        f.qr_features, f.qr_rhs, f.weights = zeros(ST, N, S), zeros(ST, N, D),
-        zeros(ST, S, D)
+        f.qr_features, f.weights = zeros(ST, N, S), zeros(ST, S, D)
         f.gradient = zeros(ST, ansatz.np - S * D)
         k = 0
         for q in 1:qt, r in 1:qx
@@ -151,9 +149,8 @@ function solve_output_layer!(f::TrainedFit{ST}, w::AbstractVector{ST}, ansatz, s
     S, D = ansatz.S, ansatz.D
     hidden_features!(f, w, S, activation_function(ansatz))
     copyto!(f.qr_features, f.features)
-    copyto!(f.qr_rhs, f.rhs)
     F = qr!(f.qr_features, ColumnNorm())
-    ldiv!(f.weights, F, f.qr_rhs)
+    ldiv!(f.weights, F, f.rhs)
     for unit in 1:S, d in 1:D
 
         w[3S + (unit - 1) * D + d] = f.weights[unit, d]
@@ -164,26 +161,14 @@ end
 
 # Update `f.misfit` and unweighted `f.values` directly from `f.features * f.weights` after the
 # final output-layer solve, avoiding an extra gradient pass over the sample.
-function update_fit_misfit!(f::TrainedFit{ST}, w::AbstractVector{ST}, S::Integer,
-        activation) where {ST}
+function update_fit_misfit!(f::TrainedFit{ST}) where {ST}
     mul!(f.values, f.features, f.weights)
     total = zero(ST)
     for d in axes(f.values, 2)
         for k in axes(f.values, 1)
             diff = f.values[k, d] - f.rhs[k, d]
             total += abs2(diff)
-            sm = f.sqrt_measure[k]
-            if iszero(sm)
-                u = zero(ST)
-                t_k, x_k = f.points[1, k], f.points[2, k]
-                for unit in 1:S
-                    u += activation(w[unit] * t_k + w[S + unit] * x_k + w[2S + unit]) *
-                         f.weights[unit, d]
-                end
-                f.values[k, d] = u
-            else
-                f.values[k, d] /= sm
-            end
+            f.values[k, d] /= f.sqrt_measure[k]
         end
     end
     f.misfit = total
@@ -251,6 +236,6 @@ function fit_trained!(f::TrainedFit{ST}, method::TrainedHiddenLayer, w::Abstract
             solve_output_layer!(f, w, ansatz, s)
         end
     end
-    update_fit_misfit!(f, w, S, activation_function(ansatz))
+    update_fit_misfit!(f)
     return w
 end

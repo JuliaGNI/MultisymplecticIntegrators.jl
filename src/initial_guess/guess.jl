@@ -200,8 +200,7 @@ function evaluate!(sample::AbstractArray{ST, 3}, ::PreviousSlab,
     x = c.ansatz.tabulation.space
     qt, qx = nquadrature(t), nquadrature(x)
     # Nested Horner evaluation of Σ_{k=0}^{order} (S_k(r, d) / k!) δ_q^k via
-    # y_k = S_k + y_{k+1} * (δ_q / (k + 1)), hoisting S_k(r, d) out of the time loop and
-    # avoiding 1 / order! underflow at high orders.
+    # y_k = S_k + y_{k+1} * (δ_q / (k + 1)), hoisting S_k(r, d) out of the time loop.
     for k in order:-1:0
         inv_kp1 = k == order ? zero(ST) : inv(convert(ST, k + 1))
         for d in 1:D, r in 1:qx

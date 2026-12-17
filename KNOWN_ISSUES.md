@@ -1425,26 +1425,23 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-16
 
-### K173 · `solve_output_layer!` still allocates `QRPivoted` workspace buffers inside `qr!(f.qr_features, ColumnNorm())`.
+### K173 · `solve_output_layer!` allocates on every call, mostly inside `ldiv!` and partly inside `qr!`.
 
-- location: `src/initial_guess/trained_hidden_layer.jl` `F = qr!(f.qr_features, ColumnNorm())`
-- evidence: preallocating `f.qr_features`, `f.qr_rhs`, and `f.weights` avoids copying inputs into a
-  fresh dense `\` factorization, yet `LinearAlgebra.qr!(f.qr_features, ColumnNorm())` allocates its
-  internal `QRPivoted` workspace (`work`, `jpvt`, `tau`) on every call (`50,672 B` in `Float64` and
-  `21,456 B` in `Float32` on the `TrainedHiddenLayer` fit, vs `55,312 B` / `21,696 B` for
-  `f.features \ f.rhs`; Julia 1.13.5). Replacing `qr!` with preallocated LAPACK `geqp3!`/`ormqr!`/
-  `trsm!` buffers in `TrainedFit` would eliminate the remaining allocation if zero-allocation
-  `solve_output_layer!` is desired.
-- kind: not verified
+- location: `src/initial_guess/trained_hidden_layer.jl` `ldiv!(f.weights, F, f.rhs)`
+- evidence: the solve writes into the preallocated `f.qr_features` and `f.weights`, but
+  `ldiv!(Y, ::Factorization, B)` (`LinearAlgebra/src/factorization.jl:167`, Julia 1.13.5) copies
+  `B` and allocates further workspace for a tall `B`, and `qr!(f.qr_features, ColumnNorm())`
+  allocates the pivoting workspace. Warm `@allocated` in a cold process under
+  `--check-bounds=auto`, Julia 1.13.5, on the `TrainedHiddenLayer` fit of `Wave` with `N = 256`
+  sample points and `D = 1`:
+
+  | element type | `S` | `solve_output_layer!` | `qr!` alone | `ldiv!` alone |
+  |:--|--:|--:|--:|--:|
+  | `Float64` | 8 | 54,480 B | 2,912 B | 51,568 B |
+  | `Float64` | 20 | 58,464 B | 6,688 B | 51,776 B |
+  | `Float32` | 8 | 23,376 B | 1,536 B | 21,840 B |
+  | `Float32` | 20 | 50,400 B | 3,536 B | 46,864 B |
+
+  LAPACK `geqp3!`, `ormqr!` and `trsm!` calls on buffers that `TrainedFit` holds would remove both.
+- kind: defect
 - found: 2026-12-17, the critic; a limit of the `qr!(buf, ColumnNorm())` form in the `TrainedHiddenLayer` preallocated QR scratch requirement
-
-### K174 · Hoisting `inv(h)` and `inv(dx)` overflows to `Inf` for subnormal step sizes, turning `0 * inv(h)` into `NaN`.
-
-- location: `src/ansatz/network.jl` `gN_inv_hh = gN * inv_hh`
-- evidence: multiplying by precomputed `inv(hh)` or `inv(dx)` in `src/ansatz/network.jl`
-  (`gN_inv_hh = gN * inv_hh`), `src/ansatz/symbolic.jl` (`v[q, r, d] = s.utbuf[d] * inv_hh`), and
-  `src/couplings/fixed_boundary.jl` (`inv_dx = inv(dx)`) yields `Inf` when `h` or `dx` is subnormal
-  (`nextfloat(zero(T))`), so zero entries produce `0 * Inf == NaN` where direct division `/ h` was
-  finite. All normal step sizes (`h ≥ floatmin(T)`) stay finite.
-- kind: found late
-- found: 2026-12-17, the critic; a limit of the "hoist `inv(hh)` out of inner loops" and "hoist `inv(hh)` in `slab_field!` and `top_values!`" clauses
