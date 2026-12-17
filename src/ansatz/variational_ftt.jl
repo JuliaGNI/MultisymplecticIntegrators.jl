@@ -74,8 +74,8 @@ function vftt_model(problem::SeparableLagrangianPDEProblem{d, T},
 end
 
 # Evaluate `(φ, ∂ₓφ, ∂_w φ)` from `(s, c) = sincos(θ)` without forming `inv(w)^2` or `inv(w)^3`,
-# keeping finite narrow widths (where `w^2` or `w^3` is subnormal), subnormal `w`, and `Dual`
-# widths free of `Inf * 0 = NaN`.
+# keeping finite narrow widths (where `w^2` or `w^3` is subnormal), subnormal `w`, and on-node
+# (`s == 0`) `Dual` widths where `w^2` or `w^3` is subnormal free of `Inf * 0 = NaN`.
 @inline function _vftt_eval_factor(s, c, c_x, w, inv_w, fast::Bool)
     if fast
         u = s * inv_w

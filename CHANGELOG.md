@@ -1545,14 +1545,14 @@ keeping.
     `K_effs` product (`p₁ = p₀ − (h/2) K_m (P₀ + P₁)`), and hoists `V_r'` projections out of the
     spatial mode loop during setup.
   - `src/diagnostics.jl` uses strided BLAS views (`F_B.Vt`) and a full-support fast path in
-    `saddle_inf_sup`, replaces dense `_canonical_J` products with `O(n²)` block operations in
-    `caustic_margin` and `symplecticity_defect`, returns `(det, sign)` from `_lu_det` (dropping
-    the redundant `logabsdet` call and its now-unused import), adds in-place
-    `_scaled_extreme_svdvals!` at consuming call sites, adds `energy_density(::LagrangianDensity,
-    ...)` calling `derivative_v` directly, reduces `normal_manifold_residual` from five `N × p`
-    matrices to one in-place scaled matrix plus a single `rank`-length buffer with `mul!`, loops
-    time outermost in `solution_data`, and avoids eager trace label string formatting on passing
-    steps in `multisymplectic_residual`.
+    `saddle_inf_sup`, replaces dense `_canonical_J` products with an `O(n²)` block loop in
+    `caustic_margin` and a single half-size block product `Uᵀ L` plus `O(n²)` skew-difference scan
+    in `symplecticity_defect`, returns `(det, sign)` from `_lu_det` (dropping the redundant
+    `logabsdet` call and its now-unused import), adds in-place `_scaled_extreme_svdvals!` at
+    consuming call sites, adds `energy_density(::LagrangianDensity, ...)` calling `derivative_v`
+    directly, reduces `normal_manifold_residual` from five `N × p` matrices to one in-place scaled
+    matrix plus a single `rank`-length buffer with `mul!`, loops time outermost in `solution_data`,
+    and avoids eager trace label string formatting on passing steps in `multisymplectic_residual`.
   - `MultisymplecticIntegratorsPlots` avoids redundant `collect` copies of 1-based `AbstractVector`
     series across panels (normalising offset-axis vectors) and updates the `Observable` buffer in
     place in `animate_solution`.

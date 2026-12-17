@@ -729,7 +729,7 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
             @test fld2_on == T(0.7)
         end
 
-        # ForwardDiff gradient w.r.t. `q` stays finite when `inv(Dual(w, 1))` overflows its partial.
+        # On-node ForwardDiff gradient w.r.t. `q` stays finite when `inv(Dual(w, 1))` overflows.
         w_sq = T === Float64 ? 1.0e-160 : 1.0f-20
         q_ad = T[T(1.25), T(1.2), w_sq]
         ans_ad = VariationalFTTAnsatz(q_ad, zero(q_ad); nq = 5, inertia = one(T))
