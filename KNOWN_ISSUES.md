@@ -398,34 +398,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: upstream
 - found: 2026-11-13
 
-### K61 · JET reports runtime dispatches in the box scheme's `residual!`.
-
-- location: `src/baselines/box_scheme.jl`
-  `return box_residual!(b, x, c, problem, Val(components(problem)), tc)`
-- evidence: `JET.report_opt` with `target_modules = (MultisymplecticIntegrators,)` reports on
-  `residual!` and on `cache(int, T)` of a `BoxScheme()` integrator at all eight entries of
-  `test/helpers/quality_cases.jl` (`Float64` and `Float32`, `D = 1` and `D = 2`, unforced on
-  `Wave.problem` and `VectorWave.problem` and forced on the manufactured problem): three reports on
-  `residual!` and two on `cache` at each entry, on Julia 1.13.5 with JET 0.13.7. Two are in
-  `check_box_density` (`function check_box_density(`), which runs once per cache, when
-  `cache(int, T)` builds it, and which `residual!` reaches through the cache: its two calls of
-  `box_coefficients` (`λ, slope = box_coefficients(` and `λ2, slope2 = box_coefficients(`), whose
-  `Val(D)` takes the runtime `D = components(problem)`; each call's result is asserted
-  `NTuple{2, T}`, so the checks after it infer. The third, on `residual!` alone, is the call through
-  the barrier `box_residual!(b, x, c, problem, Val(components(problem)), tc)`
-  (`return box_residual!(b, x, c, problem, Val(components(problem)), tc)`), dispatched at run time
-  one call below `residual!`, because `components(problem)` is a runtime integer. JET stops at this
-  dispatch, so while it stays the forced entries of the box scheme repeat the reports of the
-  unforced ones and do not see the forced row of `box_residual!`: with a forcing that returns its
-  value through `Base.inferencebarrier`, the count on `residual!` stays at three at the four forced
-  box-scheme entries, where it goes from none to two at the forced slab entries. On
-  GeometricIntegratorsBase 0.8 JET reports nothing on `cache(int, T)` at the eight entries, so its
-  eight checks are plain `@test`s. The eight checks on `residual!` of the testset
-  "JET: box scheme" in `test/quality/jet.jl` are `@test_broken` for these findings, so a fix
-  fails them as unexpected passes. Issue #70 tracks it.
-- kind: defect
-- found: 2026-11-15
-
 ### K62 · The B-spline slab integrator on the wave equation is stable only up to about `c·h/Δx = 1`.
 
 - location: `src/core/weak_form.jl`
@@ -594,14 +566,14 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `linear_solver = true` the step takes the same dense Jacobian from `jacobian_of`
   and factorises it in a dense `GeometricSolvers.LinearSolver` (`src/core/slab_integrator.jl`
   `J = jacobian_of((b, z) -> residual!(b, z, sol, params, int)`). The fixed-boundary network's
-  `LevenbergMarquardt` takes `ForwardDiff`'s `jacobian` of the residual as well
-  (`src/core/levenberg_marquardt.jl` `function jacobian_of(`). Under a B-spline ansatz with a
-  coupling that adds no lifting, a coefficient reaches only the residual rows of its own support,
-  so the matrix is sparse there and is stored and factorised dense. Under `HardConstraintLifting`,
-  `transform_field!` subtracts `(1 - t̂)` times the coefficient-dependent bottom correction from
-  every time row, so a coefficient with a nonzero bottom trace also reaches the rows outside its
-  temporal support; a sparse pattern for that coupling holds these entries too. A sparse Jacobian
-  is deferred to a follow-up task.
+  `LevenbergMarquardt` builds the same dense `ForwardDiff` Jacobian in place with a preallocated
+  `JacobianConfig` (`src/core/levenberg_marquardt.jl` `function _lm_residual_jacobian(`). Under
+  a B-spline ansatz with a coupling that adds no lifting, a coefficient reaches only the residual
+  rows of its own support, so the matrix is sparse there and is stored and factorised dense.
+  Under `HardConstraintLifting`, `transform_field!` subtracts `(1 - t̂)` times the
+  coefficient-dependent bottom correction from every time row, so a coefficient with a nonzero
+  bottom trace also reaches the rows outside its temporal support; a sparse pattern for that
+  coupling holds these entries too. A sparse Jacobian is deferred to a follow-up task.
 - kind: defect
 - found: 2026-10-31
 
@@ -663,14 +635,16 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - location: `src/core/levenberg_marquardt.jl` `function lm_problem(` (the `BlockEliminated` problem);
   GeometricSolvers 0.1.0's `BlockEliminated`, which calls the problem's `J` for the whole system
 - evidence: `LevenbergMarquardt(variable_projection = true)` eliminates the bubble's output block
-  by `BlockEliminated` on the square problem whose `J` is `jacobian_of`, the `ForwardDiff`
-  Jacobian of the whole slab residual. `BlockEliminated` solves the block again at every outer
+  by `BlockEliminated` on the square problem whose `J` is `_lm_residual_jacobian`, the in-place
+  `ForwardDiff` Jacobian of the whole slab residual (`src/core/levenberg_marquardt.jl`
+  `function _lm_residual_jacobian(`). `BlockEliminated` solves the block again at every outer
   trial and evaluates that Jacobian at every inner Newton step. Its inner stop is the larger of
   `10 eps ‖F_y⁰‖` and `‖F_o‖² / 2` of the outer residual. Late in a solve the second falls below
   the first, which a slab residual does not reach, and the inner loop then runs to its cap of 50
   steps: GeometricSolvers 0.1.0 takes a step that does not lower the inner residual and goes on.
-  Under the profiler, 88 % of a projected run (`Wave`, `:tsr`, `Continuation()`, cap 3, two steps)
-  is in `jacobian_of`, 85 % from the inner Newton loop. The two projected runs from
+  Under the profiler, 88 % of a projected run (`Wave`, `:tsr`, `Continuation()`, cap 3, two
+  steps) is in the whole-slab `ForwardDiff` Jacobian, 85 % from the inner Newton loop (profile of
+  2026-11-30, with `J` built by `jacobian_of`). The two projected runs from
   `Continuation()`, the guess of K52 (`Wave`, `h = 0.05`, two steps, cap 20; Julia 1.13.4, aarch64
   macOS, one run each), take 7.2 s (`:abg`) and 108.3 s (`:tsr`), where the hand-written solve
   took 3.0 s and 0.5 s. A copy of the inner loop that stops at the first step that does not lower
@@ -786,34 +760,17 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   439.5 kB (`Float64`, `VectorWave`, `WeakInitialAndBoundaryConditions()`, `(2, 12)`, 152 unknowns)
   more than at `b6369c2`. `jacobian_of` of a linear function of the same size allocates all but
   7.6 kB to 12.0 kB of it (2768 B and 428240 B in those two configurations), and
-  `GeometricSolvers.refactorize!!` 80 B. The held solver's field,
-  `Union{Nothing, GeometricSolvers.LinearSolver}` (`src/core/slab_integrator.jl`
-  `linear_solver::Union{Nothing, GeometricSolvers.LinearSolver}`), is read through the function
-  barrier `direct_solve!`, whose arguments are arrays, so its run-time dispatch adds no bytes to a
-  step. Each figure is the smallest `@allocated` of three runs on a built integrator after a first
-  run (Julia 1.13.4, GeometricSolvers 0.1.4, 1 BLAS thread, `--check-bounds=auto`,
-  MultisymplecticIntegrators `b6369c2` against `8863349`). A network direct step allocates less than
-  at `b6369c2` on E3b and E3c of `test/initial_guess/trained_hidden_layer.jl` and on the run of
-  `docs/src/elm.md`, measured on `96a4880`, before the barrier moved to the two solves.
+  `GeometricSolvers.refactorize!!` 80 B. The held solver's field `linear_solver::Union{Nothing, LS}`
+  (`src/core/slab_integrator.jl` `mutable struct SpaceTimeGalerkinCache{`) is concretely typed, so
+  `direct_solve!` incurs no run-time dispatch. Each figure is the smallest `@allocated` of three
+  runs on a built integrator after a first run (Julia 1.13.4, GeometricSolvers 0.1.4, 1 BLAS thread,
+  `--check-bounds=auto`, MultisymplecticIntegrators `b6369c2` against `8863349`). A network direct
+  step allocates less than at `b6369c2` on E3b and E3c of
+  `test/initial_guess/trained_hidden_layer.jl` and on the run of `docs/src/elm.md`, measured on
+  `96a4880`, before the barrier moved to the two solves.
 - kind: defect
-- found: 2026-12-04; a limit of the chosen form: the field's type is the user's decision P1, and
-  the direct step's Jacobian comes from `jacobian_of` by the decision of the direct mode's port to
-  GeometricSolvers
-
-### K102 · `jacobian_of` infers a `Union` that holds `Matrix{Any}`, because it calls `ForwardDiff.jacobian` with no `JacobianConfig`.
-
-- location: `src/core/levenberg_marquardt.jl` `function jacobian_of(`
-- evidence: `code_typed(MultisymplecticIntegrators.jacobian_of, (typeof(f!), Vector{Float64}, Int))`
-  with a trivial `f!` gives `Union{Matrix{Any}, Matrix{Float64}, Matrix{T} where
-  T<:ForwardDiff.Dual{…}}`: ForwardDiff selects its chunk at run time. The Levenberg–Marquardt
-  path and the direct linear step (`src/core/slab_integrator.jl`
-  `J = jacobian_of((b, z) -> residual!(b, z, sol, params, int)`) take their Jacobian from it, so
-  each factorisation of a direct run selects the chunk once at run time; its result goes to
-  `factorise_held`, which the held solver's field of abstract type dispatches at run time already.
-  A `JacobianConfig` with a fixed chunk is the fix (Julia 1.13.4, GeometricSolvers 0.1.3).
-- kind: defect
-- found: 2026-12-05; a limit of the chosen form for the direct step, whose Jacobian comes from
-  `jacobian_of` by the decision of the direct mode's port to GeometricSolvers
+- found: 2026-12-04; a limit of the chosen form: the direct step's Jacobian comes from `jacobian_of`
+  by the decision of the direct mode's port to GeometricSolvers
 
 ### K104 · A Newton step at `BigFloat` on the default of the symbolic, the network and the fixed-boundary slab throws, because GeometricSolvers' dense SVD takes only LAPACK element types.
 

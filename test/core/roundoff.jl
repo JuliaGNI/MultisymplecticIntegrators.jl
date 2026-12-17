@@ -90,6 +90,16 @@ end
             @test w.bound ≈ g(RE{T}(x), RE{T}(z)).bound rtol = 16 * eps(T)
         end
     end
+    if T === Float64
+        vb, βb = big"0.37", big"0.25"
+        for f in (log2, log10, exp2, exp10, sin)
+            yb = f(RE{BigFloat}(vb, βb))
+            @test yb isa RE{BigFloat}
+            @test yb.value == f(vb)
+            db = ForwardDiff.derivative(f, vb)
+            @test yb.bound ≈ abs(db) * βb + abs(f(vb)) rtol = 16 * eps(BigFloat)
+        end
+    end
 end
 
 # The written rules, three partials of DiffRules and the edges of the domains, against closed forms
@@ -169,14 +179,13 @@ end
 end
 
 # The bound evaluates in the vectors `roundoff_x` and `roundoff_b` of the cache of element type
-# `RunningError{T}`, so after its first evaluation it allocates nothing on a slab; on the box scheme
-# it allocates what one evaluation of the box residual allocates at that type, the runtime dispatch
-# of K61. A step after the first then allocates no more than on `main` before the bound: the
+# `RunningError{T}`, so after its first evaluation it allocates nothing on a slab or on the box
+# scheme. A step after the first then allocates no more than on `main` before the bound: the
 # smallest step of each run below, measured at 72cef72 on these cases (Julia 1.13.5, macOS aarch64,
 # `--check-bounds=auto`), is 576 / 304 B for the tensor B-spline slab (`Float64` / `Float32`),
-# 0 / 0 B for its direct linear solve and 3936 / 2896 B for the box scheme, which adds its one
-# residual evaluation. The smallest step is one where no record of the solve grows; a step where the
-# records grow adds the growth of the `bounds` record.
+# 0 / 0 B for its direct linear solve and 3936 / 2896 B for the box scheme. The smallest step is
+# one where no record of the solve grows; a step where the records grow adds the growth of the
+# `bounds` record.
 @testset "the bound allocates nothing after its first evaluation, $T" for T in (Float64, Float32)
     main = T === Float64 ? (tbs = 576, direct = 0, box = 3936) :
            (tbs = 304, direct = 0, box = 2896)
@@ -200,11 +209,11 @@ end
         # the clause's domain is `--check-bounds=auto`; skipped where a run forces
         # `--check-bounds=yes`
         if Base.JLOptions().check_bounds != 1
+            @test (@allocated collect(x)) > 0
             if name === :box
-                # the helper sees an allocation, so a zero on a slab is the bound's
-                @test r > 0
-                @test bound_allocations(x, int) ≤ r
-                @test minimum(steps) ≤ main.box + r
+                @test r == 0
+                @test bound_allocations(x, int) == 0
+                @test minimum(steps) ≤ main.box
             else
                 @test bound_allocations(x, int) == 0
                 @test minimum(steps) ≤ main[name]

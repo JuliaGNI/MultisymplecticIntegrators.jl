@@ -112,8 +112,9 @@ end
 # derivatives from the rules of DiffRules, which ForwardDiff differentiates a residual by. The
 # arithmetic above is written out; the piecewise `mod`, `rem`, `mod2pi`, `rem2pi` and `ldexp`, whose
 # rule is undefined at their jumps, have no running error, and the three-argument `hypot` runs the
-# generic method of `Base` in this arithmetic. The constants of the rules are bound in `T`, so that
-# the bound keeps the element type.
+# generic method of `Base` in this arithmetic. DiffRules embeds `IrrationalConstants.logtwo` and
+# `IrrationalConstants.logten` directly as irrational constants, which preserve `T` without local
+# bindings.
 const WRITTEN_RULES = (:+, :-, :*, :/, :^, :inv, :abs, :abs2, :max, :min)
 const PIECEWISE_RULES = (:mod, :rem, :mod2pi, :rem2pi, :ldexp)
 for (M, f, arity) in diffrules(; filter_modules = (:Base,))
@@ -122,7 +123,6 @@ for (M, f, arity) in diffrules(; filter_modules = (:Base,))
         df = diffrule(M, f, :v)
         @eval function Base.$f(x::RunningError{T}) where {T}
             v = x.value
-            logtwo, logten = log(T(2)), log(T(10))
             return rounded($f(v), propagated($df, x.bound))
         end
     elseif arity == 2
