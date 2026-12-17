@@ -1,3 +1,5 @@
+import ForwardDiff: Partials
+
 """
     BoxScheme() <: SpaceTimeMethod
 
@@ -112,16 +114,31 @@ function box_quadrature_weights(problem::LagrangianPDEProblem{T}) where {T}
     return weights
 end
 
-# The partial derivative of the density with respect to `u`, component `d`, at one point. A density
-# of one component at a time is applied to each component of the point; a density that couples them
-# is handed the `D` values at once, as the slab's own energy quadrature does.
-@inline function potential_derivative(
-        density::LagrangianDensity, u, v, w, d::Integer, params)
-    return derivative_u(density, u[d], v[d], w[d], params)
+# The partial derivatives of the density with respect to `u` for all `D` components at one box
+# centre. A scalar `LagrangianDensity` evaluates each component independently; a coupled density is
+# called once per box and returns its `NTuple{D}` of `u` partials.
+@inline function box_centre_potentials(
+        density::LagrangianDensity, u_bar::NTuple{D}, v_bar::NTuple{D}, w_bar::NTuple{D},
+        params, ::Val{D}) where {D}
+    return ntuple(d -> derivative_u(density, u_bar[d], v_bar[d], w_bar[d], params), Val(D))
 end
 
-@inline function potential_derivative(density, u, v, w, d::Integer, params)
-    return derivatives(density, u, v, w, params).u[d]
+@inline function box_centre_potentials(
+        density, u_bar::NTuple{D}, v_bar::NTuple{D}, w_bar::NTuple{D},
+        params, ::Val{D}) where {D}
+    return derivatives(density, u_bar, v_bar, w_bar, params).u
+end
+
+function _box_coefficients(density, p, ::Type{T}, D::Int, site) where {T}
+    if D == 1
+        return box_coefficients(density, p, T, Val(1), site)
+    elseif D == 2
+        return box_coefficients(density, p, T, Val(2), site)
+    elseif D == 3
+        return box_coefficients(density, p, T, Val(3), site)
+    else
+        return box_coefficients(density, p, T, Val(D), site)::NTuple{2, T}
+    end
 end
 
 """
@@ -151,11 +168,10 @@ function check_box_density(problem::LagrangianPDEProblem{T}) where {T}
     # floor would accept a coefficient of size eps(T) that varies across the centres
     tol(scale) = 64 * eps(T) * abs(scale)
     x1 = first(centres)
-    λ, slope = box_coefficients(problem.density, at(x1), T, Val(D), site(x1))::NTuple{2, T}
+    λ, slope = _box_coefficients(problem.density, at(x1), T, D, site(x1))
     for x2 in centres
         at(x2) === at(x1) && continue
-        λ2, slope2 = box_coefficients(
-            problem.density, at(x2), T, Val(D), site(x2))::NTuple{2, T}
+        λ2, slope2 = _box_coefficients(problem.density, at(x2), T, D, site(x2))
         abs(λ2 - λ) ≤ tol(λ) ||
             throw(ArgumentError("the box scheme integrates a density with spatially constant λ; " *
                                 "this density's ∂L/∂v is $λ at x = $x1 and $λ2 at x = $x2"))
@@ -232,7 +248,7 @@ end
 function boundary_data!(c, sol, problem::LagrangianPDEProblem)
     side = problem.bcs_function(first(sol.t), problem.params)
     held = hasproperty(side.left, :v)
-    nx = length(xgrid(problem))
+    nx = c.nx
     for d in eachindex(c.left_u)
         c.left_u[d] = side.left.u[d]
         c.right_u[d] = side.right.u[d]
@@ -242,19 +258,21 @@ function boundary_data!(c, sol, problem::LagrangianPDEProblem)
 end
 
 """
-    BoxSchemeCache{ST}
+    BoxSchemeCache{ST, T}
 
 The cache of the box scheme: the level the last step ended at, as `u`, `v` and `w` at the nodes of
 the output grid and component-major; the boundary data of the level being solved; the new level the
-step assembles; the solver's vector, and the record of the solve of every step. `roundoff_x` and
-`roundoff_b` hold the iterate and the residual of the evaluation of [`roundoff_bound`](@ref), in
-the cache of element type `RunningError{T}`; they are empty in every other cache, and take their
-length at the first evaluation.
+step assembles; the solver's vector, the scratch buffer reused by [`guess_residual`](@ref), and the
+record of the solve of every step. `roundoff_x` and `roundoff_b` hold the iterate and the residual
+of the evaluation of [`roundoff_bound`](@ref), in the cache of element type `RunningError{T}`; they
+are empty in every other cache, and take their length at the first evaluation.
 
-`λ` and `c²` are the coefficients of the density's first-order form, read once when the cache is
-built by [`check_box_density`](@ref), which also refuses a density outside the class.
+`grid`, `nx` and `inv_2h` cache the output grid nodes (in the problem's element type `T`), the node
+count and `1 / (2h)`. `λ` and `c²` are the coefficients of the density's first-order form, read
+once when the cache is built by [`check_box_density`](@ref), which also refuses a density outside
+the class.
 """
-mutable struct BoxSchemeCache{ST} <: IntegratorCache{ST}
+mutable struct BoxSchemeCache{ST, T} <: IntegratorCache{ST}
     u::Vector{ST}
     v::Vector{ST}
     w::Vector{ST}
@@ -265,6 +283,7 @@ mutable struct BoxSchemeCache{ST} <: IntegratorCache{ST}
     right_u::Vector{ST}
     left_v::Vector{ST}
     x::Vector{ST}
+    residual_scratch::Vector{ST}
     roundoff_x::Vector{ST}
     roundoff_b::Vector{ST}
     iterations::Vector{Int}
@@ -273,24 +292,38 @@ mutable struct BoxSchemeCache{ST} <: IntegratorCache{ST}
     bounds::Vector{ST}
     converged::Vector{Bool}
     steps::Int
+    grid::Vector{T}
+    nx::Int
+    inv_2h::ST
     λ::ST
     c²::ST
 end
 
-function Cache{ST}(problem::LagrangianPDEProblem, method::BoxScheme; kwargs...) where {ST}
+function Cache{ST}(problem::LagrangianPDEProblem{T}, method::BoxScheme; kwargs...) where {
+        ST, T}
     λ, c² = check_box_density(problem)
-    nx = length(xgrid(problem))
+    grid = collect(xgrid(problem))
+    nx = length(grid)
     D = components(problem)
     cells = D * nx
-    return BoxSchemeCache{ST}(
+    nunk = 3 * D * (nx - 1)
+    nscratch = ST === T ? nunk : 0
+    inv_2h = inv(2 * convert(ST, timestep(problem)))
+    return BoxSchemeCache{ST, T}(
         zeros(ST, cells), zeros(ST, cells), zeros(ST, cells),
         zeros(ST, cells), zeros(ST, cells), zeros(ST, cells),
         zeros(ST, D), zeros(ST, D), zeros(ST, D),
-        zeros(ST, 3 * D * (nx - 1)), ST[], ST[],
-        Int[], ST[], ST[], ST[], Bool[], 0, ST(λ), ST(c²))
+        zeros(ST, nunk), zeros(ST, nscratch), ST[], ST[],
+        Int[], ST[], ST[], ST[], Bool[], 0, grid, nx, inv_2h, ST(λ), ST(c²))
 end
 
-CacheType(ST, problem::LagrangianPDEProblem, ::BoxScheme) = BoxSchemeCache{ST}
+function CacheType(ST, problem::LagrangianPDEProblem{T}, ::BoxScheme) where {T}
+    BoxSchemeCache{ST, T}
+end
+
+function _residual_scratch(c::BoxSchemeCache{T}, x::AbstractVector{T}) where {T}
+    return resize!(c.residual_scratch, length(x))
+end
 
 nlsolution(c::BoxSchemeCache) = c.x
 
@@ -358,7 +391,7 @@ end
 
 # The level being solved, written into the cache's own arrays once per residual evaluation.
 function assemble_new!(c::BoxSchemeCache, x::AbstractVector, problem::LagrangianPDEProblem)
-    nx = box_grid(problem).nx
+    nx = c.nx
     D = components(problem)
     for d in 1:D, j in 1:nx
 
@@ -390,14 +423,87 @@ function box_residual!(b::AbstractVector, x::AbstractVector, c::BoxSchemeCache,
         problem::LagrangianPDEProblem, sol)
     tc = problem.forcing === nothing ? zero(timestep(problem)) :
          first(sol.t) - timestep(problem) / 2
-    return box_residual!(b, x, c, problem, Val(components(problem)), tc)
+    D = components(problem)
+    if D == 1
+        return box_residual!(b, x, c, problem, Val(1), tc)
+    elseif D == 2
+        return box_residual!(b, x, c, problem, Val(2), tc)
+    elseif D == 3
+        return box_residual!(b, x, c, problem, Val(3), tc)
+    elseif problem.density isa LagrangianDensity
+        return _box_residual_scalar!(b, x, c, problem, D, tc)
+    else
+        return box_residual!(b, x, c, problem, Val(D), tc)
+    end
+end
+
+@inline function _write_box_row!(b, c::BoxSchemeCache, problem::LagrangianPDEProblem,
+        j::Int, d::Int, rows::Int, nx::Int, dx, inv_2h, λ, c², potential, f)
+    offset = (d - 1) * rows
+    i0 = (d - 1) * nx + j
+    i1 = i0 + 1
+    # the four corners of the box, the level being solved second
+    ua = c.u[i0]
+    ub = c.new_u[i0]
+    uc = c.u[i1]
+    ud = c.new_u[i1]
+    va = c.v[i0]
+    vb = c.new_v[i0]
+    vc = c.v[i1]
+    vd = c.new_v[i1]
+    wa = c.w[i0]
+    wb = c.new_w[i0]
+    wc = c.w[i1]
+    wd = c.new_w[i1]
+    row = ((vb + vd) - (va + vc)) * inv_2h - c² * ((wc + wd) - (wa + wb)) / (2dx) -
+          potential / λ
+    if f !== nothing
+        # `λ` is the cache's, a `Dual` with zero partials inside the Jacobian; its value
+        # alone keeps a non-finite forcing out of the row's partials.
+        row -= forcing_component(problem, f, d) / value(λ)
+    end
+    b[offset + 3(j - 1) + 1] = row
+    b[offset + 3(j - 1) + 2] = ((ub + ud) - (ua + uc)) * inv_2h -
+                               (va + vb + vc + vd) / 4
+    b[offset + 3(j - 1) + 3] = ((uc + ud) - (ua + ub)) / (2dx) -
+                               (wa + wb + wc + wd) / 4
+    return nothing
+end
+
+# Scalar `LagrangianDensity` fallback for `D > 3`: components are independent, so each component
+# evaluates `derivative_u` directly without building a runtime `Val(D)`.
+function _box_residual_scalar!(b::AbstractVector, x::AbstractVector, c::BoxSchemeCache,
+        problem::LagrangianPDEProblem, D::Int, tc)
+    grid = c.grid
+    nx = c.nx
+    inv_2h = c.inv_2h
+    λ = c.λ
+    c² = c.c²
+    density = problem.density
+    params = problem.params
+    rows = 3 * (nx - 1)
+    assemble_new!(c, x, problem)
+    for j in 1:(nx - 1)
+        dx = grid[j + 1] - grid[j]
+        x_mid = (grid[j] + grid[j + 1]) / 2
+        box_params = point_parameters(params, x_mid)
+        f = problem.forcing === nothing ? nothing : forcing_value(problem, tc, x_mid)
+        for d in 1:D
+            potential = derivative_u(density,
+                box_corner_mean(c.u, c.new_u, d, j, nx),
+                box_corner_mean(c.v, c.new_v, d, j, nx),
+                box_corner_mean(c.w, c.new_w, d, j, nx), box_params)
+            _write_box_row!(b, c, problem, j, d, rows, nx, dx, inv_2h, λ, c², potential, f)
+        end
+    end
+    return nothing
 end
 
 function box_residual!(b::AbstractVector, x::AbstractVector, c::BoxSchemeCache,
         problem::LagrangianPDEProblem, ::Val{D}, tc) where {D}
-    grid = xgrid(problem)
-    nx = box_grid(problem).nx
-    h = timestep(problem)
+    grid = c.grid
+    nx = c.nx
+    inv_2h = c.inv_2h
     λ = c.λ
     c² = c.c²
     density = problem.density
@@ -411,49 +517,16 @@ function box_residual!(b::AbstractVector, x::AbstractVector, c::BoxSchemeCache,
         box_params = point_parameters(params, x_mid)
         # the forcing at the box's centre, one call for every component
         f = problem.forcing === nothing ? nothing : forcing_value(problem, tc, x_mid)
+        u_bar = ntuple(e -> box_corner_mean(c.u, c.new_u, e, j, nx), Val(D))
+        v_bar = ntuple(e -> box_corner_mean(c.v, c.new_v, e, j, nx), Val(D))
+        w_bar = ntuple(e -> box_corner_mean(c.w, c.new_w, e, j, nx), Val(D))
+        potentials = box_centre_potentials(density, u_bar, v_bar, w_bar, box_params, Val(D))
         for d in 1:D
-            offset = (d - 1) * rows
-            i0 = (d - 1) * nx + j
-            i1 = i0 + 1
-            # the four corners of the box, the level being solved second
-            ua = c.u[i0]
-            ub = c.new_u[i0]
-            uc = c.u[i1]
-            ud = c.new_u[i1]
-            va = c.v[i0]
-            vb = c.new_v[i0]
-            vc = c.v[i1]
-            vd = c.new_v[i1]
-            wa = c.w[i0]
-            wb = c.new_w[i0]
-            wc = c.w[i1]
-            wd = c.new_w[i1]
-            potential = box_centre_potential(density, c, j, d, nx, box_params, Val(D))
-            row = ((vb + vd) - (va + vc)) / (2h) - c² * ((wc + wd) - (wa + wb)) / (2dx) -
-                  potential / λ
-            if f !== nothing
-                # `λ` is the cache's, a `Dual` with zero partials inside the Jacobian; its value
-                # alone keeps a non-finite forcing out of the row's partials.
-                row -= forcing_component(problem, f, d) / value(λ)
-            end
-            b[offset + 3(j - 1) + 1] = row
-            b[offset + 3(j - 1) + 2] = ((ub + ud) - (ua + uc)) / (2h) -
-                                       (va + vb + vc + vd) / 4
-            b[offset + 3(j - 1) + 3] = ((uc + ud) - (ua + ub)) / (2dx) -
-                                       (wa + wb + wc + wd) / 4
+            _write_box_row!(
+                b, c, problem, j, d, rows, nx, dx, inv_2h, λ, c², potentials[d], f)
         end
     end
     return nothing
-end
-
-# `∂L/∂u` of component `d` at the centre of box `j`: the mean of the box's four corners of the `D`
-# components, which is the point the density is read at.
-function box_centre_potential(density, c::BoxSchemeCache, j::Integer, d::Integer,
-        nx::Integer, params, ::Val{D}) where {D}
-    return potential_derivative(density,
-        ntuple(e -> box_corner_mean(c.u, c.new_u, e, j, nx), Val(D)),
-        ntuple(e -> box_corner_mean(c.v, c.new_v, e, j, nx), Val(D)),
-        ntuple(e -> box_corner_mean(c.w, c.new_w, e, j, nx), Val(D)), d, params)
 end
 
 @inline function box_corner_mean(old::AbstractVector, new::AbstractVector, e::Integer,
@@ -469,20 +542,22 @@ end
 The nonlinear residual of one step of a box scheme, in the solver's own layout.
 
 The level the step starts from, and the boundary data of the level it solves, live in the cache of
-the problem's element type; they are copied into the cache the solver works in, as the slab
-integrator copies its coupling's data, so that an evaluation at the solver's element type reads
-neither a stale level nor an allocation.
+the problem's element type; when the solver evaluates at another element type (`c !== data`), they
+are copied into the cache the solver works in, as the slab integrator copies its coupling's data,
+so that an evaluation at the solver's element type reads neither a stale level nor an allocation.
 """
 function residual!(b::AbstractVector{ST}, x::AbstractVector{ST}, sol, params,
         int::GeometricIntegrator{<:BoxScheme, <:LagrangianPDEProblem}) where {ST}
     data = cache(int)
     c = cache(int, ST)
-    copyto!(c.u, data.u)
-    copyto!(c.v, data.v)
-    copyto!(c.w, data.w)
-    copyto!(c.left_u, data.left_u)
-    copyto!(c.right_u, data.right_u)
-    copyto!(c.left_v, data.left_v)
+    if c !== data
+        copyto!(c.u, data.u)
+        copyto!(c.v, data.v)
+        copyto!(c.w, data.w)
+        copyto!(c.left_u, data.left_u)
+        copyto!(c.right_u, data.right_u)
+        copyto!(c.left_v, data.left_v)
+    end
     box_residual!(b, x, c, problem(int), sol)
     return nothing
 end
@@ -505,7 +580,7 @@ function initial_guess!(sol, history, params,
         copyto!(c.v, sol.v)
         copyto!(c.w, sol.w)
     end
-    nx = box_grid(p).nx
+    nx = c.nx
     D = components(p)
     for d in 1:D, j in 1:nx
 
@@ -600,7 +675,8 @@ end
 # Potential Hessian `H[d, e] = ∂²L / (∂u_d ∂u_e)` at one box centre `(u_bar, v_bar, w_bar)` with
 # parameters `box_params` (already evaluated at the box midpoint via `point_parameters`), written
 # into `H` without heap allocations. A `LagrangianDensity` applies component-by-component so its
-# Hessian is diagonal; a general coupled density receives an `NTuple{D}` of `Dual` numbers per column.
+# Hessian is diagonal; a general coupled density receives an `NTuple{D}` of `D`-partial `Dual`
+# numbers in one pass.
 function box_potential_hessian!(H::Matrix{T}, density::LagrangianDensity,
         u_bar::NTuple{D}, v_bar::NTuple{D}, w_bar::NTuple{D},
         box_params, ::Val{D}) where {D, T}
@@ -616,15 +692,15 @@ end
 function box_potential_hessian!(H::Matrix{T}, density,
         u_bar::NTuple{D}, v_bar::NTuple{D}, w_bar::NTuple{D},
         box_params, ::Val{D}) where {D, T}
-    for e in 1:D
-        u_dual = ntuple(
-            k -> Dual{Tag{typeof(box_potential_hessian!), T}}(
-                convert(T, u_bar[k]), k == e ? one(T) : zero(T)),
-            Val(D))
-        du = derivatives(density, u_dual, v_bar, w_bar, box_params).u
-        for d in 1:D
-            H[d, e] = convert(T, dual_partials(du[d], 1))
-        end
+    u_dual = ntuple(
+        k -> Dual{Tag{typeof(box_potential_hessian!), T}}(
+            convert(T, u_bar[k]),
+            Partials(ntuple(e -> k == e ? one(T) : zero(T), Val(D)))),
+        Val(D))
+    du = derivatives(density, u_dual, v_bar, w_bar, box_params).u
+    for d in 1:D, e in 1:D
+
+        H[d, e] = convert(T, dual_partials(du[d], e))
     end
     return H
 end
@@ -634,14 +710,19 @@ end
 # under homogeneous boundary perturbations `δu₁ = δuₙₓ = 0` and `δv₁ = 0`.
 function box_tangent_steps(problem::LagrangianPDEProblem{T}, λ::T, c²::T,
         state0, state1, δz0s::NTuple{K, Any}) where {T, K}
-    return box_tangent_steps(
-        problem, λ,
-        c²,
-        state0,
-        state1,
-        δz0s,
-        Val(components(problem)))::NTuple{
-        K, NamedTuple{(:u, :v, :w), NTuple{3, Vector{T}}}}
+    D = components(problem)
+    if D == 1
+        return box_tangent_steps(problem, λ, c², state0, state1, δz0s, Val(1))
+    elseif D == 2
+        return box_tangent_steps(problem, λ, c², state0, state1, δz0s, Val(2))
+    elseif D == 3
+        return box_tangent_steps(problem, λ, c², state0, state1, δz0s, Val(3))
+    else
+        return box_tangent_steps(
+            problem, λ, c², state0, state1, δz0s,
+            Val(D))::NTuple{
+            K, NamedTuple{(:u, :v, :w), NTuple{3, Vector{T}}}}
+    end
 end
 
 function box_tangent_steps(problem::LagrangianPDEProblem{T}, λ::T, c²::T,
