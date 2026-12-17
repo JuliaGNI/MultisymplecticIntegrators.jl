@@ -76,8 +76,7 @@ if !@isdefined(FixedBoundaryData)
     no `(θ, s, ρ)` writes; both forms of the bubble therefore start from the same atoms, and the
     units are read in the form's own coordinates. The selection takes, at every step, the atom whose
     correlation with the target's remainder is largest in absolute value over the atoms and the
-    components, as the greedy fit of a network does, and its output weights are the least-squares
-    solution on the atoms taken so far.
+    components, and its output weights are the least-squares solution on the atoms taken so far.
     """
     struct BubbleGreedy{R <: Tuple{Vararg{Real, 2}}} <: SlabFitMethod
         nα::Int
