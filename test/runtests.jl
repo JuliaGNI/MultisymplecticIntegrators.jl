@@ -13,6 +13,7 @@ const TESTS = [
         "Low Vlasov 1D1V" => "problems/low_vlasov_1d1v.jl",
         "Low Vlasov 2D2V" => "problems/low_vlasov_2d2v.jl",
         "Low Vlasov 3D3V" => "problems/low_vlasov_3d3v.jl",
+        "Vlasov–Maxwell 1D2V" => "problems/vlasov_maxwell_1d2v.jl",
         "Space-dependent and periodic" => "problems/space_dependent_and_periodic.jl",
         "Vector wave" => "problems/vector_wave.jl",
         "Separable Lagrangian problem" => "problems/separable_problem.jl",
@@ -40,13 +41,15 @@ const TESTS = [
     ],
     "slow" => [
         "Benchmark matrix" => "integration/benchmark.jl",
-        "Benchmark matrix: failures" => "integration/benchmark_failures.jl"
+        "Benchmark matrix: failures" => "integration/benchmark_failures.jl",
+        "Generating-function Vlasov 1D1V" => "problems/vlasov_genfun_1d1v.jl"
     ],
     "ansatz" => [
         "Co-moving spline ansatz" => "ansatz/comoving_spline.jl",
         "Symbolic ansatz" => "ansatz/symbolic.jl",
         "Network ansatz" => "ansatz/network.jl",
         "Network ansatz: cases" => "ansatz/network_cases.jl",
+        "Spatial ELM ansatz" => "ansatz/spatial_elm.jl",
         "Variational functional tensor train" => "ansatz/variational_ftt.jl",
         "Rational-Chebyshev KvH ansatz" => "ansatz/rational_chebyshev_kvh.jl",
         "Nested symbolic ansatz" => "ansatz/nested_symbolic.jl"
@@ -69,6 +72,7 @@ const TESTS = [
         "Property: symmetry" => "verification/properties/symmetry.jl",
         "Manufactured solutions" => "verification/manufactured.jl",
         "Multisymplectic residual" => "verification/multisymplectic_residual.jl",
+        "Spatial ELM ansatz: verification" => "verification/spatial_elm.jl",
         "Long-time energy" => "verification/long_time_energy.jl"
     ],
     "fixedboundary" => [

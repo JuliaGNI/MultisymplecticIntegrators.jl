@@ -1163,11 +1163,14 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   same way. `LagrangianPDEProblem`, `FibredLagrangianProblem` and the problems of
   `src/problems/low_vlasov_problem.jl` convert their time step with `convert(T, timestep)`, which
   gives `1.0` for `true` and throws a `MethodError` for `"0.1"`. `SeparableLagrangianPDEProblem`
-  refuses a `Bool` and a non-real time step with an `ArgumentError`. The fix refuses a `Bool` and
-  a non-real bound in `_interval` and a `Bool` and a non-real time step in each constructor, with a
-  test for each.
+  refuses a `Bool` and a non-real time step with an `ArgumentError`. `VlasovMaxwell1D2VProblem`
+  converts `timestep`, `sigma`, `v_beam` and `beta0` the same way: `timestep = true`,
+  `sigma = (true, 0.02)`, `v_beam = true` and `beta0 = true` each build a problem with `1.0` in
+  that place (Julia 1.13.5); only its `k` refuses a `Bool`. The fix refuses a `Bool` and a non-real
+  bound in `_interval` and a `Bool` and a non-real time step, or physical parameter, in each
+  constructor, with a test for each.
 - kind: found late
-- found: 2026-12-14
+- found: 2026-12-14; `VlasovMaxwell1D2VProblem` 2026-12-16
 
 ### K131 · The start check of `VariationalFTTAnsatz` refuses a state by a relative singular-value test that depends on the scale of the box.
 
@@ -1308,6 +1311,94 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   has them; a term that is too low at a jump can only reject a step.
 - kind: defect
 - found: #125, the decision that `MethodOfLines` stops at and judges by `8 eps(T) + β`, as #121
+
+### K152 · The order-4 particle stop of `PoincareGeneratingVlasov` is not met on a large Fourier field, so the run reports `converged = false`.
+
+- location: `src/couplings/vlasov_genfun.jl` `function _particle_stop(`
+- evidence: `landau_damping(; k = 0.02, alpha = 0.5, vmax = 6, timespan = (0, 1),
+  timestep = 0.1)` with `HaltonSampler(npairs = 200, sigma = 1.6)` and `nmodes = 6` has
+  `‖θ‖∞ ≈ 1317`. `PoincareGeneratingVlasov(order = 4)` returns `converged = false`, also with 60
+  in place of 30 particle iterations, while every field solve returns `SUCCESS`; order 2,
+  Type-2 and the composed map converge on the same problem, and order 4 converges at `k = 0.05`
+  (`‖θ‖∞ ≈ 211`) and `k = 0.1`. The order-4 iteration ends in a 2-cycle at round-off: at the
+  second step the particle at `x ≈ 149.7`, `v ≈ 0.534` alternates its update between
+  `±(1.08e-16, 2.16e-15)`, while the stop `4 eps(T) max(1, ‖displacement‖∞)` is `8.9e-16`. The
+  rounding of `h ∂ₓG₄` scales with `h Σ_m k_m (|a_m| + |b_m|) ≈ 3.1` and with the phases
+  `k_m (x̄ - x_a)`, up to 18 rad here, not with the displacement (Julia 1.13.5,
+  GeometricSolvers 0.1.9).
+- kind: found late
+- found: #129, outside the runs of its tests, which have `‖θ‖∞ < 1`; the stop is the documented
+  form of the `PoincareGeneratingVlasov` docstring
+
+### K155 · The magnetic energy of a `VlasovMaxwellSplitting` run is `NaN` for a small finite `k` that the problem accepts.
+
+- location: `src/couplings/vlasov_maxwell_splitting.jl` `sbz += (m * k)^2 * (Ac[m]^2 + As[m]^2)`
+- evidence: the seed `A^s_1 = beta0/k` squares to `Inf` while `(m k)^2` underflows to `0`, so
+  `Bz_energy` and `total_energy` are `NaN` from the first entry; the run throws no error, because
+  the state stays finite. `integrate(VlasovMaxwell1D2VProblem(; timespan, timestep = 0.1, k),
+  VlasovMaxwellSplitting(; nx = 8, nv = 16))` (Julia 1.13.5) gives `Bz_energy[1] = NaN` at
+  `timespan = (0, 1)`, `k = 1e-200` (`Float64`) and at `timespan = (0f0, 1f0)`, `k = 1f-25`
+  (`Float32`), and `Bz_energy[1] = 1.57e144`, `total_energy[1] = Inf`, at `timespan = (0, 1)`,
+  `k = 1e-150`. The problem refuses only a
+  `k` whose period `2π/k` is not finite. A fix forms `E_Bz` from `(m k A^{c,s}_m)^2`, or the
+  constructor refuses a `k` below the range where the seed's energy is finite.
+- kind: found late
+- found: 2026-12-15
+
+### K156 · The positional constructor of `LowVlasovProblem` skips every guard of its keyword constructor.
+
+- location: `src/problems/low_vlasov_problem.jl` `struct LowVlasovProblem{T <: AbstractFloat, F0, PT}`
+- evidence: the struct keeps Julia's default positional constructor, and the guards run only in
+  the keyword one.
+  `LowVlasovProblem((x, v) -> 1.0, NamedTuple(), (0.0, 1.0), -0.1, (1.0, 0.0), (0.0, 0.0))`
+  builds a problem with `timestep = -0.1` and `xspan = (1.0, 0.0)` (Julia 1.13.5). A fix moves the
+  guards into an inner constructor, as `VlasovMaxwell1D2VProblem` has them.
+- kind: found late
+- found: 2026-12-15
+
+### K157 · A finite input of `VlasovMaxwell1D2VProblem` can load a non-finite initial state, and `integrate` then names step 1 as the cause.
+
+- location: `src/couplings/vlasov_maxwell_splitting.jl` `function _vm_setup(`
+- evidence: the loading checks the highest wave number and nothing of the state it builds.
+  `VlasovMaxwell1D2VProblem(; timespan = (0.0, 1.0), timestep = 0.1, beta0 = 1.0e300,
+  k = 1.0e-10)` with `VlasovMaxwellSplitting(; nx = 8, nv = 16)` loads `A^s_1 = beta0/k = Inf`,
+  and `integrate` throws `ArgumentError: the state is not finite after step 1`, though the state is
+  not finite before the first step (Julia 1.13.5). A fix checks the loaded state in `_vm_setup`
+  and throws an `ArgumentError` that names the loading.
+- kind: found late
+- found: 2026-12-15
+
+### K162 · The equal-DOF record of `SpatialELMAnsatz` and `TensorBSplineAnsatz` carries no energy drift and no conditioning.
+
+- location: `test/verification/spatial_elm.jl` `summary = pareto_frontier_summary(collect(records))`
+- evidence: each record holds `label`, `dof` and `error` only, so `pareto_frontier_summary` prints
+  `rel_dE`, `cond_M`, `R_perp` and `symp_defect` as `NaN` for both runs. The record compares the
+  two ansätze by their degrees of freedom and their errors alone.
+- kind: missing test
+- found: #127, the critic
+
+### K163 · The `bcs_function` of the example problems allocates at every call, and the lifts of the slab couplings call it once per time node.
+
+- location: `src/problems/lagrangian_problem.jl` `function field_side_data(`
+- evidence: `field_side_data` evaluates `u`, `v` and `w` of the exact solution at both ends per
+  call, and returns them as arrays. After a warm-up,
+  `@allocated` of one call is 672 bytes for `Wave.problem()` and `SineGordon.problem()` and 768
+  bytes for `LinearTransport.problem()` (Julia 1.13.5). The lifts of the hard-constraint lifting,
+  of the weak multipliers and of `SpatialELMAnsatz` under `Dirichlet()` and `InflowOutflow()` call
+  it at each time node of each residual evaluation.
+- kind: defect
+- found: #127, the branch verifier
+
+### K164 · `InflowOutflow()` is a `BoundaryCondition` that the other ansätze accept by type, and a `TensorBSplineAnsatz` with it throws a `MethodError` from SimpleSplines.
+
+- location: `src/ansatz/spatial_elm.jl` `struct InflowOutflow <: BoundaryCondition end`
+- evidence: the constructor `TensorBSplineAnsatz(degree = 2, ncells = (2, 10),
+  xspan = (-0.5, 0.0), x_boundary = InflowOutflow())` throws
+  `MethodError: no method matching constraint_coefficients(::InflowOutflow)`, so no integrator of
+  `LinearTransport.problem()` with it is built, where a boundary kind that the ansatz does not take
+  gives an `ArgumentError`.
+- kind: found late
+- found: #127, the critic
 
 ### K170 · A `MethodOfLines` of a chain with no parameters under `gauge_check = false` throws `MethodError: no method matching zero(::Type{Any})`.
 
