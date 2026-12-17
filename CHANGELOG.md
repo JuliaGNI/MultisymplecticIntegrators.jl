@@ -1943,6 +1943,15 @@ keeping.
 
 ### Bug Fixes
 
+- **`TensorBSplineAnsatz` refuses `x_boundary = InflowOutflow()` with an `ArgumentError`, and the
+  known issue K164 is closed.** The constructor throws "TensorBSplineAnsatz does not take
+  x_boundary = InflowOutflow(), which only SpatialELMAnsatz supports" before any work; it threw a
+  `MethodError: no method matching constraint_coefficients(::InflowOutflow)` from SimpleSplines.
+  `SpatialELMAnsatz` is the only ansatz that supports `InflowOutflow()`; `NestedSymbolicAnsatz`
+  already refused it with an `ArgumentError`, which a test now covers. The other SimpleSplines
+  boundary conditions of `TensorBSplineAnsatz` are unchanged. K164 is removed from
+  `KNOWN_ISSUES.md`.
+
 - **The nonlinear Dirichlet `VectorWave` benchmark problem follows the side-data contract of
   `LagrangianPDEProblem`.** `_nonlinear_dirichlet_vector_wave_problem` in
   `scripts/nonvlasov_benchmark.jl` returned `(u = (z, z), v = (z, z), w = (z, z))` from
