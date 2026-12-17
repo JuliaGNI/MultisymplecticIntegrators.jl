@@ -122,7 +122,7 @@ include("../helpers/testsetup.jl")
     end
 
     @testset "Float32 Wave.density type preservation and direct BCs" begin
-        # Float64 m and β are converted to typeof(params.c) so Float32 inputs stay Float32
+        # Float64 m and β are converted to float(typeof(params.c)) so Float32 inputs stay Float32
         for (m, β) in ((1.0, 0.5), (1.0, 0.0), (0.0, 0.5), (1.7, 0.0), (1.7, 0.5))
             d32 = Wave.density(; params = (c = 0.5f0,), m = m, β = β)
             u, v, w = 0.3f0, 0.7f0, -0.2f0
@@ -140,6 +140,19 @@ include("../helpers/testsetup.jl")
             @test du ≈ -m32^2 * u - β32 * u^3 rtol = 8 * eps(Float32)
             @test dv ≈ v rtol = 8 * eps(Float32)
             @test dw ≈ -0.25f0 * w rtol = 8 * eps(Float32)
+        end
+        # Integer params.c widens via float(typeof(params.c)) so Float64 m and β do not throw InexactError
+        for c_int in (1, Int32(1))
+            for (m, β) in ((0.5, 0.0), (0.5, 0.25))
+                di = Wave.density(; params = (c = c_int,), m = m, β = β)
+                u, v, w = 0.3, 0.7, -0.2
+                @test di(u, v, w) ≈ v^2 / 2 - w^2 / 2 - m^2 * u^2 / 2 - β * u^4 / 4 rtol = 8 *
+                                                                                           eps(Float64)
+                @test derivative_u(di, u, v, w) ≈ -m^2 * u - β * u^3 rtol = 8 *
+                                                                            eps(Float64)
+                @test derivative_v(di, u, v, w) ≈ v rtol = 8 * eps(Float64)
+                @test derivative_w(di, u, v, w) ≈ -w rtol = 8 * eps(Float64)
+            end
         end
         # Wave.side_data and VectorWave bcs/solutions preserve element types in Float32 and Float64
         for T in (Float32, Float64)

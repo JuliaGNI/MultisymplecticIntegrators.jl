@@ -199,13 +199,13 @@ points include the two ends — it is `left` or `right`, the datum's value there
 """
 function lifting_datum(column::AbstractVector{ST}, nodes::AbstractVector, x, left,
         right) where {ST}
+    isnan(x) && return convert(ST, x)
     n = length(nodes)
     n == 0 && return left
     x < nodes[1] && return left
     x > nodes[n] && return right
-    i = searchsortedlast(nodes, x)
+    i = searchsortedlast(nodes, x; lt = <)
     i ≥ n && return column[n]
-    i < 1 && return left
     x == nodes[i] && return column[i]
     return lifting_blend(column, nodes, i, x)
 end

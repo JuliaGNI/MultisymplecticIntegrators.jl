@@ -420,13 +420,40 @@ end
                           32 * eps(T) *
                           max(one(T), maximum(abs, scale .* b_unit[1:(nf * nx)]))
                 end
-                # NaN propagation
+                # NaN propagation in residual!
                 x_nan = copy(x)
                 x_nan[1] = T(NaN)
                 b_nan = zeros(T, length(x_nan))
                 @test residual!(b_nan, x_nan, nothing, parameters(prob), int) === nothing
                 @test any(isnan, b_nan)
             end
+            # NaN and ±Inf shift propagation in top_values! and top_field!
+            fill!(s.coeffs, T(0.1))
+            n_out = length(s.output.points)
+            u_nf = zeros(T, n_out, 1)
+            v_nf = zeros(T, n_out, 1)
+            w_nf = zeros(T, n_out, 1)
+            h_nf = timestep(prob)
+            for bad_shift in (T(NaN), T(Inf), T(-Inf))
+                s.shifts .= bad_shift
+                @test MultisymplecticIntegrators.top_values!(
+                    u_nf, v_nf, w_nf, s, s.output, h_nf) === nothing
+                @test eltype(u_nf) === T && eltype(v_nf) === T && eltype(w_nf) === T
+                @test all(isnan, u_nf) && all(isnan, v_nf) && all(isnan, w_nf)
+                @test MultisymplecticIntegrators.top_field!(
+                    u_nf, v_nf, w_nf, c,
+                    MultisymplecticIntegrators.output_evaluation(s), prob) === nothing
+                @test all(isnan, u_nf) && all(isnan, v_nf) && all(isnan, w_nf)
+            end
+            # Non-finite output point propagates NaN only at that point while finite points stay finite
+            s.shifts .= zero(T)
+            pts_nf = copy(s.output.points)
+            pts_nf[2] = T(NaN)
+            e_nf = MultisymplecticIntegrators.ShiftedOutputEvaluation(pts_nf)
+            @test MultisymplecticIntegrators.top_values!(
+                u_nf, v_nf, w_nf, s, e_nf, h_nf) === nothing
+            @test isnan(u_nf[2, 1]) && isnan(v_nf[2, 1]) && isnan(w_nf[2, 1])
+            @test isfinite(u_nf[1, 1]) && isfinite(v_nf[1, 1]) && isfinite(w_nf[1, 1])
         end
     end
 end

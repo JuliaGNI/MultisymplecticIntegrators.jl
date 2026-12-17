@@ -1401,3 +1401,20 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   gives an `ArgumentError`.
 - kind: found late
 - found: #127, the critic
+
+### K169 · `SymbolicSlab.lambda_bottom` and `NetworkSlab.lambda_bottom` are unused fields.
+
+- location: `src/ansatz/symbolic.jl` `lambda_bottom::Matrix{ST}`,
+  `src/ansatz/network.jl` `lambda_bottom::Matrix{ST}`
+- evidence: `WeakInitialCondition` and `WeakInitialAndBoundaryConditions` precompute the bottom
+  multiplier in `MultiplierWork.lambda_bottom` (`src/couplings/weak_multipliers.jl`
+  `lambda_bottom::Matrix{ST}`) during `slab_bottom!` and copy it in `copy_coupling_data!`, so
+  nothing reads or writes `SymbolicSlab.lambda_bottom` or `NetworkSlab.lambda_bottom` after
+  `ansatz_data` allocates them. `grep -rn '\.lambda_bottom' src/ test/` matches only
+  `src/couplings/weak_multipliers.jl` (`c.work.lambda_bottom`, `w.lambda_bottom`,
+  `data.work.lambda_bottom`). `src/ansatz/symbolic.jl` and `src/ansatz/network.jl` are outside the
+  file scope of the weak-multiplier allocation pass, so the two fields remain until those files are
+  next edited.
+- kind: dead code
+- found: 2026-12-17; a limit of the weak-multiplier allocation pass, whose scope leaves
+  `src/ansatz/symbolic.jl` and `src/ansatz/network.jl` untouched

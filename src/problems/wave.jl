@@ -37,7 +37,7 @@ whose parameter is `c`. A non-zero mass `m` or coupling `β` adds `−½m²u² �
 expression, with `m` and `β` fixed at construction.
 """
 function density(; params = default_parameters(), m = 0.0, β = 0.0)
-    T = typeof(params.c)
+    T = float(typeof(params.c))
     mT = convert(T, m)
     βT = convert(T, β)
     u = Symbolics.variable(:u)

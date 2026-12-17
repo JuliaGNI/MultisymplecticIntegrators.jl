@@ -799,13 +799,23 @@ end
         end
         @test bc_calls[] == 0
 
-        # 3. Off-node lifting_datum interpolation (empty, below, on-node, midpoint, above, NaN)
+        # 3. Off-node lifting_datum interpolation (empty, below, on-node, midpoint, above, -0.0, ±Inf, NaN)
         nodes_d = T[0.1, 0.35, 0.65, 0.9]
         col_d = T[1.2, -0.4, 2.5, 0.8]
         @test M.lifting_datum(col_d, T[], T(0.5), T(7), T(9)) === T(7)
+        @test isnan(M.lifting_datum(col_d, T[], T(NaN), T(7), T(9)))
         @test M.lifting_datum(col_d, nodes_d, T(0.05), T(7), T(9)) === T(7)
         @test M.lifting_datum(col_d, nodes_d, T(0.95), T(7), T(9)) === T(9)
-        @test M.lifting_datum(col_d, nodes_d, T(NaN), T(7), T(9)) === col_d[end]
+        @test M.lifting_datum(col_d, nodes_d, T(-Inf), T(7), T(9)) === T(7)
+        @test M.lifting_datum(col_d, nodes_d, T(Inf), T(7), T(9)) === T(9)
+        nan_out = M.lifting_datum(col_d, nodes_d, T(NaN), T(7), T(9))
+        @test nan_out isa T && isnan(nan_out)
+        # Signed negative zero matches nodes equal to zero at both first and interior positions
+        @test M.lifting_datum(T[1.0, 2.0], T[0.0, 1.0], -zero(T), T(7), T(9)) === T(1.0)
+        @test M.lifting_datum(
+            T[Inf, 2.0, Inf], T[-1.0, 0.0, 1.0], -zero(T), T(7), T(9)) === T(2.0)
+        @test M.lifting_datum(
+            T[Inf, 2.0, Inf], T[-1.0, -zero(T), 1.0], zero(T), T(7), T(9)) === T(2.0)
         for i in eachindex(nodes_d)
             @test M.lifting_datum(col_d, nodes_d, nodes_d[i], T(7), T(9)) === col_d[i]
         end

@@ -1924,9 +1924,10 @@ keeping.
 ### Bug Fixes
 
 - **`Wave.density` preserves `Float32` element types when `m` or `β` is passed as `Float64`.**
-  `Wave.density` converts `m` and `β` to `typeof(params.c)` before building the symbolic
+  `Wave.density` converts `m` and `β` to `float(typeof(params.c))` before building the symbolic
   Lagrangian, so `Wave.density(; params = (c = 0.5f0,), m = 1.0, β = 0.5)` returns `Float32` from
-  the density and all three partial derivatives instead of promoting to `Float64`.
+  the density and all three partial derivatives instead of promoting to `Float64`, while integer
+  `params.c` (such as `c = 1`) still accepts floating-point `m` and `β`.
 
 - **`SimpleSplines` 0.4 is the floor, from 0.3.5, and the known issue K114 is closed.** The Low
   Vlasov slabs evaluate a spline in place with `evaluate!`, which the package imports from

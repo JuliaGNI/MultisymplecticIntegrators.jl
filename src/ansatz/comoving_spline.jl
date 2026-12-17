@@ -594,6 +594,15 @@ function top_values!(u::AbstractMatrix{ST}, v::AbstractMatrix{ST}, w::AbstractMa
     end
     for i in eachindex(e.points)
         ξ = wrap_periodic(convert(ST, e.points[i]) - s_top, aST, LST)
+        if !isfinite(ξ)
+            nan = convert(ST, NaN)
+            for d in 1:D
+                u[i, d] = nan
+                v[i, d] = nan
+                w[i, d] = nan
+            end
+            continue
+        end
         j0 = evaluate_all!(bvals, xb, ξ)
         evaluate_all!(bslps, xb, ξ, 1)
         for d in 1:D
