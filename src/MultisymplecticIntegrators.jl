@@ -4,9 +4,9 @@ using GeometricBase
 using GeometricEquations
 using GeometricIntegratorsBase
 using GeometricSolutions
-using LinearAlgebra: Diagonal, I, Symmetric, UpperTriangular, axpy!,
+using LinearAlgebra: ColumnNorm, Diagonal, I, Symmetric, UpperTriangular, axpy!,
                      bunchkaufman, cholesky, dot, eigen, eigvals, ldiv!, lu,
-                     mul!, norm, qr, rdiv!, svd!, svdvals!
+                     mul!, norm, qr, qr!, rdiv!, svd!, svdvals!
 using SimpleSplines
 import GeometricSolvers
 import DiffRules: diffrule, diffrules

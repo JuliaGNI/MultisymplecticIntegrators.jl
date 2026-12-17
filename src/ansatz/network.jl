@@ -657,7 +657,7 @@ function slab_field!(
     for k in 1:nf
         s.params[a.first_free + k - 1] = x[k]
     end
-    hh = convert(ST, h)
+    inv_hh = inv(convert(ST, h))
     D = a.D
     tq, xq = s.tabulation.time, s.tabulation.space
     for q in 1:nquadrature(tq), r in 1:nquadrature(xq)
@@ -665,12 +665,12 @@ function slab_field!(
         evaluate_at!(s, tq.node[q], xq.node[r])
         for d in 1:D
             u[q, r, d] = s.values[d]
-            v[q, r, d] = s.values[D + d] / hh
+            v[q, r, d] = s.values[D + d] * inv_hh
             w[q, r, d] = s.values[2D + d]
             for k in 1:nf
                 p = a.first_free + k - 1
                 s.Ju[q, r, d, k] = s.gradient[d, p]
-                s.Jv[q, r, d, k] = s.gradient[D + d, p] / hh
+                s.Jv[q, r, d, k] = s.gradient[D + d, p] * inv_hh
                 s.Jw[q, r, d, k] = s.gradient[2D + d, p]
             end
         end
@@ -714,17 +714,18 @@ function slab_weak_form!(s::NetworkSlab{ST}, ∂u, ∂v, ∂w, h) where {ST}
     hh = convert(ST, h)
     D, nf = s.ansatz.D, length(residual)
     tq, xq = s.tabulation.time, s.tabulation.space
-    for q in 1:nquadrature(tq), r in 1:nquadrature(xq)
+    qt, qx = nquadrature(tq), nquadrature(xq)
+    for k in 1:nf
+        for d in 1:D, r in 1:qx
 
-        ω = hh * tq.weight[q] * xq.weight[r]
-        for d in 1:D
-            ζu = ω * ∂u[q, r, d]
-            ζv = ω * ∂v[q, r, d]
-            ζw = ω * ∂w[q, r, d]
-            for k in 1:nf
-                residual[k] += ζu * s.Ju[q, r, d, k] + ζv * s.Jv[q, r, d, k] +
-                               ζw * s.Jw[q, r, d, k]
+            xwr = hh * xq.weight[r]
+            acc = zero(ST)
+            for q in 1:qt
+                acc += tq.weight[q] * (∂u[q, r, d] * s.Ju[q, r, d, k] +
+                        ∂v[q, r, d] * s.Jv[q, r, d, k] +
+                        ∂w[q, r, d] * s.Jw[q, r, d, k])
             end
+            residual[k] += xwr * acc
         end
     end
     return nothing
@@ -757,7 +758,7 @@ the slab's `h`.
 """
 function top_values!(u::AbstractMatrix{ST}, v::AbstractMatrix{ST}, w::AbstractMatrix{ST},
         s::NetworkSlab{ST}, evaluation::NetworkPoints, h) where {ST}
-    hh = convert(ST, h)
+    inv_hh = inv(convert(ST, h))
     D = s.ansatz.D
     fill!(u, zero(ST))
     fill!(v, zero(ST))
@@ -766,7 +767,7 @@ function top_values!(u::AbstractMatrix{ST}, v::AbstractMatrix{ST}, w::AbstractMa
         evaluate_at!(s, one(ST), convert(ST, evaluation.points[i]))
         for d in 1:D
             u[i, d] = s.values[d]
-            v[i, d] = s.values[D + d] / hh
+            v[i, d] = s.values[D + d] * inv_hh
             w[i, d] = s.values[2D + d]
         end
     end
@@ -939,9 +940,8 @@ end
 
 function apply_guess!(c::SpaceTimeGalerkinCache{ST}, guess::FitTo,
         ansatz::NetworkAnsatz, problem::LagrangianPDEProblem, sol) where {ST}
-    tnodes, xnodes = quadrature_points(c.ansatz)
-    D = ansatz.D
-    sample = zeros(ST, length(tnodes), length(xnodes), D)
+    sample = c.u
+    fill!(sample, zero(ST))
     evaluate!(sample, guess.target, c, ansatz, problem, sol)
     w = copy(c.ansatz.params)
     fitmethod = fit_method(guess, ansatz)
@@ -1174,41 +1174,6 @@ function bubble_chart(α, β, γ, unit::Integer = 0)
 end
 
 """
-    bubble_values(Θ, St, D, d, t̂, ŝ, form)
-
-The bubble's hidden sum for component `d` at one point, and its derivatives in `t̂` and in `ŝ`:
-`Σ_k a_k tanh(α_k t̂ + β_k ŝ + γ_k)`, with `(α, β, γ)` read in the coordinate system of `form`.
-"""
-@inline function bubble_values(Θ::AbstractVector{T}, St::Integer, D::Integer, d::Integer,
-        t̂, ŝ, form::Symbol) where {T}
-    m = zero(T)
-    mt = zero(T)
-    mŝ = zero(T)
-    for k in 1:St
-        if form === :tsr
-            θ = Θ[k]
-            s = Θ[St + k]
-            ρ = Θ[2 * St + k]
-            r = exp(ρ)
-            α = r * cos(θ)
-            β = r * sin(θ)
-            γ = -r * s
-        else
-            α = Θ[k]
-            β = Θ[St + k]
-            γ = Θ[2 * St + k]
-        end
-        a = Θ[3 * St + (k - 1) * D + d]
-        t = tanh(α * t̂ + β * ŝ + γ)
-        slope = a * (one(t) - t * t)
-        m += a * t
-        mt += slope * α
-        mŝ += slope * β
-    end
-    return m, mt, mŝ
-end
-
-"""
     spatial_values(φ, Sx, D, d, ŝ)
 
 The spatial network's hidden sum for component `d` at `ŝ`, and its derivative in `ŝ`:
@@ -1276,9 +1241,13 @@ with respect to the solved level's free parameters, which is the momentum the st
 `u`, `v` and `w` hold the field and its derivatives at the nodes of the slab's own rule, `Ju`, `Jv`
 and `Jw` their derivative with respect to each equation's parameter, and `Jt_u`, `Jt_v` and `Jt_w`
 their derivative with respect to each of the solved level's free parameters. `datum` is what the
-block keeps of the coupling's datum, which the evaluation at the top of the slab needs; `top_sample`
-is the target at `t̂ = 1` on the space nodes, which the fit of the level reads. `fit` is the
-workspace of the bubble's fit.
+block keeps of the coupling's datum, which the evaluation at the top of the slab needs;
+`top_sample` is the target at `t̂ = 1` on the space nodes, which the fit of the level reads.
+`bubble_α`, `bubble_β`, `bubble_γ`, `bubble_r`, `bubble_t`, `spatial0_t` and `spatial1_t` are
+preallocated scratch buffers of element type `ST` for unit coordinates and `tanh` activations so
+`slab_field!` evaluates each `exp`/`sincos` once per bubble unit and each `tanh` once per node-unit
+pair without allocating, and `top_values!` reuses the unit coordinates and spatial `tanh`
+activations. `fit` is the workspace of the bubble's fit.
 """
 struct FixedBoundarySlab{ST, T, A <: FixedBoundaryNetwork{T}}
     ansatz::A
@@ -1299,6 +1268,13 @@ struct FixedBoundarySlab{ST, T, A <: FixedBoundaryNetwork{T}}
     tabulation::FixedBoundaryTabulation{T}
     output::FixedBoundaryPoints{T}
     trace::FixedBoundaryPoints{T}
+    bubble_α::Vector{ST}
+    bubble_β::Vector{ST}
+    bubble_γ::Vector{ST}
+    bubble_r::Vector{ST}
+    bubble_t::Matrix{ST}
+    spatial0_t::Vector{ST}
+    spatial1_t::Vector{ST}
     fit::FixedBoundaryFit{ST}
 end
 
@@ -1320,7 +1296,10 @@ function ansatz_data(a::FixedBoundaryNetwork{T}, problem::LagrangianPDEProblem,
         derivative(nfp), derivative(nfp), derivative(nfp),
         FixedBoundaryDatum(ST, nspatial(a), D), zeros(ST, qx, D), tb,
         FixedBoundaryPoints(collect(T, xgrid(problem))),
-        FixedBoundaryPoints(collect(T, tb.xnode)), FixedBoundaryFit(ST))
+        FixedBoundaryPoints(collect(T, tb.xnode)),
+        zeros(ST, a.St), zeros(ST, a.St), zeros(ST, a.St), zeros(ST, a.St),
+        zeros(ST, qt, a.St), zeros(ST, a.Sx), zeros(ST, a.Sx),
+        FixedBoundaryFit(ST))
 end
 
 """
@@ -1361,13 +1340,6 @@ end
     return p
 end
 
-# The side data of one component at one node of the slab: the two ends' values at the two times of
-# the slab and at the node's own time, and the node's time derivative.
-@inline function node_sides(data::FixedBoundaryData, d::Integer, q::Integer)
-    return (data.ga[1, d], data.gb[1, d], data.ga[end, d], data.gb[end, d],
-        data.ga[q + 1, d], data.gb[q + 1, d], data.dga[q + 1, d], data.dgb[q + 1, d])
-end
-
 # The side data of one component at the top of the slab.
 @inline function top_sides(datum::FixedBoundaryDatum, d::Integer)
     return (datum.left0[d], datum.right0[d], datum.left1[d], datum.right1[d],
@@ -1383,90 +1355,53 @@ end
 end
 
 """
-    slab_component(ansatz, d, φ0, φ1, Θ, t̂, x, h, sides)
-
-One component of the slab's field at one point, and its two derivatives: `u`, `∂_{t̂}u` and
-`∂ₓu`, from the two levels' parameters, the bubble's, and the side data `sides` of that point.
-
-The field is the two levels' networks weighted by `1 − t̂` and `t̂`, the lift `G` that carries the
-side data of the slab's own time, and the bubble whose two weights vanish at both ends of the
-interface, so that the field equals the side data at `x = a` and `x = b` for every parameter vector.
-"""
-@inline function slab_component(a::FixedBoundaryNetwork, d::Integer,
-        φ0::AbstractVector{T}, φ1::AbstractVector{T}, Θ::AbstractVector{T}, t̂, x, h,
-        sides) where {T}
-    xa, xb = a.xspan
-    L = xb - xa
-    ŝ = (x - xa) / L
-    bump = (x - xa) * (xb - x)
-    slope = xa + xb - 2 * x
-    ga0, gb0, ga1, gb1, ga, gb, dga, dgb = sides
-    m0, m0ŝ = spatial_values(φ0, a.Sx, a.D, d, ŝ)
-    m1, m1ŝ = spatial_values(φ1, a.Sx, a.D, d, ŝ)
-    n0 = (1 - ŝ) * ga0 + ŝ * gb0 + bump * m0
-    n1 = (1 - ŝ) * ga1 + ŝ * gb1 + bump * m1
-    n0x = (gb0 - ga0) / L + slope * m0 + bump * m0ŝ / L
-    n1x = (gb1 - ga1) / L + slope * m1 + bump * m1ŝ / L
-    ψ, ψt, ψŝ = bubble_values(Θ, a.St, a.D, d, t̂, ŝ, a.bubble_form)
-    ra = ga - (1 - t̂) * ga0 - t̂ * ga1
-    rb = gb - (1 - t̂) * gb0 - t̂ * gb1
-    rat = h * dga + ga0 - ga1
-    rbt = h * dgb + gb0 - gb1
-    b = t̂ * (1 - t̂)
-    u = (1 - t̂) * n0 + t̂ * n1 + (1 - ŝ) * ra + ŝ * rb + b * bump * ψ
-    ut = n1 - n0 + (1 - ŝ) * rat + ŝ * rbt + bump * ((1 - 2 * t̂) * ψ + b * ψt)
-    ux = (1 - t̂) * n0x + t̂ * n1x + (rb - ra) / L + b * (slope * ψ + bump * ψŝ / L)
-    return u, ut, ux
-end
-
-"""
     side_derivative(f, t)
 
-The derivative of a scalar side function of time at `t`, by `ForwardDiff` on the function itself.
+The derivative of a scalar side function of time at `t`, evaluated via a one-partial
+`ForwardDiff.Dual` without heap allocation.
 
 The lift of a slab differentiates the problem's side data in time, and the data function is the only
 source of that derivative: a `bcs_function` that is not generic in its time argument therefore raises
 where the integrator is built.
-
-`ForwardDiff` marks neither `derivative` nor `gradient` public, and this module binds the name
-`derivative` to `SymbolicNeuralNetworks`' already, so its own `derivative` is imported from neither:
-the scalar derivative is the gradient of the same function of one variable.
 """
-side_derivative(f, t) = gradient(x -> f(x[1]), [t])[1]
+@inline function side_derivative(f::F, t::T) where {F, T}
+    Ttag = typeof(Tag(f, T))
+    return dual_partials(Ttag, f(Dual{Ttag}(t, one(t))), 1)
+end
 
 """
-    spatial_derivative(ansatz, φ, i, d, ŝ, bump, slope, span)
+    spatial_derivative(ansatz, φ, t_cache, i, d, ŝ, bump, slope, bump_over_span)
 
 The derivative of one component of a level's network `N(x; φ, t)` with respect to parameter `i` of
 `φ` — the weight, the bias or the output weight of one hidden unit — and that derivative's own
-derivative in `x`.
+derivative in `x`, using the precomputed hidden activations `t_cache[k] = tanh(φ[k] * ŝ + φ[Sx + k])`.
 
 A hidden weight or bias reaches every component, through the unit's output weight for that
 component, and an output weight reaches the one component it belongs to, which its position in `φ`
 names: the derivative of component `d` with respect to another component's output weight is zero.
 """
 @inline function spatial_derivative(
-        a::FixedBoundaryNetwork, φ::AbstractVector{T}, i::Integer,
-        d::Integer, ŝ, bump, slope, span) where {T}
+        a::FixedBoundaryNetwork, φ::AbstractVector{T}, t_cache::AbstractVector{T},
+        i::Integer, d::Integer, ŝ, bump, slope, bump_over_span) where {T}
     Sx, D = a.Sx, a.D
     if i ≤ Sx
         k = i
-        t = tanh(φ[k] * ŝ + φ[Sx + k])
+        t = t_cache[k]
         s = one(t) - t * t
         c = φ[2 * Sx + (k - 1) * D + d]
         return (bump * c * s * ŝ,
-            slope * c * s * ŝ + (bump / span) * c * s * (one(t) - 2 * φ[k] * t * ŝ))
+            slope * c * s * ŝ + bump_over_span * c * s * (one(t) - 2 * φ[k] * t * ŝ))
     elseif i ≤ 2 * Sx
         k = i - Sx
-        t = tanh(φ[k] * ŝ + φ[Sx + k])
+        t = t_cache[k]
         s = one(t) - t * t
         c = φ[2 * Sx + (k - 1) * D + d]
-        return (bump * c * s, slope * c * s - (bump / span) * 2 * c * φ[k] * t * s)
+        return (bump * c * s, slope * c * s - bump_over_span * 2 * c * φ[k] * t * s)
     else
         k = (i - 2 * Sx - 1) ÷ D + 1
         (i - 2 * Sx - 1) % D + 1 == d || return (zero(T), zero(T))
-        t = tanh(φ[k] * ŝ + φ[Sx + k])
-        return (bump * t, slope * t + (bump / span) * φ[k] * (one(t) - t * t))
+        t = t_cache[k]
+        return (bump * t, slope * t + bump_over_span * φ[k] * (one(t) - t * t))
     end
 end
 
@@ -1480,62 +1415,25 @@ The `(α, β, γ)` coordinates of hidden unit `k` of a bubble, and its radius
     if a.bubble_form === :tsr
         θ, s, ρ = Θ[k], Θ[a.St + k], Θ[2 * a.St + k]
         r = exp(ρ)
-        return (r * cos(θ), r * sin(θ), -r * s, r)
+        sinθ, cosθ = sincos(θ)
+        return (r * cosθ, r * sinθ, -r * s, r)
     end
     α, β, γ = Θ[k], Θ[a.St + k], Θ[2 * a.St + k]
     return (α, β, γ, sqrt(α^2 + β^2))
 end
 
-"""
-    bubble_derivative(ansatz, Θ, i, d, t̂, ŝ)
-
-The bubble's sum at one point, its two derivatives, and their derivative with respect to the free
-parameter `i` of `Θ`: a hidden entry, in the coordinates of the ansatz's form, or an output weight.
-
-The hidden entries' derivatives are taken in `(α, β, γ)` and carried to the form's coordinates by
-the chart's own Jacobian, so that a `:tsr` residual is the gradient of the action written in
-`(θ, s, ρ)` and its derivative is the chart applied to the equations as well as to the unknowns. An
-output weight contributes to the one component it belongs to, which its position in `Θ` names: its
-derivative in another component is zero.
-"""
-@inline function bubble_derivative(
-        a::FixedBoundaryNetwork, Θ::AbstractVector{T}, i::Integer,
-        d::Integer, t̂, ŝ) where {T}
-    St, D = a.St, a.D
-    if i ≤ 3 * St
-        k = (i - 1) % St + 1
-        which = (i - 1) ÷ St + 1
-        ak = Θ[3 * St + (k - 1) * D + d]
-        α, β, γ, r = bubble_unit(a, Θ, k)
-        t = tanh(α * t̂ + β * ŝ + γ)
-        s = one(t) - t * t
-        dα, dβ, dγ = ak * s * t̂, ak * s * ŝ, ak * s
-        dtα = ak * s * (one(t) - 2 * α * t * t̂)
-        dtβ = -2 * ak * α * t * s * ŝ
-        dtγ = -2 * ak * α * t * s
-        dŝα = -2 * ak * β * t * s * t̂
-        dŝβ = ak * s * (one(t) - 2 * β * t * ŝ)
-        dŝγ = -2 * ak * β * t * s
-        if a.bubble_form === :tsr
-            if which == 1
-                return (-β * dα + α * dβ, -β * dtα + α * dtβ, -β * dŝα + α * dŝβ)
-            elseif which == 2
-                return (-r * dγ, -r * dtγ, -r * dŝγ)
-            else
-                return (α * dα + β * dβ + γ * dγ, α * dtα + β * dtβ + γ * dtγ,
-                    α * dŝα + β * dŝβ + γ * dŝγ)
-            end
-        end
-        which == 1 && return (dα, dtα, dŝα)
-        which == 2 && return (dβ, dtβ, dŝβ)
-        return (dγ, dtγ, dŝγ)
+# Precompute `(α, β, γ, r)` for every hidden unit of the bubble into `s`'s scratch vectors.
+@inline function precompute_bubble_units!(
+        s::FixedBoundarySlab{ST}, a::FixedBoundaryNetwork,
+        Θ::AbstractVector{ST}) where {ST}
+    for k in 1:a.St
+        α, β, γ, rad = bubble_unit(a, Θ, k)
+        s.bubble_α[k] = α
+        s.bubble_β[k] = β
+        s.bubble_γ[k] = γ
+        s.bubble_r[k] = rad
     end
-    k = (i - 3 * St - 1) ÷ D + 1
-    (i - 3 * St - 1) % D + 1 == d || return (zero(T), zero(T), zero(T))
-    α, β, γ, _ = bubble_unit(a, Θ, k)
-    t = tanh(α * t̂ + β * ŝ + γ)
-    s = one(t) - t * t
-    return (t, α * s, β * s)
+    return nothing
 end
 
 """
@@ -1558,7 +1456,8 @@ function slab_field!(
         h) where {ST}
     a = s.ansatz
     data = bottom
-    D, nfp, nsp = a.D, length(spatial_free(a)), nspatial(a)
+    D, Sx, St = a.D, a.Sx, a.St
+    nfp, nsp = length(spatial_free(a)), nspatial(a)
     free_spatial, free_bubble = spatial_free(a), bubble_free(a)
     for (k, i) in enumerate(free_spatial)
         s.params[i] = x[k]
@@ -1567,39 +1466,169 @@ function slab_field!(
         s.params[nsp + i] = x[nfp + k]
     end
     tb = s.tabulation
+    qt = length(tb.tnode)
     xa, xb = a.xspan
     span = xb - xa
+    inv_span = inv(span)
     hh = convert(ST, h)
-    φ0, φ1, Θ = data.phi, view(s.params, 1:nspatial(a)), bubble_parameters(s)
-    for r in eachindex(tb.xnode), q in eachindex(tb.tnode)
-
-        t̂ = convert(ST, tb.tnode[q])
+    inv_hh = inv(hh)
+    φ0, φ1, Θ = data.phi, view(s.params, 1:nsp), bubble_parameters(s)
+    precompute_bubble_units!(s, a, Θ)
+    bα, bβ, bγ, br, bt = s.bubble_α, s.bubble_β, s.bubble_γ, s.bubble_r, s.bubble_t
+    s0_t, s1_t = s.spatial0_t, s.spatial1_t
+    is_tsr = a.bubble_form === :tsr
+    for r in eachindex(tb.xnode)
         xr = convert(ST, tb.xnode[r])
-        ŝ = (xr - xa) / span
+        ŝ = (xr - xa) * inv_span
         bump = (xr - xa) * (xb - xr)
         slope = xa + xb - 2 * xr
-        weight = t̂ * (1 - t̂)
+        bump_over_span = bump * inv_span
+        # spatial hidden activations at this spatial node (independent of q and d)
+        for j in 1:Sx
+            s0_t[j] = tanh(φ0[j] * ŝ + φ0[Sx + j])
+            s1_t[j] = tanh(φ1[j] * ŝ + φ1[Sx + j])
+        end
+        # bubble hidden activations at this spatial node across all time nodes (independent of d)
+        for j in 1:St
+            αj = bα[j]
+            βŝ_γ = bβ[j] * ŝ + bγ[j]
+            for q in 1:qt
+                bt[q, j] = tanh(αj * convert(ST, tb.tnode[q]) + βŝ_γ)
+            end
+        end
         for d in 1:D
-            sides = node_sides(data, d, q)
-            uu, ut, ux = slab_component(a, d, φ0, φ1, Θ, t̂, xr, hh, sides)
-            u[q, r, d] = uu
-            v[q, r, d] = ut / hh
-            w[q, r, d] = ux
+            m0 = zero(ST)
+            m0ŝ = zero(ST)
+            m1 = zero(ST)
+            m1ŝ = zero(ST)
+            for j in 1:Sx
+                t0 = s0_t[j]
+                c0 = φ0[2 * Sx + (j - 1) * D + d]
+                m0 += c0 * t0
+                m0ŝ += c0 * φ0[j] * (one(t0) - t0 * t0)
+                t1 = s1_t[j]
+                c1 = φ1[2 * Sx + (j - 1) * D + d]
+                m1 += c1 * t1
+                m1ŝ += c1 * φ1[j] * (one(t1) - t1 * t1)
+            end
+            ga0, gb0 = data.ga[1, d], data.gb[1, d]
+            ga1, gb1 = data.ga[end, d], data.gb[end, d]
+            n0 = (1 - ŝ) * ga0 + ŝ * gb0 + bump * m0
+            n1 = (1 - ŝ) * ga1 + ŝ * gb1 + bump * m1
+            n0x = (gb0 - ga0) * inv_span + slope * m0 + bump_over_span * m0ŝ
+            n1x = (gb1 - ga1) * inv_span + slope * m1 + bump_over_span * m1ŝ
+            for q in 1:qt
+                t̂ = convert(ST, tb.tnode[q])
+                ga, gb = data.ga[q + 1, d], data.gb[q + 1, d]
+                dga, dgb = data.dga[q + 1, d], data.dgb[q + 1, d]
+                ψ = zero(ST)
+                ψt = zero(ST)
+                ψŝ = zero(ST)
+                for j in 1:St
+                    tj = bt[q, j]
+                    aj = Θ[3 * St + (j - 1) * D + d]
+                    sl = aj * (one(tj) - tj * tj)
+                    ψ += aj * tj
+                    ψt += sl * bα[j]
+                    ψŝ += sl * bβ[j]
+                end
+                ra = ga - (1 - t̂) * ga0 - t̂ * ga1
+                rb = gb - (1 - t̂) * gb0 - t̂ * gb1
+                rat = hh * dga + ga0 - ga1
+                rbt = hh * dgb + gb0 - gb1
+                b = t̂ * (1 - t̂)
+                u[q, r, d] = (1 - t̂) * n0 + t̂ * n1 + (1 - ŝ) * ra + ŝ * rb + b * bump * ψ
+                v[q, r, d] = (n1 - n0 + (1 - ŝ) * rat + ŝ * rbt +
+                              bump * ((1 - 2 * t̂) * ψ + b * ψt)) * inv_hh
+                w[q, r, d] = (1 - t̂) * n0x + t̂ * n1x + (rb - ra) * inv_span +
+                             b * (slope * ψ + bump_over_span * ψŝ)
+            end
             for (k, i) in enumerate(free_spatial)
-                gN, gNx = spatial_derivative(a, φ0, i, d, ŝ, bump, slope, span)
-                s.Ju[q, r, d, k] = (1 - t̂) * gN
-                s.Jv[q, r, d, k] = -gN / hh
-                s.Jw[q, r, d, k] = (1 - t̂) * gNx
-                gN1, gNx1 = spatial_derivative(a, φ1, i, d, ŝ, bump, slope, span)
-                s.Jt_u[q, r, d, k] = t̂ * gN1
-                s.Jt_v[q, r, d, k] = gN1 / hh
-                s.Jt_w[q, r, d, k] = t̂ * gNx1
+                gN, gNx = spatial_derivative(
+                    a, φ0, s0_t, i, d, ŝ, bump, slope, bump_over_span)
+                gN1, gNx1 = spatial_derivative(
+                    a, φ1, s1_t, i, d, ŝ, bump, slope, bump_over_span)
+                gN_inv_hh = gN * inv_hh
+                gN1_inv_hh = gN1 * inv_hh
+                for q in 1:qt
+                    t̂ = convert(ST, tb.tnode[q])
+                    s.Ju[q, r, d, k] = (1 - t̂) * gN
+                    s.Jv[q, r, d, k] = -gN_inv_hh
+                    s.Jw[q, r, d, k] = (1 - t̂) * gNx
+                    s.Jt_u[q, r, d, k] = t̂ * gN1
+                    s.Jt_v[q, r, d, k] = gN1_inv_hh
+                    s.Jt_w[q, r, d, k] = t̂ * gNx1
+                end
             end
             for (k, i) in enumerate(free_bubble)
-                gψ, gψt, gψŝ = bubble_derivative(a, Θ, i, d, t̂, ŝ)
-                s.Ju[q, r, d, nfp + k] = weight * bump * gψ
-                s.Jv[q, r, d, nfp + k] = bump * ((1 - 2 * t̂) * gψ + weight * gψt) / hh
-                s.Jw[q, r, d, nfp + k] = weight * (slope * gψ + bump * gψŝ / span)
+                col = nfp + k
+                if i ≤ 3 * St
+                    j = (i - 1) % St + 1
+                    which = (i - 1) ÷ St + 1
+                    aj = Θ[3 * St + (j - 1) * D + d]
+                    α, β, γ, rad = bα[j], bβ[j], bγ[j], br[j]
+                    for q in 1:qt
+                        t̂ = convert(ST, tb.tnode[q])
+                        weight = t̂ * (1 - t̂)
+                        t = bt[q, j]
+                        sec2 = one(t) - t * t
+                        dα, dβ, dγ = aj * sec2 * t̂, aj * sec2 * ŝ, aj * sec2
+                        dtα = aj * sec2 * (one(t) - 2 * α * t * t̂)
+                        dtβ = -2 * aj * α * t * sec2 * ŝ
+                        dtγ = -2 * aj * α * t * sec2
+                        dŝα = -2 * aj * β * t * sec2 * t̂
+                        dŝβ = aj * sec2 * (one(t) - 2 * β * t * ŝ)
+                        dŝγ = -2 * aj * β * t * sec2
+                        if is_tsr
+                            if which == 1
+                                gψ = -β * dα + α * dβ
+                                gψt = -β * dtα + α * dtβ
+                                gψŝ = -β * dŝα + α * dŝβ
+                            elseif which == 2
+                                gψ = -rad * dγ
+                                gψt = -rad * dtγ
+                                gψŝ = -rad * dŝγ
+                            else
+                                gψ = α * dα + β * dβ + γ * dγ
+                                gψt = α * dtα + β * dtβ + γ * dtγ
+                                gψŝ = α * dŝα + β * dŝβ + γ * dŝγ
+                            end
+                        elseif which == 1
+                            gψ, gψt, gψŝ = dα, dtα, dŝα
+                        elseif which == 2
+                            gψ, gψt, gψŝ = dβ, dtβ, dŝβ
+                        else
+                            gψ, gψt, gψŝ = dγ, dtγ, dŝγ
+                        end
+                        s.Ju[q, r, d, col] = weight * bump * gψ
+                        s.Jv[q, r, d, col] = bump * ((1 - 2 * t̂) * gψ + weight * gψt) *
+                                             inv_hh
+                        s.Jw[q, r, d, col] = weight * (slope * gψ + bump_over_span * gψŝ)
+                    end
+                else
+                    j = (i - 3 * St - 1) ÷ D + 1
+                    if (i - 3 * St - 1) % D + 1 == d
+                        α, β = bα[j], bβ[j]
+                        for q in 1:qt
+                            t̂ = convert(ST, tb.tnode[q])
+                            weight = t̂ * (1 - t̂)
+                            t = bt[q, j]
+                            sec2 = one(t) - t * t
+                            gψ, gψt, gψŝ = t, α * sec2, β * sec2
+                            s.Ju[q, r, d, col] = weight * bump * gψ
+                            s.Jv[q, r, d, col] = bump * ((1 - 2 * t̂) * gψ + weight * gψt) *
+                                                 inv_hh
+                            s.Jw[q, r, d, col] = weight *
+                                                 (slope * gψ + bump_over_span * gψŝ)
+                        end
+                    else
+                        for q in 1:qt
+                            s.Ju[q, r, d, col] = zero(ST)
+                            s.Jv[q, r, d, col] = zero(ST)
+                            s.Jw[q, r, d, col] = zero(ST)
+                        end
+                    end
+                end
             end
         end
     end
@@ -1608,6 +1637,24 @@ function slab_field!(
         s.datum.left0[d], s.datum.right0[d] = data.ga[1, d], data.gb[1, d]
         s.datum.left1[d], s.datum.right1[d] = data.ga[end, d], data.gb[end, d]
         s.datum.dleft1[d], s.datum.dright1[d] = data.dga[end, d], data.dgb[end, d]
+    end
+    return nothing
+end
+
+@inline function accumulate_weak_form!(out::AbstractVector{ST}, Ju, Jv, Jw, ∂u, ∂v, ∂w,
+        tw, xw, hh::ST, D::Int) where {ST}
+    for k in eachindex(out)
+        for d in 1:D, r in eachindex(xw)
+
+            xwr = hh * xw[r]
+            acc = zero(ST)
+            for q in eachindex(tw)
+                acc += tw[q] * (∂u[q, r, d] * Ju[q, r, d, k] +
+                        ∂v[q, r, d] * Jv[q, r, d, k] +
+                        ∂w[q, r, d] * Jw[q, r, d, k])
+            end
+            out[k] += xwr * acc
+        end
     end
     return nothing
 end
@@ -1621,30 +1668,13 @@ respect to that equation's parameter, and the third block — the derivative wit
 level's free parameters — into the block's `momentum` buffer.
 """
 function slab_weak_form!(s::FixedBoundarySlab{ST}, ∂u, ∂v, ∂w, h) where {ST}
-    a = s.ansatz
-    D, nf = a.D, length(s.residual)
-    nfp = length(s.momentum)
+    D = s.ansatz.D
     hh = convert(ST, h)
     fill!(s.residual, zero(ST))
     fill!(s.momentum, zero(ST))
     tw, xw = s.tabulation.tweight, s.tabulation.xweight
-    for q in eachindex(tw), r in eachindex(xw)
-
-        ω = hh * tw[q] * xw[r]
-        for d in 1:D
-            ζu = ω * ∂u[q, r, d]
-            ζv = ω * ∂v[q, r, d]
-            ζw = ω * ∂w[q, r, d]
-            for k in 1:nf
-                s.residual[k] += ζu * s.Ju[q, r, d, k] + ζv * s.Jv[q, r, d, k] +
-                                 ζw * s.Jw[q, r, d, k]
-            end
-            for k in 1:nfp
-                s.momentum[k] += ζu * s.Jt_u[q, r, d, k] + ζv * s.Jt_v[q, r, d, k] +
-                                 ζw * s.Jt_w[q, r, d, k]
-            end
-        end
-    end
+    accumulate_weak_form!(s.residual, s.Ju, s.Jv, s.Jw, ∂u, ∂v, ∂w, tw, xw, hh, D)
+    accumulate_weak_form!(s.momentum, s.Jt_u, s.Jt_v, s.Jt_w, ∂u, ∂v, ∂w, tw, xw, hh, D)
     return nothing
 end
 
@@ -1664,32 +1694,74 @@ end
 """A fixed-boundary level carries its parameters in the block: the guess continues them."""
 keep_top!(::FixedBoundarySlab) = nothing
 
+@inline function top_point_component(a::FixedBoundaryNetwork, d::Int, φ0, φ1, Θ,
+        bα, bβ, bγ, s0_t, s1_t, ŝ, bump, slope, bump_over_span, inv_span, hh::ST,
+        sides) where {ST}
+    Sx, St, D = a.Sx, a.St, a.D
+    ga0, gb0, ga1, gb1, _, _, dga, dgb = sides
+    m0 = zero(ST)
+    m1 = zero(ST)
+    m1ŝ = zero(ST)
+    for j in 1:Sx
+        m0 += φ0[2 * Sx + (j - 1) * D + d] * s0_t[j]
+        t1 = s1_t[j]
+        c1 = φ1[2 * Sx + (j - 1) * D + d]
+        m1 += c1 * t1
+        m1ŝ += c1 * φ1[j] * (one(t1) - t1 * t1)
+    end
+    n0 = (1 - ŝ) * ga0 + ŝ * gb0 + bump * m0
+    n1 = (1 - ŝ) * ga1 + ŝ * gb1 + bump * m1
+    n1x = (gb1 - ga1) * inv_span + slope * m1 + bump_over_span * m1ŝ
+    ψ = zero(ST)
+    for j in 1:St
+        ψ += Θ[3 * St + (j - 1) * D + d] * tanh(bα[j] + bβ[j] * ŝ + bγ[j])
+    end
+    rat = hh * dga + ga0 - ga1
+    rbt = hh * dgb + gb0 - gb1
+    ut = n1 - n0 + (1 - ŝ) * rat + ŝ * rbt - bump * ψ
+    return n1, ut, n1x
+end
+
 """
     top_values!(u, v, w, slab, evaluation, h)
 
 The field and its two derivatives at the top of the slab, `t̂ = 1`, at the points of `evaluation`.
-The bubble's weights vanish there, so the field is the solved level's network, and `∂ₜu` is the
-whole field's derivative in the normalised time divided by `h`.
+The bubble's weights vanish there (`b(1) = 0`), so `u` and `w` come from the solved level alone,
+while `∂ₜu = ut / h` keeps the bubble's time-slope term `-bump * ψ` (`b'(1) = -1`).
 """
 function top_values!(u::AbstractMatrix{ST}, v::AbstractMatrix{ST}, w::AbstractMatrix{ST},
         s::FixedBoundarySlab{ST}, evaluation::FixedBoundaryPoints, h) where {ST}
     a = s.ansatz
-    D = a.D
+    D, Sx = a.D, a.Sx
+    xa, xb = a.xspan
+    inv_span = inv(xb - xa)
     hh = convert(ST, h)
+    inv_hh = inv(hh)
     φ0 = s.datum.phi
     φ1 = view(s.params, 1:nspatial(a))
     Θ = bubble_parameters(s)
+    precompute_bubble_units!(s, a, Θ)
+    bα, bβ, bγ = s.bubble_α, s.bubble_β, s.bubble_γ
+    s0_t, s1_t = s.spatial0_t, s.spatial1_t
     fill!(u, zero(ST))
     fill!(v, zero(ST))
     fill!(w, zero(ST))
     for i in eachindex(evaluation.points)
-        x = convert(ST, evaluation.points[i])
+        xr = convert(ST, evaluation.points[i])
+        ŝ = (xr - xa) * inv_span
+        bump = (xr - xa) * (xb - xr)
+        slope = xa + xb - 2 * xr
+        bump_over_span = bump * inv_span
+        for j in 1:Sx
+            s0_t[j] = tanh(φ0[j] * ŝ + φ0[Sx + j])
+            s1_t[j] = tanh(φ1[j] * ŝ + φ1[Sx + j])
+        end
         for d in 1:D
-            uu, ut, ux = slab_component(a, d, φ0, φ1, Θ, one(ST), x, hh,
-                top_sides(s.datum, d))
-            u[i, d] = uu
-            v[i, d] = ut / hh
-            w[i, d] = ux
+            n1, ut, n1x = top_point_component(a, d, φ0, φ1, Θ, bα, bβ, bγ, s0_t, s1_t,
+                ŝ, bump, slope, bump_over_span, inv_span, hh, top_sides(s.datum, d))
+            u[i, d] = n1
+            v[i, d] = ut * inv_hh
+            w[i, d] = n1x
         end
     end
     return nothing
@@ -1821,14 +1893,18 @@ it, and the free entries of that vector are the unknowns of the step.
 """
 function apply_guess!(c::SpaceTimeGalerkinCache{ST}, guess::FitTo,
         ansatz::FixedBoundaryNetwork, problem::LagrangianPDEProblem, sol) where {ST}
-    sample = zeros(ST, length(ansatz.tabulation.tnode), length(ansatz.tabulation.xnode),
-        ansatz.D)
+    sample = c.u
+    fill!(sample, zero(ST))
     evaluate!(sample, guess.target, c, ansatz, problem, sol)
-    w = collect(c.ansatz.params)
+    w = c.ansatz.params
     fit!(w, fit_method(guess, ansatz), ansatz, sample, c)
-    copyto!(c.ansatz.params, w)
-    for (k, i) in enumerate(free_indices(ansatz))
+    nfp = length(spatial_free(ansatz))
+    nsp = nspatial(ansatz)
+    for (k, i) in enumerate(spatial_free(ansatz))
         c.x[k] = w[i]
+    end
+    for (k, i) in enumerate(bubble_free(ansatz))
+        c.x[nfp + k] = w[nsp + i]
     end
     return nothing
 end

@@ -1593,6 +1593,55 @@ keeping.
 
 ### Changed
 
+- **Fixed-boundary networks, symbolic slabs, and initial-guess fits eliminate redundant
+  transcendentals, reversed array strides, and per-step cache rebuilds; K90 is closed.**
+  - `FixedBoundarySlab` preallocates `ST`-typed scratch vectors and matrices for bubble unit
+    coordinates `(α, β, γ, r)` (computed with `sincos`) and for spatial and bubble `tanh`
+    activations so `slab_field!` evaluates each `exp`/`sincos` once per bubble unit and each
+    `tanh` once per node-unit pair, keeping `residual!` at 0 B allocation and 0 JET reports in
+    `Float32` and `Float64`. `top_values!` and `top_velocity!` at `t̂ = 1` reuse the same unit
+    coordinates and skip `ψt` and `ψŝ` (which multiply `b(1) = 0`) while keeping `-bump * ψ` in
+    `ut`. `side_derivative` uses a one-partial `ForwardDiff.Dual` and allocates 0 B, replacing the
+    allocating `gradient(x -> f(x[1]), [t])[1]` call.
+  - `slab_weak_form!` for `FixedBoundarySlab`, `NetworkSlab`, and `SymbolicSlab` iterates the
+    unknown index outermost and the contiguous time-quadrature index innermost, and `slab_field!`
+    and `top_values!` hoist `inv(hh)`. In `SymbolicAnsatz`, `edge!` invokes only `(a.u, a.Ju)` and
+    `top_values!` invokes only `(a.u, a.ut, a.ux)` instead of all six symbolic kernels.
+  - `fit_bubble!` checks all seven `BubbleGreedy` fields and workspace dimensions before calling
+    `bubble_atoms`, closing K90 (removed from `KNOWN_ISSUES.md`), and hoists `spatial_network` out
+    of the time-node loop. `FixedBoundaryData` lazily caches `predictor_mass` (cleared on
+    `reset!`) and the eight predictor scratch arrays across steps; `predictor_force!` dispatches
+    statically on `D ∈ (1, 2, 3)` with a `Val(D)` barrier for `D > 3` and evaluates coupled
+    `derivatives` once per grid point; `side_row!` iterates `axes(data.ga, 2)` without slicing.
+  - `OrthogonalGreedy` stores `f.table` column-major (`N × m`), caches `sqrt_weights`, computes
+    `f.correlations` once before selection, skips recomputation on rejected atoms, and updates
+    `f.correlations` after each atom taken. With one component (`D = 1`), `fit_network!`
+    recomputes it as one product `transpose(f.table) * f.residual`, which costs the same `m × N`
+    work as the projection of a rank-1 update. With several components (`D ≥ 2`), it keeps rank-1
+    updates using the orthonormalised unit vector and refreshes a component when its untaken peak
+    falls below a quarter of the peak at its last refresh, which bounds the rounding of the
+    updates, relative to the peak that picks the next atom, at 4 times its size relative to that
+    earlier peak. `TrainedHiddenLayer` caches `sqrt_measure` and preallocated column-pivoted QR
+    scratch buffers in `TrainedFit`, fixes column-major stride in `hidden_features!`, fuses `misfit`
+    into `misfit_gradient!`, and computes post-fit `f.misfit` and unweighted `f.values` from
+    `f.features * f.weights` without a trailing `misfit_gradient!` pass. `PreviousSlab` evaluates
+    the B-spline top-cell Taylor extrapolation in nested Horner form with hoisted spatial
+    contractions and `0 B` allocation, and `apply_guess!` reuses `cache.u` as the sample buffer.
+  - Timings, from an A/B of the shipped functions against the base commit `c915a28`: two cold
+    processes per tree, `--check-bounds=auto`, one BLAS thread, `Float64`, Julia 1.13.5, the
+    median of 40 samples each folded to at least 20 µs after a warm-up call, on a loaded machine
+    (load average 31–58), so a figure moves by about 10 %. Both trees allocate 0 B in every case
+    below, and the ranges are the two runs. `residual!` of a `FixedBoundaryNetwork` for `Wave`
+    with `ncells = 3` (28 unknowns) takes 31.8–32.0 µs (`:abg`) and 47.8 µs (`:tsr`) on the base
+    and 15.3–15.4 µs and 15.5 µs on the branch (one branch run of `:tsr` read 45.2 µs during a
+    load spike); with 64 unknowns it takes 501–503 µs (`:abg`) and 768 µs (`:tsr`) on the base and
+    232–235 µs and 233–243 µs on the branch. `fit_network!` of `OrthogonalGreedy` with `D = 1`
+    takes 23.8 µs on the base (one base run read 73.2 µs during a load spike) and 25.5–26.1 µs on
+    the branch for `m = 121` atoms and `S = 8`, and 444–453 µs and 440–441 µs for `m = 961` and
+    `S = 20`; at both sizes the two trees agree within the 10 % that load moves a figure. With
+    `D = 2` it takes 50.3–50.8 µs on the base and 46.4–48.4 µs on the branch for `m = 121` atoms
+    and `S = 8`, and 963–973 µs and 753–755 µs for `m = 961` and `S = 20`.
+
 - **Preallocated in-place Jacobians in Levenberg–Marquardt, zero-allocation `BoxScheme`
   `residual!`, concrete `SpaceTimeGalerkinCache.linear_solver`, and core trace/roundoff cleanups
   (closes K61 and K102).**

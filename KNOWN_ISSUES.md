@@ -588,17 +588,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: #85
 
-### K90 · The bubble fit builds its whole dictionary on every fit, also when it keeps its workspace.
-
-- location: `src/couplings/fixed_boundary.jl` `atoms = bubble_atoms(key, ST)`
-- evidence: `fit_bubble!` calls `bubble_atoms(key, ST)` before it decides whether to rebuild the
-  workspace, and uses the result there only to compare sizes and, on a rebuild, to store it; a fit
-  that keeps the workspace allocates an `nα nβ nγ × 3` matrix and discards it. The greedy fit of a
-  network builds its dictionary only inside its rebuild branch (`fit_network!`,
-  `src/initial_guess/orthogonal_greedy.jl:53-56`). The call is the same at `dd937ed`.
-- kind: defect
-- found: #85
-
 ### K91 · The relative convergence rule asks a fixed-boundary step with a small initial residual for a residual below the floor its slab reaches.
 
 - location: `src/couplings/fixed_boundary.jl` `function fixed_boundary_f_reltol(`,
@@ -1437,3 +1426,24 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   all-linear chain without `VariableProjection`.
 - kind: defect
 - found: 2026-12-16, by the moving-atom ansatz's Pareto record
+
+### K180 · `solve_output_layer!` allocates on every call, mostly inside `ldiv!` and partly inside `qr!`.
+
+- location: `src/initial_guess/trained_hidden_layer.jl` `ldiv!(f.weights, F, f.rhs)`
+- evidence: the solve writes into the preallocated `f.qr_features` and `f.weights`, but
+  `ldiv!(Y, ::Factorization, B)` (`LinearAlgebra/src/factorization.jl:167`, Julia 1.13.5) copies
+  `B` and allocates further workspace for a tall `B`, and `qr!(f.qr_features, ColumnNorm())`
+  allocates the pivoting workspace. Warm `@allocated` in a cold process under
+  `--check-bounds=auto`, Julia 1.13.5, on the `TrainedHiddenLayer` fit of `Wave` with `N = 256`
+  sample points and `D = 1`:
+
+  | element type | `S` | `solve_output_layer!` | `qr!` alone | `ldiv!` alone |
+  |:--|--:|--:|--:|--:|
+  | `Float64` | 8 | 54,480 B | 2,912 B | 51,568 B |
+  | `Float64` | 20 | 58,464 B | 6,688 B | 51,776 B |
+  | `Float32` | 8 | 23,376 B | 1,536 B | 21,840 B |
+  | `Float32` | 20 | 50,400 B | 3,536 B | 46,864 B |
+
+  LAPACK `geqp3!`, `ormqr!` and `trsm!` calls on buffers that `TrainedFit` holds would remove both.
+- kind: defect
+- found: 2026-12-17, the critic; a limit of the `qr!(buf, ColumnNorm())` form in the `TrainedHiddenLayer` preallocated QR scratch requirement
