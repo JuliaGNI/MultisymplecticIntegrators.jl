@@ -1524,35 +1524,56 @@ keeping.
 - **Hot-loop and allocation reductions across `VlasovMaxwellSplitting`, `VariationalFTTAnsatz`,
   `RationalChebyshevKvHAnsatz`, `FibredSchurCoupling`, diagnostics, and plotting.** All exported
   signatures and return layouts are unchanged, and numerical results agree with direct reference
-  formulas to round-off in `Float32` and `Float64`:
+  formulas to round-off in `Float32` and `Float64`. Each figure below compares the old and the new
+  code of the same function, at main (cceed55) against this branch, on Julia 1.13.5 with one BLAS
+  thread, each tree in a fresh `julia --check-bounds=auto` process after a warm-up: the median
+  time, and the minimum of `@allocated` over warm calls. Three cold runs per tree for
+  `VlasovMaxwellSplitting` and `VariationalFTTAnsatz`, two for the rest, on a host under heavy
+  load, so a time is a rough factor:
   - `VlasovMaxwellSplitting` caches `(sin(k x_p), cos(k x_p))` per particle on `_VMState`
-    (transparently resynced if `s.x` changes externally), generates harmonics `m = 2..K` by
-    angle-addition recurrence instead of repeated `sincos(k_m x)` calls, hoists `/ (m * k)` out of
-    the `_vm_flow_px!` particle loop, fuses potential and density passes in `_vm_diagnostics`, and
-    keeps `_vm_step!` at zero heap allocations on warm calls.
-  - `VariationalFTTAnsatz` evaluates node factors once per `_vftt_lagrangian` call, skips the
-    quartic contraction when `iszero(model.β)`, uses 4-index permutation symmetry
-    (`1 ≤ r₁ ≤ r₂ ≤ r₃ ≤ r₄ ≤ R` with multinomial weights `1, 4, 6, 12, 24`) when `β ≠ 0`, and
-    exploits symmetry in the 1D mass and stiffness contractions.
+    (resynced if `s.x` changes externally), generates the harmonics `m = 2..K` by angle-addition
+    recurrence instead of repeated `sincos(k_m x)` calls, hoists `/ (m * k)` out of the
+    `_vm_flow_px!` particle loop, and fuses the potential and density passes in `_vm_diagnostics`.
+    At N = 4096 particles, `_vm_step!` is about 4× faster at `K = 4` and `K = 16` modes (610 to
+    155 µs at `K = 4`), `_vm_diagnostics` about 9× faster, and both still allocate 0 bytes on warm
+    calls, as before.
+  - `VariationalFTTAnsatz` evaluates the node factors in one fused pass per `_vftt_lagrangian`
+    call, skips the quartic contraction when `iszero(model.β)`, uses the 4-index permutation
+    symmetry (`1 ≤ r₁ ≤ r₂ ≤ r₃ ≤ r₄ ≤ R` with multinomial weights `1, 4, 6, 12, 24`) when
+    `β ≠ 0`, and exploits symmetry in the 1D mass and stiffness contractions. At `d = 2`, `R = 4`,
+    `nq = 48`, `_vftt_lagrangian` is about 4× faster in `Float64` with 24 % fewer bytes (14 400 to
+    10 912 B), and the ForwardDiff gradient of the step action is 4 to 5× faster or more, with
+    894 912 to 685 376 B.
   - `RationalChebyshevKvHAnsatz` precomputes the step's windowed phase matrix `E` once per
-    `kvh_step` (reusing `conj(E)` in `kvh_gradient!`), accumulates Fourier density modes in
-    stride-1 order, skips `Dx * χ` and `χ * Dvᵀ` when `vanhove = false`, maintains running sums in
-    `_kvh_adaptive_integral`, and hoists `breaks` construction out of the spatial loop in
-    `kvh_initial_state`.
+    `kvh_step` (reusing `conj(E)` in `kvh_gradient!`), accumulates the Fourier density modes in
+    stride-1 order, skips `Dx * χ` and `χ * Dvᵀ` when `vanhove = false`, and hoists the `breaks`
+    construction out of the spatial loop in `kvh_initial_state`. `kvh_initial_state` allocates 56 %
+    fewer bytes. With `vanhove = false`, `kvh_step` allocates 17 % fewer bytes and `kvh_gradient!`
+    24 % fewer. With `vanhove = true`, `kvh_step` and `kvh_gradient!(g, basis, z, t)` allocate
+    `Nx · Nv` complex numbers more per call, the matrix `E` (8 KB at 16 × 32). With
+    `vanhove = false`, one `kvh_step` at 16 × 32 is about 2 to 3× faster (724 and 881 µs on main,
+    373, 289 and 263 µs on this branch). `kvh_initial_state` and, with `vanhove = true`, `kvh_step`
+    and `kvh_gradient!` show no measurable change in time.
   - `FibredSchurCoupling` stores internal modal arrays column-major as `(r_dim, nx)` (transposing
-    on return to preserve `(nx, r_dim)` outputs), computes modal kinetic energy via
-    `dot(pidot_buf, pm)` without an extra `M_effs` product, updates modal momentum with one
-    `K_effs` product (`p₁ = p₀ − (h/2) K_m (P₀ + P₁)`), and hoists `V_r'` projections out of the
-    spatial mode loop during setup.
+    on return to preserve `(nx, r_dim)` outputs), computes the modal kinetic energy as
+    `dot(pidot_buf, pm)` without an extra `M_effs` product, updates the modal momentum with one
+    `K_effs` product (`p₁ = p₀ − (h/2) K_m (P₀ + P₁)`), and hoists the `V_r'` projections out of
+    the spatial mode loop during setup. `integrate` allocates 3 % fewer bytes on the full basis and
+    30 % fewer on a reduced rank-12 basis, with no measurable change in time.
   - `src/diagnostics.jl` uses strided BLAS views (`F_B.Vt`) and a full-support fast path in
     `saddle_inf_sup`, replaces dense `_canonical_J` products with an `O(n²)` block loop in
-    `caustic_margin` and a single half-size block product `Uᵀ L` plus `O(n²)` skew-difference scan
-    in `symplecticity_defect`, returns `(det, sign)` from `_lu_det` (dropping the redundant
-    `logabsdet` call and its now-unused import), adds in-place `_scaled_extreme_svdvals!` at
+    `caustic_margin` and a single half-size block product `Uᵀ L` plus an `O(n²)` skew-difference
+    scan in `symplecticity_defect`, returns `(det, sign)` from `_lu_det` (dropping the redundant
+    `logabsdet` call and its now-unused import), adds an in-place `_scaled_extreme_svdvals!` at the
     consuming call sites, adds `energy_density(::LagrangianDensity, ...)` calling `derivative_v`
     directly, reduces `normal_manifold_residual` from five `N × p` matrices to one in-place scaled
-    matrix plus a single `rank`-length buffer with `mul!`, loops time outermost in `solution_data`,
-    and avoids eager trace label string formatting on passing steps in `multisymplectic_residual`.
+    matrix plus a single `rank`-length buffer with `mul!`, and loops time outermost in
+    `solution_data`. For `n` between 40 and 100, `caustic_margin` allocates 34 to 47 % fewer bytes,
+    `saddle_inf_sup` 22 to 27 %, `normal_manifold_residual` 39 to 47 % and `symplecticity_defect`
+    16 to 17 %, with no measurable change in time. `solution_data` throws a `DimensionMismatch`
+    ("solution_data: state at step n has length …, expected at least …") for a state shorter than
+    `D * nx`, and an `ArgumentError` from `Base.require_one_based_indexing` for a state with offset
+    axes, in both cases before it writes.
   - `MultisymplecticIntegratorsPlots` avoids redundant `collect` copies of 1-based `AbstractVector`
     series across panels (normalising offset-axis vectors) and updates the `Observable` buffer in
     place in `animate_solution`.
@@ -1945,6 +1966,10 @@ keeping.
   that resolves with it.
 
 ### Bug Fixes
+
+- **`VariationalFTTAnsatz` gives a finite Lagrangian for a width `w` whose square or cube
+  underflows.** `w = 1e-160` in `Float64`, `1f-20` in `Float32` and a subnormal `w` gave `NaN` at
+  cceed55. They now give a finite value.
 
 - **`TensorBSplineAnsatz` refuses `x_boundary = InflowOutflow()` with an `ArgumentError`, and the
   known issue K164 is closed.** The constructor throws "TensorBSplineAnsatz does not take

@@ -10,13 +10,13 @@ formula per problem, and it is the right notion for a density that couples the c
 vector field as well, where `u`, `v` and `w` are the vectors of the `D` components at one point
 and the product is their inner product.
 """
+function energy_density(density, u, v, w, params = density_params(density))
+    return dot(v, derivatives(density, u, v, w, params).v) - density(u, v, w, params)
+end
+
 function energy_density(density::LagrangianDensity, u, v, w,
         params = density_params(density))
     return dot(v, derivative_v(density, u, v, w, params)) - density(u, v, w, params)
-end
-
-function energy_density(density, u, v, w, params = density_params(density))
-    return dot(v, derivatives(density, u, v, w, params).v) - density(u, v, w, params)
 end
 
 """
@@ -643,24 +643,6 @@ function multisymplectic_residual(problem::LagrangianPDEProblem{T}, ::BoxScheme,
     return box_multisymplectic_form_residual(problem, λ, c², δz1_0, δz1_1, δz2_0, δz2_1)
 end
 
-# Validate `traces[idx]` without allocating its label string on passing steps.
-@inline function _check_box_trace(state, idx::Int, ::Type{T},
-        ntotal::Integer) where {T <: AbstractFloat}
-    S = typeof(state)
-    if hasfield(S, :u) && hasfield(S, :v) && hasfield(S, :w)
-        u = getfield(state, :u)
-        v = getfield(state, :v)
-        w = getfield(state, :w)
-        if u isa AbstractVector && v isa AbstractVector && w isa AbstractVector &&
-           eltype(u) === T && eltype(v) === T && eltype(w) === T &&
-           length(u) == ntotal && length(v) == ntotal && length(w) == ntotal &&
-           all(isfinite, u) && all(isfinite, v) && all(isfinite, w)
-            return nothing
-        end
-    end
-    return _check_box_state(state, "traces[$idx]", T, ntotal)
-end
-
 function multisymplectic_residual(problem::LagrangianPDEProblem{T}, ::BoxScheme,
         traces::AbstractVector, δz1_0, δz2_0) where {T}
     length(traces) ≥ 2 ||
@@ -674,11 +656,11 @@ function multisymplectic_residual(problem::LagrangianPDEProblem{T}, ::BoxScheme,
     out = Matrix{T}(undef, bg.boxes, nsteps)
     δ1 = δz1_0
     δ2 = δz2_0
-    _check_box_trace(traces[1], 1, T, ntotal)
+    _check_box_state(traces[1], "traces[1]", T, ntotal)
     for n in 1:nsteps
         s0 = traces[n]
         s1 = traces[n + 1]
-        _check_box_trace(s1, n + 1, T, ntotal)
+        _check_box_state(s1, "traces[$(n + 1)]", T, ntotal)
         δ1_next, δ2_next = box_tangent_steps(problem, λ, c², s0, s1, (δ1, δ2))
         box_multisymplectic_form_residual!(
             view(out, :, n), problem, λ, c², δ1, δ1_next, δ2, δ2_next)
@@ -1038,21 +1020,15 @@ function legendre_nondegeneracy(M::AbstractMatrix; rtol = nothing)
     return _legendre_nondegeneracy_typed(T, M, rtol)
 end
 
-# Reduced operator SVD `transpose(Z_mat) * A_src * Z_mat` with unit scaling, sharing one path
-# across full-support (`copy_A = true`, keeping `Af` intact) and compressed (`copy_A = false`,
-# scaling `A_sub` in place).
-function _reduced_saddle_svd(A_src::Matrix{T}, Z_mat, copy_A::Bool) where {T}
+# Smallest singular value and condition number of the reduced operator
+# `transpose(Z_mat) * A_src * Z_mat`, with `A_src` scaled to unit size in place.
+function _reduced_saddle_svd!(A_src::Matrix{T}, Z_mat) where {T}
     scale_sub = maximum(abs, A_src)
     if iszero(scale_sub)
         return zero(T), T(Inf)
     end
-    if copy_A
-        A_scaled = A_src ./ scale_sub
-    else
-        A_src ./= scale_sub
-        A_scaled = A_src
-    end
-    AZ = A_scaled * Z_mat
+    A_src ./= scale_sub
+    AZ = A_src * Z_mat
     A_red_unit = transpose(Z_mat) * AZ
     smin_red_unit, _, reduced_cond, _, _ = _scaled_extreme_svdvals!(A_red_unit)
     return smin_red_unit * scale_sub, reduced_cond
@@ -1111,7 +1087,7 @@ function _saddle_inf_sup_typed(
                 has_nz && push!(idx, i)
             end
             if length(idx) == n
-                reduced_smin, reduced_cond = _reduced_saddle_svd(Af, transpose(Zt), true)
+                reduced_smin, reduced_cond = _reduced_saddle_svd!(copy(Af), transpose(Zt))
             else
                 n_sub = length(idx)
                 Z_sub = Matrix{T}(undef, n_sub, null_dim)
@@ -1121,7 +1097,7 @@ function _saddle_inf_sup_typed(
                     end
                 end
                 A_sub = Af[idx, idx]
-                reduced_smin, reduced_cond = _reduced_saddle_svd(A_sub, Z_sub, false)
+                reduced_smin, reduced_cond = _reduced_saddle_svd!(A_sub, Z_sub)
             end
         else
             reduced_smin = T(NaN)

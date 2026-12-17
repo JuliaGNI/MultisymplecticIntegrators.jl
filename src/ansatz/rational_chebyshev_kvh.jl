@@ -368,35 +368,15 @@ function _kvh_adaptive_integral(integrand::I, breaks::Vector{T}, nodes::Vector{T
         return nothing
     end
     foreach(refine!, eachindex(lo))
-    sum_err = sum(err)
-    sum_fine = sum(fine)
-    best, nbest = sum_err, length(lo)
-    tol64 = 64 * eps(T)
-    while true
-        if sum_err ≤ tol64 * abs(sum_fine)
-            sum_err = sum(err)
-            sum_fine = sum(fine)
-            sum_err ≤ tol64 * abs(sum_fine) && return sum_fine, true
-        end
-        if sum_err ≤ best / 2
-            sum_err = sum(err)
-            if sum_err ≤ best / 2
-                best, nbest = sum_err, length(lo)
-            end
-        end
-        if length(lo) ≥ 2 * nbest
-            sum_err = sum(err)
-            sum_fine = sum(fine)
-            if sum_err ≤ best / 2
-                best, nbest = sum_err, length(lo)
-            else
-                return sum_fine, sum_err ≤ 1024 * eps(T) * abs(sum_fine) + floatmin(T)
-            end
+    best, nbest = sum(err), length(lo)
+    while sum(err) > 64 * eps(T) * abs(sum(fine))
+        if sum(err) ≤ best / 2
+            best, nbest = sum(err), length(lo)
+        elseif length(lo) ≥ 2 * nbest
+            return sum(fine), sum(err) ≤ 1024 * eps(T) * abs(sum(fine)) + floatmin(T)
         end
         length(lo) < maxpanels || return sum(fine), false
         k = argmax(err)
-        old_fine = fine[k]
-        old_err = err[k]
         a, b = lo[k], hi[k]
         m = (a + b) / 2
         hi[k] = m
@@ -406,15 +386,10 @@ function _kvh_adaptive_integral(integrand::I, breaks::Vector{T}, nodes::Vector{T
         push!(coarse, rule(m, b))
         push!(fine, zero(T))
         push!(err, zero(T))
-        n = length(lo)
         refine!(k)
-        refine!(n)
-        sum_fine += (fine[k] + fine[n]) - old_fine
-        sum_err += (err[k] + err[n]) - old_err
-        if sum_err < zero(T)
-            sum_err = sum(err)
-        end
+        refine!(length(lo))
     end
+    return sum(fine), true
 end
 
 """

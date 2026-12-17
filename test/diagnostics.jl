@@ -1931,7 +1931,7 @@ GeometricBase.ntime(s::FakeDiagSolution) = s.nt
             @test alloc_2(saddle_inf_sup, A_60, B_60) < 390_000
         end
 
-        # 4. `multisymplectic_residual` lazy trace validation preserves exact error message.
+        # 4. `multisymplectic_residual` names the failing trace in its error message.
         prob_bx = Wave.problem(timespan = (0.0, 0.1), timestep = 0.05, xstep = 0.1)
         res_bx = integrate(prob_bx, BoxScheme())
         nt_bx = length(res_bx.traces[1].u)
