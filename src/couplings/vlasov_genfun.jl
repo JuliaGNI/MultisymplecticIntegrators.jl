@@ -1,17 +1,20 @@
-# The 1D1V Fourier-field particle couplings of a `GeneratingFunctionVlasovAnsatz`.
+# The Fourier-field particle couplings of a `GeneratingFunctionVlasovAnsatz`, in 1D1V, 2D2V and
+# 3D3V.
 
 # The common text of the three couplings' docstrings: the field, its sign, the slab solve and the
 # keywords.
 const _GENFUN_FIELD_DOC = """
 The potential is the Fourier series `φ(x) = Σ_m a_m cos(k_m (x - x_a)) + b_m sin(k_m (x - x_a))`
-of the ansatz's `nmodes = K` modes, `k_m = 2πm / L`, with coefficients
-`θ = (a_1, …, a_K, b_1, …, b_K)`. The Poisson map `P` of the weights `w_p` at the positions `X_p`
-is `a_m = (2/L) C_m / k_m²` and `b_m = (2/L) S_m / k_m²`, with
+of the ansatz's `K` modes, `k_m = 2πm / L` for the modes `m = 1, …, nmodes`, with coefficients
+`θ = (a_1, …, a_K, b_1, …, b_K)` in the order of the modes. The Poisson map `P` of the weights
+`w_p` at the positions `X_p` is `a_m = (2/L) C_m / k_m²` and `b_m = (2/L) S_m / k_m²`, with
 `C_m = Σ_p w_p cos(k_m (X_p - x_a))` and `S_m = Σ_p w_p sin(k_m (X_p - x_a))`, so that
 `-φ'' = ρ - 1` on the `K` modes; the electric energy is `Σ_m (C_m² + S_m²) / (k_m² L)`. The
 particle Hamiltonian is `G = ½v² + φ(x)` and the force is `E = -φ'`. This `φ` is `-ϕ` of the
 [`LowVlasovProblem`](@ref) docstring, so this `E` is `-E` there, and the `coefficients` of the
-result are those of `φ`.
+result are those of `φ`. In `d > 1` dimensions, on a box of volume `V`, the phase is
+`k_m · (x - x_a)`, the Poisson map is `a_m = 2 C_m / (V |k_m|²)` and `b_m = 2 S_m / (V |k_m|²)`,
+the electric energy is `Σ_m (C_m² + S_m²) / (|k_m|² V)`, `G = ½|v|² + φ(x)` and `E = -∇φ`.
 
 One step from `(X_n, V_n)` with `h = timestep(problem)` solves the slab coefficients
 `θ_n = P(X_m(θ_n))`, with `X_m` the particles' midpoints below, by GeometricSolvers' `Newton`
@@ -66,6 +69,11 @@ order 2 and `(x_{n+1} - x_n, v_{n+1} - v_n)` for order 4, which stops when the u
 `4 eps(T) max(1, ‖displacement‖∞)`. `min_caustic` is the determinant `det(I - (h/2) J H_G)` of the
 2 × 2 Newton matrix at the converged midpoint, `1 + h² φ''(x̄)/4` for order 2. `order` is `2` or
 `4`, an integer that is not a `Bool`.
+
+In `d > 1` dimensions only `order = 2` runs. Its Newton iteration solves the midpoint displacement
+`δ = x̄ - x_n` of `δ - (h/2) v_n - (h²/4) E(x_n + δ) = 0` with the matrix `I + (h²/4) ∇²φ`, under
+the same stop on `δ`, and sets `x_{n+1} = x_n + 2δ` and `v_{n+1} = v_n + h E(x̄)`; `min_caustic` is
+`det(I + (h²/4) ∇²φ(x̄)) = det(I - (h/2) J H_G)` for `H_G = diag(∇²φ, I)`.
 
 $(_GENFUN_FIELD_DOC)
 """
@@ -147,15 +155,28 @@ function integrate(::LowVlasovProblem,
                         "PoincareGeneratingVlasov() or Type2GeneratingVlasov()"))
 end
 
-# The Fourier field of `nmodes` modes on a periodic interval of left end `x_a` and length `L`.
+# The Fourier field of the integer modes `modes` on a periodic interval of left end `x_a` and
+# length `L`; `nmodes` is their number.
 struct _FourierField1D{T <: AbstractFloat}
     x_a::T
     L::T
     nmodes::Int
+    modes::Vector{Int}
 end
 
-# The wavenumber `k_m = 2πm / L` of mode `m`.
-_wavenumber(f::_FourierField1D{T}, m::Int) where {T} = T(2) * T(π) * convert(T, m) / f.L
+function _FourierField1D{T}(x_a, L, modes::Vector{Int}) where {T}
+    return _FourierField1D{T}(x_a, L, length(modes), modes)
+end
+
+# The field of the modes `1, …, nmodes`.
+function _FourierField1D{T}(x_a, L, nmodes::Int) where {T}
+    _FourierField1D{T}(x_a, L, collect(1:nmodes))
+end
+
+# The wavenumber `k_m = 2π n_m / L` of the `m`-th mode `n_m`.
+function _wavenumber(f::_FourierField1D{T}, m::Int) where {T}
+    return T(2) * T(π) * convert(T, f.modes[m]) / f.L
+end
 
 # The sine and cosine of the phase `k_m ((x - x_a) + dx)` of mode `m` at the position `x` moved by
 # the displacement `dx`. The phase reads the offset `x - x_a` and the displacement, never the
@@ -223,6 +244,102 @@ function _poisson!(θ::AbstractVector, f::_FourierField1D, X::AbstractVector, w:
     fill!(θ, zero(eltype(θ)))
     for p in eachindex(X, w)
         _accumulate_modes!(θ, f, X[p], w[p])
+    end
+    return _modes_to_coefficients!(θ, f)
+end
+
+# The Fourier field of the integer modes `m` on the periodic box `x_a + [0, L_1) × … × [0, L_D)`
+# of volume `volume`, with the wavevectors `k_m = 2π (m_1/L_1, …, m_D/L_D)`.
+struct _FourierFieldND{D, T <: AbstractFloat}
+    x_a::NTuple{D, T}
+    L::NTuple{D, T}
+    volume::T
+    wavevectors::Vector{NTuple{D, T}}
+end
+
+function _FourierFieldND{D, T}(x_a::NTuple{D, T}, L::NTuple{D, T},
+        modes::AbstractVector{NTuple{D, Int}}) where {D, T}
+    wavevectors = [ntuple(j -> T(2) * T(π) * convert(T, m[j]) / L[j], Val(D))
+                   for m in modes]
+    return _FourierFieldND{D, T}(x_a, L, prod(L), wavevectors)
+end
+
+_nmodes(f::_FourierField1D) = f.nmodes
+_nmodes(f::_FourierFieldND) = length(f.wavevectors)
+
+# The sine and cosine of the phase `k_m · ((x - x_a) + dx)` of mode `m` at the position `x` moved by
+# the displacement `dx`, read from the offsets `x - x_a` as in 1D; a phase that is not finite gives
+# `NaN` for both.
+function _mode_sincos(f::_FourierFieldND{D}, m::Int, x::NTuple{D}, dx::NTuple{D}) where {D}
+    k = f.wavevectors[m]
+    ang = sum(ntuple(j -> k[j] * ((x[j] - f.x_a[j]) + dx[j]), Val(D)))
+    isfinite(ang) || return ang - ang, ang - ang
+    return sincos(ang)
+end
+
+# The gradient `∇φ` and the Hessian `∇²φ`, row by row, of the potential of `θ` at `x + dx`.
+function _phi_derivatives(f::_FourierFieldND{D}, θ::AbstractVector, x::NTuple{D},
+        dx::NTuple{D}) where {D}
+    K = _nmodes(f)
+    R = promote_type(eltype(θ), map(typeof, x)..., map(typeof, dx)...)
+    z = ntuple(_ -> zero(R), Val(D))
+    g = z
+    H = ntuple(_ -> z, Val(D))
+    for m in 1:K
+        k = f.wavevectors[m]
+        s, c = _mode_sincos(f, m, x, dx)
+        a = θ[m]
+        b = θ[K + m]
+        t1 = b * c - a * s
+        t2 = a * c + b * s
+        # `map` over the arguments, so that no closure captures the updated `g` and `H`.
+        g = map((gi, ki) -> gi + ki * t1, g, k)
+        H = map((Hi, ki) -> map((Hij, kj) -> Hij - ki * kj * t2, Hi, k), H, k)
+    end
+    return g, H
+end
+
+# Add the weight `w` of a particle at `x + dx` to the mode sums `y = (C, S)`.
+function _accumulate_modes!(y::AbstractVector, f::_FourierFieldND{D}, x::NTuple{D}, w,
+        dx::NTuple{D} = map(zero, x)) where {D}
+    K = _nmodes(f)
+    for m in 1:K
+        sn, cs = _mode_sincos(f, m, x, dx)
+        y[m] += w * cs
+        y[K + m] += w * sn
+    end
+    return y
+end
+
+# Turn the mode sums `y = (C, S)` into the coefficients `a_m = 2 C_m / (V |k_m|²)` and
+# `b_m = 2 S_m / (V |k_m|²)` in place, and return the electric energy
+# `Σ_m (C_m² + S_m²) / (|k_m|² V)`.
+function _modes_to_coefficients!(y::AbstractVector, f::_FourierFieldND)
+    K = _nmodes(f)
+    V = f.volume
+    ep = zero(eltype(y))
+    for m in 1:K
+        k2 = sum(abs2, f.wavevectors[m])
+        ep += (y[m]^2 + y[K + m]^2) / (k2 * V)
+        y[m] = 2 * y[m] / (V * k2)
+        y[K + m] = 2 * y[K + m] / (V * k2)
+    end
+    return ep
+end
+
+# The position or the velocity of particle `p` of the `D × N` state `X`.
+function _particle(X::AbstractMatrix, p::Int, ::_FourierFieldND{D}) where {D}
+    ntuple(
+        j -> X[j, p], Val(D))
+end
+_particle(X::AbstractVector, p::Int, ::_FourierField1D) = X[p]
+
+# The Poisson map `θ = P(X)` of the weights `w` at the columns of `X`, in place, and the electric
+# energy.
+function _poisson!(θ::AbstractVector, f::_FourierFieldND, X::AbstractMatrix, w::AbstractVector)
+    fill!(θ, zero(eltype(θ)))
+    for p in eachindex(w)
+        _accumulate_modes!(θ, f, _particle(X, p, f), w[p])
     end
     return _modes_to_coefficients!(θ, f)
 end
@@ -369,6 +486,73 @@ function _particle_step(
     return x0 + dx, v0 + dv, dx / 2, value(detm), true
 end
 
+# The determinant of a 2 × 2 or 3 × 3 matrix given row by row.
+_small_det(A::NTuple{2, NTuple{2}}) = A[1][1] * A[2][2] - A[1][2] * A[2][1]
+function _small_det(A::NTuple{3, NTuple{3}})
+    return A[1][1] * (A[2][2] * A[3][3] - A[2][3] * A[3][2]) -
+           A[1][2] * (A[2][1] * A[3][3] - A[2][3] * A[3][1]) +
+           A[1][3] * (A[2][1] * A[3][2] - A[2][2] * A[3][1])
+end
+
+# The solution `A \ r` of a 2 × 2 or 3 × 3 system given row by row, by Cramer's rule.
+function _small_solve(A::NTuple{D, NTuple{D}}, r::NTuple{D}) where {D}
+    detA = _small_det(A)
+    return ntuple(
+        i -> _small_det(ntuple(
+            row -> ntuple(col -> col == i ? r[row] : A[row][col], Val(D)), Val(D))) / detA,
+        Val(D))
+end
+
+# The order-2 Newton matrix `I + c ∇²φ`, row by row, for `c = h²/4`.
+function _identity_plus(c, H::NTuple{D, NTuple{D}}) where {D}
+    return ntuple(i -> ntuple(j -> (i == j) + c * H[i][j], Val(D)), Val(D))
+end
+
+# Whether a Newton update `s` of the displacement `u` meets the particle stop, in plain values.
+function _particle_stop(s::NTuple{D}, u::NTuple{D}) where {D}
+    sv = maximum(x -> abs(value(x)), s)
+    uv = maximum(x -> abs(value(x)), u)
+    T = typeof(sv)
+    return sv ≤ 4 * eps(T) * max(one(T), uv)
+end
+
+function _particle_step(
+        ::ComposedFlowMapVlasov, f::_FourierFieldND{D}, θ::AbstractVector, x0::NTuple{D},
+        v0::NTuple{D}, h, maxit::Int = _PARTICLE_ITERATIONS) where {D}
+    g0, _ = _phi_derivatives(f, θ, x0, map(zero, x0))
+    vh = v0 .- h / 2 .* g0
+    dx = h .* vh
+    g1, _ = _phi_derivatives(f, θ, x0, dx)
+    v1 = vh .- h / 2 .* g1
+    return x0 .+ dx, v1, dx ./ 2, one(value(dx[1])), true
+end
+
+# The order-2 step in d > 1: Newton on the midpoint displacement `δ = x̄ - x_n` of
+# `δ - (h/2) v_n + (h²/4) ∇φ(x_n + δ) = 0`, with the matrix `I + (h²/4) ∇²φ(x_n + δ)`, from the
+# guess `(h/2) v_n - (h²/4) ∇φ(x_n)`; then `x_{n+1} = x_n + 2δ` and `v_{n+1} = v_n - h ∇φ(x̄)`. The
+# caustic determinant is `det(I + (h²/4) ∇²φ(x̄))`, which equals `det(I - (h/2) J H_G)`. The order
+# is checked before the run: `order = 4` is refused in d > 1.
+function _particle_step(c::PoincareGeneratingVlasov, f::_FourierFieldND{D},
+        θ::AbstractVector, x0::NTuple{D}, v0::NTuple{D}, h,
+        maxit::Int = _PARTICLE_ITERATIONS) where {D}
+    q = h^2 / 4
+    g0, _ = _phi_derivatives(f, θ, x0, map(zero, x0))
+    δ = h / 2 .* v0 .- q .* g0
+    converged = false
+    for _ in 1:maxit
+        g, H = _phi_derivatives(f, θ, x0, δ)
+        s = _small_solve(_identity_plus(q, H), δ .- h / 2 .* v0 .+ q .* g)
+        δ = δ .- s
+        if _particle_stop(s, δ)
+            converged = true
+            break
+        end
+    end
+    g, H = _phi_derivatives(f, θ, x0, δ)
+    caustic = value(_small_det(_identity_plus(q, H)))
+    return x0 .+ 2 .* δ, v0 .- h .* g, δ, caustic, converged
+end
+
 # Whether a particle step of caustic determinant `margin` is regular: a Type-2 step needs
 # `1 + (h²/2) φ''(x_n)` finite and not zero, and the steps of the other couplings always are.
 _regular_step(::Type2GeneratingVlasov, margin) = isfinite(margin) && !iszero(margin)
@@ -378,13 +562,14 @@ _regular_step(::_GenFunCoupling, margin) = true
 # particle step is not regular has no midpoints, so its residual is `NaN`: the solver's line search
 # backtracks from it, and at the guess the solve ends with `NONFINITE`.
 function _field_residual!(y::AbstractVector, θ::AbstractVector, c::_GenFunCoupling,
-        f::_FourierField1D, X::AbstractVector, V::AbstractVector, w::AbstractVector, h,
-        maxit::Int)
+        f::Union{_FourierField1D, _FourierFieldND}, X::AbstractArray, V::AbstractArray,
+        w::AbstractVector, h, maxit::Int)
     fill!(y, zero(eltype(y)))
-    for p in eachindex(X, V, w)
-        _, _, dm, caustic, _ = _particle_step(c, f, θ, X[p], V[p], h, maxit)
+    for p in eachindex(w)
+        x = _particle(X, p, f)
+        _, _, dm, caustic, _ = _particle_step(c, f, θ, x, _particle(V, p, f), h, maxit)
         _regular_step(c, caustic) || return fill!(y, convert(eltype(y), NaN))
-        _accumulate_modes!(y, f, X[p], w[p], dm)
+        _accumulate_modes!(y, f, x, w[p], dm)
     end
     _modes_to_coefficients!(y, f)
     for i in eachindex(y, θ)
@@ -393,16 +578,160 @@ function _field_residual!(y::AbstractVector, θ::AbstractVector, c::_GenFunCoupl
     return y
 end
 
-# The kinetic energy `½ Σ w v²` and the momentum `Σ w v`.
-function _genfun_kinetic_and_momentum(w::Vector{T}, V::Vector{T}) where {T}
+# The kinetic energy `½ Σ w |v|²`, with the momentum `Σ w v` stored in column `k` of `momentum`, or
+# in its entry `k` in 1D.
+function _genfun_kinetic_and_momentum!(
+        momentum::Vector{T}, k::Int, w::Vector{T}, V::Vector{T}) where {T}
     ek = zero(T)
     mom = zero(T)
     for p in eachindex(w, V)
         ek += w[p] * V[p]^2 / 2
         mom += w[p] * V[p]
     end
-    return ek, mom
+    momentum[k] = mom
+    return ek
 end
+
+function _genfun_kinetic_and_momentum!(
+        momentum::Matrix{T}, k::Int, w::Vector{T}, V::Matrix{T}) where {T}
+    ek = zero(T)
+    for j in axes(momentum, 1)
+        momentum[j, k] = zero(T)
+    end
+    for p in eachindex(w), j in axes(V, 1)
+
+        ek += w[p] * V[j, p]^2 / 2
+        momentum[j, k] += w[p] * V[j, p]
+    end
+    return ek
+end
+
+# The momentum history of `n` times for the velocities `V`.
+_momentum_history(V::Vector{T}, n::Int) where {T} = Vector{T}(undef, n)
+_momentum_history(V::Matrix{T}, n::Int) where {T} = Matrix{T}(undef, size(V, 1), n)
+
+# Store the step's particle `p` and wrap its position into the box, coordinate by coordinate.
+function _store_particle!(X::Vector, V::Vector, p::Int, x1, v1, f::_FourierField1D)
+    X[p] = f.x_a + mod(x1 - f.x_a, f.L)
+    V[p] = v1
+    return nothing
+end
+
+function _store_particle!(X::Matrix, V::Matrix, p::Int, x1::NTuple{D}, v1::NTuple{D},
+        f::_FourierFieldND{D}) where {D}
+    for j in 1:D
+        X[j, p] = f.x_a[j] + mod(x1[j] - f.x_a[j], f.L[j])
+        V[j, p] = v1[j]
+    end
+    return nothing
+end
+
+# The Fourier field of a problem and an ansatz. In 1D the modes are `1, …, nmodes`, six with
+# neither keyword, or the 1-tuples of `modes`.
+function _genfun_field(problem::LowVlasovProblem{T}, a::GeneratingFunctionVlasovAnsatz) where {T}
+    x_a, x_b = xspan(problem)
+    return _FourierField1D{T}(x_a, x_b - x_a, _modes_1d(a.nmodes, a.modes))
+end
+
+function _genfun_field(problem::_LowVlasovMultiD{T}, a::GeneratingFunctionVlasovAnsatz) where {T}
+    return _genfun_field(problem, a, _vlasov_dims(problem))
+end
+
+function _genfun_field(problem::_LowVlasovMultiD{T}, a::GeneratingFunctionVlasovAnsatz,
+        d::Val{D}) where {T, D}
+    spans = xspan(problem)
+    x_a = first.(spans)
+    return _FourierFieldND{D, T}(x_a, last.(spans) .- x_a, _modes_nd(a.nmodes, a.modes, d))
+end
+
+_modes_1d(::Nothing, ::Nothing) = collect(1:6)
+_modes_1d(nmodes::Int, ::Nothing) = collect(1:nmodes)
+function _modes_1d(::Nothing, modes::Vector{NTuple{K, Int}}) where {K}
+    K == 1 || throw(_mode_length_error(K, Val(1)))
+    return first.(modes)
+end
+
+_modes_nd(::Nothing, ::Nothing, d::Val) = _default_modes(d)
+function _modes_nd(nmodes::Int, ::Nothing, d::Val)
+    throw(ArgumentError("nmodes sets the modes of a 1D1V problem only, got nmodes = $nmodes " *
+                        "on a $(_dims_label(d)) problem; give modes"))
+end
+function _modes_nd(::Nothing, modes::Vector{NTuple{K, Int}}, d::Val{D}) where {K, D}
+    K == D || throw(_mode_length_error(K, d))
+    return modes
+end
+
+function _mode_length_error(K::Int, d::Val{D}) where {D}
+    return ArgumentError("modes of length $K do not match the $D dimensions of a " *
+                         "$(_dims_label(d)) problem")
+end
+
+# The default modes in `D > 1` dimensions: the integer `D`-tuples `m` with `|m|² ≤ 4` whose last
+# non-zero entry is positive, in lexicographic order.
+function _default_modes(::Val{D}) where {D}
+    modes = NTuple{D, Int}[]
+    for I in CartesianIndices(ntuple(_ -> (-2):2, Val(D)))
+        m = Tuple(I)
+        j = D
+        while j > 0 && iszero(m[j])
+            j -= 1
+        end
+        (j > 0 && m[j] > 0 && sum(abs2, m) ≤ 4) && push!(modes, m)
+    end
+    return sort!(modes)
+end
+
+# The checks of a problem and a coupling before the run: in 1D every coupling runs; in d > 1 the
+# order-2 Poincaré and the composed couplings run, and a 2D problem needs `B0 == 0`.
+_check_genfun_problem(::LowVlasovProblem, ::_GenFunCoupling) = nothing
+
+function _check_genfun_problem(problem::LowVlasov2DProblem, c::_GenFunCoupling)
+    iszero(problem.B0) || throw(ArgumentError(
+        "the generating-function couplings need B0 == 0 on a LowVlasov2DProblem, got " *
+        "B0 = $(problem.B0)"))
+    return _check_genfun_coupling(c, _vlasov_dims(problem))
+end
+
+function _check_genfun_problem(problem::LowVlasov3DProblem, c::_GenFunCoupling)
+    return _check_genfun_coupling(c, _vlasov_dims(problem))
+end
+
+_check_genfun_coupling(::ComposedFlowMapVlasov, ::Val) = nothing
+function _check_genfun_coupling(c::PoincareGeneratingVlasov, d::Val)
+    c.order == 2 || throw(ArgumentError(
+        "PoincareGeneratingVlasov(order = $(c.order)) runs on 1D1V problems only, got a " *
+        "$(_dims_label(d)) problem; use order = 2"))
+    return nothing
+end
+
+# The particles of a sampler as the working state of the run: copied into arrays of `T`, so that
+# the sampler's own arrays are not changed and the state keeps the element type of the problem.
+function _genfun_particles(::LowVlasovProblem{T}, particles, sampler) where {T}
+    X = Vector{T}(particles.positions)
+    V = Vector{T}(particles.velocities)
+    w = Vector{T}(particles.weights)
+    (!isempty(X) && length(V) == length(X) && length(w) == length(X)) ||
+        throw(ArgumentError(
+            "sample_particles of $(nameof(typeof(sampler))) returns $(length(X)) positions, " *
+            "$(length(V)) velocities and $(length(w)) weights; it must return at least one " *
+            "particle and three vectors of one length"))
+    return X, V, w
+end
+
+function _genfun_particles(problem::_LowVlasovMultiD{T}, particles, sampler) where {T}
+    D = _dims(_vlasov_dims(problem))
+    X = Matrix{T}(particles.positions)
+    V = Matrix{T}(particles.velocities)
+    w = Vector{T}(particles.weights)
+    N = length(w)
+    (N ≥ 1 && size(X) == (D, N) && size(V) == (D, N)) || throw(ArgumentError(
+        "sample_particles of $(nameof(typeof(sampler))) returns positions of size " *
+        "$(size(X)), velocities of size $(size(V)) and $N weights; it must return at least " *
+        "one particle, two $D × N matrices and N weights"))
+    return X, V, w
+end
+
+_dims(::Val{D}) where {D} = D
 
 """
     integrate(problem::LowVlasovProblem,
@@ -443,11 +772,33 @@ function integrate(problem::LowVlasovProblem,
     return _integrate_genfun(problem, ansatz(method), coupling(method))
 end
 
+"""
+    integrate(problem::Union{LowVlasov2DProblem, LowVlasov3DProblem},
+        method::SpaceTimeGalerkin{<:GeneratingFunctionVlasovAnsatz, C})
+
+Integrate a 2D2V or 3D3V `problem` with a [`GeneratingFunctionVlasovAnsatz`](@ref) and a coupling
+`C`, [`ComposedFlowMapVlasov`](@ref) or [`PoincareGeneratingVlasov`](@ref) with `order = 2`, as
+the 1D1V method does on the `d`-dimensional Fourier field of the ansatz's modes. The result has
+the fields of the 1D1V result, with `positions` and `velocities` as `d × N` matrices and
+`momentum` a `d × (nsteps + 1)` matrix whose column `n` is `Σ w v` at time `n`.
+
+Besides the refusals of the 1D1V method, an `ArgumentError` refuses, before sampling, a 2D problem
+with `B0 != 0`, `PoincareGeneratingVlasov(order = 4)`, an ansatz with `nmodes`, and modes whose
+length is not `d`. No method pairs [`Type2GeneratingVlasov`](@ref) with these problems.
+"""
+function integrate(problem::_LowVlasovMultiD,
+        method::SpaceTimeGalerkin{<:GeneratingFunctionVlasovAnsatz,
+            <:Union{ComposedFlowMapVlasov, PoincareGeneratingVlasov}})
+    return _integrate_genfun(problem, ansatz(method), coupling(method))
+end
+
 # `particle_iterations` caps the Newton steps of each implicit particle solve; a test lowers it to
 # reach the unconverged branch. `field_solve` is the solve of the slab coefficients, called as
 # `GeometricSolvers.solve` is; a test passes a wrapper of it to read the options of each solve and
 # to set the iteration count of its status.
-function _integrate_genfun(problem::LowVlasovProblem{T}, a::GeneratingFunctionVlasovAnsatz,
+function _integrate_genfun(
+        problem::Union{LowVlasovProblem{T}, _LowVlasovMultiD{T}},
+        a::GeneratingFunctionVlasovAnsatz,
         c::_GenFunCoupling, particle_iterations::Int = _PARTICLE_ITERATIONS,
         field_solve::F = GeometricSolvers.solve) where {T, F}
     (T === Float32 || T === Float64) || throw(ArgumentError(
@@ -461,43 +812,31 @@ function _integrate_genfun(problem::LowVlasovProblem{T}, a::GeneratingFunctionVl
     tol_T === nothing || (isfinite(tol_T) && tol_T > zero(T)) ||
         throw(ArgumentError(
             "tol must be finite and positive in $T, got $(c.tol)"))
+    _check_genfun_problem(problem, c)
+    field = _genfun_field(problem, a)
+    K2 = 2 * _nmodes(field)
 
-    # The particles are the working state of the run: copied into `Vector{T}`s, so that the
-    # sampler's own arrays are not changed and the state keeps the element type of the problem.
-    particles = sample_particles(a.sampler, problem)
-    X = Vector{T}(particles.positions)
-    V = Vector{T}(particles.velocities)
-    w = Vector{T}(particles.weights)
-    (!isempty(X) && length(V) == length(X) && length(w) == length(X)) ||
-        throw(ArgumentError(
-            "sample_particles of $(nameof(typeof(a.sampler))) returns $(length(X)) positions, " *
-            "$(length(V)) velocities and $(length(w)) weights; it must return at least one " *
-            "particle and three vectors of one length"))
+    X, V, w = _genfun_particles(problem, sample_particles(a.sampler, problem), a.sampler)
     (all(isfinite, X) && all(isfinite, V) && all(isfinite, w)) || throw(ArgumentError(
         "sample_particles of $(nameof(typeof(a.sampler))) returns a particle that is not " *
         "finite in $T"))
-    x_a, x_b = xspan(problem)
-    L = x_b - x_a
-    field = _FourierField1D{T}(x_a, L, a.nmodes)
-    K2 = 2 * a.nmodes
 
     times = Vector{T}(undef, nsteps + 1)
     electric_energy = Vector{T}(undef, nsteps + 1)
     kinetic_energy = Vector{T}(undef, nsteps + 1)
     total_energy = Vector{T}(undef, nsteps + 1)
-    momentum = Vector{T}(undef, nsteps + 1)
+    momentum = _momentum_history(V, nsteps + 1)
     gauss_residual = Vector{T}(undef, nsteps + 1)
     coefficients = Matrix{T}(undef, K2, nsteps)
     guess = zeros(T, K2)
     pm = zeros(T, K2)
 
     ep = _poisson!(guess, field, X, w)
-    ek, mom = _genfun_kinetic_and_momentum(w, V)
+    ek = _genfun_kinetic_and_momentum!(momentum, 1, w, V)
     times[1] = t0
     electric_energy[1] = ep
     kinetic_energy[1] = ek
     total_energy[1] = ek + ep
-    momentum[1] = mom
     gauss_residual[1] = zero(T)
 
     newton = GeometricSolvers.Newton(; linsolve = GeometricSolvers.LUFactorization(),
@@ -524,17 +863,17 @@ function _integrate_genfun(problem::LowVlasovProblem{T}, a::GeneratingFunctionVl
         copyto!(view(coefficients, :, step), θ)
 
         fill!(pm, zero(T))
-        for p in eachindex(X, V, w)
+        for p in eachindex(w)
+            x = _particle(X, p, field)
             x1, v1, dm, caustic, particle_converged = _particle_step(
-                c, field, θ, X[p], V[p], h, particle_iterations)
+                c, field, θ, x, _particle(V, p, field), h, particle_iterations)
             _regular_step(c, caustic) || throw(ArgumentError(
-                "the Type-2 step of timestep $h at x = $(X[p]) has a singular or non-finite " *
+                "the Type-2 step of timestep $h at x = $x has a singular or non-finite " *
                 "Jacobian, 1 + (h²/2) φ''(x) = $caustic; lower the timestep"))
-            _accumulate_modes!(pm, field, X[p], w[p], dm)
+            _accumulate_modes!(pm, field, x, w[p], dm)
             min_caustic = min(min_caustic, caustic)
             all_converged &= particle_converged
-            X[p] = x_a + mod(x1 - x_a, L)
-            V[p] = v1
+            _store_particle!(X, V, p, x1, v1, field)
         end
         _modes_to_coefficients!(pm, field)
         g = zero(T)
@@ -543,7 +882,7 @@ function _integrate_genfun(problem::LowVlasovProblem{T}, a::GeneratingFunctionVl
         end
 
         ep = _poisson!(guess, field, X, w)
-        ek, mom = _genfun_kinetic_and_momentum(w, V)
+        ek = _genfun_kinetic_and_momentum!(momentum, step + 1, w, V)
         (all(isfinite, X) && all(isfinite, V) && all(isfinite, θ) && isfinite(ep) &&
          isfinite(ek)) || throw(ArgumentError(
             "step $step of timestep $h leaves a non-finite state; lower the timestep"))
@@ -551,7 +890,6 @@ function _integrate_genfun(problem::LowVlasovProblem{T}, a::GeneratingFunctionVl
         electric_energy[step + 1] = ep
         kinetic_energy[step + 1] = ek
         total_energy[step + 1] = ek + ep
-        momentum[step + 1] = mom
         gauss_residual[step + 1] = g
     end
 

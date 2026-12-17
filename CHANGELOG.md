@@ -711,6 +711,24 @@ keeping.
   `t = 15`) the relative energy drift of the four couplings is between `7.3e-5` and `2.8e-4`, and
   the electric energy is within `0.019` (relative 2-norm) of a Fourier–Fourier Strang-splitting
   reference.
+- **2D2V and 3D3V Fourier-field particle integrators with no phase-space grid
+  (`GeneratingFunctionVlasovAnsatz(; modes)`, `sample_particles` and `integrate` on a
+  `LowVlasov2DProblem` or a `LowVlasov3DProblem`).** `ComposedFlowMapVlasov` and
+  `PoincareGeneratingVlasov(order = 2)` run on a `LowVlasov2DProblem` with `B0 == 0` and on a
+  `LowVlasov3DProblem`, on the potential `Σ_m a_m cos(k_m · (x - x_a)) + b_m sin(k_m · (x - x_a))`
+  of integer wavevector modes. The ansatz takes the new keyword `modes`, a vector of integer
+  tuples in the order of the coefficients; `nmodes` and `modes` both default to `nothing`, a 1D
+  problem still takes six modes by default, and a problem in `d > 1` takes the half ball `|m|² ≤ 4`
+  (6 modes in 2D, 16 in 3D). The `HaltonSampler` places `2^d` velocity reflections of each base
+  node, so `N = 2^d npairs` and the initial momentum cancels in each component; `positions` and
+  `velocities` are `d × N` matrices and `momentum` a `d × (nsteps + 1)` matrix. A 2D problem with
+  `B0 != 0`, `order = 4`, `nmodes` in `d > 1`, modes of the wrong length, a zero, repeated or
+  opposite mode, both keywords together and a `QuietStartSampler` in `d > 1` are refused with an
+  `ArgumentError`; `Type2GeneratingVlasov` has no method there. On oblique Landau damping with
+  `|k| = 0.5` and `alpha = 0.25`, the electric energy per unit volume is within `0.039` (2D, 6000
+  particles, default modes, to `t = 12`) and `0.066` (3D, 8640 particles, 8 modes, to `t = 10`) of
+  the 1D Strang-splitting reference. The particle-independent memory of one 3D step stays below
+  the 64 KiB that a test allows, where a grid of 8 points per phase-space dimension takes 2 MiB.
 - **2+1D (`t + x + v`) fibred variational slab for linearised split-parity Vlasov–Poisson
   (`FibredLagrangianProblem`, `LinearisedParityVlasov`, `FibredSpaceTimeAnsatz`,
   `FibredSchurCoupling`, `resonant_velocity_mesh`, `vspan`).** Implements periodic-in-`x` ×

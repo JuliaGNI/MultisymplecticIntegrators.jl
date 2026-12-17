@@ -13,13 +13,15 @@ seam* describes.
 
 ## The generating-function Vlasov ansatz
 
-`GeneratingFunctionVlasovAnsatz` puts the potential of a 1D1V `LowVlasovProblem` on a Fourier
-series of `nmodes` modes and the distribution on a frozen particle quadrature, with no phase-space
-grid. Its particles come from `sample_particles(sampler, problem)`: the reflection-paired
-`HaltonSampler` or the stratified `QuietStartSampler`, each with a normal velocity proposal
-centred at the midpoint of `vspan`, or a sampler of the caller's own with a `sample_particles`
-method. The two samplers give each node the weight `f₀ / g` at its own node, scaled so that the
-weights sum to the length of `xspan`; a sampler of the caller's own chooses its weights, and
+`GeneratingFunctionVlasovAnsatz` puts the potential of a 1D1V `LowVlasovProblem`, a
+`LowVlasov2DProblem` or a `LowVlasov3DProblem` on a Fourier series of `nmodes` modes, or of the
+integer wavevector tuples `modes`, and the distribution on a frozen particle quadrature, with no
+phase-space grid. Its particles come from `sample_particles(sampler, problem)`: the
+reflection-paired `HaltonSampler` or, in 1D only, the stratified `QuietStartSampler`, each with a
+normal velocity proposal centred at the midpoint of `vspan`, or a sampler of the caller's own with
+a `sample_particles` method. The two samplers give each node the weight `f₀ / g` at its own node,
+scaled so that the weights sum to the length of `xspan`, or to the volume of the spatial box in
+2D and 3D; a sampler of the caller's own chooses its weights, and
 `integrate` uses them as they are. The ansatz has an `integrate` method of its own, with one of the couplings of
 the page *Couplings and initial guesses*.
 

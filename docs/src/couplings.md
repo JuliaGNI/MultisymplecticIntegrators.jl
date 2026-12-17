@@ -54,7 +54,10 @@ by the Poincaré generating function of order 2 or 4, or by the type-2 generatin
 result reports the smallest caustic margin of the particle steps as `min_caustic`, the margin that
 each coupling's docstring defines, `det(I - (h/2) J H_G)` for the Poincaré generating function; a
 step across a caustic is reported, not refused. The potential `φ` of these couplings is `-ϕ` of
-the Low problems.
+the Low problems. `ComposedFlowMapVlasov` and `PoincareGeneratingVlasov` with `order = 2` also run
+on a `LowVlasov2DProblem` with `B0 == 0` and on a `LowVlasov3DProblem`, with the ansatz's `modes`
+as integer wavevector tuples and a `HaltonSampler` with `2^d` velocity reflections; the step holds
+no phase-space grid, so its memory does not grow with the phase-space dimension.
 
 ```@autodocs
 Modules = [MultisymplecticIntegrators]
