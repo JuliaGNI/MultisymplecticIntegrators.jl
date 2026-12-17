@@ -16,6 +16,24 @@ keeping.
 
 ### Breaking Changes
 
+- **The multiplier network and its families are removed: `NetworkAnsatz`, `trace_basis`,
+  `OrthogonalGreedy`, `TrainedHiddenLayer` and `PINNTraining` are no longer exported or defined.**
+  The method declined each of these families, as K38, K39, K44 and K47 recorded. The ELM family
+  (a `:last_layer` network fitted by `TrainedHiddenLayer`), the TrialNN family
+  (`HardConstraintLifting` on a network) and the network under the multiplier couplings go with
+  it, together with `NetworkSlab`, `NetworkFit`, `greedy_atoms` and `fit_network!`, the manual's
+  pages *The multiplier network*, *The ELM family* and *The TrialNN family*, the scripts
+  `elm_model.jl`, `elm_matrix_model.jl`, `network_matrix_model.jl`,
+  `network_regularisation_model.jl`, `trialnn_model.jl`, `trialnn_matrix_model.jl`,
+  `trained_hidden_layer_records.jl` and `kernel_build_order.jl`, and the `initialguess` test group.
+  `FixedBoundaryNetwork` stays, and `HardConstraintLifting` takes a `TensorBSplineAnsatz` alone;
+  its refusal of another ansatz names that type only. The three testsets of
+  `test/integration/step_outcome.jl` that ran on a network now run on the symbolic travelling wave
+  from the zero-amplitude start `[0, 1, 2π]` (a step at `SINGULAR`) and on a
+  `CoMovingSplineAnsatz` slab (a family without a round-off bound). `KNOWN_ISSUES.md` loses K38,
+  K39, K43, K44, K47, K58, K59, K64, K72, K78, K100, K106, K107 and K180, which were about the
+  removed code alone, and K83, K99 and K104 lose their network clauses.
+
 - **`SineGordon.density` builds `L = ½(c v² − w²) − (1 − cos u)`, so the vacuum `u = v = w = 0`
   has zero energy.** It built `½(c v² − w²) + 1 + cos u`, whose vacuum has the energy density
   `−2`, so that a relative energy error divided the drift by an energy offset of `−2` per unit

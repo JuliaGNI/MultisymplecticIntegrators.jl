@@ -1,13 +1,9 @@
+using MultisymplecticIntegrators: xspan, xstep
 using Test
 
 # `scripts/experiments.jl` is the registry of the scripts and no part of the package, so it is
 # tested through its file.
 include(joinpath(@__DIR__, "..", "..", "scripts", "experiments.jl"))
-
-# `scripts/elm_model.jl` is the ELM family's model file and no part of the package either: it
-# builds the family and registers it, and the one driver includes it after the registry, so the
-# test includes it in the same order.
-include(joinpath(@__DIR__, "..", "..", "scripts", "elm_model.jl"))
 
 @testset "Registry" begin
     archive(entry) = Dict{String, Any}("kind" => "solution")
@@ -76,15 +72,5 @@ include(joinpath(@__DIR__, "..", "..", "scripts", "elm_model.jl"))
         @test xstep(transport) == 0.1
         @test_throws r"^ArgumentError: the box scheme has no problem `linear_transport`; it takes :wave, :sine_gordon$" matrix_problem(
             "box scheme", :linear_transport, (:wave, :sine_gordon); timestep = 0.1)
-    end
-
-    # The family is started from one guess: the previous slab's field fitted by a trained hidden
-    # layer, whose target falls back to the trained fit of the initial condition at the first slab.
-    @testset "the family is built from its one guess" begin
-        method = elm_method(first(family_entries(:elm)))
-        guess = MultisymplecticIntegrators.initial_guess(method)
-        @test guess isa FitTo
-        @test guess.target isa PreviousSlab
-        @test guess.method isa TrainedHiddenLayer
     end
 end

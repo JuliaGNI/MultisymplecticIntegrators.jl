@@ -49,7 +49,6 @@ const TESTS = [
         "Warped spline ansatz" => "ansatz/warped_spline.jl",
         "Symbolic ansatz" => "ansatz/symbolic.jl",
         "Network ansatz" => "ansatz/network.jl",
-        "Network ansatz: cases" => "ansatz/network_cases.jl",
         "Spatial ELM ansatz" => "ansatz/spatial_elm.jl",
         "Variational functional tensor train" => "ansatz/variational_ftt.jl",
         "Zoom-composed ansatz" => "ansatz/zoom_composed.jl",
@@ -60,11 +59,6 @@ const TESTS = [
     "couplings" => [
         "Weak multipliers" => "couplings/weak_multipliers.jl",
         "Hard constraint lifting" => "couplings/hard_constraint_lifting.jl"
-    ],
-    "initialguess" => [
-        "Orthogonal greedy" => "initial_guess/orthogonal_greedy.jl",
-        "Trained hidden layer" => "initial_guess/trained_hidden_layer.jl",
-        "PINN training" => "initial_guess/pinn_training.jl"
     ],
     "verification" => [
         "Property: generated problems" => "verification/properties/generator.jl",
@@ -88,8 +82,8 @@ const TESTS = [
 
 const SELECTED = filter(!startswith("--"), ARGS)
 const GROUPS = isempty(SELECTED) ?
-               ["core", "quality", "slow", "ansatz", "couplings", "initialguess",
-    "verification", "fixedboundary"] :
+               ["core", "quality", "slow", "ansatz", "couplings", "verification",
+    "fixedboundary"] :
                SELECTED
 const UNKNOWN = setdiff(SELECTED, first.(TESTS))
 isempty(UNKNOWN) ||

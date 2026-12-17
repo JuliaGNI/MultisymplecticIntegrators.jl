@@ -17,18 +17,18 @@ names the pull request that removed it.
 | 5 | Full-restriction spline Galerkin (`Galerkin_Full_Restriction_Bspline_Integrator`) | `test/couplings/coefficient_restriction.jl` | "A1c the full-restriction reference" | [The B-spline family](bspline.md) |
 | 6 | Space-time spline wave integrator (`SpaceTime_Spline_Wave_Integrator`), linear, factorised once | `test/ansatz/tensor_bspline.jl` | "A1b the space-time spline equivalence", and "R2 linear_solver = true direct LU path and linearity guards" | [The B-spline family](bspline.md#The-direct-linear-solve) |
 | 7 | Bilinear FEM wave integrator (`FEM_Multisymplectic_Integrator`), with `:exact` and Taylor start-up and BDF2 velocity | `test/ansatz/tensor_bspline.jl` | "A1a the FEM equivalence at degree 1" | [The B-spline family](bspline.md) |
-| 8 | Network integrator (`NN_PDE_Integrator`), `:Fully` and `:Partially` | `test/ansatz/network.jl` | "N1 the network integrates Wave under both modes" | [The multiplier network](network.md) |
+| 8 | Network integrator (`NN_PDE_Integrator`), `:Fully` and `:Partially` | — | — | **retired**: the multiplier network is removed, as `CHANGELOG.md` records |
 | 9 | Multiplier bases `:BSplineDirichlet` and `:Lagrange` (nodal) | `test/couplings/weak_multipliers.jl` | "A3a the two bases agree as the mesh refines" | [The B-spline family](bspline.md) |
 | 10 | Symbolic network (a hand-built Symbolics expression) | `test/ansatz/symbolic.jl` | "A4a the closed form over five slabs" | [The symbolic family](symbolic.md) |
 | 11 | SINDy integrator (`Sindy_PDE_Integrator`, a closed-form symbolic ansatz) | `test/ansatz/symbolic.jl` | "A4b the vector field of two expressions" | [The symbolic family](symbolic.md) |
-| 12 | ELM (`ELM_PDE_int`): random-feature hidden layers, output layer solved | `test/initial_guess/trained_hidden_layer.jl` | "E4a the family on Wave without an exact solution" | [The ELM family](elm.md) |
-| 13 | ELM's LSGD training of the hidden layers | `test/initial_guess/trained_hidden_layer.jl` | "E1a the fit at epochs = 0 and at epochs > 0" | [The ELM family](elm.md) |
-| 14 | ELM's direct least-squares branch (`IPMT <: ELM`, `problem_matrix_assemble`) | `test/initial_guess/trained_hidden_layer.jl` | "E3b one factorisation, two iterations and the recorded residual ratio" | [The ELM family](elm.md) |
-| 15 | TrialNN (`TrialNN_PDE_int`): hard-constraint trial solution, no multipliers | `test/couplings/hard_constraint_lifting.jl` | "L1 the field is the data at the three boundary parts" | [The TrialNN family](trialnn.md) |
-| 16 | TrialNN's PINN pre-training branch, and `PINN_for_init.jl` | `test/initial_guess/pinn_training.jl` | "P1 the fit improves the network on a sampled target" | [The TrialNN family](trialnn.md) |
-| 17 | Orthogonal greedy seed `OGA2D` | `test/initial_guess/orthogonal_greedy.jl` | "G1 the fit reproduces the seed on the §A case" | [The initial guess](guess.md) |
+| 12 | ELM (`ELM_PDE_int`): random-feature hidden layers, output layer solved | — | — | **retired**: the ELM family on the multiplier network is removed, as `CHANGELOG.md` records; [the spatial ELM ansatz](spatial_elm.md) expands the field in a fixed spatial basis of features |
+| 13 | ELM's LSGD training of the hidden layers | — | — | **retired**: the training of the hidden layers is removed, as `CHANGELOG.md` records; [the spatial ELM ansatz](spatial_elm.md) builds its spatial basis once, when it is constructed |
+| 14 | ELM's direct least-squares branch (`IPMT <: ELM`, `problem_matrix_assemble`) | — | — | **retired**: removed with the ELM family, as `CHANGELOG.md` records; [the spatial ELM ansatz](spatial_elm.md) |
+| 15 | TrialNN (`TrialNN_PDE_int`): hard-constraint trial solution, no multipliers | `test/couplings/hard_constraint_lifting.jl` | "L5 a B-spline ansatz runs under the lifting" | [The B-spline family](bspline.md); the trial solution on the multiplier network is retired, as `CHANGELOG.md` records |
+| 16 | TrialNN's PINN pre-training branch, and `PINN_for_init.jl` | — | — | **retired**: removed with the TrialNN family, as `CHANGELOG.md` records |
+| 17 | Orthogonal greedy seed `OGA2D` | — | — | **retired**: removed with the multiplier network, as `CHANGELOG.md` records |
 | 18 | Exact-solution initial guesses | `test/initial_guess/guess.jl` | "A4a every option converges to the same solution" | [The initial guess](guess.md) |
-| 19 | Momentum carry between slabs; TrialNN has none, on purpose | `test/couplings/weak_multipliers.jl` | "A1c the momentum carry" | [The B-spline family](bspline.md) |
+| 19 | Momentum carry between slabs; the hard-constraint lifting has none, on purpose | `test/couplings/weak_multipliers.jl` | "A1c the momentum carry" | [The B-spline family](bspline.md) |
 | 26 | Vector-valued fields, `D > 1` | `test/problems/vector_wave.jl` | "each component carries its own standing wave, component-major" | [Example problems and diagnostics](problems.md) |
 | 20 | `show_status` error reports against the exact solution | `test/diagnostics.jl` | "the error of a run against the exact solution" | [Example problems and diagnostics](problems.md) |
 | 21 | Quadrature values per step returned by `integrate!` | `test/integration/integrator_shell.jl` | "the trace of every step, at the quadrature nodes" | [Library](library.md) |
@@ -46,5 +46,5 @@ in Float32" of `test/problems/lagrangian_problem.jl`.
 Row 3's `multiplier_stride` is gone: every trace function
 carries a multiplier, the corners excepted. Row 7 needs no start-up, because the step is a one-step
 form, and its velocity is the ansatz's `∂u/∂t̂ / h`. Row 19's carry is each coupling's; the lifting
-of the TrialNN family carries none, and the other couplings' carries are tested in
+carries none, and the other couplings' carries are tested in
 `test/couplings/coefficient_restriction.jl` and `test/couplings/weak_multipliers.jl`.
