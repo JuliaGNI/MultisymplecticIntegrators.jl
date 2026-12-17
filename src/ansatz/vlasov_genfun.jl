@@ -53,21 +53,9 @@ struct QuietStartSampler
     sigma::Float64
     # The one constructor, so that a positional call passes the checks of the keyword one.
     function QuietStartSampler(nx::Integer, nv::Integer, sigma::Real)
-        nx_i = _positive_count(nx, :nx)
-        nv_i = _positive_count(nv, :nv)
-        iseven(nv_i) || throw(ArgumentError("nv must be even, got $nv"))
-        nx_i ≤ typemax(Int) ÷ nv_i ||
-            throw(ArgumentError("nx nv must be ≤ typemax(Int), got nx = $nx, nv = $nv"))
+        nx_i, nv_i = _quiet_start_counts(nx, nv, 1)
         return new(nx_i, nv_i, _proposal_sigma(sigma))
     end
-end
-
-# A count keyword as an `Int`: an integer `≥ 1` that is not a `Bool` and fits in an `Int`.
-function _positive_count(n::Integer, name::Symbol)
-    n isa Bool && throw(ArgumentError("$name must be an integer, not a Bool, got $n"))
-    n ≥ 1 || throw(ArgumentError("$name must be ≥ 1, got $n"))
-    n ≤ typemax(Int) || throw(ArgumentError("$name must be ≤ typemax(Int), got $n"))
-    return Int(n)
 end
 
 # The standard deviation of a sampler's normal proposal: a real number that is not a `Bool`,
@@ -118,10 +106,6 @@ end
 function GeneratingFunctionVlasovAnsatz(; sampler, nmodes::Integer = 6)
     return GeneratingFunctionVlasovAnsatz(sampler, nmodes)
 end
-
-# The inverse normal CDF `Φ⁻¹(p) = -√2 erfcinv(2p)` in Float64, with `erfcinv` of
-# SpecialFunctions. The samplers call it only strictly inside `(0, 1)`.
-_norminv(p::Float64) = -sqrt(2.0) * erfcinv(2p)
 
 # The value of `f₀` at a node, as `T`: a real number that is not a `Bool`, finite and
 # non-negative.

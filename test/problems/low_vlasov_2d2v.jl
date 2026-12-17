@@ -2,7 +2,8 @@ using GeometricBase: datatype, parameters, timespan, timestep
 using JET
 using LinearAlgebra: norm
 using MultisymplecticIntegrators
-using SimpleSplines: GeneralMesh, UniformMesh, (..)
+using SimpleSplines: GeneralMesh, UniformMesh, basis_index, degree, evaluate_all!, nbasis,
+                     (..)
 using Test
 
 const M = MultisymplecticIntegrators
@@ -572,5 +573,507 @@ include("../helpers/nonlinear_vp_reference.jl")
             @test r32.converged
             @test maximum(r32.gauss_residual) < 1.0f-4
         end
+    end
+
+    @testset "Gated Gauss residual in 2D2V, $T" for T in (Float32, Float64)
+        prob = NonlinearVlasovPoisson.landau_damping_2d(;
+            T, timespan = (zero(T), T(0.4)), timestep = T(0.1))
+        ans = LowFlowMap2DAnsatz(; degree = (3, 3), ncells = (6, 6),
+            xspan = xspan(prob), vspan = vspan(prob),
+            nparticles = 32, seeding = :halton)
+        xbasis, ybasis = ans.xbasis, ans.ybasis
+        Mx, Kx, b1_x, lam_x, Ux = M._periodic_1d_poisson_eigen(ans.xquadrature)
+        My, Ky, b1_y, lam_y, Uy = M._periodic_1d_poisson_eigen(ans.yquadrature)
+        nx, ny = nbasis(xbasis), nbasis(ybasis)
+        b1_2d = b1_x * transpose(b1_y)
+        lmax = max(maximum(lam_x), maximum(lam_y), one(T))
+        ltol = T(100) * eps(T) * lmax
+        inv_lam = [lam_x[i] + lam_y[j] > ltol ? inv(lam_x[i] + lam_y[j]) : zero(T)
+                   for i in 1:nx, j in 1:ny]
+        X, Y, _, _, w = M._seed_low_2d_particles(prob, ans)
+
+        function indep_gauss_2d(Phi_mat, X_vec, Y_vec, w_vec)
+            R_mat = zeros(T, nx, ny)
+            bx = zeros(T, degree(xbasis) + 1)
+            by = zeros(T, degree(ybasis) + 1)
+            for p in eachindex(X_vec, Y_vec, w_vec)
+                jx0 = evaluate_all!(bx, xbasis, X_vec[p])
+                jy0 = evaluate_all!(by, ybasis, Y_vec[p])
+                wp = w_vec[p]
+                for ky in 0:degree(ybasis)
+                    iy = basis_index(ybasis, jy0 + ky)
+                    wvy = wp * by[ky + 1]
+                    for kx in 0:degree(xbasis)
+                        ix = basis_index(xbasis, jx0 + kx)
+                        R_mat[ix, iy] += wvy * bx[kx + 1]
+                    end
+                end
+            end
+            G_mat = b1_2d .- R_mat
+            A_Phi = Kx * Phi_mat * My .+ Mx * Phi_mat * Ky
+            return maximum(abs, A_Phi .- G_mat), maximum(abs, G_mat)
+        end
+
+        Phi_t = zeros(T, nx, ny)
+        Phi_f = zeros(T, nx, ny)
+        R_buf = zeros(T, nx, ny)
+        G_buf = zeros(T, nx, ny)
+        Tmp_buf = zeros(T, nx, ny)
+        Hat_buf = zeros(T, nx, ny)
+        bx_vals = zeros(T, degree(xbasis) + 1)
+        by_vals = zeros(T, degree(ybasis) + 1)
+
+        ep_t, g_t = M._low2d_deposit_and_poisson!(
+            Phi_t, R_buf, G_buf, Tmp_buf, Hat_buf, bx_vals, by_vals, xbasis, ybasis,
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X, Y, w;
+            compute_residual = true)
+        ep_f, g_f = M._low2d_deposit_and_poisson!(
+            Phi_f, R_buf, G_buf, Tmp_buf, Hat_buf, bx_vals, by_vals, xbasis, ybasis,
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X, Y, w;
+            compute_residual = false)
+        g_ind, g_scale = indep_gauss_2d(Phi_t, X, Y, w)
+
+        @test ep_t isa T && g_t isa T
+        @test ep_f isa T && g_f isa T
+        @test ep_t > zero(T)
+        @test isapprox(ep_f, ep_t; rtol = 8 * eps(T))
+        @test g_f == zero(T)
+        @test isapprox(Phi_f, Phi_t; rtol = 8 * eps(T), atol = 8 * eps(T))
+        @test abs(g_t - g_ind) <= 8 * eps(T) * max(g_scale, one(T))
+
+        # Perturbed inverse eigenvalues produce an O(1) residual caught only when computed
+        inv_lam_bad = T(0.9) .* inv_lam
+        ep_bt, g_bt = M._low2d_deposit_and_poisson!(
+            Phi_t, R_buf, G_buf, Tmp_buf, Hat_buf, bx_vals, by_vals, xbasis, ybasis,
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam_bad, X, Y, w;
+            compute_residual = true)
+        ep_bf, g_bf = M._low2d_deposit_and_poisson!(
+            Phi_f, R_buf, G_buf, Tmp_buf, Hat_buf, bx_vals, by_vals, xbasis, ybasis,
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam_bad, X, Y, w;
+            compute_residual = false)
+        g_bind, _ = indep_gauss_2d(Phi_t, X, Y, w)
+        @test g_bind > T(1e-3)
+        @test isapprox(g_bt, g_bind; rtol = 8 * eps(T))
+        @test g_bf == zero(T)
+        @test isapprox(ep_bf, ep_bt; rtol = 8 * eps(T))
+
+        # Edge inputs with compute_residual = false: empty, 1-particle scales, -0, NaN
+        ep_e, g_e = M._low2d_deposit_and_poisson!(
+            Phi_f, R_buf, G_buf, Tmp_buf, Hat_buf, bx_vals, by_vals, xbasis, ybasis,
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, T[], T[], T[];
+            compute_residual = false)
+        @test ep_e isa T && isfinite(ep_e) && g_e === zero(T) && all(isfinite, Phi_f)
+        for s in (T(3e8), T(3e-8), -zero(T))
+            ep_s, g_s = M._low2d_deposit_and_poisson!(
+                Phi_f, R_buf, G_buf, Tmp_buf, Hat_buf, bx_vals, by_vals, xbasis, ybasis,
+                Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam,
+                T[one(T)], T[one(T)], T[s]; compute_residual = false)
+            @test ep_s isa T && isfinite(ep_s) && g_s === zero(T) && all(isfinite, Phi_f)
+        end
+        ep_n, g_n = M._low2d_deposit_and_poisson!(
+            Phi_f, R_buf, G_buf, Tmp_buf, Hat_buf, bx_vals, by_vals, xbasis, ybasis,
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam,
+            T[one(T)], T[one(T)], T[T(NaN)]; compute_residual = false)
+        @test isnan(ep_n) && g_n === zero(T) && all(isnan, Phi_f)
+
+        # Perturbed-Poisson 2-particle bunching fixtures isolating every 2D step diagnostic call
+        L_b = T(2) * T(π)
+        h_b = T(0.2)
+        v_b = T(12)
+        xc_b = T(π)
+        ans_b = LowFlowMap2DAnsatz(; degree = (2, 2), ncells = (5, 5),
+            xspan = ((zero(T), L_b), (zero(T), L_b)),
+            vspan = ((-T(20), T(20)), (-T(20), T(20))),
+            nparticles = 8, seeding = :halton)
+        xb_b, yb_b = ans_b.xbasis, ans_b.ybasis
+        Mx_b, Kx_b, b1x_b, lamx_b, Ux_b = M._periodic_1d_poisson_eigen(ans_b.xquadrature)
+        My_b, Ky_b, b1y_b, lamy_b, Uy_b = M._periodic_1d_poisson_eigen(ans_b.yquadrature)
+        nx_b, ny_b = nbasis(xb_b), nbasis(yb_b)
+        b1_b = b1x_b * transpose(b1y_b)
+        ltol_b = T(100) * eps(T) * max(maximum(lamx_b), maximum(lamy_b), one(T))
+        inv_lam_b = [lamx_b[i] + lamy_b[j] > ltol_b ?
+                     T(0.9) * inv(lamx_b[i] + lamy_b[j]) : zero(T)
+                     for i in 1:nx_b, j in 1:ny_b]
+        w_b = T[L_b * L_b / T(2), L_b * L_b / T(2)]
+        breaks_xb = collect(T, range(zero(T), L_b; length = nx_b + 1))
+        breaks_yb = collect(T, range(zero(T), L_b; length = ny_b + 1))
+        s3 = sqrt(T(3))
+        c1_b = T(0.5) - s3 / T(6)
+        c2_b = T(0.5) + s3 / T(6)
+        # Two-point Gauss–Legendre rule on [-1, 1], the reference rule of the production stepper
+        gl_xi_b = T[-one(T) / s3, one(T) / s3]
+        gl_w_b = T[one(T), one(T)]
+
+        function indep_gauss_2d_b(Phi_m, Xv, Yv, wv)
+            R_l = zeros(T, nx_b, ny_b)
+            bx_l = zeros(T, degree(xb_b) + 1)
+            by_l = zeros(T, degree(yb_b) + 1)
+            for p in eachindex(Xv, Yv, wv)
+                jx0 = evaluate_all!(bx_l, xb_b, Xv[p])
+                jy0 = evaluate_all!(by_l, yb_b, Yv[p])
+                wp = wv[p]
+                for ky in 0:degree(yb_b)
+                    iy = basis_index(yb_b, jy0 + ky)
+                    wvy = wp * by_l[ky + 1]
+                    for kx in 0:degree(xb_b)
+                        ix = basis_index(xb_b, jx0 + kx)
+                        R_l[ix, iy] += wvy * bx_l[kx + 1]
+                    end
+                end
+            end
+            G_l = b1_b .- R_l
+            return maximum(abs, Kx_b * Phi_m * My_b .+ Mx_b * Phi_m * Ky_b .- G_l)
+        end
+
+        # Midpoint stage (Xb, Yb) and post-step (X, Y)
+        for (tag, tstar) in ((:mid, T(0.5) * h_b), (:post, h_b))
+            Xm = T[mod(xc_b - v_b * tstar, L_b), mod(xc_b + v_b * tstar, L_b)]
+            Ym = T[xc_b, xc_b]
+            Vxm = T[v_b, -v_b]
+            Vym = T[zero(T), zero(T)]
+            Xbm, Ybm, Fxm, Fym = similar(Xm), similar(Ym), similar(Xm), similar(Ym)
+            Phi_m, R_m, G_m, Tmp_m, Hat_m = [zeros(T, nx_b, ny_b) for _ in 1:5]
+            bx_m, dbx_m, by_m, dby_m = [zeros(T, degree(xb_b) + 1) for _ in 1:4]
+            _, _, _, _, sg, _, cv = M._low2d_step_midpoint!(
+                Xm, Ym, Vxm, Vym, Xbm, Ybm, Fxm, Fym, Phi_m, R_m, G_m, Tmp_m, Hat_m,
+                bx_m, dbx_m, by_m, dby_m, xb_b, yb_b,
+                Mx_b, Kx_b, My_b, Ky_b, Ux_b, Uy_b, lamx_b, lamy_b, b1_b, inv_lam_b, w_b,
+                zero(T), L_b, zero(T), L_b, h_b, T(100) * eps(T), 40, zero(T))
+            Phi_mid = zeros(T, nx_b, ny_b)
+            M._low2d_deposit_and_poisson!(
+                Phi_mid, R_m, G_m, Tmp_m, Hat_m, bx_m, by_m, xb_b, yb_b,
+                Mx_b, Kx_b, My_b, Ky_b, Ux_b, Uy_b, lamx_b, lamy_b, b1_b, inv_lam_b,
+                Xbm, Ybm, w_b; compute_residual = false)
+            g_mid = indep_gauss_2d_b(Phi_mid, Xbm, Ybm, w_b)
+            g_post = indep_gauss_2d_b(Phi_m, Xm, Ym, w_b)
+            @test cv
+            # The perturbed solve leaves an O(1) residual, far above the round-off that the
+            # 8 eps(T) pass bound assumes. The residual that a mutant would report instead lies
+            # outside that same pass bound.
+            if tag === :mid
+                @test g_mid > T(1e-2) && g_post < (1 - 8 * eps(T)) * g_mid
+                @test isapprox(sg, g_mid; rtol = 8 * eps(T))
+            else
+                @test g_post > T(1e-2) && g_mid < (1 - 8 * eps(T)) * g_post
+                @test isapprox(sg, g_post; rtol = 8 * eps(T))
+            end
+        end
+
+        # Energy-conserving post-convergence (X1, Y1)
+        let
+            Xe = T[mod(xc_b - v_b * h_b, L_b), mod(xc_b + v_b * h_b, L_b)]
+            Ye = T[xc_b, xc_b]
+            Vxe = T[v_b, -v_b]
+            Vye = T[zero(T), zero(T)]
+            X1e, Y1e, Fxe, Fye = similar(Xe), similar(Ye), similar(Xe), similar(Ye)
+            Phi0_e, Phi1_e, Phi_avg_e, R_e, G_e, Tmp_e, Hat_e = [zeros(T, nx_b, ny_b)
+                                                                 for _ in 1:7]
+            bx_e, dbx_e, by_e, dby_e = [zeros(T, degree(xb_b) + 1) for _ in 1:4]
+            M._low2d_deposit_and_poisson!(
+                Phi0_e, R_e, G_e, Tmp_e, Hat_e, bx_e, by_e, xb_b, yb_b,
+                Mx_b, Kx_b, My_b, Ky_b, Ux_b, Uy_b, lamx_b, lamy_b, b1_b, inv_lam_b,
+                Xe, Ye, w_b; compute_residual = false)
+            _, _, _, _, sg_e, _, cv_e = M._low2d_step_energy_conserving!(
+                Xe, Ye, Vxe, Vye, X1e, Y1e, Fxe, Fye, Phi0_e, Phi1_e, Phi_avg_e,
+                R_e, G_e, Tmp_e, Hat_e, bx_e, dbx_e, by_e, dby_e, xb_b, yb_b,
+                breaks_xb, breaks_yb, gl_xi_b, gl_w_b,
+                Mx_b, Kx_b, My_b, Ky_b, Ux_b, Uy_b, lamx_b, lamy_b, b1_b, inv_lam_b, w_b,
+                zero(T), L_b, L_b, zero(T), L_b, L_b, h_b, T(100) * eps(T), 40, zero(T))
+            g_ec = indep_gauss_2d_b(Phi0_e, Xe, Ye, w_b)
+            @test cv_e && g_ec > T(1e-2)
+            @test isapprox(sg_e, g_ec; rtol = 8 * eps(T))
+        end
+
+        # Gauss-4 stage 1, stage 2, and post-step at B0 = 0 and B0 = 0.5
+        for B0_b in (zero(T), T(0.5))
+            ω_b = -B0_b
+            for (tag, tstar) in ((:g1, c1_b * h_b), (:g2, c2_b * h_b), (:post, h_b))
+                fac = iszero(ω_b) ? Complex{T}(tstar, zero(T)) :
+                      (exp(Complex{T}(zero(T), -ω_b * tstar)) - one(Complex{T})) /
+                      Complex{T}(zero(T), -ω_b)
+                z0_1 = Complex{T}(xc_b, xc_b) - Complex{T}(v_b, zero(T)) * fac
+                z0_2 = Complex{T}(xc_b, xc_b) - Complex{T}(-v_b, zero(T)) * fac
+                Xg = T[mod(real(z0_1), L_b), mod(real(z0_2), L_b)]
+                Yg = T[mod(imag(z0_1), L_b), mod(imag(z0_2), L_b)]
+                Vxg = T[v_b, -v_b]
+                Vyg = T[zero(T), zero(T)]
+                X1g, Y1g, X2g, Y2g, Fx1g, Fy1g, Fx2g, Fy2g = [similar(Xg) for _ in 1:8]
+                Phi_g, Phi1_g, Phi2_g, R_g, G_g, Tmp_g, Hat_g = [zeros(T, nx_b, ny_b)
+                                                                 for _ in 1:7]
+                bx_g, dbx_g, by_g, dby_g = [zeros(T, degree(xb_b) + 1) for _ in 1:4]
+                _, _, _, _, sg_g, _, cv_g = M._low2d_step_gauss4!(
+                    Xg, Yg, Vxg, Vyg, X1g, Y1g, X2g, Y2g, Fx1g, Fy1g, Fx2g, Fy2g,
+                    Phi_g, Phi1_g, Phi2_g, R_g, G_g, Tmp_g, Hat_g,
+                    bx_g, dbx_g, by_g, dby_g, xb_b, yb_b,
+                    Mx_b, Kx_b, My_b, Ky_b, Ux_b, Uy_b, lamx_b, lamy_b, b1_b, inv_lam_b,
+                    w_b, zero(T), L_b, zero(T), L_b, h_b, T(100) * eps(T), 40, B0_b)
+                g1_v = indep_gauss_2d_b(Phi1_g, X1g, Y1g, w_b)
+                g2_v = indep_gauss_2d_b(Phi2_g, X2g, Y2g, w_b)
+                gp_v = indep_gauss_2d_b(Phi_g, Xg, Yg, w_b)
+                @test cv_g
+                # The step reports the maximum of the three residuals: the one that the fixture
+                # isolates dominates, and the maximum of the other two lies outside the pass bound.
+                if tag === :g1
+                    @test g1_v > T(1e-2) && max(g2_v, gp_v) < (1 - 8 * eps(T)) * g1_v
+                    @test isapprox(sg_g, g1_v; rtol = 8 * eps(T))
+                elseif tag === :g2
+                    @test g2_v > T(1e-2) && max(g1_v, gp_v) < (1 - 8 * eps(T)) * g2_v
+                    @test isapprox(sg_g, g2_v; rtol = 8 * eps(T))
+                else
+                    @test gp_v > T(1e-2) && max(g1_v, g2_v) < (1 - 8 * eps(T)) * gp_v
+                    @test isapprox(sg_g, gp_v; rtol = 8 * eps(T))
+                end
+            end
+        end
+
+        for sc in (:midpoint, :energy_conserving, :gauss4)
+            res = integrate(prob, SpaceTimeGalerkin(ans, LowVariationalCoupling(;
+                scheme = sc)))
+            @test eltype(res.gauss_residual) === T
+            @test eltype(res.electric_energy) === T
+            @test res.converged
+            @test all(isfinite, res.gauss_residual)
+            @test all(>(zero(T)), res.gauss_residual)
+            @test isapprox(res.gauss_residual[1], g_t; rtol = 8 * eps(T))
+            g_post, scale_post = indep_gauss_2d(
+                res.phi_coeffs, res.positions_x, res.positions_y, res.weights)
+            tol_g = 8 * eps(T) * max(scale_post, one(T))
+            if sc === :energy_conserving
+                @test abs(res.gauss_residual[end] - g_post) <= tol_g
+            else
+                @test res.gauss_residual[end] >= g_post - tol_g
+            end
+        end
+    end
+
+    @testset "2D Gauss-4 at B0 = 0 vs small B0 and cyclotron, $T" for T in (Float32, Float64)
+        ans = LowFlowMap2DAnsatz(; degree = (3, 3), ncells = (6, 6),
+            xspan = ((zero(T), T(4) * T(π)), (zero(T), T(4) * T(π))),
+            vspan = ((-T(5.5), T(5.5)), (-T(5.5), T(5.5))),
+            nparticles = 64, seeding = :halton, velocity_stretch = T(1.5))
+        c_g4 = LowVariationalCoupling(; scheme = :gauss4)
+
+        prob_0 = NonlinearVlasovPoisson.landau_damping_2d(;
+            T, B0 = zero(T), timespan = (zero(T), T(0.6)), timestep = T(0.2))
+        prob_neg0 = NonlinearVlasovPoisson.landau_damping_2d(;
+            T, B0 = -zero(T), timespan = (zero(T), T(0.6)), timestep = T(0.2))
+        prob_tiny = NonlinearVlasovPoisson.landau_damping_2d(;
+            T, B0 = eps(T) / T(16), timespan = (zero(T), T(0.6)), timestep = T(0.2))
+        prob_1e12 = NonlinearVlasovPoisson.landau_damping_2d(;
+            T, B0 = T(1e-12), timespan = (zero(T), T(0.6)), timestep = T(0.2))
+
+        res_0 = @inferred integrate(prob_0, SpaceTimeGalerkin(ans, c_g4))
+        res_neg0 = integrate(prob_neg0, SpaceTimeGalerkin(ans, c_g4))
+        res_tiny = integrate(prob_tiny, SpaceTimeGalerkin(ans, c_g4))
+        res_1e12 = integrate(prob_1e12, SpaceTimeGalerkin(ans, c_g4))
+
+        @test eltype(res_0.times) === T
+        @test eltype(res_0.electric_energy) === T
+        @test eltype(res_0.kinetic_energy) === T
+        @test eltype(res_0.total_energy) === T
+        @test eltype(res_0.positions_x) === T
+        @test eltype(res_0.velocities_x) === T
+        @test eltype(res_0.phi_coeffs) === T
+        @test res_0.converged && res_neg0.converged && res_tiny.converged &&
+              res_1e12.converged
+
+        # B0 = +0 and B0 = -0 agree. At B0 = eps(T)/16 the rotation angle B0 * t_end = 0.0375 eps(T)
+        # changes no result by more than flipped roundings (measured: bitwise for -0, at most
+        # 0.1 eps(T) relative for eps(T)/16, Float32 and Float64, Julia 1.13.5), so the pass bound
+        # is the round-off allowance 8 eps(T).
+        @test isapprox(res_0.electric_energy, res_neg0.electric_energy; rtol = 8 * eps(T))
+        @test isapprox(res_0.velocities_x, res_neg0.velocities_x; rtol = 8 * eps(T))
+        @test isapprox(res_0.velocities_y, res_neg0.velocities_y; rtol = 8 * eps(T))
+        @test isapprox(res_0.electric_energy, res_tiny.electric_energy; rtol = 8 * eps(T))
+        @test isapprox(res_0.total_energy, res_tiny.total_energy; rtol = 8 * eps(T))
+        @test isapprox(res_0.positions_x, res_tiny.positions_x; rtol = 8 * eps(T))
+        @test isapprox(res_0.positions_y, res_tiny.positions_y; rtol = 8 * eps(T))
+        @test isapprox(res_0.velocities_x, res_tiny.velocities_x;
+            rtol = 8 * eps(T), atol = 8 * eps(T))
+        @test isapprox(res_0.velocities_y, res_tiny.velocities_y;
+            rtol = 8 * eps(T), atol = 8 * eps(T))
+        @test isapprox(res_0.phi_coeffs, res_tiny.phi_coeffs;
+            rtol = 8 * eps(T), atol = 8 * eps(T))
+
+        # Small-field limit: B0 = 1e-12 rotates every velocity by the angle B0 * t_end, which
+        # moves the velocity vector by B0 * t_end of its norm; the field feedback of the moved
+        # positions adds a higher-order term. The factor 2 covers that term (measured in Float64:
+        # 1.07 B0 * t_end for the velocities, 3.5e-14 for the electric energy; Float32 rounds
+        # B0 * h below eps and agrees bitwise), and 8 eps(T) is the round-off allowance.
+        tol_1e12 = 2 * T(1e-12) * last(timespan(prob_1e12)) + 8 * eps(T)
+        @test isapprox(res_0.electric_energy, res_1e12.electric_energy; rtol = tol_1e12)
+        @test isapprox(res_0.velocities_x, res_1e12.velocities_x;
+            rtol = tol_1e12, atol = tol_1e12)
+        @test isapprox(res_0.velocities_y, res_1e12.velocities_y;
+            rtol = tol_1e12, atol = tol_1e12)
+
+        # Energy drift at B0 = 0. The Gauss-4 energy error is an O(h⁴) truncation error whose
+        # constant has no a-priori bound, so the bound is empirical: measured 6.5e-6 in Float32
+        # and Float64 (Julia 1.13.5), the same in both precisions because truncation, not
+        # round-off, dominates. The bound 1e-4 keeps a factor of 15 above it.
+        dE_0 = maximum(abs.(res_0.total_energy .- res_0.total_energy[1])) /
+               abs(res_0.total_energy[1])
+        @test dE_0 < T(1e-4)
+
+        # Direct 2-stage Gauss-4 stage equations at B0 = 0
+        xbasis, ybasis = ans.xbasis, ans.ybasis
+        Mx, Kx, b1_x, lam_x, Ux = M._periodic_1d_poisson_eigen(ans.xquadrature)
+        My, Ky, b1_y, lam_y, Uy = M._periodic_1d_poisson_eigen(ans.yquadrature)
+        nx, ny = nbasis(xbasis), nbasis(ybasis)
+        b1_2d = b1_x * transpose(b1_y)
+        ltol = T(100) * eps(T) * max(maximum(lam_x), maximum(lam_y), one(T))
+        inv_lam = [lam_x[i] + lam_y[j] > ltol ? inv(lam_x[i] + lam_y[j]) : zero(T)
+                   for i in 1:nx, j in 1:ny]
+        X0, Y0, Vx0, Vy0, w0 = M._seed_low_2d_particles(prob_0, ans)
+        Xs, Ys, Vxs, Vys = copy(X0), copy(Y0), copy(Vx0), copy(Vy0)
+        X1s, Y1s, X2s, Y2s = similar(X0), similar(Y0), similar(X0), similar(Y0)
+        Fx1s, Fy1s, Fx2s, Fy2s = similar(X0), similar(Y0), similar(X0), similar(Y0)
+        Phi_s, Phi1_s, Phi2_s = zeros(T, nx, ny), zeros(T, nx, ny), zeros(T, nx, ny)
+        R_s, G_s, Tmp_s, Hat_s = zeros(T, nx, ny), zeros(T, nx, ny), zeros(T, nx, ny),
+        zeros(T, nx, ny)
+        bx_s = zeros(T, degree(xbasis) + 1)
+        dbx_s = zeros(T, degree(xbasis) + 1)
+        by_s = zeros(T, degree(ybasis) + 1)
+        dby_s = zeros(T, degree(ybasis) + 1)
+        (xa, xb), (ya, yb) = xspan(prob_0)
+        Lx_s, Ly_s = xb - xa, yb - ya
+        h_s = T(0.2)
+        _, _, _, _, _, _, conv_s = M._low2d_step_gauss4!(
+            Xs, Ys, Vxs, Vys, X1s, Y1s, X2s, Y2s, Fx1s, Fy1s, Fx2s, Fy2s,
+            Phi_s, Phi1_s, Phi2_s, R_s, G_s, Tmp_s, Hat_s,
+            bx_s, dbx_s, by_s, dby_s, xbasis, ybasis,
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, w0,
+            xa, Lx_s, ya, Ly_s, h_s, T(100) * eps(T), 40, zero(T))
+        @test conv_s
+        s3 = sqrt(T(3))
+        c1, c2 = T(0.5) - s3 / T(6), T(0.5) + s3 / T(6)
+        a2_11 = one(T) / T(24)
+        a2_12 = one(T) / T(8) - s3 / T(12)
+        a2_21 = one(T) / T(8) + s3 / T(12)
+        ba1, ba2 = T(0.25) + s3 / T(12), T(0.25) - s3 / T(12)
+        max_stage_res = zero(T)
+        max_pos_res = zero(T)
+        max_vel_res = zero(T)
+        for p in eachindex(X0)
+            fx1, fy1 = M._low2d_eval_grad_point!(
+                bx_s, dbx_s, by_s, dby_s, xbasis, ybasis, Phi1_s, X1s[p], Y1s[p])
+            fx2, fy2 = M._low2d_eval_grad_point!(
+                bx_s, dbx_s, by_s, dby_s, xbasis, ybasis, Phi2_s, X2s[p], Y2s[p])
+            r_x1 = abs(X1s[p] -
+                       (X0[p] + c1 * h_s * Vx0[p] + h_s^2 * (a2_11 * fx1 + a2_12 * fx2)))
+            r_y1 = abs(Y1s[p] -
+                       (Y0[p] + c1 * h_s * Vy0[p] + h_s^2 * (a2_11 * fy1 + a2_12 * fy2)))
+            r_x2 = abs(X2s[p] -
+                       (X0[p] + c2 * h_s * Vx0[p] + h_s^2 * (a2_21 * fx1 + a2_11 * fx2)))
+            r_y2 = abs(Y2s[p] -
+                       (Y0[p] + c2 * h_s * Vy0[p] + h_s^2 * (a2_21 * fy1 + a2_11 * fy2)))
+            x_exp = xa +
+                    mod(X0[p] + h_s * Vx0[p] + h_s^2 * (ba1 * fx1 + ba2 * fx2) - xa, Lx_s)
+            y_exp = ya +
+                    mod(Y0[p] + h_s * Vy0[p] + h_s^2 * (ba1 * fy1 + ba2 * fy2) - ya, Ly_s)
+            # The step wraps each position into its period; the periodic distance then accepts
+            # a result and its expectation at opposite ends of the interval.
+            @test xa <= Xs[p] <= xa + Lx_s && ya <= Ys[p] <= ya + Ly_s
+            dx_p = min(abs(Xs[p] - x_exp), Lx_s - abs(Xs[p] - x_exp))
+            dy_p = min(abs(Ys[p] - y_exp), Ly_s - abs(Ys[p] - y_exp))
+            r_vx = abs(Vxs[p] - (Vx0[p] + T(0.5) * h_s * (fx1 + fx2)))
+            r_vy = abs(Vys[p] - (Vy0[p] + T(0.5) * h_s * (fy1 + fy2)))
+            max_stage_res = max(max_stage_res, r_x1, r_y1, r_x2, r_y2)
+            max_pos_res = max(max_pos_res, dx_p, dy_p)
+            max_vel_res = max(max_vel_res, r_vx, r_vy)
+        end
+        # The stored stage positions use the force of the previous Picard iterate, so their
+        # residual is the next displacement change, below the Picard stop tolerance for a
+        # contracting iteration, plus the round-off of the positions, 8 eps(T) * max(L). The
+        # position and velocity updates evaluate the same Gauss-4 update in another association,
+        # so their residuals are round-off of |X| ≤ L and of |V| alone (measured: 1 ulp of the
+        # positions for all three position residuals, 0 for the velocities, Float32 and Float64).
+        x_scale = max(Lx_s, Ly_s)
+        @test max_stage_res <= T(100) * eps(T) + 8 * eps(T) * x_scale
+        @test max_pos_res <= 8 * eps(T) * x_scale
+        @test max_vel_res <=
+              8 * eps(T) * max(maximum(abs, Vx0), maximum(abs, Vy0), one(T))
+
+        # Non-zero B0 cyclotron energy conservation and rotation in both precisions
+        f0_drift(x, y, vx, vy, ::Any) = exp(-T(0.5) *
+                                            ((vx - T(1.1))^2 + (vy - T(0.35))^2)) /
+                                        (T(2) * T(π))
+        B0_cyc = T(1.3)
+        T_cyc = T(0.4)
+        prob_cyc = LowVlasov2DProblem(;
+            initial_distribution = f0_drift, timespan = (zero(T), T_cyc), timestep = T(0.1),
+            xspan = ((zero(T), T(4)), (zero(T), T(4))),
+            vspan = ((-T(5), T(5)), (-T(5), T(5))), B0 = B0_cyc)
+        ans_cyc = LowFlowMap2DAnsatz(; degree = (3, 3), ncells = (4, 4),
+            xspan = xspan(prob_cyc), vspan = vspan(prob_cyc),
+            nparticles = (4, 4, 4, 4), seeding = :tensor)
+        res_cyc = integrate(prob_cyc, SpaceTimeGalerkin(ans_cyc, c_g4))
+        @test eltype(res_cyc.total_energy) === T
+        @test res_cyc.converged
+        # The uniform density keeps the potential at round-off, and the Gauss collocation
+        # conserves the quadratic invariant |v|² exactly, so the energy error is round-off: at
+        # most 8 eps(T) per step, plus 8 eps(T) for each of the two 256-term energy sums
+        # (measured: 0.6 eps(T) in Float32, 1.1 eps(T) in Float64).
+        h_cyc = timestep(prob_cyc)
+        n_cyc = round(Int, T_cyc / h_cyc)
+        roundoff_cyc = 8 * (n_cyc + 2) * eps(T)
+        dE_cyc = maximum(abs.(res_cyc.total_energy .- res_cyc.total_energy[1])) /
+                 abs(res_cyc.total_energy[1])
+        @test dE_cyc < roundoff_cyc
+        θ = B0_cyc * T_cyc
+        px_ex = res_cyc.momentum_x[1] * cos(θ) - res_cyc.momentum_y[1] * sin(θ)
+        py_ex = res_cyc.momentum_x[1] * sin(θ) + res_cyc.momentum_y[1] * cos(θ)
+        # The (2,2)-Padé phase error per step is (h B0)^5 / 720, 2.1e-7 over the 4 steps; the
+        # next term is smaller by (h B0)², so twice the leading term plus the round-off bounds
+        # it (measured: 2.06e-7 in Float64, 4.6e-7 in Float32).
+        rot_bound = 2 * n_cyc * (h_cyc * B0_cyc)^5 / 720 + roundoff_cyc
+        @test hypot(res_cyc.momentum_x[end] - px_ex, res_cyc.momentum_y[end] - py_ex) /
+              hypot(px_ex, py_ex) < rot_bound
+
+        # Edge cases on _low2d_step_gauss4! at B0 = ±0: empty, 1-particle scales, -0, NaN/Inf
+        for B0_e in (zero(T), -zero(T))
+            ep_em, ek_em, px_em, py_em, g_em, it_em, cv_em = M._low2d_step_gauss4!(
+                T[], T[], T[], T[], T[], T[], T[], T[], T[], T[], T[], T[],
+                Phi_s, Phi1_s, Phi2_s, R_s, G_s, Tmp_s, Hat_s,
+                bx_s, dbx_s, by_s, dby_s, xbasis, ybasis,
+                Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, T[],
+                xa, Lx_s, ya, Ly_s, T(0.1), T(100) * eps(T), 20, B0_e)
+            @test ep_em isa T && isfinite(ep_em) && ek_em === zero(T)
+            @test px_em === zero(T) && py_em === zero(T) && isfinite(g_em)
+            @test it_em == 1 && cv_em
+        end
+        for s_v in (T(3e-8), T(3e8), -zero(T))
+            X1p, Y1p = T[xa + T(0.5) * Lx_s], T[ya + T(0.5) * Ly_s]
+            Vx1p, Vy1p = T[s_v], T[-zero(T)]
+            w1p = T[Lx_s * Ly_s]
+            ep_1p, ek_1p, _, _, g_1p, _, cv_1p = M._low2d_step_gauss4!(
+                X1p, Y1p, Vx1p, Vy1p, similar(X1p), similar(Y1p), similar(X1p),
+                similar(Y1p), similar(X1p), similar(Y1p), similar(X1p), similar(Y1p),
+                Phi_s, Phi1_s, Phi2_s, R_s, G_s, Tmp_s, Hat_s,
+                bx_s, dbx_s, by_s, dby_s, xbasis, ybasis,
+                Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, w1p,
+                xa, Lx_s, ya, Ly_s, T(1e-4), T(100) * eps(T), 40, zero(T))
+            @test ep_1p isa T && isfinite(ep_1p) && isfinite(ek_1p) && isfinite(g_1p) &&
+                  cv_1p
+        end
+        # Non-finite weight or velocity propagates and throws InexactError in spline evaluation
+        # ast-grep-ignore: test-throws-bare-type
+        @test_throws InexactError M._low2d_step_gauss4!(
+            T[xa + one(T)], T[ya + one(T)], T[zero(T)], T[zero(T)],
+            zeros(T, 1), zeros(T, 1), zeros(T, 1), zeros(T, 1),
+            zeros(T, 1), zeros(T, 1), zeros(T, 1), zeros(T, 1),
+            Phi_s, Phi1_s, Phi2_s, R_s, G_s, Tmp_s, Hat_s,
+            bx_s, dbx_s, by_s, dby_s, xbasis, ybasis,
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, T[T(NaN)],
+            xa, Lx_s, ya, Ly_s, T(0.1), T(100) * eps(T), 5, zero(T))
+        # ast-grep-ignore: test-throws-bare-type
+        @test_throws InexactError M._low2d_step_gauss4!(
+            T[xa + one(T)], T[ya + one(T)], T[T(Inf)], T[zero(T)],
+            zeros(T, 1), zeros(T, 1), zeros(T, 1), zeros(T, 1),
+            zeros(T, 1), zeros(T, 1), zeros(T, 1), zeros(T, 1),
+            Phi_s, Phi1_s, Phi2_s, R_s, G_s, Tmp_s, Hat_s,
+            bx_s, dbx_s, by_s, dby_s, xbasis, ybasis,
+            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, T[Lx_s * Ly_s],
+            xa, Lx_s, ya, Ly_s, T(0.1), T(100) * eps(T), 5, zero(T))
     end
 end
