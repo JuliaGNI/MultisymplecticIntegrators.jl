@@ -1657,8 +1657,9 @@ keeping.
     nq = 16` in `Float64` from `1,156,848 B` (generic `SeparableModel` fallback) to `7,216 B`
     (warm Julia 1.13.5, `--check-bounds=auto`).
   - `vftt_stepper` and `vftt_step!` initialize and reuse one concrete `GeometricSolvers.init` /
-    `solve!` solver across steps (preserving all 12 existing `vftt_stepper` NamedTuple keys and
-    passing `@inferred` and `JET.@test_opt` for both `VariationalFTTAnsatz` and
+    `solve!` solver across steps (preserving all 12 existing `vftt_stepper` NamedTuple keys;
+    `vftt_stepper` union-splits two compile-time chunk sizes, while `vftt_step!` and `integrate`
+    pass `@inferred` and `JET.@test_opt` for both `VariationalFTTAnsatz` and
     `ZoomComposedAnsatz`), and `vftt_run` reuses preallocated step vectors and `_VFTTScratch` for
     primal `_vftt_lagrangian` evaluations.
   - `integrate(::SeparableLagrangianPDEProblem, ::VariationalFTTAnsatz; diagnostics_every = 1)`
