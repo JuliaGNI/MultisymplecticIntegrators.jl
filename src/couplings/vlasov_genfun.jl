@@ -788,7 +788,7 @@ Integrate a 2D2V or 3D3V `problem` with a [`GeneratingFunctionVlasovAnsatz`](@re
 `C`, [`ComposedFlowMapVlasov`](@ref) or [`PoincareGeneratingVlasov`](@ref) with `order = 2`, as
 the 1D1V method does on the `d`-dimensional Fourier field of the ansatz's modes. The result has
 the fields of the 1D1V result, with `positions` and `velocities` as `d × N` matrices and
-`momentum` a `d × (nsteps + 1)` matrix whose column `n` is `Σ w v` at time `n`.
+`momentum` a `d × (nsteps + 1)` matrix whose column `n` is `Σ w v` at `times[n]`.
 
 Besides the refusals of the 1D1V method, an `ArgumentError` refuses, before sampling, a 2D problem
 with `B0 != 0`, `PoincareGeneratingVlasov(order = 4)`, an ansatz with `nmodes`, and modes whose
