@@ -593,4 +593,108 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         @test isapprox((E + L) / 2, kinetic(0.0); rtol = 1e-12)
         @test isapprox(E0, -L0; rtol = 1e-14)
     end
+
+    @testset "symmetric quartic potential vs brute-force R^4 oracle and R = 1, β = 0: $T" for T in (
+        Float64, Float32)
+        # Brute-force R^4 sum directly from node values `Φ`, independent of permutation weights.
+        function brute_force_quartic(model, q)
+            d = length(model.lengths)
+            bs = 1 + 2d
+            R = length(q) ÷ bs
+            nq = model.nq
+            Φ, _ = MultisymplecticIntegrators._vftt_nodes(model, q, nothing)
+            S = promote_type(T, eltype(q))
+            quartic = zero(S)
+            for r4 in 1:R, r3 in 1:R, r2 in 1:R, r1 in 1:R
+                p4 = one(S)
+                for μ in 1:d
+                    acc = zero(S)
+                    for i in 1:nq
+                        acc += Φ[i, r1, μ] * Φ[i, r2, μ] * Φ[i, r3, μ] * Φ[i, r4, μ]
+                    end
+                    p4 *= (model.lengths[μ] / nq) * acc
+                end
+                quartic += q[(r1 - 1) * bs + 1] * q[(r2 - 1) * bs + 1] *
+                           q[(r3 - 1) * bs + 1] * q[(r4 - 1) * bs + 1] * p4
+            end
+            return model.β * quartic / 4
+        end
+
+        # R = 4, d = 2, β = 1.3 with distinct coefficients hits all 5 multiplicity classes
+        # (1, 4, 6, 12, 24) and catches any wrong multinomial weight (e.g. 12 vs 24).
+        sides = ((T(0.0), T(1.0)), (T(-0.5), T(1.5)))
+        rng = Xoshiro(20261216)
+        q4, q̇4 = random_state(rng, T, sides, 4)
+        # Ensure all 4 amplitudes are distinct and non-unit so every multiplicity class contributes.
+        for r in 1:4
+            q4[(r - 1) * 5 + 1] = T(0.35 + 0.23 * r)
+        end
+        prob_b = SeparableLagrangianPDEProblem(;
+            xspan = sides, timespan = (zero(T), one(T)),
+            timestep = T(0.1), c = T(0.7), m = T(0.4), β = T(1.3))
+        prob_0 = SeparableLagrangianPDEProblem(;
+            xspan = sides, timespan = (zero(T), one(T)),
+            timestep = T(0.1), c = T(0.7), m = T(0.4), β = zero(T))
+        ans4 = VariationalFTTAnsatz(q4, q̇4; nq = 16, inertia = T(1e-4))
+        model_b = vftt_model(prob_b, ans4)
+        model_0 = vftt_model(prob_0, ans4)
+
+        V_b = MultisymplecticIntegrators._vftt_potential(model_b, q4)
+        V_0 = MultisymplecticIntegrators._vftt_potential(model_0, q4)
+        Q_ref = brute_force_quartic(model_b, q4)
+        assert_no_upcast(V_b, T)
+        assert_no_upcast(V_0, T)
+        @test Q_ref > zero(T)
+        # Pure quartic check (`c = 0, m = 0`) has no cancellation from the quadratic terms.
+        prob_q = SeparableLagrangianPDEProblem(;
+            xspan = sides, timespan = (zero(T), one(T)),
+            timestep = T(0.1), c = zero(T), m = zero(T), β = T(1.3))
+        V_q = MultisymplecticIntegrators._vftt_potential(vftt_model(prob_q, ans4), q4)
+        assert_no_upcast(V_q, T)
+        # Error source: both sides sum the same positive terms (positive amplitudes, factors ≥ 0, so
+        # the sums have condition 1) in a different order, with at most d (nq + 4) + 4 + R⁴
+        # roundings of u = eps / 2 each, about 150 eps here. The literal 8 eps sits below that worst
+        # case and above the measured 0 (Float64) and 2.0 eps (Float32).
+        @test isapprox(V_q, Q_ref; rtol = 8 * eps(T))
+        # `V_b` adds the quartic to a quadratic part equal to that of `V_0`, and `V_b - V_0`
+        # subtracts it again: three roundings of u on |V_b|, beside the quartic's own 8 eps above.
+        # Measured: 0.13 eps |V_b|.
+        @test abs((V_b - V_0) - Q_ref) ≤ 3 * eps(T) / 2 * abs(V_b) + 8 * eps(T) * Q_ref
+
+        # Fused `_vftt_lagrangian` agrees with separate kinetic and potential evaluations to 8 eps(T).
+        L_b, E_b = vftt_lagrangian(prob_b, ans4, q4, q̇4)
+        L_0, E_0 = vftt_lagrangian(prob_0, ans4, q4, q̇4)
+        assert_no_upcast((; L_b, E_b, L_0, E_0), T)
+        K_ref = MultisymplecticIntegrators._vftt_kinetic(model_b, q4, q̇4)
+        @test isapprox(L_b, K_ref - V_b; rtol = 8 * eps(T), atol = 8 * eps(T) * E_b)
+        @test isapprox(E_b, K_ref + V_b; rtol = 8 * eps(T))
+        @test isapprox(L_0, K_ref - V_0; rtol = 8 * eps(T), atol = 8 * eps(T) * E_0)
+        @test isapprox(E_0, K_ref + V_0; rtol = 8 * eps(T))
+        @test isapprox(E_b - E_0, Q_ref; rtol = 8 * eps(T), atol = 8 * eps(T) * abs(E_b))
+
+        # Minimal rank R = 1 with both β = 0 and β = 1.3.
+        q1, q̇1 = random_state(rng, T, sides, 1)
+        ans1 = VariationalFTTAnsatz(q1, q̇1; nq = 16, inertia = T(1e-4))
+        for (prob, β_val) in ((prob_0, 0.0), (prob_b, 1.3))
+            L1, E1 = vftt_lagrangian(prob, ans1, q1, q̇1)
+            L1_ref, E1_ref = grid_action(
+                sides, 16, (Float64(T(0.7)), Float64(T(0.4)), Float64(T(β_val))),
+                Float64(T(1e-4)), q1, q̇1)
+            tol1 = (16 * eps(T) + 16^2 * eps(Float64)) * E1_ref
+            assert_no_upcast((; L1, E1), T)
+            @test abs(L1 - L1_ref) ≤ tol1
+            @test abs(E1 - E1_ref) ≤ tol1
+        end
+    end
+
+    @testset "a factor of width floatmax(T) is constant: $T" for T in (Float64, Float32)
+        prob1 = SeparableLagrangianPDEProblem(;
+            timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xspan = ((zero(T), T(2π)),), c = one(T), m = T(0.5), β = T(1.3))
+        q_big = T[T(1.5), T(1.2), floatmax(T)]
+        ans_big = VariationalFTTAnsatz(q_big, zero(q_big); nq = 5, inertia = one(T))
+        L_big, E_big = vftt_lagrangian(prob1, ans_big, q_big, zero(q_big))
+        @test isfinite(L_big) && isfinite(E_big)
+        @test vftt_field(prob1, ans_big, q_big, (T(2.5),)) == T(1.5)
+    end
 end

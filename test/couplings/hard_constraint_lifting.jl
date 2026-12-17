@@ -1,3 +1,4 @@
+using ForwardDiff
 using GeometricBase
 using GeometricIntegratorsBase
 using GeometricSolutions
@@ -657,5 +658,245 @@ end
         deviation, compared = lifting_deviation(result, SINE_GORDON_TRIALNN_OGA2D)
         @test isfinite(deviation)
         record_run(:A2, T, :SINE_GORDON_TRIALNN_OGA2D, c, deviation, compared)
+    end
+
+    @testset "pre-tabulated BCs, zero-allocation residual!, off-node lifting, and edges, $T" for T in (
+        Float64, Float32)
+        allocations(f::F, a...) where {F} = (f(a...); @allocated f(a...))
+        # Counting BC wrapper on a non-zero time-dependent boundary condition so stale step-0 BCs
+        # fail on step 2+ and any per-residual BC call is observed directly.
+        xa, xb = zero(T), one(T)
+        h = T(0.05)
+        ga(t) = T(0.5) + T(2) * t + t^2
+        ga_t(t) = T(2) + T(2) * t
+        gb(t) = T(-0.3) + sin(T(3) * t)
+        gb_t(t) = T(3) * cos(T(3) * t)
+        u_exact(t, x) = (one(T) - x) * ga(t) + x * gb(t)
+        v_exact(t, x) = (one(T) - x) * ga_t(t) + x * gb_t(t)
+        w_exact(t, x) = gb(t) - ga(t)
+        bc_calls = Ref(0)
+        td_ics(x, p) = (
+            u = reshape(T[u_exact(zero(T), xi) for xi in x], :, 1),
+            v = reshape(T[v_exact(zero(T), xi) for xi in x], :, 1),
+            w = reshape(T[w_exact(zero(T), xi) for xi in x], :, 1))
+        td_bcs(t, p) = begin
+            bc_calls[] += 1
+            (left = (u = [ga(t)], v = [ga_t(t)], w = [w_exact(t, xa)]),
+                right = (u = [gb(t)], v = [gb_t(t)], w = [w_exact(t, xb)]))
+        end
+        td_prob = LagrangianPDEProblem(Wave.density(; params = (c = T(0.5),));
+            D = 1, ics_function = td_ics, bcs_function = td_bcs,
+            timespan = (zero(T), T(0.15)), timestep = h, xspan = (xa, xb), xstep = T(0.1),
+            params = (c = T(0.5),))
+
+        # 1. BSpline + HardConstraintLifting: zero allocations, zero BC calls in residual!, and
+        #    multi-step time-dependent BC refresh plus Dual cache consistency.
+        bs_ansatz = TensorBSplineAnsatz(degree = 2, ncells = (2, 5), xspan = (xa, xb), n = 3)
+        bs_int = GeometricIntegrator(td_prob, SpaceTimeGalerkin(bs_ansatz, HardConstraintLifting()))
+        bs_c = cache(bs_int)
+        sol = GeometricSolution(td_prob)
+        ss = solutionstep(bs_int, sol[0])
+        reset!(ss, timesteps(sol)[1])
+        M.slab_bottom!(bs_c, bs_c.coupling, td_prob, bs_ansatz, current(ss))
+        rng = Xoshiro(20261220)
+        θ_bs = T[2 * rand(rng) - 1 for _ in 1:length(nlsolution(bs_c))]
+        b_bs = zeros(T, length(θ_bs))
+        bc_calls[] = 0
+        M.residual!(b_bs, θ_bs, nothing, parameters(td_prob), bs_int)
+        @test bc_calls[] == 0
+        M.trace!(bs_c, td_prob)
+        @test bc_calls[] == 0
+        if Base.JLOptions().check_bounds != 1
+            # skipped where a run forces --check-bounds=yes
+            @test allocations(collect, θ_bs) > 0
+            @test allocations(
+                M.residual!, b_bs, θ_bs, nothing, parameters(td_prob), bs_int) == 0
+        end
+        # Advance to step 2 (c.steps == 1 > 0) and verify BCs refresh for the new slab start time
+        bs_c.steps = 1
+        reset!(ss, timesteps(sol)[2])
+        M.slab_bottom!(bs_c, bs_c.coupling, td_prob, bs_ansatz, current(ss))
+        M.residual!(b_bs, θ_bs, nothing, parameters(td_prob), bs_int)
+        t₀_step2 = M.slab_start(td_prob, current(ss))
+        t̂_bs, _ = M.quadrature_points(bs_c.ansatz)
+        bc_calls[] = 0
+        # The end value is the spline's u less (u at the end − g): the test's spline evaluation
+        # and the reduction's each sum the three time functions that do not vanish at tq (|c| ≤ 1,
+        # a partition of unity), ≤ 3 eps each, and the side term rounds twice on magnitudes
+        # ≤ max(1, |g|): ≲ 9 eps · max(1, |g|). Step-0 tables miss g by |g(t₀ + h t̂) − g(h t̂)|,
+        # far above the bound, which the last check asserts with the pass bound.
+        for (which, point) in ((:left, xa), (:right, xb))
+            for tq in t̂_bs
+                field = spline_point(bs_c, td_prob, bs_ansatz, T, tq, point, h)
+                want = which === :left ? ga(t₀_step2 + h * T(tq)) : gb(t₀_step2 + h * T(tq))
+                @test abs(field.u[1] - want) ≤ 16 * eps(T) * max(one(T), abs(want))
+            end
+        end
+        stale = ga(h * T(t̂_bs[1]))
+        want_1 = ga(t₀_step2 + h * T(t̂_bs[1]))
+        @test abs(stale - want_1) > 16 * eps(T) * max(one(T), abs(want_1))
+        @test bc_calls[] == 0
+        # Top of slab (t̂ = 1) at output grid (off-node) must match step 2's BCs at t₀ + h with 0 BC calls
+        M.assign!(current(ss).u, current(ss).v, current(ss).w, bs_c, td_prob)
+        @test bc_calls[] == 0
+        # the same sums as above at t̂ = 1 on the output grid: ≲ 9 eps · max(1, |g|)
+        @test abs(current(ss).u[1] - ga(t₀_step2 + h)) ≤
+              16 * eps(T) * max(one(T), abs(ga(t₀_step2 + h)))
+        @test abs(current(ss).u[end] - gb(t₀_step2 + h)) ≤
+              16 * eps(T) * max(one(T), abs(gb(t₀_step2 + h)))
+        # With zero spline coefficients, the lifted slope w matches the transfinite lift formula
+        M.residual!(b_bs, zeros(T, length(θ_bs)), nothing, parameters(td_prob), bs_int)
+        span_bs = xb - xa
+        dw0 = (gb(t₀_step2) - ga(t₀_step2)) / span_bs
+        for q in axes(bs_c.w, 1)
+            φ_q = one(T) - T(t̂_bs[q])
+            tq = t₀_step2 + h * T(t̂_bs[q])
+            dw_q = (gb(tq) - ga(tq)) / span_bs
+            want_w = φ_q .* (bs_c.coupling.bottom_w[:, 1] .- dw0) .+ dw_q
+            # the transform and want_w round the same three-term formula in a different order,
+            # with the slopes from (g_b − g_a) / span on the two sides: about six roundings on
+            # operands within a small factor of max(1, |want_w|), ≲ 12 eps
+            @test maximum(abs, bs_c.w[q, :, 1] .- want_w) ≤
+                  16 * eps(T) * max(one(T), maximum(abs, want_w))
+        end
+        M.residual!(b_bs, θ_bs, nothing, parameters(td_prob), bs_int)
+        # Copy into a Dual cache transfers the refreshed step-2 BC tables as well as bottom data
+        DType = ForwardDiff.Dual{Nothing, T, 1}
+        bs_dual_c = cache(bs_int, DType)
+        M.copy_coupling_data!(bs_dual_c.coupling, bs_c.coupling)
+        @test bs_dual_c.coupling.sides.left_u == bs_c.coupling.sides.left_u
+        @test bs_dual_c.coupling.sides.left_v == bs_c.coupling.sides.left_v
+        @test bs_dual_c.coupling.sides.right_u == bs_c.coupling.sides.right_u
+        @test bs_dual_c.coupling.sides.right_v == bs_c.coupling.sides.right_v
+        # ForwardDiff Jacobian at step 2 agrees with finite differences (Dual cache copies BCs)
+        J_ad = ForwardDiff.jacobian(
+            z -> begin
+                out = similar(z)
+                M.residual!(out, z, nothing, parameters(td_prob), bs_int)
+                out
+            end, θ_bs)
+        J_fd = slab_jacobian(bs_int, θ_bs, parameters(td_prob))
+        # central differences with the step δ of slab_jacobian (|θ| ≤ 1): truncation O(δ²),
+        # rounding O(eps/δ)
+        δ_bs = cbrt(eps(T))
+        @test maximum(abs, J_ad .- J_fd) ≤
+              10 * (δ_bs^2 + eps(T) / δ_bs) * maximum(abs, J_ad)
+
+        # 2. Network(:all) + HardConstraintLifting: zero allocations, zero BC calls, and step-2 refresh
+        nn_ansatz = NetworkAnsatz(
+            S = 4, mode = :all, xspan = (xa, xb), degree = 2, ncells = (2, 4), D = 1)
+        nn_int = GeometricIntegrator(td_prob, SpaceTimeGalerkin(nn_ansatz, HardConstraintLifting()))
+        nn_c = cache(nn_int)
+        ss_nn = solutionstep(nn_int, sol[0])
+        reset!(ss_nn, timesteps(sol)[1])
+        M.slab_bottom!(nn_c, nn_c.coupling, td_prob, nn_ansatz, current(ss_nn))
+        θ_nn = T[2 * rand(rng) - 1 for _ in 1:length(nlsolution(nn_c))]
+        b_nn = zeros(T, length(θ_nn))
+        bc_calls[] = 0
+        M.residual!(b_nn, θ_nn, nothing, parameters(td_prob), nn_int)
+        @test bc_calls[] == 0
+        if Base.JLOptions().check_bounds != 1
+            # skipped where a run forces --check-bounds=yes
+            @test allocations(
+                M.residual!, b_nn, θ_nn, nothing, parameters(td_prob), nn_int) == 0
+        end
+        nn_c.steps = 1
+        reset!(ss_nn, timesteps(sol)[2])
+        M.slab_bottom!(nn_c, nn_c.coupling, td_prob, nn_ansatz, current(ss_nn))
+        M.residual!(b_nn, θ_nn, nothing, parameters(td_prob), nn_int)
+        t̂_nn, _ = M.quadrature_points(nn_c.ansatz)
+        bc_calls[] = 0
+        # The transform evaluates the network at the same point as lifting_point, so the end
+        # value is own − (own − g) with ψ = 1 exact: two roundings on magnitudes
+        # ≤ |own| + |g|, ≤ 3 eps · max(1, |g|, |own|).
+        for (which, point) in ((:left, xa), (:right, xb))
+            for tq in t̂_nn
+                field = lifting_point(nn_c, td_prob, T, tq, point, h)
+                want = which === :left ? ga(t₀_step2 + h * T(tq)) : gb(t₀_step2 + h * T(tq))
+                @test abs(field.u[1] - want) ≤
+                      4 * eps(T) * max(one(T), abs(want), abs(field.own[1]))
+            end
+        end
+        field_1 = lifting_point(nn_c, td_prob, T, t̂_nn[1], xa, h)
+        stale_nn = ga(h * T(t̂_nn[1]))
+        want_nn = ga(t₀_step2 + h * T(t̂_nn[1]))
+        @test abs(stale_nn - want_nn) >
+              4 * eps(T) * max(one(T), abs(want_nn), abs(field_1.own[1]))
+        @test bc_calls[] == 0
+
+        # 3. Off-node lifting_datum interpolation (empty, below, on-node, midpoint, above, -0.0, ±Inf, NaN)
+        nodes_d = T[0.1, 0.35, 0.65, 0.9]
+        col_d = T[1.2, -0.4, 2.5, 0.8]
+        @test M.lifting_datum(col_d, T[], T(0.5), T(7), T(9)) === T(7)
+        @test isnan(M.lifting_datum(col_d, T[], T(NaN), T(7), T(9)))
+        @test M.lifting_datum(col_d, nodes_d, T(0.05), T(7), T(9)) === T(7)
+        @test M.lifting_datum(col_d, nodes_d, T(0.95), T(7), T(9)) === T(9)
+        @test M.lifting_datum(col_d, nodes_d, T(-Inf), T(7), T(9)) === T(7)
+        @test M.lifting_datum(col_d, nodes_d, T(Inf), T(7), T(9)) === T(9)
+        nan_out = M.lifting_datum(col_d, nodes_d, T(NaN), T(7), T(9))
+        @test nan_out isa T && isnan(nan_out)
+        # Signed negative zero matches nodes equal to zero at both first and interior positions
+        @test M.lifting_datum(T[1.0, 2.0], T[0.0, 1.0], -zero(T), T(7), T(9)) === T(1.0)
+        @test M.lifting_datum(
+            T[Inf, 2.0, Inf], T[-1.0, 0.0, 1.0], -zero(T), T(7), T(9)) === T(2.0)
+        @test M.lifting_datum(
+            T[Inf, 2.0, Inf], T[-1.0, -zero(T), 1.0], zero(T), T(7), T(9)) === T(2.0)
+        for i in eachindex(nodes_d)
+            @test M.lifting_datum(col_d, nodes_d, nodes_d[i], T(7), T(9)) === col_d[i]
+        end
+        x_mid = (nodes_d[2] + nodes_d[3]) / 2
+        @test M.lifting_datum(col_d, nodes_d, x_mid, T(7), T(9)) ≈ (col_d[2] + col_d[3]) / 2 rtol = 8 *
+                                                                                                    eps(T)
+        # Off-node transform_field! on the t̂ = 1 output grid returns finite values of type T
+        x_out = collect(xgrid(td_prob))
+        n_out = length(x_out)
+        u_top = zeros(T, n_out, 1)
+        v_top = zeros(T, n_out, 1)
+        w_top = zeros(T, n_out, 1)
+        M.top_field!(u_top, v_top, w_top, bs_c, M.output_evaluation(bs_c.ansatz), td_prob)
+        @test eltype(u_top) === T && eltype(v_top) === T && eltype(w_top) === T
+        @test all(isfinite, u_top) && all(isfinite, v_top) && all(isfinite, w_top)
+
+        # 4. Extreme scales 3e8 and 3e-8 and NaN propagation
+        base_prob = Wave.problem(T = T, timespan = (xa, T(0.1)), timestep = h, xstep = T(0.1))
+        base_int = GeometricIntegrator(base_prob, SpaceTimeGalerkin(bs_ansatz, HardConstraintLifting()))
+        base_c = cache(base_int)
+        base_sol = GeometricSolution(base_prob)
+        base_ss = solutionstep(base_int, base_sol[0])
+        reset!(base_ss, timesteps(base_sol)[1])
+        M.slab_bottom!(base_c, base_c.coupling, base_prob, bs_ansatz, current(base_ss))
+        b_unit = zeros(T, length(θ_bs))
+        M.residual!(b_unit, θ_bs, nothing, parameters(base_prob), base_int)
+        for scale in (T(3e8), T(3e-8))
+            p_sc = Wave.problem(
+                T = T, timespan = (xa, T(0.1)), timestep = h, xstep = T(0.1),
+                params = (
+                    c = T(0.5), A1 = T(0.8) * scale, A2 = zero(T), B1 = T(0.8) * scale,
+                    B2 = zero(T), l = one(T)))
+            int_sc = GeometricIntegrator(p_sc, SpaceTimeGalerkin(bs_ansatz, HardConstraintLifting()))
+            c_sc = cache(int_sc)
+            sol_sc = GeometricSolution(p_sc)
+            ss_sc = solutionstep(int_sc, sol_sc[0])
+            reset!(ss_sc, timesteps(sol_sc)[1])
+            M.slab_bottom!(c_sc, c_sc.coupling, p_sc, bs_ansatz, current(ss_sc))
+            b_sc = zeros(T, length(θ_bs))
+            M.residual!(b_sc, scale .* θ_bs, nothing, parameters(p_sc), int_sc)
+            @test eltype(b_sc) === T
+            @test all(isfinite, b_sc)
+            # The residual is linear in θ and in the data. Neither the scale nor 0.8 · scale is a
+            # power of two, so the two runs round each entry's quadrature sum independently, by
+            # ≤ 2 n eps of the sum of its n terms. That worst case, with tens of terms, is above
+            # the literal; the difference measures ≤ 3 eps of the largest entry in both
+            # precisions, and the literal keeps a margin of 10 over it.
+            @test maximum(abs, b_sc .- scale .* b_unit) ≤
+                  32 * eps(T) * maximum(abs, scale .* b_unit)
+        end
+        # NaN in state propagates without throwing
+        θ_nan = copy(θ_bs)
+        θ_nan[1] = T(NaN)
+        b_nan = zeros(T, length(θ_nan))
+        @test M.residual!(b_nan, θ_nan, nothing, parameters(base_prob), base_int) ===
+              nothing
+        @test any(isnan, b_nan)
     end
 end

@@ -152,8 +152,8 @@ and `right` hold the field and its parameter Jacobian at the four boundary sets:
 tables of the slab's quadrature, and `output` and `trace` evaluate the trace basis' space basis at
 the output grid and at the nodes of the space rule. The six evaluators of the ansatz write into
 the scratch buffers `ubuf` to `Juxbuf`, so a call of `slab_field!`, `slab_weak_form!` or
-`top_values!` allocates nothing; `lambda_bottom`, `lambda_top`, `mu_left` and `mu_right` hold the
-multipliers' values at the nodes of the rule.
+`top_values!` allocates nothing; `lambda_top`, `mu_left` and `mu_right` hold the multipliers'
+values at the nodes of the rule.
 """
 struct SymbolicSlab{ST, T, A <: SymbolicAnsatz{T}}
     ansatz::A
@@ -182,7 +182,6 @@ struct SymbolicSlab{ST, T, A <: SymbolicAnsatz{T}}
     Jubuf::Matrix{ST}
     Jutbuf::Matrix{ST}
     Juxbuf::Matrix{ST}
-    lambda_bottom::Matrix{ST}
     lambda_top::Matrix{ST}
     mu_left::Matrix{ST}
     mu_right::Matrix{ST}
@@ -211,7 +210,7 @@ function ansatz_data(a::SymbolicAnsatz{T}, problem::LagrangianPDEProblem,
         PointEvaluation(xb, tabulation.space.node),
         zeros(ST, D), zeros(ST, D), zeros(ST, D),
         zeros(ST, D, np), zeros(ST, D, np), zeros(ST, D, np),
-        zeros(ST, qx, D), zeros(ST, qx, D), zeros(ST, qt, D), zeros(ST, qt, D))
+        zeros(ST, qx, D), zeros(ST, qt, D), zeros(ST, qt, D))
 end
 
 """

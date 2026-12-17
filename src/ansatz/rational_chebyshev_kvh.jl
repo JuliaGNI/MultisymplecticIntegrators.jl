@@ -137,15 +137,20 @@ end
 
 # The density weight `f` at the nodes, with `χ_ξ = Dx χ` and `χ_v = χ Dvᵀ`, which the gradient
 # reads again: the cancellation identity `s²(2g + y ∂_y g) + 2 Im(conj(χ_ξ) χ_v)`, `g = |χ|²`, or
-# `g` alone for the Koopman–von Neumann control.
+# `g` alone for the Koopman–von Neumann control (returning empty concrete matrices for `χξ, χv` so
+# callers stay type-stable).
 function _kvh_density(basis::KvHBasis, χ::AbstractMatrix)
+    g = abs2.(χ)
+    if !basis.vanhove
+        C = typeof(zero(eltype(basis.Dx)) * zero(eltype(χ)))
+        empty_χ = Matrix{C}(undef, 0, 0)
+        return g, empty_χ, empty_χ
+    end
     χξ = basis.Dx * χ
     χv = χ * transpose(basis.Dv)
-    g = abs2.(χ)
-    basis.vanhove || return g, χξ, χv
     dg = g * transpose(basis.Dy)
     f = similar(g)
-    for j in 1:(basis.Nv), i in 1:(basis.Nx)
+    @inbounds for j in 1:(basis.Nv), i in 1:(basis.Nx)
 
         f[i, j] = basis.s[j]^2 * (2 * g[i, j] + basis.ys[j] * dg[i, j]) +
                   2 * imag(conj(χξ[i, j]) * χv[i, j])
@@ -153,20 +158,47 @@ function _kvh_density(basis::KvHBasis, χ::AbstractMatrix)
     return f, χξ, χv
 end
 
-# The density modes `ρ̂ₘ = w_χ ∑ⱼ W(vⱼ) e^{-i kₘ vⱼ t} f̂ₘⱼ` for `m ≥ 2`, and `ρ̂₁ = 0`; at an even
-# `Nx`, also `ρ̂ₘ = 0` at the Nyquist mode `m = Nx ÷ 2 + 1`, which `Dx` drops too.
-function _kvh_modes(basis::KvHBasis, f::AbstractMatrix{S}, t) where {S}
-    fhat = (basis.F * f) ./ basis.Nx
-    ρ = zeros(Complex{S}, basis.Nx)
-    for m in 2:(basis.Nx)
-        iseven(basis.Nx) && m == basis.Nx ÷ 2 + 1 && continue
-        acc = zero(Complex{S})
-        for j in 1:(basis.Nv)
-            acc += basis.window[j] * cis(-basis.kx[m] * basis.vs[j] * t) * fhat[m, j]
+# Precomputed windowed phase matrix `E[m, j] = W(vⱼ) e^{-i kₘ vⱼ t}` for `m ≥ 2` (with zero at
+# `m = 1` and at the Nyquist mode `m = Nx ÷ 2 + 1` of an even `Nx`).
+function _kvh_phase_matrix(basis::KvHBasis{T}, t::T) where {T}
+    Nx, Nv = basis.Nx, basis.Nv
+    E = Matrix{Complex{T}}(undef, Nx, Nv)
+    nyq = iseven(Nx) ? Nx ÷ 2 + 1 : 0
+    @inbounds for j in 1:Nv
+        wj = basis.window[j]
+        vt = basis.vs[j] * t
+        E[1, j] = zero(Complex{T})
+        for m in 2:Nx
+            E[m, j] = m == nyq ? zero(Complex{T}) : wj * cis(-basis.kx[m] * vt)
         end
-        ρ[m] = basis.wchi * acc
+    end
+    return E
+end
+
+# The density modes `ρ̂ₘ = w_χ ∑ⱼ E[m, j] f̂ₘⱼ` for `m ≥ 2`, and `ρ̂₁ = 0`; at an even `Nx`, also
+# `ρ̂ₘ = 0` at the Nyquist mode `m = Nx ÷ 2 + 1`, which `Dx` drops too.
+function _kvh_modes(basis::KvHBasis{T}, f::AbstractMatrix{S},
+        E::AbstractMatrix{Complex{T}}) where {T, S}
+    Nx, Nv = basis.Nx, basis.Nv
+    fhat = (basis.F * f) ./ Nx
+    R = promote_type(T, S)
+    ρ = zeros(Complex{R}, Nx)
+    nyq = iseven(Nx) ? Nx ÷ 2 + 1 : 0
+    @inbounds for j in 1:Nv
+        for m in 2:Nx
+            m == nyq && continue
+            ρ[m] += E[m, j] * fhat[m, j]
+        end
+    end
+    wchi = basis.wchi
+    @inbounds for m in 2:Nx
+        ρ[m] *= wchi
     end
     return ρ
+end
+
+function _kvh_modes(basis::KvHBasis{T}, f::AbstractMatrix, t) where {T}
+    return _kvh_modes(basis, f, _kvh_phase_matrix(basis, convert(T, t)))
 end
 
 # The electrostatic energy `(L/2) ∑_{m ≥ 2} |ρ̂ₘ|² / kₘ²`.
@@ -209,18 +241,26 @@ its ForwardDiff derivative is the Hessian.
 """
 function kvh_gradient!(g::AbstractVector, basis::KvHBasis{T}, z::AbstractVector,
         t::Real) where {T}
-    t = convert(T, t)
+    return kvh_gradient!(g, basis, z, _kvh_phase_matrix(basis, convert(T, t)))
+end
+
+function kvh_gradient!(g::AbstractVector, basis::KvHBasis{T}, z::AbstractVector,
+        E::AbstractMatrix{Complex{T}}) where {T}
     Nx, Nv = basis.Nx, basis.Nv
     χ = _kvh_chi(basis, z)
     f, χξ, χv = _kvh_density(basis, χ)
-    ρ = _kvh_modes(basis, f, t)
-    S = real(eltype(χ))
+    ρ = _kvh_modes(basis, f, E)
+    S = promote_type(T, real(eltype(χ)))
     # dH̃ = Re ∑ₘ (L / kₘ²) conj(ρ̂ₘ) dρ̂ₘ = ∑ᵢⱼ Φᵢⱼ dfᵢⱼ
+    c_L = basis.L * basis.wchi
+    @inbounds for m in 2:Nx
+        ρ[m] *= c_L / basis.kx[m]^2
+    end
     Φhat = zeros(Complex{S}, Nx, Nv)
-    for j in 1:Nv, m in 2:Nx
-
-        Φhat[m, j] = basis.L * basis.wchi / basis.kx[m]^2 * ρ[m] * basis.window[j] *
-                     cis(basis.kx[m] * basis.vs[j] * t)
+    @inbounds for j in 1:Nv
+        for m in 2:Nx
+            Φhat[m, j] = ρ[m] * conj(E[m, j])
+        end
     end
     Φ = real.(basis.F' * Φhat) ./ Nx
     if basis.vanhove
@@ -233,7 +273,7 @@ function kvh_gradient!(g::AbstractVector, basis::KvHBasis{T}, z::AbstractVector,
         G = Φ .* χ
     end
     n = Nx * Nv
-    for k in 1:n
+    @inbounds for k in 1:n
         g[k] = 2 * real(G[k])
         g[n + k] = 2 * imag(G[k])
     end
@@ -243,12 +283,12 @@ end
 # The residual `r = z₁ - zₙ - (h / (2 w_tot)) 𝕁 ∇H̃((zₙ + z₁)/2, tₘ)` of a midpoint step,
 # `𝕁∇H̃ = (∂H̃/∂P, -∂H̃/∂Q)`.
 function _kvh_residual!(r::AbstractVector, z1::AbstractVector, p)
-    (; basis, zn, tm) = p
+    (; basis, zn, E) = p
     zm = (zn .+ z1) ./ 2
-    grad = kvh_gradient!(similar(zm), basis, zm, tm)
+    grad = kvh_gradient!(similar(zm), basis, zm, E)
     c = basis.h / (2 * basis.wx * basis.wchi)
     n = length(zn) ÷ 2
-    for k in 1:n
+    @inbounds for k in 1:n
         r[k] = z1[k] - zn[k] - c * grad[n + k]
         r[n + k] = z1[n + k] - zn[n + k] + c * grad[k]
     end
@@ -275,7 +315,9 @@ where the stop `8 eps(T)` moves it by `3.3e-6`. The Hamiltonian is invariant und
 `z_m = (zₙ + z₁)/2`.
 """
 function kvh_step(basis::KvHBasis{T}, zn::AbstractVector{T}, tn::Real) where {T}
-    p = (; basis, zn, tm = convert(T, tn) + basis.h / 2)
+    tm = convert(T, tn) + basis.h / 2
+    E = _kvh_phase_matrix(basis, tm)
+    p = (; basis, zn, E)
     problem = GeometricSolvers.NonlinearProblem(_kvh_residual!)
     method = GeometricSolvers.Newton(; linsolve = GeometricSolvers.GMRES())
     options = GeometricSolvers.Options(T; f_abstol = 8 * eps(T), f_reltol = zero(T),
@@ -376,15 +418,9 @@ function kvh_initial_state(basis::KvHBasis{T}, problem::LowVlasovProblem{T}) whe
     nodes, weights = _clenshaw_curtis(16, T)
     Nx, Nv = basis.Nx, basis.Nv
     z = zeros(T, 2 * Nx * Nv)
-    for j in 1:Nv, i in 1:Nx
-
-        x, v = basis.xs[i], basis.vs[j]
-        integrand = function (u)
-            fval = convert(T, f0(x, u * v, params))
-            (isfinite(fval) && fval ≥ zero(T)) || throw(ArgumentError(
-                "initial_distribution must be finite and non-negative, got $fval at ($x, $(u * v))"))
-            return u * fval
-        end
+    for j in 1:Nv
+        v = basis.vs[j]
+        sj = basis.s[j]
         K = max(1, exponent(max(abs(v), floatmin(T))) - exponent(eps(T)) + 1)
         graded = [ldexp(one(T), -k) for k in K:-1:0]
         # Breaks `w_χ = Lv π/Nv` apart in `s = uv` below `s = |v|`; a `w_χ` that underflows to 0
@@ -392,10 +428,19 @@ function kvh_initial_state(basis::KvHBasis{T}, problem::LowVlasovProblem{T}) whe
         nu = abs(v) / basis.wchi
         uniform = [m / nu for m in 1:(isfinite(nu) ? ceil(Int, nu) - 1 : 0)]
         breaks = sort!(unique!([zero(T); graded; uniform]))
-        value, ok = _kvh_adaptive_integral(integrand, breaks, nodes, weights)
-        ok || throw(ArgumentError(
-            "the start integral at ($x, $v) does not reach its tolerance within its panel budget"))
-        z[i + Nx * (j - 1)] = sqrt(value) / basis.s[j]
+        for i in 1:Nx
+            x = basis.xs[i]
+            integrand = function (u)
+                fval = convert(T, f0(x, u * v, params))
+                (isfinite(fval) && fval ≥ zero(T)) || throw(ArgumentError(
+                    "initial_distribution must be finite and non-negative, got $fval at ($x, $(u * v))"))
+                return u * fval
+            end
+            value, ok = _kvh_adaptive_integral(integrand, breaks, nodes, weights)
+            ok || throw(ArgumentError(
+                "the start integral at ($x, $v) does not reach its tolerance within its panel budget"))
+            z[i + Nx * (j - 1)] = sqrt(value) / sj
+        end
     end
     basis.wx * basis.wchi * sum(abs2, z) > zero(T) || throw(ArgumentError(
         "the start has zero norm: initial_distribution vanishes at every quadrature point"))
