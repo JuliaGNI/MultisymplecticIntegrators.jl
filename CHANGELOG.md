@@ -1576,6 +1576,25 @@ keeping.
   tabulate the boundary values in `slab_bottom!` once per step. `K163` in `KNOWN_ISSUES.md` records
   the allocation that remains.
 
+- **`LowVariationalCoupling` runs the 3D3V field solve faster.** The 3D Kronecker contraction
+  (`_apply_kronecker_3d!`) runs its three mode contractions as BLAS `mul!` calls over reshaped
+  and viewed buffers instead of nested scalar loops. In cold processes with one BLAS thread on
+  Julia 1.13.5, on a loaded machine, so that only the directions are stated, the contraction takes
+  several times less time at 16 and 32 basis functions per direction, and a 3D `:midpoint`
+  `integrate` with 32 cells per direction and 4096 particles takes about an order of magnitude
+  less wall time (two runs). The 1D1V and 2D2V field solves are not faster: their
+  deposit-and-solve time does not change measurably, because the particle deposition dominates
+  it. Each call of `_apply_kronecker_3d!` allocates 192 B for the reshaped array headers, which
+  the loop version did not, and no matrix storage. It checks the sizes of `Out`, `Tmp1`, `Tmp2` and
+  of the factors `A`, `B`, `C` against `In` and throws `DimensionMismatch` before it writes any
+  buffer. Inside the Picard fixed-point loops of `:midpoint`, `:energy_conserving` and `:gauss4` in
+  1D, 2D and 3D, `_low_deposit_and_poisson!`, `_low2d_deposit_and_poisson!` and
+  `_low3d_deposit_and_poisson!` take `compute_residual::Bool = true`, and the loops call them with
+  `compute_residual = false` and skip the discrete Gauss-residual products there; the initial,
+  post-convergence and post-step diagnostic residuals are unchanged. Results agree with the previous
+  version to round-off: 1D1V and 2D2V results are bitwise identical, and the 3D3V runs differ by at
+  most 36 ulp of each field's maximum, in `Float32` and `Float64`. All public constructors,
+  `integrate` signatures and returned history fields are unchanged.
 - **The network ansatz runs on AbstractNeuralNetworks 0.11 and SymbolicNeuralNetworks 0.11.** The
   bounds rise from `AbstractNeuralNetworks = "0.10"` and `SymbolicNeuralNetworks = "0.10"` to
   `"0.11"` each. The two move together, because SymbolicNeuralNetworks 0.10 requires
