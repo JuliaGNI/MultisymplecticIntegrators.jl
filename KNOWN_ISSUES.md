@@ -1502,18 +1502,22 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-17, the critic; a limit of the `qr!(buf, ColumnNorm())` form in the `TrainedHiddenLayer` preallocated QR scratch requirement
 
-### K181 · `fit_bubble!` accepts non-finite samples without throwing `ArgumentError`, returning zero weights on `NaN` and a `-Inf` weight with a `NaN` residual on `Inf`.
+### K190 · `fit_bubble!` accepts a non-finite sample without throwing `ArgumentError`: it returns zero bubble weights on `NaN` and a non-finite weight on `Inf`.
 
 - location: `src/couplings/fixed_boundary.jl` `function fit_bubble!(`
 - evidence: when `sample` contains `NaN`, every correlation `c_id = abs(f.correlations[i, d])` is
   `NaN`, so `c_id > best` is `false`, the greedy loop breaks on `iszero(best)` with `taken = 0`,
-  and `fit_bubble!` zeroes the bubble parameters and returns a finite vector instead of throwing
-  `ArgumentError`. When `sample` is filled with `T(Inf)`, `fit_bubble!` selects `taken = 1` with a
-  `-Inf` weight and produces a `NaN` residual on step 2, where the loop stops on `iszero(best)`.
-  On `Wave.problem` (`xspan = (0, 1)`, `ncells = 4`, `Sx = St = 4`) with
-  `BubbleGreedy(nα = 3, nβ = 3, nγ = 3)` in both `Float64` and `Float32` (Julia 1.13.5),
-  `sample = fill(T(NaN), qt, qx, 1)` finishes with `n_taken = 0`, zero bubble weights, and
-  `all(isfinite, w) == true`, and `sample = fill(T(Inf), qt, qx, 1)` finishes with `taken = 1`,
-  a `-Inf` weight, and a `NaN` residual on step 2 (both pre-existing on `origin/main`).
+  and `fit_bubble!` zeroes the bubble weights instead of throwing `ArgumentError`. When `sample`
+  is filled with `T(Inf)`, the loop takes one atom and writes a non-finite weight. On
+  `Wave.problem` (`xspan = (0, 1)`, `ncells = 4`, `Sx = St = 4`) with
+  `BubbleGreedy(nα = 3, nβ = 3, nγ = 3)`, in `Float64` and `Float32`, Julia 1.13.5:
+
+  | sample | this branch | `main` at `fcf71c7` |
+  |:--|:--|:--|
+  | `fill(T(NaN), qt, qx, 1)` | `n_taken = 0`, bubble weights `[0, 0, 0, 0]` | the same |
+  | `fill(T(Inf), qt, qx, 1)` | `n_taken = 1`, bubble weights `[-Inf, 0, 0, 0]` | `n_taken = 1`, bubble weights `[NaN, 0, 0, 0]` |
+
+  The residual is non-finite in all four runs. The refusal of a non-finite sample is missing on
+  `main` too; only the value of the weight on `Inf` differs.
 - kind: defect
-- found: 2026-12-18
+- found: #150

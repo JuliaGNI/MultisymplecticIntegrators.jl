@@ -1644,13 +1644,28 @@ keeping.
     orthonormal basis (`chosen`), upper-triangular factor (`gram`), and rank-1 correlation update
     (`atom_proj`, `corr_scale`) buffers on `FixedBoundaryFit{ST}`. It replaces the per-iteration
     dense `A \ f.target` solve with allocation-free incremental two-pass Modified Gram–Schmidt
-    (MGS2) orthogonalization using a power-of-two scaled Euclidean norm (`_scaled_norm`), pre-MGS2
-    column normalization with `f.gram` rescaling, a dimensionless collinearity guard
-    (`gain^2 > eps(ST) || continue`), direct correlation products for `D == 1` and per-component
-    `4×` correlation refreshes for `D ≥ 2`, and one final `ldiv!(UpperTriangular(...), ...)` solve
+    (MGS2) orthogonalisation with `LinearAlgebra.norm`, column normalisation before the MGS2 passes
+    with `f.gram` rescaling, direct correlation products for `D == 1` and per-component `4×`
+    correlation refreshes for `D ≥ 2`, and one final `ldiv!(UpperTriangular(...), ...)` solve
     (guarded on `taken > 0`), allocating `0 B` on warm repeat calls in `Float32` and `Float64`
-    while keeping `BigFloat` workspace reuse and generic arithmetic across normal and extreme
-    `xspan` scales.
+    (measured in all eight configurations, cold process, `--check-bounds=auto`, Julia 1.13.5)
+    while keeping `BigFloat` workspace reuse and generic arithmetic.
+  - The collinearity guard skips an atom when `gain > eps(ST) * (1 + Σ_j |r_j|)` fails, where
+    `gain` is the norm of the unit atom less its projections and `r_j` are its MGS2 projection
+    coefficients on the columns taken. For an atom in the span of the atoms taken, the computed
+    remainder is the rounding of the normalisation and of the updates `column -= r_j q_j` alone, at
+    most `eps(ST) / 2 * (1 + Σ_j |r_j|)` in norm to first order, because the second pass removes
+    the error of the products along the span; the guard is twice this bound. A skipped atom stays
+    marked as taken, because the span only grows. The greedy selection therefore ends below `St`
+    atoms where the dictionary holds fewer numerically independent atoms, and the weights of the
+    remaining bubble units are zero; the dense solve took every pick. On a dictionary of exact
+    negation twins (`nα = nβ = nγ = 2` on `(-1, 1)`, `St = 6`), the dense solve takes 6 atoms and
+    the guard takes 4, with the same residual (`0.4002`). On 48 representative cases (`Float64`
+    and `Float32`; `Wave`, `SineGordon` and `VectorWave` with `D = 2`; the clause slab with 2184
+    atoms and a small slab with 120 atoms; four samples each) the selections match the dense solve
+    at `fcf71c7` in 47 cases, and the 48th swaps two atoms whose exact correlations differ by 0.14
+    `eps(Float32)` relative, a round-off tie. The coefficients are within `0.47 cond(A)·eps(T)` of
+    a 256-bit least-squares solution, and within `1.1 cond(A)·eps(T)` of the dense solve.
   - `NetworkAnsatz` adds `evaluate_field_at!` (evaluating `a.field` alone) and
     `evaluate_value_gradient_at!` (evaluating cached `(value, value_gradient)` kernels stored in
     `NETWORK_VALUE_KERNELS`, keeping `NETWORK_KERNELS` and `evaluate_at!` intact), with concrete

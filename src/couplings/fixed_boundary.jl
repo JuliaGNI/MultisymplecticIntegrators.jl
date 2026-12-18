@@ -77,7 +77,10 @@ if !@isdefined(FixedBoundaryData)
     units are read in the form's own coordinates. The selection takes, at every step, the atom whose
     correlation with the target's remainder is largest in absolute value over the atoms and the
     components, as the greedy fit of a network does, and its output weights are the least-squares
-    solution on the atoms taken so far.
+    solution on the atoms taken so far. An atom that lies in the span of the atoms taken, to within
+    the rounding of the orthogonalisation, is skipped, so the selection ends below `St` atoms where
+    the dictionary holds fewer numerically independent atoms; the weights of the bubble's other
+    units are zero.
     """
     struct BubbleGreedy{R <: Tuple{Vararg{Real, 2}}} <: SlabFitMethod
         nα::Int
@@ -1080,23 +1083,6 @@ else
         return w
     end
 
-    # Power-of-two scaled Euclidean norm that avoids unscaled sum-of-squares overflow/underflow and
-    # `LinearAlgebra.norm`'s unscaled subnormal-square branch, allocating 0 B on bitstype floats
-    # while remaining generic over `BigFloat`.
-    function _scaled_norm(x::AbstractVector{T}) where {T <: AbstractFloat}
-        s = zero(T)
-        for xi in x
-            s = max(s, abs(xi))
-        end
-        (iszero(s) || !isfinite(s)) && return s
-        e = exponent(s)
-        acc = zero(T)
-        for xi in x
-            acc += abs2(ldexp(xi, -e))
-        end
-        return ldexp(sqrt(acc), e)
-    end
-
     # The bubble: the target's remainder beyond the two levels and the lift, and the greedy selection
     # of the atoms whose correlation with it is largest.
     function fit_bubble!(w::AbstractVector{ST}, method::BubbleGreedy,
@@ -1202,7 +1188,7 @@ else
             f.taken[pick] = true
             column = view(f.chosen, :, taken + 1)
             copyto!(column, view(f.table, :, pick))
-            colnorm = _scaled_norm(column)
+            colnorm = norm(column)
             rdiv!(column, colnorm)
             # Two-pass Modified Gram–Schmidt (MGS2) keeps orthogonality O(eps(ST)) on
             # nearly collinear atoms across Float32, Float64 and BigFloat.
@@ -1218,8 +1204,19 @@ else
                 f.gram[j, taken + 1] += δ
                 axpy!(-δ, q_j, column)
             end
-            gain = _scaled_norm(column)
-            gain^2 > eps(ST) || continue
+            # `column` is now the unit atom less its projections `r_j = gram[j, taken + 1]` on the
+            # columns taken. For an atom in their span this remainder is the rounding of the
+            # normalisation and of the updates `column -= r_j q_j` alone, at most
+            # `eps(ST) / 2 * (1 + Σ_j |r_j|)` in norm to first order: the second pass removes the
+            # error of the products `r_j` along the span. An atom whose remainder does not exceed
+            # twice this bound is dependent on the atoms taken and is skipped. It stays taken in
+            # `f.taken`: the span only grows, so it stays dependent.
+            bound = one(ST)
+            for j in 1:taken
+                bound += abs(f.gram[j, taken + 1])
+            end
+            gain = norm(column)
+            gain > eps(ST) * bound || continue
             taken += 1
             f.selected[taken] = pick
             for j in 1:(taken - 1)
