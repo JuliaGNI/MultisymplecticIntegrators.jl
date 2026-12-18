@@ -6,7 +6,7 @@ using GeometricIntegratorsBase
 using GeometricSolutions
 using LinearAlgebra: Diagonal, I, Symmetric, UpperTriangular, axpy!,
                      bunchkaufman, cholesky, dot, eigen, eigvals, ldiv!, lu,
-                     mul!, norm, qr, svd!, svdvals!
+                     mul!, norm, qr, rdiv!, svd!, svdvals!
 using LinearAlgebra.LAPACK: gbtrf!, gbtrs!
 using SimpleSplines
 import GeometricSolvers

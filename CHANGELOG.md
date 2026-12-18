@@ -1623,6 +1623,33 @@ keeping.
 
 ### Changed
 
+- **Incremental MGS2 QR in `FixedBoundary` `fit_bubble!`.**
+  - `fit_bubble!` stores `FixedBoundaryFit.table` column-major (`N × m`) and preallocates
+    orthonormal basis (`chosen`), upper-triangular factor (`gram`), and rank-1 correlation update
+    (`atom_proj`, `corr_scale`) buffers on `FixedBoundaryFit{ST}`. It replaces the per-iteration
+    dense `A \ f.target` solve with allocation-free incremental two-pass Modified Gram–Schmidt
+    (MGS2) orthogonalisation with `LinearAlgebra.norm`, column normalisation before the MGS2 passes
+    with `f.gram` rescaling, direct correlation products for `D == 1` and per-component `4×`
+    correlation refreshes for `D ≥ 2`, and one final `ldiv!(UpperTriangular(...), ...)` solve
+    (guarded on `taken > 0`), allocating `0 B` on warm repeat calls in `Float32` and `Float64`
+    (measured in all eight configurations, cold process, `--check-bounds=auto`, Julia 1.13.5)
+    while keeping `BigFloat` workspace reuse and generic arithmetic.
+  - The collinearity guard skips an atom when `gain > eps(ST) * (1 + Σ_j |r_j|)` fails, where
+    `gain` is the norm of the unit atom less its projections and `r_j` are its MGS2 projection
+    coefficients on the columns taken. For an atom in the span of the atoms taken, the computed
+    remainder is the rounding of the normalisation and of the updates `column -= r_j q_j` alone, at
+    most `eps(ST) / 2 * (1 + Σ_j |r_j|)` in norm to first order, because the second pass removes
+    the error of the products along the span; the guard is twice this bound. A skipped atom stays
+    marked as taken, because the span only grows. The greedy selection therefore ends below `St`
+    atoms where the dictionary holds fewer numerically independent atoms, and the weights of the
+    remaining bubble units are zero; the dense solve took every pick. On a dictionary of exact
+    negation twins (`nα = nβ = nγ = 2` on `(-1, 1)`, `St = 6`), the dense solve takes 6 atoms and
+    the guard takes 4, with the same residual (`0.4002`). On 48 representative cases (`Float64`
+    and `Float32`; `Wave`, `SineGordon` and `VectorWave` with `D = 2`; the clause slab with 2184
+    atoms and a small slab with 120 atoms; four samples each) the selections match the dense solve
+    at `fcf71c7` in 47 cases, and the 48th swaps two atoms whose exact correlations differ by 0.14
+    `eps(Float32)` relative, a round-off tie. The coefficients are within `0.47 cond(A)·eps(T)` of
+    a 256-bit least-squares solution, and within `1.1 cond(A)·eps(T)` of the dense solve.
 - **Colored sparse Jacobians, sparse direct solvers, banded `Float32` box tangents, and fused
   initial-guess round-off evaluation (updates K84; records K195).**
   - `Project.toml` adds `ADTypes = "1.23"` and `SparseMatrixColorings = "0.4.23"`. Exact structural
