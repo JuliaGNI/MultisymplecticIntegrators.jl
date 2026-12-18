@@ -117,10 +117,9 @@ include("initial_guess/fit_methods.jl")
 include("initial_guess/guess.jl")
 
 # The fixed-boundary coupling and the network block refer to each other: the block holds the
-# coupling's fit workspace, and the coupling's methods dispatch on the block. This file is therefore
-# included twice — its first pass declares the two blocks and the fits, which the network's block
-# needs, and its second pass, after the network, declares the methods that dispatch on it.
-include("couplings/fixed_boundary.jl")
+# coupling's fit workspace, and the coupling's methods dispatch on the block. The coupling's types
+# come before the network, and its methods after it.
+include("couplings/fixed_boundary_types.jl")
 
 # the fixed-boundary network, which the coupling's carrier and the guess hooks extend
 include("ansatz/network.jl")
@@ -229,6 +228,10 @@ export MovingAtomAnsatz
 
 include("core/method_of_lines.jl")
 export MethodOfLines
+
+# the slab of a nested symbolic chain with a tangent-space Legendre bubble
+include("core/tangent_bubble.jl")
+export TangentBubbleMethod
 
 # the diagnostics
 include("diagnostics.jl")
