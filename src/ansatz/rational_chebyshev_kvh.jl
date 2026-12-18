@@ -294,6 +294,8 @@ end
     end
 end
 
+# The parameters of a step: the state `zn`, the phase matrix `E` and the workspaces, which every
+# residual and JVP call overwrites, so one task at a time uses them.
 function _kvh_step_params(basis::KvHBasis{T}, zn::AbstractVector{T}, t::T) where {T}
     Nx, Nv = basis.Nx, basis.Nv
     work = _KvHWorkspace{T}(Nx, Nv)

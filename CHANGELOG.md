@@ -1699,9 +1699,10 @@ keeping.
   - `_vftt_mass_matrix(::VFTTModel, q)` now computes the mass matrix analytically from one 1D node
     pass per axis and six `R × R × d` Gram matrices (generic in `promote_type(T, eltype(q))`,
     supporting nested `ForwardDiff.Dual`, while keeping the `SeparableModel` ForwardDiff Hessian
-    fallback for `ZoomModel`), reducing warm `vftt_mass_matrix` allocations at `d = 2, R = 4,
-    nq = 16` in `Float64` from `1,157,728 B` (generic `SeparableModel` fallback) to `7,376 B`
-    (warm Julia 1.13.5, `--check-bounds=auto`).
+    fallback for `ZoomModel`). Warm `_vftt_mass_matrix` allocations at `d = 2, R = 4, nq = 16`
+    in `Float64` are `7,216 B` for the analytical method and `1,156,848 B` for the generic
+    `SeparableModel` method reached by `invoke` (minimum of 5 warm calls in each of two cold
+    processes, `--check-bounds=auto`, Julia 1.13.5, ForwardDiff 1.5.1, GeometricSolvers 0.1.10).
   - `vftt_stepper` and `vftt_step!` initialize and reuse one concrete `GeometricSolvers.init` /
     `solve!` solver across steps with preallocated ForwardDiff configs and dual scratch buffers
     (preserving all 12 existing `vftt_stepper` NamedTuple keys; `vftt_stepper` union-splits

@@ -788,7 +788,8 @@ end
 # workspace of the round-off bound in `RunningError` arithmetic. `problem` is retained for callers
 # driving `StationarityProblem` directly. Every solve takes at least two Newton steps: in `Float32`
 # the residual of the extrapolated guess, and the remainder of one Newton step, can already lie
-# below the stop, and a solve that stops there leaves the energy off the `Float64` trace.
+# below the stop, and a solve that stops there leaves the energy off the `Float64` trace. Every
+# step overwrites the buffers and the solver state, so one task at a time uses a stepper.
 function _build_vftt_stepper(model::SeparableModel{d, T}, h::T, n::Int,
         step_chunk::Chunk{C}) where {d, T, C}
     S = VFTTAction(model, h, n)
@@ -885,9 +886,8 @@ end
 One step of the variational integrator of a [`VariationalFTTAnsatz`](@ref) from `(q_n, p_n)`, in
 the problem's element type, `Float32` or `Float64`: the solve of `∂S/∂q_n(q_n, q_{n+1}) + p_n = 0`
 for `q_{n+1}` and the momentum `p_{n+1} = ∂S/∂q_{n+1}`. The solve starts at `guess`, and at
-`q_n + h M(q_n)⁻¹ p_n` where `guess` is `nothing`. The step converts `(q_n, p_n)` to `T` and calls
-`GeometricSolvers.solve!`, which refuses a `ForwardDiff.Dual` iterate, so forward-mode
-differentiation does not pass through the step.
+`q_n + h M(q_n)⁻¹ p_n` where `guess` is `nothing`. The step converts `(q_n, p_n)` to `T`, which
+refuses a `ForwardDiff.Dual` entry, so forward-mode differentiation does not pass through the step.
 Throws an `ErrorException` where the step does not converge: its residual lies above `8 eps(T)`
 plus its round-off bound, the rule of [`step_converged`](@ref).
 """
