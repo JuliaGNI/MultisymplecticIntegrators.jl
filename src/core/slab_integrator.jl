@@ -36,8 +36,8 @@ the Jacobian of the whole system, and a solution is read from zero and then refi
 same factorisation, two solves in all and no iterate. The Jacobian is taken at zero by
 [`jacobian_of`](@ref), and factorised in a `GeometricSolvers.LinearSolver` of the linear method
 that [`direct_method`](@ref) gives the ansatz — LU for a tensor B-spline ansatz — whatever the
-nonlinear solver, at the run's first step and again at each step whose guess has moved the
-parameters the step holds fixed, because the Jacobian depends on them. A singular or
+nonlinear solver, at the run's first step, and every later step of the run reuses that
+factorisation. A singular or
 non-finite factorisation gives a solution of `NaN`s, which ends the run with the warning of
 [`integrate`](@ref). The iterate
 count, the residual, the initial residual and the convergence of every step are recorded in the
@@ -623,8 +623,8 @@ end
     factorisations(int::GeometricIntegrator)
 
 The number of Jacobian factorisations computed by the direct linear solver since the last `reset!`
-of the cache, which is one per run whose guess leaves the parameters the step holds fixed unchanged,
-and one more at every step whose guess has moved them.
+of the cache, which is one per run: the factorisation of the run's first step serves every later
+step.
 """
 factorisations(c::SpaceTimeGalerkinCache) = c.factorisations
 function factorisations(int::GeometricIntegrator{

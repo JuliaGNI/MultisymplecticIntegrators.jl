@@ -83,11 +83,10 @@ element type `T`.
 `start` is the physical time of the slab's bottom, so that a side value is read at `start + h t̂`,
 and it moves with the slab; the datum's two arrays and the side table move with it too.
 
-`work` is laid out in four parts, the last empty where the ansatz carries no basis of its own:
+`work` is laid out in three parts:
 
-  - the field of the two corners, `(0, a)` and `(0, b)`, as `[u; ∂_t̂u; ∂ₓu]`, `6D` entries;
-  - their derivative with respect to the `nf` free parameters, `6D · nf` entries, entry `(i, k)` of
-    the `k`-th parameter at `6D + (k - 1) · 6D + i`;
+  - `6D + 6D · nf` entries, with `nf` the free rows, that no transform reads or writes (K184 in
+    `KNOWN_ISSUES.md`);
   - the space nodes of the datum, one per row of `bottom_u`;
   - the traces of the basis of a coefficient ansatz at the three boundary parts: the space
     functions at the two ends of `xspan`, `2 · Nx` entries, and the time functions at the slab's
@@ -122,15 +121,15 @@ end
 # The coupling fixes no row of the coefficient array.
 bottom_datum(::HardConstraintLiftingData) = nothing
 
-# The number of entries the block's scratch holds behind the corners: the datum's nodes, and, for a
-# coefficient ansatz, the traces of its basis at the three boundary parts.
+# The number of entries the block's scratch holds behind its unused leading entries: the datum's
+# nodes, and, for a coefficient ansatz, the traces of its basis at the three boundary parts.
 function lifting_tail_count(ansatz::TensorBSplineAnsatz, nx::Integer)
     return nx + 2 * nspace_functions(ansatz) + ntime_functions(ansatz)
 end
 
 # The nodes of the datum, and, for a coefficient ansatz, the traces of its basis at the three
-# boundary parts — everything the transform reads behind the two corners. They lie in the block's
-# scratch from `offset`, the corners' own entries ending where they start.
+# boundary parts — everything the transform reads. They lie in the block's scratch from `offset`,
+# behind its unused leading entries.
 function lifting_nodes!(data, ansatz::SpaceTimeAnsatz, offset::Integer,
         ::Type{ST}) where {ST}
     for (i, node) in enumerate(lifting_space_nodes(ansatz))

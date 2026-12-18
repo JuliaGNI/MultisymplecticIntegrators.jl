@@ -1119,3 +1119,17 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-14
 
+### K184 · The held-parameter test of the direct linear solve and the leading entries of the lifting's scratch have no user.
+
+- location: `src/core/slab_integrator.jl` `held_parameters(block) = 1:0`
+- evidence: `held_parameters` has one method, the default `1:0` (`julia-methods.jl . held_parameters`
+  lists one definition), so the test `held != c.linear_held` in `integrate_step!` never fires and
+  the cache field `linear_held` is always empty; `has_affine_step` is an alias of
+  `is_linear_in_coefficients`. In `src/couplings/hard_constraint_lifting.jl`
+  `tables = 6D + 6D * nf`, the block's `work` reserves `6D + 6D · nf` leading entries that no
+  method reads or writes, and the fallbacks `lifting_tables!(data, ansatz::SpaceTimeAnsatz, …)` and
+  `lifting_reduction_sizes(::SpaceTimeAnsatz, …)` are unreachable, because `check_coupling` refuses
+  every ansatz other than a `TensorBSplineAnsatz` before the block is built.
+- kind: dead code
+- found: #146
+
