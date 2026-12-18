@@ -979,4 +979,68 @@ same_states(x, y) = axes(x) == axes(y) && all(n -> x[n] == y[n], eachindex(x))
         @test !(norm(f0.features * W_off - f0.features * W_ref) ≤
                 8 * eps(T) * norm(abs.(f0.features) * abs.(W_ref)))
     end
+
+    @testset "misfit_gradient! uses split value/gradient kernel with 0 B warm allocation" begin
+        alloc_ctrl(x) = (collect(x); @allocated collect(x))
+        function misfit_grad_alloc(f, w, nh, s)
+            M.misfit_gradient!(f, w, nh, s)
+            return @allocated M.misfit_gradient!(f, w, nh, s)
+        end
+        for T in (Float64, Float32), D in (1, 2)
+
+            scalar(t, x, p) = sin(2 * T(π) * x) * cos(T(π) * t)
+            target = D === 1 ? scalar : (t, x, p) -> (scalar(t, x, p), cos(T(π) * x) / 2)
+            problem = D === 1 ? wave_problem(T) :
+                      vector_wave_problem(T; β = zero(T), timespan = (zero(T), T(0.25)))
+            method = trained_method(T; S = FIT_S, D = D,
+                guess = FitTo(TargetFunction(target);
+                    method = TrainedHiddenLayer(epochs = 0, learning_rate = T(1e-2))))
+            block = cache(trained_slab(problem, method)).ansatz
+            f = block.train
+            nh = 3 * FIT_S
+            w = copy(block.params)
+            # Distinct nonzero output weights so both components contribute to the gradient.
+            w[(nh + 1):end] .= T.(range(-1, 1; length = FIT_S * D))
+
+            # Poison s.values and s.gradient: misfit_gradient! must use evaluate_value_gradient_at!
+            # and leave s.values and s.gradient untouched.
+            fill!(block.values, T(NaN))
+            fill!(block.gradient, T(NaN))
+            M.misfit_gradient!(f, w, nh, block)
+            @test eltype(f.gradient) === T
+            @test typeof(f.misfit) === T
+            @test all(isfinite, f.gradient)
+            @test isfinite(f.misfit)
+            @test all(isfinite, f.values)
+            @test all(isnan, block.values)
+            @test all(isnan, block.gradient)
+
+            # Compare against evaluate_at! reference gradient and misfit.
+            g_got = copy(f.gradient)
+            m_got = f.misfit
+            copyto!(block.params, w)
+            g_ref = zeros(T, nh)
+            m_ref = zero(T)
+            for k in axes(f.points, 2)
+                M.evaluate_at!(block, f.points[1, k], f.points[2, k])
+                ω = f.measure[k]
+                for d in 1:D
+                    diff = block.values[d] - f.target[k, d]
+                    m_ref += ω * abs2(diff)
+                    ζ = 2 * ω * diff
+                    for θ in 1:nh
+                        g_ref[θ] += ζ * block.gradient[d, θ]
+                    end
+                end
+            end
+            @test isapprox(m_got, m_ref; rtol = 8 * eps(T))
+            @test norm(g_got - g_ref) ≤ 8 * eps(T) * max(one(T), norm(g_ref))
+
+            # Warm repeat misfit_gradient! allocates 0 B (skipped where --check-bounds=yes is forced).
+            if Base.JLOptions().check_bounds != 1
+                @test alloc_ctrl(w) > 0
+                @test misfit_grad_alloc(f, w, nh, block) == 0
+            end
+        end
+    end
 end

@@ -346,6 +346,251 @@ end
         @test other.field !== a.field
         @test other.gradient !== a.gradient
     end
+
+    @testset "Split evaluation kernels: evaluate_field_at! and evaluate_value_gradient_at!" begin
+        # Function barriers for 0 B allocation checks.
+        alloc_ctrl(x) = (collect(x); @allocated collect(x))
+        function eval_field_alloc(s, t̂, x)
+            M.evaluate_field_at!(s, t̂, x)
+            return @allocated M.evaluate_field_at!(s, t̂, x)
+        end
+        function eval_vg_alloc(s, t̂, x)
+            M.evaluate_value_gradient_at!(s, t̂, x)
+            return @allocated M.evaluate_value_gradient_at!(s, t̂, x)
+        end
+        function top_vals_alloc(u, v, w, s, ev, h)
+            M.top_values!(u, v, w, s, ev, h)
+            return @allocated M.top_values!(u, v, w, s, ev, h)
+        end
+        function edge_alloc(u, J, s, ts, xs)
+            M.edge!(u, J, s, ts, xs)
+            return @allocated M.edge!(u, J, s, ts, xs)
+        end
+        function residual_alloc(b, x, p, int)
+            GeometricIntegratorsBase.residual!(b, x, nothing, p, int)
+            return @allocated GeometricIntegratorsBase.residual!(b, x, nothing, p, int)
+        end
+
+        for T in (Float64, Float32)
+            # NETWORK_VALUE_KERNELS caches (value, value_gradient) per (S, D, activation),
+            # keeping NETWORK_KERNELS intact as a 2-tuple.
+            a6 = network_ansatz(T; S = 6, D = 2)
+            b6 = network_ansatz(T; S = 6, D = 2, mode = :last_layer)
+            c6 = network_ansatz(T === Float64 ? Float32 : Float64; S = 6, D = 2)
+            @test a6.value === b6.value
+            @test a6.value_gradient === b6.value_gradient
+            @test a6.value === c6.value
+            @test a6.value_gradient === c6.value_gradient
+            @test lock(kernels -> kernels[(6, 2, tanh)], M.NETWORK_VALUE_KERNELS) ===
+                  (a6.value, a6.value_gradient)
+            @test M.flat_layout(a6.value) == M.flat_layout(a6.field)
+            @test M.flat_layout(a6.value_gradient) == M.flat_layout(a6.field)
+            # Concrete field types on NetworkAnsatz.
+            @test all(isconcretetype, fieldtypes(typeof(a6)))
+            @test network_ansatz(T; S = 7, D = 2).value !== a6.value
+            @test network_ansatz(T; S = 6, D = 1).value !== a6.value
+            other = NetworkAnsatz(
+                S = 6, D = 2, activation = sin, xspan = (zero(T), one(T)),
+                ncells = (2, 5), degree = 3)
+            @test other.value !== a6.value
+            @test other.value_gradient !== a6.value_gradient
+
+            for D in (1, 2), mode in (:all, :last_layer)
+
+                slab = network_slab(T; S = 4, D = D, mode = mode)
+                c = cache(slab.int)
+                s = c.ansatz
+                a = s.ansatz
+                # ansatz_data_type matches NetworkSlab concretely.
+                @test M.ansatz_data_type(a, slab.problem, T) === typeof(s)
+                @test all(isconcretetype, fieldtypes(typeof(s)))
+                # Distinct nonzero parameters across all components.
+                rng = Xoshiro(20261217)
+                for p in eachindex(s.params)
+                    s.params[p] = convert(T, 2 * rand(rng) - 1)
+                end
+
+                # 1. Agreement with evaluate_at! across normal and boundary/hostile points.
+                for (t̂, x) in ((T(3 // 10), T(2 // 5)), (zero(T), zero(T)),
+                    (-zero(T), one(T)), (eps(T), one(T) - eps(T)))
+                    M.evaluate_at!(s, t̂, x)
+                    ref_vals = copy(s.values)
+                    ref_grad = copy(s.gradient)
+
+                    fill!(s.values, T(NaN))
+                    fill!(s.gradient, T(NaN))
+                    fill!(s.value_buf, T(NaN))
+                    fill!(s.value_gradient, T(NaN))
+                    M.evaluate_field_at!(s, t̂, x)
+                    @test eltype(s.values) === T
+                    @test isapprox(s.values, ref_vals; rtol = 8 * eps(T), atol = 8 * eps(T))
+                    @test all(isnan, s.gradient)
+                    @test all(isnan, s.value_buf)
+                    @test all(isnan, s.value_gradient)
+
+                    fill!(s.values, T(NaN))
+                    fill!(s.gradient, T(NaN))
+                    fill!(s.value_buf, T(NaN))
+                    fill!(s.value_gradient, T(NaN))
+                    M.evaluate_value_gradient_at!(s, t̂, x)
+                    @test eltype(s.value_buf) === T
+                    @test eltype(s.value_gradient) === T
+                    @test isapprox(
+                        s.value_buf, ref_vals[1:D]; rtol = 8 * eps(T), atol = 8 * eps(T))
+                    @test isapprox(s.value_gradient, ref_grad[1:D, :];
+                        rtol = 8 * eps(T), atol = 8 * eps(T))
+                    @test all(isnan, s.values)
+                    @test all(isnan, s.gradient)
+                end
+
+                # 2. NaN-sentinel checks on switched call sites.
+                h = timestep(slab.problem)
+                ev = M.output_evaluation(s)
+                utop, vtop, wtop = (zeros(T, length(ev.points), D) for _ in 1:3)
+                fill!(s.gradient, T(NaN))
+                M.top_values!(utop, vtop, wtop, s, ev, h)
+                @test all(isfinite, utop) && all(isfinite, vtop) && all(isfinite, wtop)
+                @test all(isnan, s.gradient)
+
+                # PreviousSlab evaluate! and target_point! do not touch s.gradient.
+                saved_steps = c.steps
+                c.steps = 1
+                now = current(slab.solstep)
+                qt, qx = M.nquadrature(s.tabulation.time), M.nquadrature(s.tabulation.space)
+                smp = zeros(T, qt, qx, D)
+                fill!(s.gradient, T(NaN))
+                M.evaluate!(smp, PreviousSlab(), c, a, slab.problem, now)
+                @test all(isfinite, smp)
+                @test all(isnan, s.gradient)
+                pt_out = zeros(T, D)
+                fill!(s.gradient, T(NaN))
+                M.target_point!(pt_out, PreviousSlab(), c, a, slab.problem, now,
+                    T(3 // 10), T(2 // 5))
+                @test all(isfinite, pt_out)
+                @test all(isnan, s.gradient)
+                c.steps = saved_steps
+
+                # edge! does not touch s.values or s.gradient and matches evaluate_at!.
+                xt = s.trace_tabulation.space
+                fill!(s.values, T(NaN))
+                fill!(s.gradient, T(NaN))
+                M.edge!(s.bottom_u, s.bottom_J, s, Iterators.repeated(zero(T)), xt.node)
+                @test all(isfinite, s.bottom_u) && all(isfinite, s.bottom_J)
+                @test all(isnan, s.values)
+                @test all(isnan, s.gradient)
+                for (r, xr) in enumerate(xt.node)
+                    M.evaluate_at!(s, zero(T), convert(T, xr))
+                    for d in 1:D
+                        @test isapprox(s.bottom_u[r, d], s.values[d];
+                            rtol = 8 * eps(T), atol = 8 * eps(T))
+                        for k in 1:a.nfree
+                            @test isapprox(s.bottom_J[r, d, k],
+                                s.gradient[d, a.first_free + k - 1];
+                                rtol = 8 * eps(T), atol = 8 * eps(T))
+                        end
+                    end
+                end
+
+                # fit!(::PINNTraining) does not touch s.values or s.gradient.
+                tgt = TargetFunction(D == 1 ? ((t, x, p) -> sinpi(x) * cospi(t)) :
+                                     ((t, x, p) -> (sinpi(x) * cospi(t), sinpi(2x) / 2)))
+                interior = zeros(T, qt, qx, D)
+                M.evaluate!(interior, tgt, c, a, slab.problem, now)
+                pinn = PINNTraining(epochs = 1, nsamples = 40, batch = 20)
+                psample = M.fit_sample(pinn, interior, tgt, c, a, slab.problem, now)
+                θ_pinn = copy(s.params)
+                θ_before = copy(θ_pinn)
+                fill!(s.values, T(NaN))
+                fill!(s.gradient, T(NaN))
+                M.fit!(θ_pinn, pinn, a, psample, c)
+                @test all(isfinite, θ_pinn)
+                @test θ_pinn != θ_before
+                @test all(isnan, s.values)
+                @test all(isnan, s.gradient)
+
+                # 3. 0 B warm allocation assertions (skipped where --check-bounds=yes is forced).
+                if Base.JLOptions().check_bounds != 1
+                    @test alloc_ctrl(s.params) > 0
+                    @test eval_field_alloc(s, T(3 // 10), T(2 // 5)) == 0
+                    @test eval_vg_alloc(s, T(3 // 10), T(2 // 5)) == 0
+                    @test top_vals_alloc(utop, vtop, wtop, s, ev, h) == 0
+                    @test edge_alloc(s.bottom_u, s.bottom_J, s,
+                        Iterators.repeated(zero(T)), xt.node) == 0
+                    b_res = zeros(T, length(c.x))
+                    @test residual_alloc(b_res, c.x, parameters(slab.problem), slab.int) ==
+                          0
+                end
+
+                # 4. ForwardDiff.Dual and RunningError{T} without upcasting.
+                DT = ForwardDiff.Dual{Nothing, T, 2}
+                s_dual = M.ansatz_data(a, slab.problem, DT)
+                for p in eachindex(s_dual.params)
+                    s_dual.params[p] = DT(s.params[p],
+                        ForwardDiff.Partials((convert(T, 0.25), convert(T, -0.5))))
+                end
+                t_dual = DT(T(3 // 10), ForwardDiff.Partials((one(T), zero(T))))
+                x_dual = DT(T(2 // 5), ForwardDiff.Partials((zero(T), one(T))))
+                M.evaluate_at!(s_dual, t_dual, x_dual)
+                ref_dv, ref_dg = copy(s_dual.values), copy(s_dual.gradient)
+                fill!(s_dual.values, DT(T(NaN)))
+                fill!(s_dual.gradient, DT(T(NaN)))
+                M.evaluate_field_at!(s_dual, t_dual, x_dual)
+                @test eltype(s_dual.values) === DT
+                @test all(
+                    i -> isapprox(ForwardDiff.value(s_dual.values[i]),
+                        ForwardDiff.value(ref_dv[i]); rtol = 8 * eps(T), atol = 8 * eps(T)),
+                    eachindex(ref_dv))
+                @test all(isnan ∘ ForwardDiff.value, s_dual.gradient)
+                M.evaluate_value_gradient_at!(s_dual, t_dual, x_dual)
+                @test eltype(s_dual.value_buf) === DT
+                @test eltype(s_dual.value_gradient) === DT
+                for d in 1:D
+                    @test isapprox(ForwardDiff.value(s_dual.value_buf[d]),
+                        ForwardDiff.value(ref_dv[d]); rtol = 8 * eps(T), atol = 8 * eps(T))
+                    for k in 1:2
+                        @test isapprox(ForwardDiff.partials(s_dual.value_buf[d], k),
+                            ForwardDiff.partials(ref_dv[d], k);
+                            rtol = 8 * eps(T), atol = 8 * eps(T))
+                    end
+                    for p in 1:a.np
+                        @test isapprox(ForwardDiff.value(s_dual.value_gradient[d, p]),
+                            ForwardDiff.value(ref_dg[d, p]);
+                            rtol = 8 * eps(T), atol = 8 * eps(T))
+                    end
+                end
+
+                RT = M.RunningError{T}
+                s_err = M.ansatz_data(a, slab.problem, RT)
+                for p in eachindex(s_err.params)
+                    s_err.params[p] = RT(s.params[p])
+                end
+                t_err, x_err = RT(T(3 // 10)), RT(T(2 // 5))
+                M.evaluate_at!(s_err, t_err, x_err)
+                ref_rv, ref_rg = copy(s_err.values), copy(s_err.gradient)
+                fill!(s_err.values, RT(T(NaN)))
+                fill!(s_err.gradient, RT(T(NaN)))
+                M.evaluate_field_at!(s_err, t_err, x_err)
+                @test eltype(s_err.values) === RT
+                @test all(
+                    i -> isapprox(s_err.values[i].value, ref_rv[i].value;
+                        rtol = 8 * eps(T), atol = 8 * eps(T)),
+                    eachindex(ref_rv))
+                @test all(x -> isnan(x.value), s_err.gradient)
+                M.evaluate_value_gradient_at!(s_err, t_err, x_err)
+                @test eltype(s_err.value_buf) === RT
+                @test eltype(s_err.value_gradient) === RT
+                for d in 1:D
+                    @test isapprox(s_err.value_buf[d].value, ref_rv[d].value;
+                        rtol = 8 * eps(T), atol = 8 * eps(T))
+                    for p in 1:a.np
+                        @test isapprox(
+                            s_err.value_gradient[d, p].value, ref_rg[d, p].value;
+                            rtol = 8 * eps(T), atol = 8 * eps(T))
+                    end
+                end
+            end
+        end
+    end
 end
 
 # ---- the fixed-boundary ansatz -------------------------------------------------------

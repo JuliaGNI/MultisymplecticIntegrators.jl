@@ -1638,6 +1638,26 @@ keeping.
 
 ### Changed
 
+- **Incremental MGS2 QR in `FixedBoundary` `fit_bubble!` and split evaluation kernels in
+  `NetworkAnsatz`.**
+  - `fit_bubble!` stores `FixedBoundaryFit.table` column-major (`N × m`) and preallocates
+    orthonormal basis (`chosen`), upper-triangular factor (`gram`), and rank-1 correlation update
+    (`atom_proj`, `corr_scale`) buffers on `FixedBoundaryFit{ST}`. It replaces the per-iteration
+    dense `A \ f.target` solve with allocation-free incremental two-pass Modified Gram–Schmidt
+    (MGS2) orthogonalization, a collinearity guard (`gain2 > eps(ST) * norm2 || continue`), direct
+    correlation products for `D == 1` and per-component `4×` correlation refreshes for `D ≥ 2`, and
+    one final `ldiv!(UpperTriangular(...), ...)` solve (guarded on `taken > 0`), allocating `0 B`
+    on warm repeat calls in `Float32` and `Float64` while keeping `BigFloat` workspace reuse and
+    generic arithmetic.
+  - `NetworkAnsatz` adds `evaluate_field_at!` (evaluating `a.field` alone) and
+    `evaluate_value_gradient_at!` (evaluating cached `(value, value_gradient)` kernels stored in
+    `NETWORK_VALUE_KERNELS`, keeping `NETWORK_KERNELS` and `evaluate_at!` intact), with concrete
+    `VT, VJT` type parameters on `NetworkAnsatz` and `value_buf`/`value_gradient` scratch on
+    `NetworkSlab`. `top_values!`, `evaluate!(::PreviousSlab)`, and `target_point!(::PreviousSlab)`
+    call `evaluate_field_at!`, and `edge!`, `fit!(::PINNTraining)`, and `TrainedHiddenLayer`
+    `misfit_gradient!` call `evaluate_value_gradient_at!`, keeping `0 B` warm allocation and `0`
+    JET reports in `Float32` and `Float64`.
+
 - **Fixed-boundary networks, symbolic slabs, and initial-guess fits eliminate redundant
   transcendentals, reversed array strides, and per-step cache rebuilds; K90 is closed.**
   - `FixedBoundarySlab` preallocates `ST`-typed scratch vectors and matrices for bubble unit
