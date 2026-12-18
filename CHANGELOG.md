@@ -1657,8 +1657,9 @@ keeping.
     `VT, VJT` type parameters on `NetworkAnsatz` and `value_buf`/`value_gradient` scratch on
     `NetworkSlab`. `top_values!`, `evaluate!(::PreviousSlab)`, and `target_point!(::PreviousSlab)`
     call `evaluate_field_at!`, and `edge!`, `fit!(::PINNTraining)`, and `TrainedHiddenLayer`
-    `misfit_gradient!` call `evaluate_value_gradient_at!`, keeping `0 B` warm allocation and `0`
-    JET reports in `Float32` and `Float64`.
+    `misfit_gradient!` call `evaluate_value_gradient_at!`, with `0` JET reports in `Float32` and
+    `Float64` and `0 B` warm allocation on both kernels, `residual!`, and every call site except
+    `fit!(::PINNTraining)`'s pre-loop batch-gradient buffer.
 
 - **Fixed-boundary networks, symbolic slabs, and initial-guess fits eliminate redundant
   transcendentals, reversed array strides, and per-step cache rebuilds; K90 is closed.**
