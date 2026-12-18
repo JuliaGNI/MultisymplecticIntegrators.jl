@@ -214,10 +214,49 @@ const ForwardDiffAnsatz = Union{ForwardDiffNestedAnsatz, MovingAtomAnsatz}
 # Maximum number of parameter partials propagated per chunked ForwardDiff pass.
 const MOL_CHUNK_SIZE = 8
 
-function spatial_embeddings(::Type{ST}, ::MovingAtomAnsatz, points::AbstractVector,
-        span) where {ST}
+@inline _root_parent(a::Array) = a
+@inline function _root_parent(a::AbstractArray)
+    p = parent(a)
+    return p === a ? a : _root_parent(p)
+end
+@inline function _arrays_overlap(a::Array, b::Array)
+    a === b && return true
+    (isempty(a) || isempty(b)) && return false
+    return GC.@preserve a b begin
+        lo_a = UInt(pointer(a))
+        lo_b = UInt(pointer(b))
+        lo_a < lo_b + UInt(sizeof(b)) && lo_b < lo_a + UInt(sizeof(a))
+    end
+end
+@inline _arrays_overlap(a, b) = a === b
+@inline function _might_alias(a::AbstractArray, b::AbstractArray)
+    return _arrays_overlap(_root_parent(a), _root_parent(b))
+end
+
+@inline function _empty_spatial_embeddings(::Type{ST}) where {ST}
     return SpatialEmbeddings{ST}(
         Matrix{ST}(undef, 0, 0), Matrix{ST}(undef, 0, 0), ST[], ST[])
+end
+
+function spatial_embeddings(::Type{ST}, ::MovingAtomAnsatz, points::AbstractVector,
+        span) where {ST}
+    return _empty_spatial_embeddings(ST)
+end
+
+@inline _ansatz_components(a::NestedSymbolicAnsatz) = output_dimension(a.chain)
+@inline _ansatz_components(::MovingAtomAnsatz) = 1
+
+@inline _check_embeddings(::Nothing, ::Any, ::Int) = nothing
+@inline _check_embeddings(::SpatialEmbeddings, ::MovingAtomAnsatz, ::Int) = nothing
+@inline function _check_embeddings(embed::SpatialEmbeddings, a::NestedSymbolicAnsatz,
+        n::Int)
+    nin = embedding_dimension(a)
+    (size(embed.input) == (nin, n) && size(embed.slope) == (nin, n) &&
+     length(embed.B) == n && length(embed.B′) == n) ||
+        throw(DimensionMismatch(
+            "spatial embeddings have size $(size(embed.input)) / $(length(embed.B)), " *
+            "expected ($(nin), $(n)) / $(n)"))
+    return nothing
 end
 
 # Compile-time check for RunningError arithmetic (including Dual wrappers over RunningError):
@@ -267,6 +306,33 @@ end
 end
 @inline _make_x_buf(::Any, ::Any, ::Type, ::Type) = nothing
 
+# Shared single-node evaluation helpers for ForwardDiff and symbolic-kernel nested ansätze.
+@inline function _cached_fd_node(a::ForwardDiffNestedAnsatz, ps, embed::SpatialEmbeddings,
+        x_buf::Vector{Dual{TT, S, 2}}, r::Int, ::Type{TT}) where {S, TT}
+    @inbounds for m in eachindex(x_buf)
+        x_buf[m] = Dual{TT}(S(embed.input[m, r]), S(embed.slope[m, r]), zero(S))
+    end
+    out = a.chain(x_buf, ps)
+    return out, @inbounds(embed.B[r]), @inbounds(embed.B′[r])
+end
+
+@inline function _kernel_node_eval(a::KernelNestedAnsatz, θ, x::S, span, ::Nothing,
+        ::Int) where {S}
+    input, slope, B, B′ = nested_embedding(a, x, span)
+    return a.kernels.value(input, θ), a.kernels.slope(input, θ),
+    a.kernels.gradient(input, θ), slope, B, B′
+end
+
+@inline function _kernel_node_eval(a::KernelNestedAnsatz, θ, ::S, span,
+        embed::SpatialEmbeddings, r::Int) where {S}
+    input = @inbounds view(embed.input, :, r)
+    slope = @inbounds view(embed.slope, :, r)
+    B = @inbounds embed.B[r]
+    B′ = @inbounds embed.B′[r]
+    return a.kernels.value(input, θ), a.kernels.slope(input, θ),
+    a.kernels.gradient(input, θ), slope, B, B′
+end
+
 # Node state `(u, v, w)` as `NTuple{D, S}` for `D = 1, 2, 3` without per-node heap allocations.
 @inline function _node_state(::Val{D}, a::ForwardDiffAnsatz, ps, x::S, span, ::Nothing,
         ::Nothing, ::Int, ::Type{TT}) where {D, S, TT}
@@ -280,12 +346,7 @@ end
 @inline function _node_state(::Val{D}, a::ForwardDiffNestedAnsatz, ps, ::S, span,
         embed::SpatialEmbeddings, x_buf::Vector{Dual{TT, S, 2}}, r::Int,
         ::Type{TT}) where {D, S, TT}
-    @inbounds for m in eachindex(x_buf)
-        x_buf[m] = Dual{TT}(S(embed.input[m, r]), S(embed.slope[m, r]), zero(S))
-    end
-    out = a.chain(x_buf, ps)
-    B = @inbounds embed.B[r]
-    B′ = @inbounds embed.B′[r]
+    out, B, B′ = _cached_fd_node(a, ps, embed, x_buf, r, TT)
     bnd = a.x_boundary
     u = ntuple(d -> S(_embedded_scale(bnd, B, value(TT, out[d]))), Val(D))
     w = ntuple(
@@ -295,30 +356,10 @@ end
     return u, v, w
 end
 
-@inline function _node_state(::Val{D}, a::KernelNestedAnsatz, ps, x::S, span, ::Nothing,
-        ::Nothing, ::Int, ::Type) where {D, S}
+@inline function _node_state(::Val{D}, a::KernelNestedAnsatz, ps, x::S, span,
+        embed::Union{Nothing, SpatialEmbeddings}, ::Nothing, r::Int, ::Type) where {D, S}
     θ, θ̇ = ps
-    input, slope, B, B′ = nested_embedding(a, x, span)
-    c = a.kernels.value(input, θ)
-    cx = a.kernels.slope(input, θ)
-    cθ = a.kernels.gradient(input, θ)
-    bnd = a.x_boundary
-    u = ntuple(d -> S(_embedded_scale(bnd, B, c[d])), Val(D))
-    w = ntuple(d -> S(embedded_slope(bnd, B, B′, c[d], _row_dot(cx, d, slope))), Val(D))
-    v = ntuple(d -> S(_embedded_scale(bnd, B, _row_dot(cθ, d, θ̇))), Val(D))
-    return u, v, w
-end
-
-@inline function _node_state(::Val{D}, a::KernelNestedAnsatz, ps, ::S, span,
-        embed::SpatialEmbeddings, ::Nothing, r::Int, ::Type) where {D, S}
-    θ, θ̇ = ps
-    input = @inbounds view(embed.input, :, r)
-    slope = @inbounds view(embed.slope, :, r)
-    B = @inbounds embed.B[r]
-    B′ = @inbounds embed.B′[r]
-    c = a.kernels.value(input, θ)
-    cx = a.kernels.slope(input, θ)
-    cθ = a.kernels.gradient(input, θ)
+    c, cx, cθ, slope, B, B′ = _kernel_node_eval(a, θ, x, span, embed, r)
     bnd = a.x_boundary
     u = ntuple(d -> S(_embedded_scale(bnd, B, c[d])), Val(D))
     w = ntuple(d -> S(embedded_slope(bnd, B, B′, c[d], _row_dot(cx, d, slope))), Val(D))
@@ -342,12 +383,7 @@ end
 function _node_state!(u::Vector{S}, v::Vector{S}, w::Vector{S}, a::ForwardDiffNestedAnsatz,
         ps, ::S, span, embed::SpatialEmbeddings, x_buf::Vector{Dual{TT, S, 2}}, r::Int,
         ::Type{TT}) where {S, TT}
-    @inbounds for m in eachindex(x_buf)
-        x_buf[m] = Dual{TT}(S(embed.input[m, r]), S(embed.slope[m, r]), zero(S))
-    end
-    out = a.chain(x_buf, ps)
-    B = @inbounds embed.B[r]
-    B′ = @inbounds embed.B′[r]
+    out, B, B′ = _cached_fd_node(a, ps, embed, x_buf, r, TT)
     bnd = a.x_boundary
     @inbounds for d in eachindex(u)
         o = out[d]
@@ -360,31 +396,10 @@ function _node_state!(u::Vector{S}, v::Vector{S}, w::Vector{S}, a::ForwardDiffNe
 end
 
 function _node_state!(u::Vector{S}, v::Vector{S}, w::Vector{S}, a::KernelNestedAnsatz, ps,
-        x::S, span, ::Nothing, ::Nothing, ::Int, ::Type) where {S}
+        x::S, span, embed::Union{Nothing, SpatialEmbeddings}, ::Nothing, r::Int,
+        ::Type) where {S}
     θ, θ̇ = ps
-    input, slope, B, B′ = nested_embedding(a, x, span)
-    c = a.kernels.value(input, θ)
-    cx = a.kernels.slope(input, θ)
-    cθ = a.kernels.gradient(input, θ)
-    bnd = a.x_boundary
-    @inbounds for d in eachindex(u)
-        u[d] = S(_embedded_scale(bnd, B, c[d]))
-        w[d] = S(embedded_slope(bnd, B, B′, c[d], _row_dot(cx, d, slope)))
-        v[d] = S(_embedded_scale(bnd, B, _row_dot(cθ, d, θ̇)))
-    end
-    return u, v, w
-end
-
-function _node_state!(u::Vector{S}, v::Vector{S}, w::Vector{S}, a::KernelNestedAnsatz, ps,
-        ::S, span, embed::SpatialEmbeddings, ::Nothing, r::Int, ::Type) where {S}
-    θ, θ̇ = ps
-    input = @inbounds view(embed.input, :, r)
-    slope = @inbounds view(embed.slope, :, r)
-    B = @inbounds embed.B[r]
-    B′ = @inbounds embed.B′[r]
-    c = a.kernels.value(input, θ)
-    cx = a.kernels.slope(input, θ)
-    cθ = a.kernels.gradient(input, θ)
+    c, cx, cθ, slope, B, B′ = _kernel_node_eval(a, θ, x, span, embed, r)
     bnd = a.x_boundary
     @inbounds for d in eachindex(u)
         u[d] = S(_embedded_scale(bnd, B, c[d]))
@@ -443,6 +458,18 @@ function anchor_energy(method::MethodOfLines, μ, θ, θ̇, θ0)
     return μ * total / 2
 end
 
+@inline function _node_density_forcing(problem::LagrangianPDEProblem, u, v, w, xr, t, D)
+    density = node_lagrangian(problem.density, u, v, w,
+        point_parameters(problem.params, xr))
+    if problem.forcing !== nothing
+        f = forcing_value(problem, t, xr)
+        for d in 1:D
+            density += forcing_component(problem, f, d) * u[d]
+        end
+    end
+    return density
+end
+
 function _integrate_lagrangian_val(::Val{D}, a, problem::LagrangianPDEProblem,
         nodes::AbstractVector, weights::AbstractVector, ps, t, embed,
         ::Type{S}) where {D, S}
@@ -453,15 +480,7 @@ function _integrate_lagrangian_val(::Val{D}, a, problem::LagrangianPDEProblem,
     for r in eachindex(nodes)
         xr = nodes[r]
         u, v, w = _node_state(Val(D), a, ps, S(xr), span, embed, x_buf, r, TT)
-        density = node_lagrangian(problem.density, u, v, w,
-            point_parameters(problem.params, xr))
-        if problem.forcing !== nothing
-            f = forcing_value(problem, t, xr)
-            for d in 1:D
-                density += forcing_component(problem, f, d) * u[d]
-            end
-        end
-        total += weights[r] * density
+        total += weights[r] * _node_density_forcing(problem, u, v, w, xr, t, D)
     end
     return total
 end
@@ -479,15 +498,7 @@ function _integrate_lagrangian_vec(D::Int, a, problem::LagrangianPDEProblem,
     for r in eachindex(nodes)
         xr = nodes[r]
         _node_state!(u, v, w, a, ps, S(xr), span, embed, x_buf, r, TT)
-        density = node_lagrangian(problem.density, u, v, w,
-            point_parameters(problem.params, xr))
-        if problem.forcing !== nothing
-            f = forcing_value(problem, t, xr)
-            for d in 1:D
-                density += forcing_component(problem, f, d) * u[d]
-            end
-        end
-        total += weights[r] * density
+        total += weights[r] * _node_density_forcing(problem, u, v, w, xr, t, D)
     end
     return total
 end
@@ -728,29 +739,34 @@ _action_chunk_cap(::Type{<:Dual}) = Val(1)
 _action_chunk_cap(::Type{<:RunningError}) = Val(1)
 _action_chunk_cap(::Type) = Val(MOL_CHUNK_SIZE)
 
-function _action_gradient_chunks!(g::AbstractVector, method::MethodOfLines,
-        problem::LagrangianPDEProblem{T}, nodes, weights, θ0, θa, θb, tm,
-        ::Val{side}, embed, ::Val{Cap}) where {T, side, Cap}
-    nθ = length(θa)
+# Binary chunk ladder (`Cap`, `4`, `2`, `1`) shared by `action_gradient!`, `velocity_gradient!`,
+# and `tangent_map!`.
+@inline function _run_chunks!(f::F, nθ::Int, ::Val{Cap}) where {F, Cap}
     offset = 0
     while offset + Cap ≤ nθ
-        _action_gradient_chunk!(g, method, problem, nodes, weights, θ0, θa, θb, tm,
-            Val(side), embed, offset, Val(Cap))
+        f(offset, Val(Cap))
         offset += Cap
     end
     if Cap > 4 && offset + 4 ≤ nθ
-        _action_gradient_chunk!(g, method, problem, nodes, weights, θ0, θa, θb, tm,
-            Val(side), embed, offset, Val(4))
+        f(offset, Val(4))
         offset += 4
     end
     if Cap > 2 && offset + 2 ≤ nθ
-        _action_gradient_chunk!(g, method, problem, nodes, weights, θ0, θa, θb, tm,
-            Val(side), embed, offset, Val(2))
+        f(offset, Val(2))
         offset += 2
     end
     if offset < nθ
+        f(offset, Val(1))
+    end
+    return nothing
+end
+
+function _action_gradient_chunks!(g::AbstractVector, method::MethodOfLines,
+        problem::LagrangianPDEProblem{T}, nodes, weights, θ0, θa, θb, tm,
+        ::Val{side}, embed, cap::Val) where {T, side}
+    _run_chunks!(length(θa), cap) do offset, vc
         _action_gradient_chunk!(g, method, problem, nodes, weights, θ0, θa, θb, tm,
-            Val(side), embed, offset, Val(1))
+            Val(side), embed, offset, vc)
     end
     return g
 end
@@ -771,11 +787,30 @@ end
 function action_gradient!(g::AbstractVector, method::MethodOfLines,
         problem::LagrangianPDEProblem{T}, nodes, weights, θ0, θa, θb, tm,
         ::Val{side}, embed::Union{Nothing, SpatialEmbeddings}) where {T, side}
+    Base.require_one_based_indexing(g, nodes, weights, θ0, θa, θb)
     nθ = length(θa)
+    length(g) == nθ ||
+        throw(DimensionMismatch(
+            "action_gradient!: g has length $(length(g)), expected $(nθ)"))
+    length(θb) == nθ ||
+        throw(DimensionMismatch(
+            "action_gradient!: θb has length $(length(θb)), expected $(nθ)"))
+    length(θ0) == nθ ||
+        throw(DimensionMismatch(
+            "action_gradient!: θ0 has length $(length(θ0)), expected $(nθ)"))
+    length(nodes) == length(weights) ||
+        throw(DimensionMismatch(
+            "action_gradient!: nodes has length $(length(nodes)), weights $(length(weights))"))
+    _check_embeddings(embed, ansatz(method), length(nodes))
     nθ == 0 && return g
     S = promote_type(eltype(θa), eltype(θb), T)
+    cap = _action_chunk_cap(S)
+    if nθ > 1 && (_might_alias(g, θa) || _might_alias(g, θb) || _might_alias(g, θ0))
+        return _action_gradient_chunks!(g, method, problem, nodes, weights,
+            copy(θ0), copy(θa), copy(θb), tm, Val(side), embed, cap)
+    end
     return _action_gradient_chunks!(g, method, problem, nodes, weights, θ0, θa, θb, tm,
-        Val(side), embed, _action_chunk_cap(S))
+        Val(side), embed, cap)
 end
 
 # Anchor contribution for one GradientTag chunk of `velocity_gradient!`.
@@ -850,6 +885,16 @@ function _velocity_gradient_chunk!(g::AbstractVector, method::MethodOfLines,
     return nothing
 end
 
+function _velocity_gradient_chunks!(g::AbstractVector, method::MethodOfLines,
+        problem::LagrangianPDEProblem{T}, nodes, weights, θ, θ̇, t, embed,
+        cap::Val) where {T}
+    _run_chunks!(length(θ̇), cap) do offset, vc
+        _velocity_gradient_chunk!(g, method, problem, nodes, weights, θ, θ̇, t, embed,
+            offset, vc)
+    end
+    return g
+end
+
 """
     velocity_gradient!(g, method, problem, nodes, weights, θ0, θ, θ̇, t)
 
@@ -864,29 +909,27 @@ end
 function velocity_gradient!(g::AbstractVector, method::MethodOfLines,
         problem::LagrangianPDEProblem{T}, nodes, weights, θ0, θ, θ̇, t,
         embed::Union{Nothing, SpatialEmbeddings}) where {T}
+    Base.require_one_based_indexing(g, nodes, weights, θ, θ̇)
     nθ = length(θ̇)
+    length(g) == nθ ||
+        throw(DimensionMismatch(
+            "velocity_gradient!: g has length $(length(g)), expected $(nθ)"))
+    length(θ) == nθ ||
+        throw(DimensionMismatch(
+            "velocity_gradient!: θ has length $(length(θ)), expected $(nθ)"))
+    length(nodes) == length(weights) ||
+        throw(DimensionMismatch(
+            "velocity_gradient!: nodes has length $(length(nodes)), weights $(length(weights))"))
+    _check_embeddings(embed, ansatz(method), length(nodes))
     nθ == 0 && return g
-    offset = 0
-    while offset + MOL_CHUNK_SIZE ≤ nθ
-        _velocity_gradient_chunk!(g, method, problem, nodes, weights, θ, θ̇, t, embed,
-            offset, Val(MOL_CHUNK_SIZE))
-        offset += MOL_CHUNK_SIZE
+    S = promote_type(eltype(θ), eltype(θ̇), T)
+    cap = _action_chunk_cap(S)
+    if nθ > 1 && (_might_alias(g, θ) || _might_alias(g, θ̇))
+        return _velocity_gradient_chunks!(g, method, problem, nodes, weights,
+            copy(θ), copy(θ̇), t, embed, cap)
     end
-    if offset + 4 ≤ nθ
-        _velocity_gradient_chunk!(g, method, problem, nodes, weights, θ, θ̇, t, embed,
-            offset, Val(4))
-        offset += 4
-    end
-    if offset + 2 ≤ nθ
-        _velocity_gradient_chunk!(g, method, problem, nodes, weights, θ, θ̇, t, embed,
-            offset, Val(2))
-        offset += 2
-    end
-    if offset < nθ
-        _velocity_gradient_chunk!(g, method, problem, nodes, weights, θ, θ̇, t, embed,
-            offset, Val(1))
-    end
-    return g
+    return _velocity_gradient_chunks!(g, method, problem, nodes, weights, θ, θ̇, t, embed,
+        cap)
 end
 
 """
@@ -931,9 +974,18 @@ function _tangent_map_write!(
         C, S, TT}
     n = length(nodes)
     bnd = a.x_boundary
+    x_buf = eltype(embed.input) === S ? nothing : Vector{S}(undef, size(embed.input, 1))
     @inbounds for i in 1:n
-        out = a.chain(view(embed.input, :, i), ps)
-        B = embed.B[i]
+        if x_buf === nothing
+            inp = view(embed.input, :, i)
+        else
+            for m in eachindex(x_buf)
+                x_buf[m] = S(embed.input[m, i])
+            end
+            inp = x_buf
+        end
+        out = a.chain(inp, ps)
+        B = S(embed.B[i])
         for d in eachindex(out)
             row = (d - 1) * n + i
             ud = _embedded_scale(bnd, B, out[d])
@@ -973,45 +1025,41 @@ function _tangent_map_chunk!(J::AbstractMatrix, a::ForwardDiffNestedAnsatz, layo
     return nothing
 end
 
-# With ForwardDiff's derivatives, chunked Dual passes over `u` alone (no wasted spatial partial).
-function tangent_map!(J::AbstractMatrix, a::ForwardDiffAnsatz, layout, nodes,
-        θ::AbstractVector{S}, span) where {S}
-    return tangent_map!(J, a, layout, nodes, θ, span, nothing)
-end
-
-function tangent_map!(J::AbstractMatrix, a::ForwardDiffAnsatz, layout, nodes,
-        θ::AbstractVector{S}, span, embed::Union{Nothing, SpatialEmbeddings}) where {S}
-    nθ = length(θ)
-    nθ == 0 && return J
-    offset = 0
-    while offset + MOL_CHUNK_SIZE ≤ nθ
-        _tangent_map_chunk!(
-            J, a, layout, nodes, θ, span, embed, offset, Val(MOL_CHUNK_SIZE))
-        offset += MOL_CHUNK_SIZE
-    end
-    if offset + 4 ≤ nθ
-        _tangent_map_chunk!(J, a, layout, nodes, θ, span, embed, offset, Val(4))
-        offset += 4
-    end
-    if offset + 2 ≤ nθ
-        _tangent_map_chunk!(J, a, layout, nodes, θ, span, embed, offset, Val(2))
-        offset += 2
-    end
-    if offset < nθ
-        _tangent_map_chunk!(J, a, layout, nodes, θ, span, embed, offset, Val(1))
+function _tangent_map_chunks!(J::AbstractMatrix, a::ForwardDiffAnsatz, layout,
+        nodes::AbstractVector, θ::AbstractVector{S}, span, embed, cap::Val) where {S}
+    _run_chunks!(length(θ), cap) do offset, vc
+        _tangent_map_chunk!(J, a, layout, nodes, θ, span, embed, offset, vc)
     end
     return J
 end
 
-# With the symbolic derivatives, the row of a node and a component is `B ∂c/∂θ`, from one call of
-# the kernel per node.
-function tangent_map!(J::AbstractMatrix, a::KernelNestedAnsatz, layout, nodes,
-        θ::AbstractVector{S}, span) where {S}
+# With ForwardDiff's derivatives, chunked Dual passes over `u` alone (no wasted spatial partial).
+function tangent_map!(J::AbstractMatrix, a::ForwardDiffAnsatz, layout,
+        nodes::AbstractVector, θ::AbstractVector{S}, span) where {S}
     return tangent_map!(J, a, layout, nodes, θ, span, nothing)
 end
 
-function tangent_map!(J::AbstractMatrix, a::KernelNestedAnsatz, layout, nodes,
-        θ::AbstractVector{S}, span, ::Nothing) where {S}
+function tangent_map!(J::AbstractMatrix, a::ForwardDiffAnsatz, layout,
+        nodes::AbstractVector, θ::AbstractVector{S}, span,
+        embed::Union{Nothing, SpatialEmbeddings}) where {S}
+    Base.require_one_based_indexing(J, nodes, θ)
+    nθ = length(θ)
+    n = length(nodes)
+    D = _ansatz_components(a)
+    size(J) == (D * n, nθ) ||
+        throw(DimensionMismatch(
+            "tangent_map!: J has size $(size(J)), expected ($(D * n), $(nθ))"))
+    _check_embeddings(embed, a, n)
+    nθ == 0 && return J
+    cap = _action_chunk_cap(S)
+    if nθ > 1 && _might_alias(J, θ)
+        return _tangent_map_chunks!(J, a, layout, nodes, copy(θ), span, embed, cap)
+    end
+    return _tangent_map_chunks!(J, a, layout, nodes, θ, span, embed, cap)
+end
+
+function _tangent_map_kernel!(J::AbstractMatrix, a::KernelNestedAnsatz,
+        nodes::AbstractVector, θ::AbstractVector{S}, span, ::Nothing) where {S}
     n = length(nodes)
     bnd = a.x_boundary
     for i in 1:n
@@ -1025,13 +1073,22 @@ function tangent_map!(J::AbstractMatrix, a::KernelNestedAnsatz, layout, nodes,
     return J
 end
 
-function tangent_map!(J::AbstractMatrix, a::KernelNestedAnsatz, layout, nodes,
-        θ::AbstractVector{S}, span, embed::SpatialEmbeddings) where {S}
+function _tangent_map_kernel!(J::AbstractMatrix, a::KernelNestedAnsatz,
+        nodes::AbstractVector, θ::AbstractVector{S}, span,
+        embed::SpatialEmbeddings) where {S}
     n = length(nodes)
     bnd = a.x_boundary
+    x_buf = eltype(embed.input) === S ? nothing : Vector{S}(undef, size(embed.input, 1))
     for i in 1:n
-        input = @inbounds view(embed.input, :, i)
-        B = @inbounds embed.B[i]
+        if x_buf === nothing
+            input = @inbounds view(embed.input, :, i)
+        else
+            @inbounds for m in eachindex(x_buf)
+                x_buf[m] = S(embed.input[m, i])
+            end
+            input = x_buf
+        end
+        B = @inbounds S(embed.B[i])
         cθ = a.kernels.gradient(input, θ)
         @inbounds for j in axes(cθ, 2), d in axes(cθ, 1)
 
@@ -1039,6 +1096,31 @@ function tangent_map!(J::AbstractMatrix, a::KernelNestedAnsatz, layout, nodes,
         end
     end
     return J
+end
+
+# With the symbolic derivatives, the row of a node and a component is `B ∂c/∂θ`, from one call of
+# the kernel per node.
+function tangent_map!(J::AbstractMatrix, a::KernelNestedAnsatz, layout,
+        nodes::AbstractVector, θ::AbstractVector{S}, span) where {S}
+    return tangent_map!(J, a, layout, nodes, θ, span, nothing)
+end
+
+function tangent_map!(J::AbstractMatrix, a::KernelNestedAnsatz, layout,
+        nodes::AbstractVector, θ::AbstractVector{S}, span,
+        embed::Union{Nothing, SpatialEmbeddings}) where {S}
+    Base.require_one_based_indexing(J, nodes, θ)
+    nθ = length(θ)
+    n = length(nodes)
+    D = _ansatz_components(a)
+    size(J) == (D * n, nθ) ||
+        throw(DimensionMismatch(
+            "tangent_map!: J has size $(size(J)), expected ($(D * n), $(nθ))"))
+    _check_embeddings(embed, a, n)
+    nθ == 0 && return J
+    if _might_alias(J, θ)
+        return _tangent_map_kernel!(J, a, nodes, copy(θ), span, embed)
+    end
+    return _tangent_map_kernel!(J, a, nodes, θ, span, embed)
 end
 
 """
@@ -1057,7 +1139,7 @@ function _field_state_loop!(u::AbstractVector, v::AbstractVector, w::AbstractVec
         ::Type{T}) where {T}
     TT = StateTag
     n = length(points)
-    for i in 1:n
+    @inbounds for i in 1:n
         out = nested_field(a, ps, Dual{TT}(T(points[i]), one(T), zero(T)), span)
         for d in eachindex(out)
             k = (d - 1) * n + i
@@ -1077,13 +1159,8 @@ function _field_state_loop!(u::AbstractVector, v::AbstractVector, w::AbstractVec
     n = length(points)
     x_buf = Vector{Dual{TT, T, 2}}(undef, size(embed.input, 1))
     bnd = a.x_boundary
-    for i in 1:n
-        @inbounds for m in eachindex(x_buf)
-            x_buf[m] = Dual{TT}(T(embed.input[m, i]), T(embed.slope[m, i]), zero(T))
-        end
-        out = a.chain(x_buf, ps)
-        B = @inbounds embed.B[i]
-        B′ = @inbounds embed.B′[i]
+    @inbounds for i in 1:n
+        out, B, B′ = _cached_fd_node(a, ps, embed, x_buf, i, TT)
         for d in eachindex(out)
             k = (d - 1) * n + i
             o = out[d]
@@ -1103,40 +1180,13 @@ function _field_state_loop!(u::AbstractVector, v::AbstractVector, w::AbstractVec
 end
 
 function _field_state_loop!(u::AbstractVector, v::AbstractVector, w::AbstractVector,
-        a::KernelNestedAnsatz, ps, points::AbstractVector, span, ::Nothing,
-        ::Type{T}) where {T}
+        a::KernelNestedAnsatz, ps, points::AbstractVector, span,
+        embed::Union{Nothing, SpatialEmbeddings}, ::Type{T}) where {T}
     θ, θ̇ = ps
     n = length(points)
     bnd = a.x_boundary
-    for i in 1:n
-        input, slope, B, B′ = nested_embedding(a, T(points[i]), span)
-        c = a.kernels.value(input, θ)
-        cx = a.kernels.slope(input, θ)
-        cθ = a.kernels.gradient(input, θ)
-        for d in eachindex(c)
-            k = (d - 1) * n + i
-            u[k] = _embedded_scale(bnd, B, c[d])
-            w[k] = embedded_slope(bnd, B, B′, c[d], _row_dot(cx, d, slope))
-            v[k] = _embedded_scale(bnd, B, _row_dot(cθ, d, θ̇))
-        end
-    end
-    return nothing
-end
-
-function _field_state_loop!(u::AbstractVector, v::AbstractVector, w::AbstractVector,
-        a::KernelNestedAnsatz, ps, points::AbstractVector, span, embed::SpatialEmbeddings,
-        ::Type{T}) where {T}
-    θ, θ̇ = ps
-    n = length(points)
-    bnd = a.x_boundary
-    for i in 1:n
-        input = @inbounds view(embed.input, :, i)
-        slope = @inbounds view(embed.slope, :, i)
-        B = @inbounds embed.B[i]
-        B′ = @inbounds embed.B′[i]
-        c = a.kernels.value(input, θ)
-        cx = a.kernels.slope(input, θ)
-        cθ = a.kernels.gradient(input, θ)
+    @inbounds for i in 1:n
+        c, cx, cθ, slope, B, B′ = _kernel_node_eval(a, θ, T(points[i]), span, embed, i)
         for d in eachindex(c)
             k = (d - 1) * n + i
             u[k] = _embedded_scale(bnd, B, c[d])
@@ -1150,7 +1200,18 @@ end
 function field_state!(u::AbstractVector, v::AbstractVector, w::AbstractVector,
         method::MethodOfLines, problem::LagrangianPDEProblem{T}, points::AbstractVector,
         θ, θ̇, embed::Union{Nothing, SpatialEmbeddings}) where {T}
+    Base.require_one_based_indexing(u, v, w, points, θ, θ̇)
     a = ansatz(method)
+    n = length(points)
+    expected = components(problem) * n
+    (length(u) == expected && length(v) == expected && length(w) == expected) ||
+        throw(DimensionMismatch(
+            "field_state!: u, v, w have lengths ($(length(u)), $(length(v)), $(length(w))), " *
+            "expected $(expected)"))
+    length(θ) == length(θ̇) ||
+        throw(DimensionMismatch(
+            "field_state!: θ has length $(length(θ)), θ̇ has length $(length(θ̇))"))
+    _check_embeddings(embed, a, n)
     ps = seeded_parameters(a, method.layout, θ, θ̇, T, StateTag)
     _field_state_loop!(u, v, w, a, ps, points, xspan(problem), embed, T)
     return nothing
@@ -1166,7 +1227,7 @@ the solver's vector; the trace of the last step and the energy of its anchor; th
 solve of every step; `roundoff_x` and `roundoff_b` for [`roundoff_bound`](@ref) in the cache of
 element type `RunningError{T}`, empty in every other cache; per-step scratch buffers for
 [`guess_residual`](@ref) and [`update!`](@ref); and precomputed [`SpatialEmbeddings`](@ref) at the
-quadrature nodes and the output grid.
+quadrature nodes and the output grid (empty in a `RunningError{T}` cache and for moving atoms).
 """
 mutable struct MethodOfLinesCache{ST} <: IntegratorCache{ST}
     nodes::Vector{ST}
@@ -1293,8 +1354,10 @@ function Cache{ST}(problem::LagrangianPDEProblem{T}, method::MethodOfLines;
     velocity_gradient!(p0, method, problem, nodes, weights, θ0, θ0, θ̇0,
         first(timespan(problem)), node_embed_T)
     h = timestep(problem)
-    node_embed = ST === T ? node_embed_T : spatial_embeddings(ST, a, nodes, span)
-    grid_embed = spatial_embeddings(ST, a, grid, span)
+    node_embed = _is_running_error(ST) ? _empty_spatial_embeddings(ST) :
+                 (ST === T ? node_embed_T : spatial_embeddings(ST, a, nodes, span))
+    grid_embed = _is_running_error(ST) ? _empty_spatial_embeddings(ST) :
+                 spatial_embeddings(ST, a, grid, span)
     nθ = length(θ0)
     # a copy for every field, so that no two fields share an array
     S(values) = Vector{ST}(values)
@@ -1309,7 +1372,8 @@ end
 CacheType(ST, problem::LagrangianPDEProblem, ::MethodOfLines) = MethodOfLinesCache{ST}
 
 function _residual_scratch(c::MethodOfLinesCache{T}, x::AbstractVector{T}) where {T}
-    return resize!(c.residual_scratch, length(x))
+    length(x) == length(c.residual_scratch) && return c.residual_scratch
+    return similar(x)
 end
 
 nlsolution(c::MethodOfLinesCache) = c.x
@@ -1484,7 +1548,11 @@ and `θₙ₊₁` and `pₙ₊₁` as the cache's last step.
 """
 function update!(sol, params, x::AbstractVector,
         int::GeometricIntegrator{<:MethodOfLines, <:LagrangianPDEProblem})
+    Base.require_one_based_indexing(x)
     c = cache(int)
+    length(x) == length(c.θ) ||
+        throw(DimensionMismatch(
+            "update!: x has length $(length(x)), expected $(length(c.θ))"))
     p = problem(int)
     m = method(int)
     h = timestep(p)

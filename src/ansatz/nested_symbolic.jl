@@ -280,14 +280,14 @@ function spatial_embeddings(::Type{ST}, ansatz::NestedSymbolicAnsatz,
     B = Vector{ST}(undef, n)
     B′ = Vector{ST}(undef, n)
     s = (ST(span[1]), ST(span[2]))
-    @inbounds for r in 1:n
-        inp, slp, b, bp = nested_embedding(ansatz, ST(points[r]), s)
-        for m in 1:nin
+    for (r, pt) in enumerate(points)
+        inp, slp, b, bp = nested_embedding(ansatz, ST(pt), s)
+        @inbounds for m in 1:nin
             input[m, r] = inp[m]
             slope[m, r] = slp[m]
         end
-        B[r] = b
-        B′[r] = bp
+        @inbounds B[r] = b
+        @inbounds B′[r] = bp
     end
     return SpatialEmbeddings{ST}(input, slope, B, B′)
 end

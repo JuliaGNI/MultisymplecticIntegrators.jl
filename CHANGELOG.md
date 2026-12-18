@@ -1644,18 +1644,19 @@ keeping.
     propagate up to 8 parameter partials per pass (`Val(8)`, `Val(4)`, `Val(2)`, `Val(1)`) while
     preserving the tag order `ExtTag < GradientTag < StateTag` (keeping inner chunk width 1 when
     an outer `ForwardDiff.Dual` already carries partials or under `RunningError`, and computing
-    only `u` without a wasted spatial partial in `tangent_map!`). `MovingAtomAnsatz` uses
-    stack-allocated indexed parameter views (`ChunkActionParams`, `ChunkVelocityParams`,
-    `ChunkTangentParams`) so warm `residual!` allocates `0 B` in `Float32` and `Float64` at both 96
-    and 384 nodes (down from 4 288 B for 2-atom `:gaussian` and 800 B for `:breather` in `Float64`
-    on base `5890184`).
+    only `u` without a wasted spatial partial in `tangent_map!`), handling output-input aliasing
+    by copying aliased source vectors before chunking and validating array shapes and 1-based
+    indexing at entry. `MovingAtomAnsatz` uses stack-allocated indexed parameter views
+    (`ChunkActionParams`, `ChunkVelocityParams`, `ChunkTangentParams`) so warm `residual!`
+    allocates `0 B` in `Float32` and `Float64` at both 96 and 384 nodes (down from 4 288 B for
+    2-atom `:gaussian` and 800 B for `:breather` in `Float64` on base `5890184`).
   - `SpatialEmbeddings{ST}` precomputes static `(input, slope, B, B′)` tables on
     `MethodOfLinesCache{ST}` at the quadrature nodes and output grid for `NestedSymbolicAnsatz`
     (`Free()`, `Dirichlet()`, `Periodic()`), keeping `MethodOfLinesCache{ST}` a 1-parameter
     concrete struct. `nested_input(::Periodic, ...)` computes `(s, c) = sincos(k * φ)` once per
     mode. `residual!` falls back to uncached embeddings when the element type carries
-    `RunningError`, preserving full round-off propagation through `cos`, `sin`, and the Dirichlet
-    bubble.
+    `RunningError` and `Cache{RunningError{T}}` leaves its embedding tables empty, preserving full
+    round-off propagation through `cos`, `sin`, and the Dirichlet bubble.
   - `_node_state` returns `NTuple{D, S}` for `D ∈ (1, 2, 3)` (with a preallocated buffer fallback
     for `D > 3`) and `field_state!` writes directly into output vectors, eliminating the per-node
     `u`, `v`, `w` vector comprehensions. `MethodOfLinesCache{ST}` preallocates `residual_scratch`

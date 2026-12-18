@@ -1367,27 +1367,85 @@ end
             @test all(isfinite, H)
             assert_no_upcast(H, T)
 
-            if nθ ≤ 5 || (nθ == 10 && deriv === :forwarddiff)
-                int = GeometricIntegrator(prob, m)
-                c = cache(int)
-                sol = current(solutionstep(int, GeometricSolution(prob)[0]))
-                ps_prob = parameters(gproblem(int))
-                copyto!(c.θ, θa)
-                tm_step = MSI.step_midtime(prob, sol)
-                res_f = (b, y) -> MSI.residual!(b, y, sol, ps_prob, int)
-                jcfg = ForwardDiff.JacobianConfig(res_f, similar(θb), θb,
-                    ForwardDiff.Chunk{1}())
-                Jres = ForwardDiff.jacobian(res_f, similar(θb), θb, jcfg)
-                ref_f = y -> begin
-                    inner_f = ϑ -> step_action(
-                        m, prob, c.nodes, c.weights, c.θ0, ϑ, y, tm_step)
-                    ForwardDiff.gradient(inner_f, c.θ,
-                        ForwardDiff.GradientConfig(inner_f, c.θ, ForwardDiff.Chunk{1}()))
-                end
-                jref_cfg = ForwardDiff.JacobianConfig(ref_f, θb, ForwardDiff.Chunk{1}())
-                Jres_ref = ForwardDiff.jacobian(ref_f, θb, jref_cfg)
-                @test agrees(Jres, Jres_ref, 16 * eps(T))
-                assert_no_upcast(Jres, T)
+            int = GeometricIntegrator(prob, m)
+            c = cache(int)
+            sol = current(solutionstep(int, GeometricSolution(prob)[0]))
+            ps_prob = parameters(gproblem(int))
+            copyto!(c.θ, θa)
+            tm_step = MSI.step_midtime(prob, sol)
+            res_f = (b, y) -> MSI.residual!(b, y, sol, ps_prob, int)
+            jcfg = ForwardDiff.JacobianConfig(res_f, similar(θb), θb,
+                ForwardDiff.Chunk{1}())
+            Jres = ForwardDiff.jacobian(res_f, similar(θb), θb, jcfg)
+            ref_f = y -> begin
+                inner_f = ϑ -> step_action(
+                    m, prob, c.nodes, c.weights, c.θ0, ϑ, y, tm_step)
+                ForwardDiff.gradient(inner_f, c.θ,
+                    ForwardDiff.GradientConfig(inner_f, c.θ, ForwardDiff.Chunk{1}()))
+            end
+            jref_cfg = ForwardDiff.JacobianConfig(ref_f, θb, ForwardDiff.Chunk{1}())
+            Jres_ref = ForwardDiff.jacobian(ref_f, θb, jref_cfg)
+            @test agrees(Jres, Jres_ref, 16 * eps(T))
+            assert_no_upcast(Jres, T)
+
+            # Outer ForwardDiff.jacobian over velocity_gradient! uses inner chunk cap 1
+            vel_f = (b, v) -> MSI.velocity_gradient!(
+                b, m, prob, c.nodes, c.weights, c.θ0, θa, v, tm_step, c.node_embeddings)
+            Jv = ForwardDiff.jacobian(vel_f, similar(θ̇), θ̇,
+                ForwardDiff.JacobianConfig(vel_f, similar(θ̇), θ̇, ForwardDiff.Chunk{1}()))
+            @test agrees(Jv, H, 16 * eps(T))
+            assert_no_upcast(Jv, T)
+
+            # Aliasing output with read inputs across multi-chunk nθ (e.g. 5 = 4+1, 10 = 8+2)
+            if nθ in (5, 10)
+                θa_al = copy(θa)
+                MSI.action_gradient!(θa_al, m, prob, nodes, weights, θ0, θa_al, θb, tm,
+                    Val(1))
+                @test agrees(θa_al, ref1, 8 * eps(T))
+
+                θb_al = copy(θb)
+                MSI.action_gradient!(θb_al, m, prob, nodes, weights, θ0, θa, θb_al, tm,
+                    Val(2))
+                @test agrees(θb_al, ref2, 8 * eps(T))
+
+                θ0_al = copy(θ0)
+                MSI.action_gradient!(θ0_al, m, prob, nodes, weights, θ0_al, θa, θb, tm,
+                    Val(1))
+                @test agrees(θ0_al, ref1, 8 * eps(T))
+
+                θ̇_al = copy(θ̇)
+                MSI.velocity_gradient!(θ̇_al, m, prob, nodes, weights, θ0, θa, θ̇_al, tm)
+                @test agrees(θ̇_al, refv, 8 * eps(T))
+
+                θ_al = copy(θa)
+                MSI.velocity_gradient!(θ_al, m, prob, nodes, weights, θ0, θ_al, θ̇, tm)
+                @test agrees(θ_al, refv, 8 * eps(T))
+
+                # Overlapping views for action_gradient! and velocity_gradient!
+                buf_a = vcat(copy(θa), zeros(T, 2))
+                MSI.action_gradient!(view(buf_a, 3:(nθ + 2)), m, prob, nodes, weights,
+                    θ0, view(buf_a, 1:nθ), θb, tm, Val(1))
+                @test agrees(view(buf_a, 3:(nθ + 2)), ref1, 8 * eps(T))
+
+                buf_v = vcat(copy(θ̇), zeros(T, 2))
+                MSI.velocity_gradient!(view(buf_v, 3:(nθ + 2)), m, prob, nodes, weights,
+                    θ0, θa, view(buf_v, 1:nθ), tm)
+                @test agrees(view(buf_v, 3:(nθ + 2)), refv, 8 * eps(T))
+
+                # residual!(x, x, ...) aliases b === x
+                b_ref = similar(θb)
+                MSI.residual!(b_ref, θb, sol, ps_prob, int)
+                x_al = copy(θb)
+                MSI.residual!(x_al, x_al, sol, ps_prob, int)
+                @test agrees(x_al, b_ref, 8 * eps(T))
+
+                # tangent_map! with J aliasing θ via shared backing buffer
+                buf_J = zeros(T, D * n * nθ)
+                buf_J[1:nθ] .= θa
+                J_al = reshape(buf_J, D * n, nθ)
+                MSI.tangent_map!(J_al, ansatz, m.layout, nodes, view(buf_J, 1:nθ),
+                    map(T, pspan), c.node_embeddings)
+                @test agrees(J_al, Jref, 8 * eps(T))
             end
         end
     end
@@ -1405,7 +1463,6 @@ end
         ("Periodic()", periodic_chain(), (; x_boundary = Periodic(), modes = (1, 3)), :per,
         [0.5, 0.1, -0.2, 0.4, 0.05, -0.1, 0.15, -0.05]))
                     for deriv in (:forwarddiff, :symbolic)]
-    lin_ansatz = NestedSymbolicAnsatz(NestedSymbolicChain(Linear(1, 1)); ncells = 4)
 
     @testset "T = $T" for T in (Float64, Float32)
         span = (T(0.5), T(2.0))
@@ -1468,6 +1525,30 @@ end
             @test agrees(uc, uu, 8 * eps(T))
             @test agrees(vc, vu, 8 * eps(T))
             @test agrees(wc, wu, 8 * eps(T))
+            assert_no_upcast(uc, T)
+            assert_no_upcast(vc, T)
+            assert_no_upcast(wc, T)
+
+            # Cache{RunningError{T}} builds empty spatial embeddings (residual! runs uncached)
+            c_re = MSI.Cache{MSI.RunningError{T}}(prob, m)
+            @test isempty(c_re.node_embeddings.input)
+            @test isempty(c_re.grid_embeddings.input)
+
+            # Cached tangent_map preserves Float32 even when given Float64 SpatialEmbeddings
+            if T === Float32
+                embed64 = MSI.spatial_embeddings(Float64, ansatz, c.nodes, prob.xspan)
+                embed32_ref = MSI.SpatialEmbeddings{Float32}(
+                    Float32.(embed64.input), Float32.(embed64.slope),
+                    Float32.(embed64.B), Float32.(embed64.B′))
+                J_mixed = MSI.tangent_map(m, prob, c.nodes, x, embed64)
+                J_ref32 = MSI.tangent_map(m, prob, c.nodes, x, embed32_ref)
+                @test agrees(J_mixed, J_ref32, 8 * eps(T))
+                assert_no_upcast(J_mixed, Float32)
+                J_any = Matrix{Any}(undef, D * n, length(x))
+                MSI.tangent_map!(J_any, ansatz, m.layout, c.nodes, x,
+                    map(Float32, prob.xspan), embed64)
+                @test all(v -> v isa Float32, J_any)
+            end
 
             # RunningError roundoff_bound matches uncached running_bound (no 15x-50x underestimation)
             β_cached = MSI.roundoff_bound(x, sol, ps_prob, int)
@@ -1495,73 +1576,225 @@ end
             θ_before = copy(c.θ)
             steps_before = c.steps
             bad_sol = (t = sol.t, u = T[], v = T[], w = T[])
-            # ast-grep-ignore: test-throws-bare-type
-            @test_throws BoundsError MSI.update!(bad_sol, ps_prob, x, int)
+            @test_throws r"^DimensionMismatch: field_state!: u, v, w have lengths" MSI.update!(
+                bad_sol, ps_prob, x, int)
             @test c.p == p_before
             @test c.θ == θ_before
             @test c.steps == steps_before
         end
 
-        # Extreme values (floatmax/1.5, Inf, NaN) preserve element type T in chunked AD
-        prob_ext = SineGordon.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05))
-        m_ext = MethodOfLines(lin_ansatz, T[1]; gauge_check = false)
-        nodes_ext, weights_ext = MSI.nested_quadrature(lin_ansatz, prob_ext)
-        for bad in (floatmax(T) / T(1.5), T(Inf), T(NaN))
-            g_ext = zeros(T, 1)
-            MSI.action_gradient!(g_ext, m_ext, prob_ext, nodes_ext, weights_ext,
-                T[1], T[1], T[bad], T(0.025), Val(1))
-            assert_no_upcast(g_ext, T)
-            J_ext = MSI.tangent_map(m_ext, prob_ext, nodes_ext, T[bad])
-            assert_no_upcast(J_ext, T)
+        # Extreme values (floatmax/1.5, Inf, NaN) preserve element type T across boundaries,
+        # multi-chunk AD, D = 1/2, :forwarddiff/:symbolic, action/velocity gradients, and tangent_map
+        ext_cases = (
+            ("Free(), nθ = 1", NestedSymbolicChain(Linear(1, 1)),
+                (; x_boundary = Free()),
+                probs.sg, 1),
+            ("Dirichlet(), nθ = 5",
+                NestedSymbolicChain(PolynomialLayer(1, 5), Linear(5, 1)),
+                (; x_boundary = Dirichlet()), probs.layer, 5),
+            ("Periodic(), nθ = 10", NestedSymbolicChain(Linear(10, 1)),
+                (; x_boundary = Periodic(), modes = (1, 2, 3, 4, 5)), probs.sg, 10),
+            ("Periodic(), D = 2, nθ = 8", periodic_chain(),
+                (; x_boundary = Periodic(), modes = (1, 3)), probs.per, 8)
+        )
+        for (_, chain_e, emb_e, prob_e, nθ_e) in ext_cases,
+            deriv_e in (:forwarddiff, :symbolic)
+
+            a_e = NestedSymbolicAnsatz(chain_e; ncells = 3, nq = 3, derivatives = deriv_e,
+                emb_e...)
+            θ0_e = fill(T(0.25), nθ_e)
+            m_e = MethodOfLines(a_e, θ0_e; gauge_check = false)
+            int_e = GeometricIntegrator(prob_e, m_e)
+            c_e = cache(int_e)
+            sol_e = current(solutionstep(int_e, GeometricSolution(prob_e)[0]))
+            ps_e = parameters(gproblem(int_e))
+            for bad in (floatmax(T) / T(1.5), T(Inf), T(NaN))
+                xbad = fill(bad, nθ_e)
+                b_e = similar(xbad)
+                MSI.residual!(b_e, xbad, sol_e, ps_e, int_e)
+                assert_no_upcast(b_e, T)
+                g2_e = similar(xbad)
+                MSI.action_gradient!(g2_e, m_e, prob_e, c_e.nodes, c_e.weights, θ0_e,
+                    θ0_e, xbad, T(0.025), Val(2), c_e.node_embeddings)
+                assert_no_upcast(g2_e, T)
+                gv_e = similar(xbad)
+                MSI.velocity_gradient!(gv_e, m_e, prob_e, c_e.nodes, c_e.weights, θ0_e,
+                    θ0_e, xbad, T(0.025), c_e.node_embeddings)
+                assert_no_upcast(gv_e, T)
+                J_e = MSI.tangent_map(m_e, prob_e, c_e.nodes, xbad, c_e.node_embeddings)
+                assert_no_upcast(J_e, T)
+            end
         end
     end
 end
 
+struct ZeroBasedMolVec{T, V <: AbstractVector{T}} <: AbstractVector{T}
+    data::V
+end
+Base.size(v::ZeroBasedMolVec) = size(v.data)
+Base.axes(v::ZeroBasedMolVec) = (0:(length(v.data) - 1),)
+Base.getindex(v::ZeroBasedMolVec, i::Int) = v.data[i + 1]
+Base.setindex!(v::ZeroBasedMolVec, x, i::Int) = (v.data[i + 1] = x)
+Base.IndexStyle(::Type{<:ZeroBasedMolVec}) = Base.IndexLinear()
+
+@testset "MethodOfLines D1 shape and indexing guards" begin
+    a_g = NestedSymbolicAnsatz(kink_chain(); x_boundary = Free(), ncells = 3, nq = 2)
+    a_gk = NestedSymbolicAnsatz(kink_chain(); x_boundary = Free(), ncells = 3, nq = 2,
+        derivatives = :symbolic)
+    @testset "T = $T" for T in (Float64, Float32)
+        prob = SineGordon.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05))
+        θ = T[1.1, 0.2]
+        m = MethodOfLines(a_g, θ; gauge_check = false)
+        nodes, weights = MSI.nested_quadrature(a_g, prob)
+        embed = MSI.spatial_embeddings(T, a_g, nodes, prob.xspan)
+        bad_embed = MSI.spatial_embeddings(T, a_g, nodes[1:2], prob.xspan)
+        zb = ZeroBasedMolVec(copy(θ))
+
+        # spatial_embeddings handles offset vectors cleanly
+        ov_nodes = ZeroBasedMolVec(copy(nodes))
+        e_ov = MSI.spatial_embeddings(T, a_g, ov_nodes, prob.xspan)
+        @test size(e_ov.input) == size(embed.input)
+        @test e_ov.input[:, 1] == MSI.nested_embedding(a_g, nodes[1], prob.xspan)[1]
+
+        # action_gradient! shape and 1-based indexing guards
+        @test_throws r"^DimensionMismatch: action_gradient!: g has length 0, expected 2$" MSI.action_gradient!(
+            T[], m, prob, nodes, weights, θ, θ, θ, T(0.025), Val(1))
+        @test_throws r"^DimensionMismatch: action_gradient!: θb has length 1, expected 2$" MSI.action_gradient!(
+            zeros(T, 2), m, prob, nodes, weights, θ, θ, zeros(T, 1), T(0.025), Val(1))
+        @test_throws r"^DimensionMismatch: action_gradient!: θ0 has length 1, expected 2$" MSI.action_gradient!(
+            zeros(T, 2), m, prob, nodes, weights, zeros(T, 1), θ, θ, T(0.025), Val(1))
+        @test_throws r"^DimensionMismatch: action_gradient!: nodes has length 6, weights 2$" MSI.action_gradient!(
+            zeros(T, 2), m, prob, nodes, weights[1:2], θ, θ, θ, T(0.025), Val(1))
+        @test_throws r"^DimensionMismatch: spatial embeddings have size" MSI.action_gradient!(
+            zeros(T, 2), m, prob, nodes, weights, θ, θ, θ, T(0.025), Val(1), bad_embed)
+        @test_throws r"^ArgumentError: offset arrays are not supported" MSI.action_gradient!(
+            zb, m, prob, nodes, weights, θ, θ, θ, T(0.025), Val(1))
+        @test_throws r"^ArgumentError: offset arrays are not supported" MSI.action_gradient!(
+            zeros(T, 2), m, prob, nodes, weights, θ, zb, θ, T(0.025), Val(1))
+
+        # velocity_gradient! shape and 1-based indexing guards
+        @test_throws r"^DimensionMismatch: velocity_gradient!: g has length 1, expected 2$" MSI.velocity_gradient!(
+            zeros(T, 1), m, prob, nodes, weights, θ, θ, θ, T(0.025))
+        @test_throws r"^DimensionMismatch: velocity_gradient!: θ has length 1, expected 2$" MSI.velocity_gradient!(
+            zeros(T, 2), m, prob, nodes, weights, θ, zeros(T, 1), θ, T(0.025))
+        @test_throws r"^DimensionMismatch: spatial embeddings have size" MSI.velocity_gradient!(
+            zeros(T, 2), m, prob, nodes, weights, θ, θ, θ, T(0.025), bad_embed)
+        @test_throws r"^ArgumentError: offset arrays are not supported" MSI.velocity_gradient!(
+            zeros(T, 2), m, prob, nodes, weights, θ, zb, θ, T(0.025))
+
+        # tangent_map! shape and 1-based indexing guards (:forwarddiff and :symbolic)
+        for a_t in (a_g, a_gk)
+            @test_throws r"^DimensionMismatch: tangent_map!: J has size \(1, 2\), expected \(6, 2\)$" MSI.tangent_map!(
+                zeros(T, 1, 2), a_t, m.layout, nodes, θ, prob.xspan)
+            @test_throws r"^DimensionMismatch: spatial embeddings have size" MSI.tangent_map!(
+                zeros(T, 6, 2), a_t, m.layout, nodes, θ, prob.xspan, bad_embed)
+            @test_throws r"^ArgumentError: offset arrays are not supported" MSI.tangent_map!(
+                zeros(T, 6, 2), a_t, m.layout, nodes, zb, prob.xspan)
+        end
+
+        # field_state! shape and 1-based indexing guards
+        u = zeros(T, length(nodes))
+        @test_throws r"^DimensionMismatch: field_state!: u, v, w have lengths \(1, 6, 6\), expected 6$" MSI.field_state!(
+            zeros(T, 1), copy(u), copy(u), m, prob, nodes, θ, θ)
+        @test_throws r"^DimensionMismatch: field_state!: θ has length 2, θ̇ has length 1$" MSI.field_state!(
+            copy(u), copy(u), copy(u), m, prob, nodes, θ, zeros(T, 1))
+        @test_throws r"^DimensionMismatch: spatial embeddings have size" MSI.field_state!(
+            copy(u), copy(u), copy(u), m, prob, nodes, θ, θ, bad_embed)
+        @test_throws r"^ArgumentError: offset arrays are not supported" MSI.field_state!(
+            copy(u), copy(u), copy(u), m, prob, nodes, zb, θ)
+
+        # update! checks x before mutating scratch/state; _residual_scratch does not resize on wrong len
+        int = GeometricIntegrator(prob, m)
+        c = cache(int)
+        sol = current(solutionstep(int, GeometricSolution(prob)[0]))
+        ps_prob = parameters(gproblem(int))
+        mom_before = copy(c.momentum_scratch)
+        @test_throws r"^DimensionMismatch: update!: x has length 1, expected 2$" MSI.update!(
+            sol, ps_prob, zeros(T, 1), int)
+        @test c.momentum_scratch == mom_before
+        @test_throws r"^ArgumentError: offset arrays are not supported" MSI.update!(
+            sol, ps_prob, zb, int)
+
+        n_res_before = length(c.residual_scratch)
+        b_wrong = MSI._residual_scratch(c, zeros(T, n_res_before + 3))
+        @test length(b_wrong) == n_res_before + 3
+        @test length(c.residual_scratch) == n_res_before
+        @test MSI._residual_scratch(c, zeros(T, n_res_before)) === c.residual_scratch
+    end
+end
+
 @testset "MethodOfLines allocation regressions" begin
+    # skipped where a run forces --check-bounds=yes
     if Base.JLOptions().check_bounds != 1
         # Concrete function barriers and positive control
-        alloc_collect(v::Vector{Float64}) = (collect(v); @allocated collect(v))
-        @test alloc_collect([1.0, 2.0, 3.0]) > 0
+        alloc_collect(v::Vector{S}) where {S} = (collect(v); @allocated collect(v))
 
         function res_alloc(b::B, x::X, sol::S, ps::P, int::I) where {B, X, S, P, I}
             MSI.residual!(b, x, sol, ps, int)
             return @allocated MSI.residual!(b, x, sol, ps, int)
         end
 
-        function kink_residual_bytes(ncells)
-            p = SineGordon.problem(T = Float64, timespan = (0.0, 0.1), timestep = 0.05)
-            γ = SineGordon.lorentz_factor(p.params)
-            a = NestedSymbolicAnsatz(kink_chain(); x_boundary = Free(), ncells, nq = 6,
-                quadrature_span = (-16, 16))
-            m = MethodOfLines(a, [γ, 0.0])
-            int = GeometricIntegrator(p, m)
-            x = copy(nlsolution(cache(int)))
-            b = similar(x)
-            return res_alloc(b, x, nothing, parameters(gproblem(int)), int)
-        end
-
-        # Residual allocations on the 2-parameter kink stay below the upstream chain-evaluation
-        # ceiling (K147 in KNOWN_ISSUES.md; measured 49 760 B at 96 nodes and 197 216 B at 384).
-        b96 = kink_residual_bytes(16)
-        b384 = kink_residual_bytes(64)
-        @test b96 < 90_000
-        @test b384 < 350_000
-
-        # guess_residual reuses c.residual_scratch (no extra Vector allocation over residual!)
         function guess_alloc(x::X, sol::S, ps::P, int::I) where {X, S, P, I}
             MSI.guess_residual(x, sol, ps, int)
             return @allocated MSI.guess_residual(x, sol, ps, int)
         end
-        p_g = SineGordon.problem(T = Float64, timespan = (0.0, 0.1), timestep = 0.05)
-        γ_g = SineGordon.lorentz_factor(p_g.params)
-        m_g = MethodOfLines(
-            NestedSymbolicAnsatz(kink_chain(); x_boundary = Free(), ncells = 16, nq = 6,
-                quadrature_span = (-16, 16)),
-            [γ_g, 0.0])
-        int_g = GeometricIntegrator(p_g, m_g)
-        x_g = copy(nlsolution(cache(int_g)))
-        b_g = similar(x_g)
-        @test guess_alloc(x_g, nothing, parameters(gproblem(int_g)), int_g) ≤
-              res_alloc(b_g, x_g, nothing, parameters(gproblem(int_g)), int_g) + 64
+
+        function integrate2_alloc(prob::P, m::M) where {P, M}
+            integrate(prob, m)
+            int2 = GeometricIntegrator(prob, m)
+            return @allocated integrate(int2)
+        end
+
+        @testset "T = $T" for T in (Float64, Float32)
+            @test alloc_collect(T[1, 2, 3]) > 0
+
+            # Residual allocations on the 2-parameter kink stay below the upstream chain/kernel
+            # ceiling (K147 in KNOWN_ISSUES.md) in both Float64 and Float32 and both :forwarddiff
+            # and :symbolic.
+            @testset "kink residual!, deriv = $deriv" for deriv in (:forwarddiff, :symbolic)
+                function kink_residual_bytes(ncells)
+                    p = SineGordon.problem(
+                        T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05))
+                    γ = SineGordon.lorentz_factor(p.params)
+                    a = NestedSymbolicAnsatz(kink_chain(); x_boundary = Free(), ncells,
+                        nq = 6, quadrature_span = (-16, 16), derivatives = deriv)
+                    m = MethodOfLines(a, [γ, zero(T)])
+                    int = GeometricIntegrator(p, m)
+                    x = copy(nlsolution(cache(int)))
+                    b = similar(x)
+                    return res_alloc(b, x, nothing, parameters(gproblem(int)), int)
+                end
+                b96 = kink_residual_bytes(16)
+                b384 = kink_residual_bytes(64)
+                @test b96 < (deriv === :forwarddiff ? 90_000 : 120_000)
+                @test b384 < (deriv === :forwarddiff ? 350_000 : 480_000)
+            end
+
+            # guess_residual reuses c.residual_scratch (no extra Vector allocation over residual!):
+            # at nθ = 10, allocating similar(x) adds 128 B (Float64) / 80 B (Float32), far above 32 B.
+            p_g = SineGordon.problem(
+                T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05))
+            a_g10 = NestedSymbolicAnsatz(NestedSymbolicChain(Linear(10, 1));
+                x_boundary = Periodic(), modes = (1, 2, 3, 4, 5), ncells = 4, nq = 4)
+            θ_g10 = T[0.2 + 0.01 * i for i in 1:10]
+            m_g10 = MethodOfLines(a_g10, θ_g10; gauge_check = false)
+            int_g = GeometricIntegrator(p_g, m_g10)
+            x_g = copy(nlsolution(cache(int_g)))
+            b_g = similar(x_g)
+            ps_g = parameters(gproblem(int_g))
+            @test guess_alloc(x_g, nothing, ps_g, int_g) ≤
+                  res_alloc(b_g, x_g, nothing, ps_g, int_g) + 32
+
+            # 2-step integrate allocations on the 8-parameter periodic rotating wave stay well
+            # below the base 9.4 MB figure in both Float64 and Float32.
+            prob_2 = PeriodicVectorWave.problem(
+                T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05))
+            a_2 = NestedSymbolicAnsatz(periodic_chain(); x_boundary = Periodic(),
+                modes = (1, 3), ncells = 16, nq = 4)
+            θ_2 = T[0.5, 0.1, -0.2, 0.4, 0.05, -0.1, 0.15, -0.05]
+            m_2 = MethodOfLines(a_2, θ_2; gauge_check = false)
+            b_2step = integrate2_alloc(prob_2, m_2)
+            @test b_2step < (T === Float64 ? 5_000_000 : 2_500_000)
+        end
     end
 end
