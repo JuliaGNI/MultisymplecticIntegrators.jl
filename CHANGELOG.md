@@ -1630,8 +1630,8 @@ keeping.
     `TensorBSplineAnsatz` (`CoefficientRestriction`, `WeakInitialCondition`,
     `WeakInitialAndBoundaryConditions` with `:bspline` and `:lagrange` multipliers, and
     `HardConstraintLifting`), `CoMovingSplineAnsatz` (`CoefficientRestriction`), and `BoxScheme`,
-    while dense ansätze (`SymbolicAnsatz`, `NetworkAnsatz`, `SpatialELMAnsatz`,
-    `FixedBoundaryNetwork`) fall back to dense differentiation.
+    while dense ansätze (`SymbolicAnsatz`, `SpatialELMAnsatz`, `FixedBoundaryNetwork`) fall back
+    to dense differentiation.
   - `initsolver(::GeometricSolvers.Newton, ::SpaceTimeMethod, ...)` attaches
     `AutoSparse(AutoForwardDiff(); sparsity_detector = KnownJacobianSparsityDetector(P),
     coloring_algorithm = GreedyColoringAlgorithm())` when `newton.jacobian === nothing` across
