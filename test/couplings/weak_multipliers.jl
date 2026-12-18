@@ -70,8 +70,8 @@ function wave_run(::Type{T}; coupling = WeakInitialCondition(), x_boundary = Dir
 end
 
 """
-The bound of M1's spline arm on the largest energy error of its five steps, per precision, with the
-value this tree measures beside it: `3.47e-7` in `Float64`, at the arm's own `degree = (3, 3)` and
+The bound of M1 on the largest energy error of its five steps, per precision, with the value this
+tree measures beside it: `3.47e-7` in `Float64`, at `degree = (3, 3)` and
 `ncells = (2, 5)`, and `4.44e-5` in `Float32`, at `degree = 2` and `ncells = (2, 20)`. Measured on
 `arm64-apple-darwin27.0.0` (`apple-m4`), Julia 1.13.3, `--check-bounds=auto`, one BLAS thread; each
 bound is about `2.9` times its own measurement.

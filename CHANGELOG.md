@@ -32,7 +32,7 @@ keeping.
   from the zero-amplitude start `[0, 1, 2π]` (a step at `SINGULAR`) and on a
   `CoMovingSplineAnsatz` slab (a family without a round-off bound). `KNOWN_ISSUES.md` loses K38,
   K39, K43, K44, K47, K58, K59, K64, K72, K78, K100, K106, K107 and K180, which were about the
-  removed code alone, and K83, K99 and K104 lose their network clauses.
+  removed code alone, and K83, K91, K99, K101 and K104 lose their network clauses.
 
 - **`SineGordon.density` builds `L = ½(c v² − w²) − (1 − cos u)`, so the vacuum `u = v = w = 0`
   has zero energy.** It built `½(c v² − w²) + 1 + cos u`, whose vacuum has the energy density
