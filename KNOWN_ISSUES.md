@@ -1285,9 +1285,12 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   by a fixed window, with no derivation from the h² term of the error of a symmetric
   fourth-order method or from the error of the exact solution it compares against. A global
   error `h⁴ + 2e-5 h²`, an h² defect, gives the observed orders `3.966` and `3.872` on these
-  steps, which the window passes. The RK4 testset of the same file checks the data-derived
-  shrinking `|p₂ − 4 − (p₁ − 4)/4| ≤ 2r/ln 2 + |x̂| |p₁ − 4|/4` of the h² model
-  (`scripts/order_deviation_model.jl`); the rotating wave has an exact solution, so the same
-  check applies there with the reference term replaced by the round-off of the error norm.
+  steps, which the window passes. The RK4 testset of the same file checks the shrinking
+  `|p₂ − 4 − (p₁ − 4)/4| ≤ 2r/ln 2 + |x̂| |p₁ − 4|/4` of the h² model
+  (`scripts/order_deviation_model.jl`), where the reference allowance `2r/ln 2` admits the data
+  and covers, by assumption, the μh⁴ term and the error floor of the computed results, about
+  `1e-14` there. The rotating wave has an exact solution and no reference allowance, so the
+  same check there needs an allowance of its own for the error floor of its computed results,
+  not the round-off of the error norm: in the RK4 testset that floor is far above round-off.
 - kind: missing test
 - found: #153

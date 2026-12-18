@@ -481,14 +481,20 @@ keeping.
   with the modes 1 and 3, whose cubic term couples the two modes, runs to `t = 2` at
   `h = 0.1`, `0.05` and `0.025` against RK4 on the Euler–Lagrange equations of the same averaged
   density in `θ`, from the method's own start, at an eighth of the smallest step. The testset
-  asserts the reference's Richardson difference `r` below `1e-2` of the smallest error and the
-  shrinking of the order deviation that the h² term of a symmetric fourth-order error predicts:
-  `|p₂ − 4 − (p₁ − 4)/4| ≤ 2r/ln 2 + |x̂| |p₁ − 4|/4`, with `x̂ = κh₁²` from the first error ratio
-  and `|x̂| ≤ 1/2`, where the expansion holds; `scripts/order_deviation_model.jl` checks the
-  expansion. In `Float64` the errors in `θ` are `3.43e-7`, `2.15e-8` and `1.34e-9`, of observed
-  orders `3.998` and `3.9996`, and the check reads `1.3e-4 ≤ 3.9e-3`. The synthetic error
-  `h⁴ + 2e-4 h²`, which a window `4 ± 0.3` on each order passes, fails it. It runs in the `ansatz`
-  group.
+  asserts `r ≤ 1e-2`, the reference's Richardson difference relative to the smallest error, where
+  the reference is RK4 at the fixed step `h₃/8`; `|x̂| ≤ 1/2`, with `x̂ = κh₁²` from the first error
+  ratio, where the expansion holds; and the 4× shrinking of the order deviation that the h² term of
+  a symmetric fourth-order error predicts: `|p₂ − 4 − (p₁ − 4)/4| ≤ 2r/ln 2 + |x̂| |p₁ − 4|/4`. In
+  `Float64` the errors in `θ` are `3.43e-7`, `2.15e-8` and `1.34e-9`, of observed orders `3.998` and
+  `3.9996`, `r = 1.4e-3`, and the check reads `1.3e-4 ≤ 3.9e-3`. The tolerance that admits the data
+  is the reference allowance `2r/ln 2`; the model term `|x̂| |p₁ − 4|/4` bounds only the remainder
+  of the truncated κ series and is `9e-7` here. The check assumes, and does not test, that what the
+  model leaves out stays below the reference allowance: the μh⁴ term of the error, admitted up to
+  `|μ|h₁⁴ ≈ 0.016`, and the error floor of the computed results, about `1e-14`, admitted up to
+  `3.4e-12`. With a converged reference the unchanged method fails, so the reference step stays at
+  `h₃/8`. The check refuses an h² defect `C₄(h⁴ + c h²)` from `c = 2.4e-6`, which a window `4 ± 0.3`
+  on each order passes up to `c = 2.1e-4`. `scripts/order_deviation_model.jl` derives these bounds.
+  It runs in the `ansatz` group.
 
 - **`LowVariationalCoupling` gains `SpectralOperator` FFT Poisson solves, optional `Anderson`
   acceleration, and strided `diagnostics_every` in 1D1V, 2D2V, and 3D3V; `[compat]` `SimpleSplines`

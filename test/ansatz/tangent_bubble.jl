@@ -276,24 +276,29 @@ end
     # The cubic term β|u|²u couples the modes 1 and 3 of `Linear(4, 2)`, so the semi-discrete
     # equations in θ are nonlinear. The chain is linear in θ, Φ(x; θ) = F(x) θ, where the method
     # is the continuous Galerkin scheme of degree 2 in time on the two-point Gauss rule, of order 4,
-    # and symmetric: its global error is C₄h⁴ (1 + κh² + O(h⁴)) with κ = C₆/C₄. With x = κh₁²
-    # the observed orders of the step pairs (h₁, h₁/2) and (h₁/2, h₁/4) are p₁ = 4 + f(x) and
-    # p₂ = 4 + f(x/4), f(x) = log₂((1 + x)/(1 + x/4)) = 3x/(4 ln 2) + O(x²), so the model predicts
+    # and symmetric: its global error is C₄h⁴ (1 + κh² + μh⁴ + ⋯). In the truncated model μ = 0,
+    # with x = κh₁², the observed orders of the step pairs (h₁, h₁/2) and (h₁/2, h₁/4) are
+    # p₁ = 4 + f(x) and p₂ = 4 + f(x/4), f(x) = log₂((1 + x)/(1 + x/4)) = 3x/(4 ln 2) + O(x²), so
     # p₂ − 4 = (p₁ − 4)/4 to first order; the remainder f(x/4) − f(x)/4 = 45x²/(512 ln 2) + O(x³)
-    # lies below |x||p₁ − 4|/4 for |x| ≤ 1/2, by a factor 2.1 at small x and 1.8 at x = −1/2. The
-    # first error ratio ρ₁ = 16(1 + x)/(1 + x/4) gives x̂ = (16 − ρ₁)/(ρ₁/4 − 16), and the check
-    # asks |x̂| ≤ 1/2, where the expansion holds. An h² term in the error, an order 2 or a defect
-    # of the slab breaks the 4× shrinking, which a window on each order alone does not see.
+    # lies below the model term |x||p₁ − 4|/4 for |x| ≤ 1/2. The first error ratio
+    # ρ₁ = 16(1 + x)/(1 + x/4) gives x̂ = (16 − ρ₁)/(ρ₁/4 − 16), and the test asks |x̂| ≤ 1/2,
+    # where the expansion holds. Here the model term is 9e-7 and admits essentially nothing.
     # The reference is RK4 on the Euler–Lagrange equations M θ̈ = −Σ_r w_r [c² F′ᵣᵀF′ᵣθ +
     # m² FᵣᵀFᵣθ + β|uᵣ|² Fᵣᵀuᵣ] of the averaged density ½|v|² − ½c²|w|² − ½m²|u|² − ¼β|u|⁴,
     # with u = Fᵣθ, F′ᵣ = ∂ₓF(xᵣ) and M = Σ_r w_r FᵣᵀFᵣ on the nodes of the ansatz's rule, from the
-    # method's own start (θ⁰, θ̇⁰). Its step is an eighth of the smallest step, so its error is
-    # 8⁻⁴ of a fourth-order error of comparable constant; its Richardson difference r e₃ against
-    # the half step bounds it, and to first order it moves p₂ − p₁/4 by at most
-    # (17/16 + 17/1024) r/ln 2 < 2r/ln 2, below 0.03 for the r ≤ 1e-2 that the test asks; a
-    # reference of a lower order fails there. `scripts/order_deviation_model.jl` checks the
-    # expansion, the bound and the synthetic defect h⁴ + 2e-4 h², which the bound refuses and the
-    # window 4 ± 0.3 does not. Float64 alone resolves the errors of 1e-9.
+    # method's own start (θ⁰, θ̇⁰), at the fixed step h₃/8. Its Richardson difference r e₃ against
+    # the half step bounds its error, which moves p₂ − p₁/4 by at most (17/16 + 17/1024) r/ln 2 <
+    # 2r/ln 2 to first order; r ≤ 1e-2 refuses a reference of a lower order. The tolerance that
+    # admits the data is this reference allowance: r = 1.4e-3 gives 3.9e-3 against the measured
+    # 1.3e-4. The check assumes, and does not test, that what the model leaves out stays below
+    # the allowance: the μh⁴ term moves p₂ − p₁/4 by −45μh₁⁴/(256 ln 2), admitted up to
+    # |μ|h₁⁴ ≈ 0.016, and an error floor ε of the computed results moves it as the reference
+    # error does, admitted up to ε = 3.4e-12. The floor here is about 1e-14: with a converged
+    # reference the allowance falls below the 1e-5 that it causes, and the unchanged method fails,
+    # so the reference step stays at h₃/8. The check refuses an error C₄(h⁴ + c h²) from
+    # c = 2.4e-6, which the window 4 ± 0.3 passes up to c = 2.1e-4.
+    # `scripts/order_deviation_model.jl` derives these bounds. Float64 alone resolves the errors
+    # of 1e-9.
     problem(h) = PeriodicVectorWave.prototype_problem(timestep = h)
     ansatz = periodic_ansatz()
     θ0 = [0.6, 0, 0, 0.5, 0, 0, 0, 0]
