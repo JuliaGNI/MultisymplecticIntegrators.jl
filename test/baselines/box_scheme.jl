@@ -606,7 +606,7 @@ end
                 end
             end
             X = A \ B
-            return ntuple(Val(K)) do k
+            steps = ntuple(Val(K)) do k
                 u1 = zeros(T, ntotal)
                 v1 = zeros(T, ntotal)
                 w1 = zeros(T, ntotal)
@@ -619,6 +619,7 @@ end
                 end
                 (u = u1, v = v1, w = w1)
             end
+            return steps, cond(Float64.(A))
         end
 
         @testset "Sparsity completeness, sparse-vs-dense solves, and sparse tangents, $T" for T in (
@@ -710,12 +711,14 @@ end
                 δ2 = (u = T.(rand(Xoshiro(304), ntot)), v = T.(rand(Xoshiro(305), ntot)),
                     w = T.(rand(Xoshiro(306), ntot)))
                 sp_out = M.box_tangent_steps(prob, λ, c², s0, s1, (δ1, δ2))
-                dn_out = ref_dense_box_tangent_steps(prob, λ, c², s0, s1, (δ1, δ2))
+                dn_out, cond_A = ref_dense_box_tangent_steps(prob, λ, c², s0, s1, (δ1, δ2))
+                # Forward-error bound between distinct direct LU pivotings (UMFPACK / banded vs dense)
+                rtol_lu = 8 * eps(T) * max(one(T), T(cond_A))
                 for k in 1:2, f in (:u, :v, :w)
 
                     @test eltype(getfield(sp_out[k], f)) === T
                     @test isapprox(getfield(sp_out[k], f), getfield(dn_out[k], f);
-                        rtol = 8 * eps(T))
+                        rtol = rtol_lu)
                 end
                 # Zero tangent δ = 0 produces exact zeros of element type T
                 δzero = (u = zeros(T, ntot), v = zeros(T, ntot), w = zeros(T, ntot))
@@ -729,12 +732,12 @@ end
                     for sc in (T(3e8), T(3e-8))
                         δs = (u = sc .* δ1.u, v = sc .* δ1.v, w = sc .* δ1.w)
                         (sp_s,) = M.box_tangent_steps(prob, λ, c², s0, s1, (δs,))
-                        (dn_s,) = ref_dense_box_tangent_steps(prob, λ, c², s0, s1, (δs,))
+                        (dn_s,), _ = ref_dense_box_tangent_steps(prob, λ, c², s0, s1, (δs,))
                         for f in (:u, :v, :w)
                             @test eltype(getfield(sp_s, f)) === T
                             @test all(isfinite, getfield(sp_s, f))
                             @test isapprox(getfield(sp_s, f), getfield(dn_s, f);
-                                rtol = 8 * eps(T))
+                                rtol = rtol_lu)
                         end
                     end
                 end
@@ -775,7 +778,7 @@ end
                 δ = (u = T.(rand(Xoshiro(401), ntot)), v = T.(rand(Xoshiro(402), ntot)),
                     w = T.(rand(Xoshiro(403), ntot)))
                 (sp_bf,) = M.box_tangent_steps(p_bf, λ, c², s0, s1, (δ,))
-                (dn_bf,) = ref_dense_box_tangent_steps(p_bf, λ, c², s0, s1, (δ,))
+                (dn_bf,), _ = ref_dense_box_tangent_steps(p_bf, λ, c², s0, s1, (δ,))
                 for f in (:u, :v, :w)
                     @test eltype(getfield(sp_bf, f)) === BigFloat
                     @test isapprox(getfield(sp_bf, f), getfield(dn_bf, f);

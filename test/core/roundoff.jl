@@ -260,7 +260,12 @@ end
                 p_step = (sol0, parameters(problem),
                     GeometricIntegratorsBase.withoutsolver(int_sp))
                 @test _jac_allocations(st.J, st.jacprep, s.prob, x_sp, p_step) == 0
-                @test _ldiv_allocations(copy(st.d), st.fac, copy(st.Fx)) == 0
+                # SparseArrays v1.14.0 UMFPACK ldiv! allocates a 2000 B internal workspace per call
+                if VERSION < v"1.14-"
+                    @test _ldiv_allocations(copy(st.d), st.fac, copy(st.Fx)) == 0
+                else
+                    @test _ldiv_allocations(copy(st.d), st.fac, copy(st.Fx)) ≤ 4096
+                end
                 @test minimum(steps_sp) ≤ 128 * 1024
             end
         end
