@@ -2,11 +2,11 @@
 # on the four cases of the method of lines: the slab action against its definition, with its
 # anchor and its forcing; the rotating wave with its fourth order and its angular momentum; the
 # fourth order on the prototype's vector wave data against RK4; the prototype's vector wave data;
-# the Airy layer through the amplitude's zero; the kink, recorded;
-# the Pareto record with the slab Hessian; the round-off bound of a step; the two selections of
-# the derivatives; the guards, the velocity at the end of a step, the nesting of the bubble's tag,
-# the bubble's start and `reset!`; the record of a step against its status; the step equations of
-# a forced run at its own times; and the quality entry on the forced problem.
+# the Airy layer through the amplitude's zero; the kink, recorded; the Pareto record with the slab
+# Hessian; the round-off bound of a step; the two selections of the derivatives; the guards, the
+# velocity at the end of a step, the nesting of the bubble's tag, the bubble's start and `reset!`;
+# the record of a step against its status; the step equations of a forced run at its own times;
+# and the quality entry on the forced problem.
 
 using AbstractNeuralNetworks: Affine, DictionaryLayer, Linear, NestedSymbolicChain,
                               NeuralNetwork, PolynomialLayer, nested_symbolic_pr, params

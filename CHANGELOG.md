@@ -475,6 +475,7 @@ keeping.
   `1.84e4` of the slab Hessian `∂²S/∂(θₙ₊₁, a)²` of the first step; and the sine-Gordon kink, whose
   chord leaves the kink's manifold, the error `1.51e-7`. The docs page *The method of lines* holds
   `src/core/tangent_bubble.jl`.
+
 - **`test/ansatz/tangent_bubble.jl` measures the fourth order of `TangentBubbleMethod` on a
   nonlinear semi-discretisation.** The prototype's data of `PeriodicVectorWave` on `Linear(4, 2)`
   with the modes 1 and 3, whose cubic term couples the two modes, runs to `t = 2` at
