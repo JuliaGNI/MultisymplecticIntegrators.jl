@@ -1043,3 +1043,19 @@ end
         @test abs(u_bytes - (fs_nodes + fs_grid)) ≤ 32
     end
 end
+
+@testset "The parameter count of the chunked derivatives, T = $T" for T in (Float64, Float32)
+    # the indexed parameter views read θ unchecked, so a θ shorter than the ansatz's count of
+    # parameters is refused before any chunk
+    problem = pulse_problem(T)
+    ansatz = MovingAtomAnsatz(:gaussian; atoms = 1, nq = 32)
+    m = MethodOfLines(ansatz, T[0.5, 0.5, 0.14])
+    nodes, weights = MSI.nested_quadrature(ansatz, problem)
+    θ = T[0.5, 0.5]
+    @test_throws r"^DimensionMismatch: action_gradient!: θ has 2 entries and the moving-atom ansatz 3 parameters$" MSI.action_gradient!(
+        zeros(T, 2), m, problem, nodes, weights, θ, θ, θ, T(0.01), Val(1))
+    @test_throws r"^DimensionMismatch: velocity_gradient!: θ has 2 entries and the moving-atom ansatz 3 parameters$" MSI.velocity_gradient!(
+        zeros(T, 2), m, problem, nodes, weights, θ, θ, θ, zero(T))
+    @test_throws r"^DimensionMismatch: tangent_map!: θ has 2 entries and the moving-atom ansatz 3 parameters$" MSI.tangent_map!(
+        zeros(T, length(nodes), 2), ansatz, m.layout, nodes, θ, problem.xspan)
+end

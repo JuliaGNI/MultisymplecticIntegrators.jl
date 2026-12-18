@@ -1692,7 +1692,10 @@ keeping.
     an outer `ForwardDiff.Dual` already carries partials or under `RunningError`, and computing
     only `u` without a wasted spatial partial in `tangent_map!`), handling output-input aliasing
     by copying aliased source vectors before chunking and validating array shapes and 1-based
-    indexing at entry. `MovingAtomAnsatz` uses stack-allocated indexed parameter views
+    indexing at entry. The three gradient functions throw a `DimensionMismatch` for a `θ` whose
+    length differs from the parameter count of a moving-atom ansatz, and `field_state!` for an
+    ansatz whose component count differs from the problem's (both were a `BoundsError`).
+    `MovingAtomAnsatz` uses stack-allocated indexed parameter views
     (`ChunkActionParams`, `ChunkVelocityParams`, `ChunkTangentParams`) so warm `residual!`
     allocates `0 B` in `Float32` and `Float64` at both 96 and 384 nodes (down from 4 288 B for
     2-atom `:gaussian` and 800 B for `:breather` in `Float64` on base `5890184`).

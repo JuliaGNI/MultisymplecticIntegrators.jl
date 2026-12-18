@@ -1217,6 +1217,15 @@ end
     @test_throws DomainError state!(:forwarddiff)
 end
 
+# A vector over the storage of `data` that defines no `parent`.
+struct NoParentMolVec{T} <: AbstractVector{T}
+    data::Vector{T}
+end
+Base.size(v::NoParentMolVec) = size(v.data)
+Base.getindex(v::NoParentMolVec, i::Int) = v.data[i]
+Base.setindex!(v::NoParentMolVec, x, i::Int) = (v.data[i] = x)
+Base.IndexStyle(::Type{<:NoParentMolVec}) = Base.IndexLinear()
+
 @testset "Chunked action_gradient!, velocity_gradient!, and tangent_map! across nθ" begin
     # Build precision-independent ansätze once so SymbolicNeuralNetworks compiles each chain once.
     ansatz0_map = Dict(
@@ -1434,6 +1443,17 @@ end
                 MSI.velocity_gradient!(view(buf_v, 3:(nθ + 2)), m, prob, nodes, weights,
                     θ0, θa, view(buf_v, 1:nθ), tm)
                 @test agrees(view(buf_v, 3:(nθ + 2)), refv, 8 * eps(T))
+
+                # An output wrapper without `parent` over the storage of an input counts as
+                # aliased
+                g_np = NoParentMolVec(copy(θ̇))
+                MSI.velocity_gradient!(g_np, m, prob, nodes, weights, θ0, θa, g_np.data, tm)
+                @test agrees(g_np.data, refv, 8 * eps(T))
+                ga_np = NoParentMolVec(copy(θa))
+                MSI.action_gradient!(
+                    ga_np, m, prob, nodes, weights, θ0, ga_np.data, θb, tm,
+                    Val(1))
+                @test agrees(ga_np.data, ref1, 8 * eps(T))
 
                 # g = view(buf, 3:12) overlaps θ0 = view(buf, 1:10) under a positional anchor on
                 # every parameter: chunk 1 writes g[7:8], which is θ0[9:10], and chunk 2 reads
@@ -1811,6 +1831,19 @@ Base.IndexStyle(::Type{<:ZeroBasedMolVec}) = Base.IndexLinear()
             copy(u), copy(u), copy(u), m, prob, nodes, θ, θ, bad_embed)
         @test_throws r"^ArgumentError: offset arrays are not supported" MSI.field_state!(
             copy(u), copy(u), copy(u), m, prob, nodes, zb, θ)
+        # a chain of two outputs on a problem of one component, uncached and cached
+        for deriv in (:forwarddiff, :symbolic)
+            a2 = NestedSymbolicAnsatz(
+                NestedSymbolicChain(Linear(1, 2)); x_boundary = Free(),
+                ncells = 3, nq = 2, derivatives = deriv)
+            m2 = MethodOfLines(a2, T[0.3, 0.7]; gauge_check = false)
+            x2 = T[0.4]
+            for e2 in (nothing, MSI.spatial_embeddings(T, a2, x2, prob.xspan))
+                @test_throws r"^DimensionMismatch: field_state!: the ansatz has 2 components and the problem 1$" MSI.field_state!(
+                    zeros(T, 1), zeros(T, 1), zeros(T, 1), m2, prob, x2, T[0.3, 0.7],
+                    T[0.1, 0.2], e2)
+            end
+        end
 
         # update! checks x before mutating scratch/state; _residual_scratch does not resize on wrong len
         int = GeometricIntegrator(prob, m)

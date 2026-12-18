@@ -228,7 +228,8 @@ end
         lo_a < lo_b + UInt(sizeof(b)) && lo_b < lo_a + UInt(sizeof(a))
     end
 end
-@inline _arrays_overlap(a, b) = a === b
+# A root that is not an `Array` hides its storage, so it may alias anything.
+@inline _arrays_overlap(a, b) = true
 @inline function _might_alias(a::AbstractArray, b::AbstractArray)
     return _arrays_overlap(_root_parent(a), _root_parent(b))
 end
@@ -245,6 +246,16 @@ end
 
 @inline _ansatz_components(a::NestedSymbolicAnsatz) = output_dimension(a.chain)
 @inline _ansatz_components(::MovingAtomAnsatz) = 1
+
+# The parameter count of a moving-atom ansatz, whose indexed parameter views read `θ` unchecked.
+@inline _check_parameter_count(::NestedSymbolicAnsatz, ::Int, ::String) = nothing
+@inline function _check_parameter_count(a::MovingAtomAnsatz, nθ::Int, name::String)
+    n = atom_parameters(a)
+    nθ == n ||
+        throw(DimensionMismatch(
+            "$(name): θ has $(nθ) entries and the moving-atom ansatz $(n) parameters"))
+    return nothing
+end
 
 @inline _check_embeddings(::Nothing, ::Any, ::Int) = nothing
 @inline _check_embeddings(::SpatialEmbeddings, ::MovingAtomAnsatz, ::Int) = nothing
@@ -782,6 +793,7 @@ function action_gradient!(g::AbstractVector, method::MethodOfLines,
     length(nodes) == length(weights) ||
         throw(DimensionMismatch(
             "action_gradient!: nodes has length $(length(nodes)), weights $(length(weights))"))
+    _check_parameter_count(ansatz(method), nθ, "action_gradient!")
     _check_embeddings(embed, ansatz(method), length(nodes))
     nθ == 0 && return g
     S = promote_type(eltype(θa), eltype(θb), T)
@@ -893,6 +905,7 @@ function velocity_gradient!(g::AbstractVector, method::MethodOfLines,
     length(nodes) == length(weights) ||
         throw(DimensionMismatch(
             "velocity_gradient!: nodes has length $(length(nodes)), weights $(length(weights))"))
+    _check_parameter_count(ansatz(method), nθ, "velocity_gradient!")
     _check_embeddings(embed, ansatz(method), length(nodes))
     nθ == 0 && return g
     S = promote_type(eltype(θ), eltype(θ̇), T)
@@ -1022,6 +1035,7 @@ function tangent_map!(J::AbstractMatrix, a::ForwardDiffAnsatz, layout,
     size(J) == (D * n, nθ) ||
         throw(DimensionMismatch(
             "tangent_map!: J has size $(size(J)), expected ($(D * n), $(nθ))"))
+    _check_parameter_count(a, nθ, "tangent_map!")
     _check_embeddings(embed, a, n)
     nθ == 0 && return J
     cap = _action_chunk_cap(S)
@@ -1176,6 +1190,10 @@ function field_state!(u::AbstractVector, v::AbstractVector, w::AbstractVector,
     Base.require_one_based_indexing(u, v, w, points, θ, θ̇)
     a = ansatz(method)
     n = length(points)
+    _ansatz_components(a) == components(problem) ||
+        throw(DimensionMismatch(
+            "field_state!: the ansatz has $(_ansatz_components(a)) components and the " *
+            "problem $(components(problem))"))
     expected = components(problem) * n
     (length(u) == expected && length(v) == expected && length(w) == expected) ||
         throw(DimensionMismatch(
