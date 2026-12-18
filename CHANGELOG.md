@@ -424,6 +424,52 @@ keeping.
     returns empty `Vector{T}()` histories while keeping the final particle state and `phi_coeffs`
     identical to `diagnostics_every = 1`.
 
+- **`WarpedSplineAnsatz`, `MovingAtomAnsatz`, `ZoomComposedAnsatz`, `:symbolic` kernel parity,
+  and VFTT overlap-inertia scaling in the Wave, Klein–Gordon, Transport & Separable PDE physics
+  benchmark suite (`scripts/spectral_oracles.jl`, `scripts/physics_diagnostics.jl`,
+  `scripts/nonvlasov_benchmark.jl`, `scripts/README.md`).**
+  Extends the spectral oracles, step-map diagnostics, and benchmark driver across the Wave 2b
+  methods:
+  - `scripts/spectral_oracles.jl` adds `yoshida4_dirichlet_2d`, a 2+1D homogeneous Dirichlet
+    Yoshida-4 DST-I spectral reference integrator with an optional separable harmonic trap
+    `V(x, y) = m² + Σ_μ (ω_μ² (x_μ − x̄_μ)² − c ω_μ)` matching
+    `SeparableLagrangianPDEProblem(; x_boundary = Dirichlet(), trap)`.
+    `selfcheck_spectral_oracles()` adds a 2D Dirichlet Klein–Gordon standing-mode fourth-order
+    convergence check (`< 1e-7`) and a trapped (`trap = (0.0, 4.0)`) `O(1)` (`> 0.1`) negative
+    control.
+  - `scripts/physics_diagnostics.jl` adds `warped_spline_diagnostics` (physical vs. mesh-inertia
+    energy, warp Jacobian range `min_J`/`max_J`, and `J`-weighted B-spline mass conditioning),
+    `moving_atom_diagnostics` (`atom_mass` conditioning and `atom_amplitude` collapse indicator),
+    `zoom_physics_diagnostics` (physical vs. warp-inertia energy, raw and equilibrated
+    `zoom_mass_matrix` conditioning, and normal-manifold residual `R_perp`), and `zoom_step_map`
+    (with `RunningError`-bounded `vftt_step!` or explicit tight options), and extends
+    `slab_step_map` to `WarpedSplineAnsatz` with `CoefficientRestriction()`.
+    `selfcheck_physics_diagnostics()` adds checks 8–10 covering `WarpedSplineAnsatz`
+    `slab_step_map` (`symplecticity_defect < 1e-10` at `eps_fd = 4e-4`,
+    `time_reversibility_defect < 1e-11`), `MovingAtomAnsatz(:breather)` `mol_step_map`
+    (`symplecticity_defect < 1e-8` at `eps_fd = 1e-4`, `time_reversibility_defect < 1e-11`), and
+    `ZoomComposedAnsatz` `zoom_step_map` (`symplecticity_defect < 1e-8` at `eps_fd = 1e-4`,
+    `time_reversibility_defect < 1e-11`, plus non-zero warp-inertia energy separation), each with
+    a damped-map (`0.95 .* p1`) negative control (`> 1e-2` on both defects).
+  - `scripts/nonvlasov_benchmark.jl` adds five benchmark tags (29 cases total): `--tag wave2_warped`
+    (8 cases covering `Periodic` and `Dirichlet` warps, `TangentAdjoint()` vs.
+    `CoefficientRestriction()` on two-peak `LinearTransport`, `SineGordon`, `LinearLayer`,
+    nonlinear `VectorWave`, and a 10-step default-vs-`1e-14` reversibility audit),
+    `--tag wave2_atoms` (8 cases covering periodic 2-packet `Wave`, an `expected = :unconverged`
+    atom-overlap singularity case detected by `atom_mass`, `SineGordon` breather convergence and
+    anchored vs. unanchored zero-crossing, 1D periodic φ⁴ against a Yoshida-4 oracle, and a
+    10-step reversibility audit), `--tag wave2_zoom` (6 cases comparing 1+1D Dirichlet and 2+1D
+    trapped φ⁴ `ZoomComposedAnsatz` against static sine controls and DST-I Yoshida-4 oracles,
+    plus a 10-step reversibility audit), `--tag wave2_symbolic` (4 cases verifying
+    `NestedSymbolicAnsatz` with `derivatives = :symbolic` parity `parity_max_diff_vs_fd` against
+    `:forwarddiff` across `SineGordon`, `PeriodicVectorWave`, and `LinearLayer`, plus a 20-step
+    reversibility audit), and `--tag wave2_vftt_overlap` (3 cases for `d ∈ (2, 4, 6)` testing
+    overlap inertia scaling `ε_d = 1e-4 (L w / √(2π))^d`, which uses the small-width limit
+    `L w / √(2π)` of the 1D periodic-Gaussian overlap per axis; the exact overlap is `L e^{-a} I₀(a)`
+    with `a = 1/w²`, 1.6 % larger per axis at `w = 0.35`).
+  - `scripts/README.md` documents `yoshida4_dirichlet_2d`, the new diagnostics and step-map
+    extractors, and all five `wave2_*` tags.
+
 - **`WarpedSplineAnsatz`, a spline slab on a moving coordinate warp, and its coupling
   `TangentAdjoint`.** The field is `u(t̂, Φ(t̂, ξ)) = ∑ c_{k,j} φ_k(t̂) B_j(ξ)` on the reference
   B-spline basis of `CoMovingSplineAnsatz`, with the warp `Φ(t̂, ξ) = ξ + ∑ g_m(t̂) ψ_m(ξ)`: a
