@@ -530,8 +530,8 @@ function kvh_gradient!(g::AbstractVector, basis::KvHBasis{T}, z::AbstractVector,
 end
 
 function kvh_gradient!(g::AbstractVector, basis::KvHBasis{T}, z::AbstractVector,
-        E::AbstractMatrix{<:Complex}) where {T}
-    S = promote_type(T, real(eltype(z)), real(eltype(E)))
+        E::AbstractMatrix{Complex{T}}) where {T}
+    S = promote_type(T, real(eltype(z)))
     work = _KvHWorkspace{S}(basis.Nx, basis.Nv)
     return kvh_gradient!(g, basis, z, E, work)
 end

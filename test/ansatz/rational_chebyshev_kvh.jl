@@ -830,6 +830,17 @@ Base.setindex!(m::ZeroBasedKvHMat, x, i::Int, j::Int) = (m.data[i + 1, j + 1] = 
             Matrix{ComplexF32}(undef, 4, 4), basis64, 0.5)
         @test_throws r"^ArgumentError: the KvH workspace element type Float32 would narrow Float64$" M._kvh_modes!(
             work32, basis64, E64)
+        # A phase matrix in another precision than the basis has no allocating method, so a
+        # Float32 gradient buffer never receives values computed in Float64.
+        g_keep = fill(7.0f0, length(z32))
+        err_E = try
+            M.kvh_gradient!(g_keep, basis32, z32, E64)
+            nothing
+        catch e
+            e
+        end
+        @test err_E isa MethodError && err_E.f === M.kvh_gradient!
+        @test all(==(7.0f0), g_keep)
 
         # Float64 basis with Float32 or Int state promotes to Float64 without narrowing or InexactError.
         z0_64 = M.kvh_initial_state(basis64, prob64)
