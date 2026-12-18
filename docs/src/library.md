@@ -8,19 +8,20 @@ The abstract types, the weak form, the slab core with its integrator shell, and 
 baseline.
 
 The manual is split by source layer, so that no generated page grows without bound: this page holds
-`methods.jl`, `core/` but for `core/roundoff.jl` and `core/method_of_lines.jl`, and `baselines/`;
+`methods.jl`, `core/` but for `core/roundoff.jl`, `core/method_of_lines.jl` and
+`core/tangent_bubble.jl`, and `baselines/`;
 the page *The round-off bound* holds `core/roundoff.jl`; the page *The ansatz families* holds
 `ansatz/` except `ansatz/rational_chebyshev_kvh.jl`, which *The Koopman–van Hove wavefunction*
 holds, `ansatz/variational_ftt.jl`, which *The variational functional tensor train* holds,
 `ansatz/zoom_composed.jl`, which *The zoom-composed ansatz* holds, `ansatz/spatial_elm.jl`, which
 *The spatial ELM ansatz* holds, `ansatz/warped_spline.jl`, `ansatz/nested_symbolic.jl` and
 `ansatz/moving_atoms.jl`; *The warped spline ansatz* holds `ansatz/warped_spline.jl` and
-`couplings/tangent_adjoint.jl`; *The method of lines* holds `ansatz/nested_symbolic.jl` and
-`core/method_of_lines.jl`; *The moving-atom ansatz* holds `ansatz/moving_atoms.jl`; *Couplings and
-initial guesses* holds `couplings/` except `couplings/tangent_adjoint.jl`, and `initial_guess/`; and
-*Example problems and diagnostics* holds the problem layer, `diagnostics.jl`, the submodules of the
-five example problems and the figures. The page *The slab seam* says how the parts of the slab
-integrator fit together.
+`couplings/tangent_adjoint.jl`; *The method of lines* holds `ansatz/nested_symbolic.jl`,
+`core/method_of_lines.jl` and `core/tangent_bubble.jl`; *The moving-atom ansatz* holds
+`ansatz/moving_atoms.jl`; *Couplings and initial guesses* holds `couplings/` except
+`couplings/tangent_adjoint.jl`, and `initial_guess/`; and *Example problems and diagnostics* holds
+the problem layer, `diagnostics.jl`, the submodules of the five example problems and the figures.
+The page *The slab seam* says how the parts of the slab integrator fit together.
 
 Each block that documents the top-level module names the source files of its layer, and Documenter
 matches a file by the end of its path, so a source file that no block names leaves its docstrings

@@ -448,6 +448,34 @@ keeping.
 
 ### New Features
 
+- **`TangentBubbleMethod`, the slab of a nested symbolic chain with a tangent-space Legendre
+  bubble.** `TangentBubbleMethod(ansatz::NestedSymbolicAnsatz, θ⁰; μ = 0, anchor = :kinetic,
+  gauge_check = true)` steps the chain between two parameter sets: the field of a step is the
+  chord `(1 − τ) Φ(x; θₙ) + τ Φ(x; θₙ₊₁)` plus the bubble `τ(1 − τ) ∂Φ/∂θ(x; θₙ) a`, whose
+  amplitudes `a` are unknowns of the step beside `θₙ₊₁`. Its action integrates the density, and a
+  forcing at the two times `tₙ + h τ_q`, over two Gauss nodes in `τ`, with `MethodOfLines`' kinetic
+  anchor on `θ̇(τ) = (θₙ₊₁ − θₙ + (1 − 2τ) a)/h`, so that the anchor reaches the amplitudes; a step
+  solves `∂S/∂θₙ + pₙ = 0`, `∂S/∂a = 0` and sets `pₙ₊₁ = ∂S/∂θₙ₊₁`. The start, the checks, the
+  derivative selection of the ansatz, the solver, its options, the round-off bound
+  (`has_roundoff_bound` answers `true`) and the step status are those of the `MethodOfLines` of
+  the same arguments, which the method holds; in this constructor, `anchor = :positional` and
+  every other anchor throw an `ArgumentError`, and so does a `MethodOfLines` of another anchor in
+  `TangentBubbleMethod(lines)`. `slab_action` throws an `ArgumentError` for amplitudes of another
+  length than `θₙ`. The solution's `v` is the slab's velocity at the end of the step,
+  `[Φ(θₙ₊₁) − Φ(θₙ) − b]/h`, and the trace is the slab's state at `τ = ½` with the amplitudes as
+  `a`, which `energy_error(problem, method::TangentBubbleMethod, traces)` and `noether_charge` read.
+  On a chain linear in its parameters the method is the two-point Gauss continuous Galerkin scheme
+  of degree 2 in time, of order 4. In `Float64`, the rotating wave of `PeriodicVectorWave` on
+  `Linear(4, 2)` has the relative `L²` errors `1.573e-8`, `9.834e-10` and `6.149e-11` at `t = 2` for
+  `h = 0.05`, `0.025` and `0.0125`, of observed orders `3.9998` and `3.9995`, the energy deviation
+  `4.0e-13` and the drift `5.9e-15 |J₀|` of the discrete angular momentum `pₙ · G θₙ`; the
+  prototype's vector wave data the energy deviation `4.13e-5` and the symplecticity defect `6.8e-12`
+  of the first step; the Airy layer of `LinearLayer` (`μ = 5e-2`, 20 steps through `cos 4t = 0`) the
+  error `9.12e-4`, the energy deviation `3.28e-3`, the defect `1.19e-9` and the condition number
+  `1.84e4` of the slab Hessian `∂²S/∂(θₙ₊₁, a)²` of the first step; and the sine-Gordon kink, whose
+  chord leaves the kink's manifold, the error `1.51e-7`. The docs page *The method of lines* holds
+  `src/core/tangent_bubble.jl`.
+
 - **`LowVariationalCoupling` gains `SpectralOperator` FFT Poisson solves, optional `Anderson`
   acceleration, and strided `diagnostics_every` in 1D1V, 2D2V, and 3D3V; `[compat]` `SimpleSplines`
   is raised to `"0.7, 0.8"`.**
@@ -1590,7 +1618,7 @@ keeping.
 - **Every method type of the package keeps the contract of `GeometricBase.AbstractMethod`, and a
   test checks it.** `test/quality/interface.jl`, in the `quality` group, asserts that
   `GeometricBase.interface_violations` finds no entry on one instance of each concrete method type
-  the package owns: the thirteen methods of the inference and JET checks at `Float64` and `D = 1`,
+  the package owns: every method of the inference and JET checks at `Float64` and `D = 1`,
   the B-spline ansatz under the coefficient restriction with `linear_solver = true`,
   `LevenbergMarquardt(variable_projection = true)`, and `T()` of each owned type with a
   constructor of no argument, which are `BoxScheme` and `LevenbergMarquardt`. The methods are

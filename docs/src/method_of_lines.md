@@ -18,10 +18,19 @@ chain. Its momentum `p = ∂L̄/∂θ̇` starts from the least-squares fit of th
 rank-deficient at the initial parameters.
 [`fit_parameters`](@ref) fits the initial parameters to the problem's initial data.
 
+[`TangentBubbleMethod`](@ref) takes the same chain, start and kinetic anchor, and integrates a
+slab between `θₙ` and `θₙ₊₁` instead: the chord of the field between the two parameter sets plus
+the bubble `τ(1 − τ) ∂u/∂θ(x; θₙ) a` in time, whose amplitudes `a` are unknowns of the step. Its
+action integrates the density over two Gauss nodes in `τ`, with the kinetic anchor on the
+parameters' velocity `θ̇(τ) = (θₙ₊₁ − θₙ + (1 − 2τ) a)/h`, which reaches the amplitudes. On a
+chain that is linear in its parameters it is the continuous Galerkin method of degree 2 in time,
+of order 4.
+
 ```@autodocs
 Modules = [MultisymplecticIntegrators]
 Pages = [
     "src/ansatz/nested_symbolic.jl",
-    "src/core/method_of_lines.jl"
+    "src/core/method_of_lines.jl",
+    "src/core/tangent_bubble.jl"
 ]
 ```
