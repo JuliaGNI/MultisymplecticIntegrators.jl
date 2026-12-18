@@ -87,14 +87,14 @@ function LowVariationalCoupling(
     return LowVariationalCoupling(; scheme, tol, max_iterations)
 end
 
-function LowVariationalCoupling(
+Base.@constprop :aggressive function LowVariationalCoupling(
         scheme::Symbol, tol::Union{Nothing, Real}, max_iterations::Integer,
         anderson::Integer, diagnostics_every::Integer)
     return LowVariationalCoupling(;
         scheme, tol, max_iterations, anderson, diagnostics_every)
 end
 
-function LowVariationalCoupling(; scheme::Symbol = :midpoint,
+Base.@constprop :aggressive function LowVariationalCoupling(; scheme::Symbol = :midpoint,
         tol::Union{Nothing, Real} = nothing, max_iterations::Integer = 40,
         anderson::Integer = 0, diagnostics_every::Integer = 1)
     (scheme === :midpoint || scheme === :energy_conserving || scheme === :gauss4) ||
