@@ -475,6 +475,14 @@ keeping.
   `1.84e4` of the slab Hessian `∂²S/∂(θₙ₊₁, a)²` of the first step; and the sine-Gordon kink, whose
   chord leaves the kink's manifold, the error `1.51e-7`. The docs page *The method of lines* holds
   `src/core/tangent_bubble.jl`.
+- **`test/ansatz/tangent_bubble.jl` measures the fourth order of `TangentBubbleMethod` on a
+  nonlinear semi-discretisation.** The prototype's data of `PeriodicVectorWave` on `Linear(4, 2)`
+  with the modes 1 and 3, whose cubic term couples the two modes, runs to `t = 2` at
+  `h = 0.1`, `0.05` and `0.025` against RK4 on the Euler–Lagrange equations of the same averaged
+  density in `θ`, from the method's own start, at an eighth of the smallest step. The testset
+  asserts the reference's Richardson difference below `1e-2` of the smallest error and the
+  observed orders within `4 ± 0.3`; in `Float64` the errors in `θ` are `3.43e-7`, `2.15e-8` and
+  `1.34e-9`, of observed orders `3.998` and `3.9996`. It runs in the `ansatz` group.
 
 - **`LowVariationalCoupling` gains `SpectralOperator` FFT Poisson solves, optional `Anderson`
   acceleration, and strided `diagnostics_every` in 1D1V, 2D2V, and 3D3V; `[compat]` `SimpleSplines`
