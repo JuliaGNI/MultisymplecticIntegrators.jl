@@ -26,6 +26,24 @@ keeping.
   error rises from `6.73e-4` to `6.92e-3` with the same run. The periodic testset of
   `test/problems/space_dependent_and_periodic.jl` keeps its bound `2e-3`.
 
+- **The package runs on SimpleSplines 0.9.** The bound is `SimpleSplines = "0.9"`, in
+  `Project.toml` and in `scripts/Project.toml`; 0.4, 0.5 and 0.6 are no longer accepted. The bound
+  supersedes the `"0.4, 0.5, 0.6"` of the entries *Compat only: the bounds admit the latest
+  releases of the dependencies* and *`SimpleSplines` 0.4 is the floor, from 0.3.5, and the known
+  issue K114 is closed*, and of the scripts bound in the entry *The package runs on
+  GeometricIntegratorsBase 0.8, and SimpleSolvers is no longer a dependency*. The `GeometricBase`
+  floor rises from `"0.15.5"` to `"0.15.7"` in both, because SimpleSplines 0.9 requires 0.15.7,
+  and the floors 0.15.5 and 0.9.0 do not resolve together. The breaking changes of SimpleSplines
+  0.7, 0.8 and 0.9 change nothing the package, its tests, its docs or its scripts name or call:
+  it names neither `CirculantMass` nor `SpectralOperator`, takes no derivative basis or lazy `b'`,
+  calls no `grid`, and asks a 1D basis for `nbasis` and never for its `length`, `size` or `axes`.
+  The periodic mass solve changed inside SimpleSplines: the quadrature of a periodic
+  `TensorBSplineAnsatz` on a uniform mesh holds a `CirculantMass`, which 0.7 rebuilt on a
+  `SpectralOperator`, and every `FitTo` projection and every L² projection of such an ansatz solves
+  through it, and gives the same coefficients. `nbasis` is now GeometricBase's generic function,
+  which SimpleSplines 0.9 extends; the package imports it and adds no method. No source changes,
+  and results do not change.
+
 - **The package runs on GeometricIntegratorsBase 0.8, and SimpleSolvers is no longer a
   dependency.** The bounds are `GeometricIntegratorsBase = "0.8"`, `GeometricSolutions = "0.7.4"`,
   `GeometricEquations = "0.21.9"` and `GeometricSolvers = "0.1.10"`, because `init` of
@@ -396,6 +414,33 @@ keeping.
   keeps its own in its work buffers. Both are internal API.
 
 ### New Features
+
+- **`LowVariationalCoupling` gains `SpectralOperator` FFT Poisson solves, optional `Anderson`
+  acceleration, and strided `diagnostics_every` in 1D1V, 2D2V, and 3D3V; `[compat]` `SimpleSplines`
+  is raised to `"0.7, 0.8"`.**
+  - `Project.toml` updates `[compat]` `SimpleSplines` to `"0.7, 0.8"` (superseding `"0.4, 0.5, 0.6"`
+    in the earlier `SimpleSplines` 0.4 entry) and `MultisymplecticIntegrators` imports
+    `SpectralOperator` from `SimpleSplines`.
+  - On uniform periodic grids (`UniformMesh` on every spatial axis) with `Float32` or `Float64`,
+    the 1D, 2D, and 3D Low variational Poisson solves and Gauss-residual evaluations dispatch to
+    zero-allocation `SimpleSplines.SpectralOperator` RFFT operators built from exact real symmetric
+    circulant DFT eigenvalues over the full periodic first column (setting each axis's constant
+    stiffness mode to zero per axis so high-aspect-ratio boxes retain long-axis physical modes).
+    Non-uniform `GeneralMesh` axes (including mixed uniform/non-uniform 2D/3D meshes) and 1D
+    `BigFloat` continue to use the dense Bunch–Kaufman and Kronecker eigenbasis solvers.
+  - `LowVariationalCoupling` accepts `anderson::Integer = 0` and `diagnostics_every::Integer = 1`
+    (refusing `Bool`, negative integers, and values above `typemax(Int)` with `ArgumentError`),
+    while existing 3-argument positional and keyword calls keep defaults `anderson = 0` and
+    `diagnostics_every = 1`.
+  - `anderson = 0` runs the existing plain Picard loop unchanged; `anderson ≥ 1` accelerates the
+    displacement fixed-point system across all three dimensions (including `B0 ≠ 0` in 2D) and all
+    three schemes (`:midpoint`, `:energy_conserving`, `:gauss4`) using a `GeometricSolvers.Anderson`
+    solver initialized once per `integrate` call and reused across steps.
+  - `diagnostics_every = k ≥ 1` records step `0`, every multiple of `k`, and the final step
+    `nsteps`, skipping residual products, post-step diagnostic Poisson solves in `:midpoint` and
+    `:gauss4`, and kinetic/momentum reductions on non-diagnostic steps. `diagnostics_every = 0`
+    returns empty `Vector{T}()` histories while keeping the final particle state and `phi_coeffs`
+    identical to `diagnostics_every = 1`.
 
 - **`WarpedSplineAnsatz`, `MovingAtomAnsatz`, `ZoomComposedAnsatz`, `:symbolic` kernel parity,
   and VFTT overlap-inertia scaling in the Wave, Klein–Gordon, Transport & Separable PDE physics
@@ -874,6 +919,26 @@ keeping.
   `t = 15`) the relative energy drift of the four couplings is between `7.3e-5` and `2.8e-4`, and
   the electric energy is within `0.019` (relative 2-norm) of a Fourier–Fourier Strang-splitting
   reference.
+- **2D2V and 3D3V Fourier-field particle integrators with no phase-space grid
+  (`GeneratingFunctionVlasovAnsatz(; modes)`, `sample_particles` and `integrate` on a
+  `LowVlasov2DProblem` or a `LowVlasov3DProblem`).** `ComposedFlowMapVlasov` and
+  `PoincareGeneratingVlasov(order = 2)` run on a `LowVlasov2DProblem` with `B0 == 0` and on a
+  `LowVlasov3DProblem`, on the potential `Σ_m a_m cos(k_m · (x - x_a)) + b_m sin(k_m · (x - x_a))`
+  of integer wavevector modes. The ansatz takes the new keyword `modes`, a vector of integer
+  tuples in the order of the coefficients; `nmodes` and `modes` both default to `nothing`, a 1D
+  problem still takes six modes by default, and a problem in `d > 1` takes the half ball `|m|² ≤ 4`
+  (6 modes in 2D, 16 in 3D). The `HaltonSampler` places `2^d` velocity reflections of each base
+  node, so `N = 2^d npairs`, and for an `f₀` that is even in each velocity component about
+  `v_c = 0` the initial momentum cancels in each component up to rounding;
+  `positions` and `velocities` are `d × N` matrices and `momentum` a `d × (nsteps + 1)` matrix. A
+  2D problem with `B0 != 0`, `order = 4`, `nmodes` in `d > 1`, modes of the wrong length, a zero,
+  repeated or opposite mode, both keywords together and a `QuietStartSampler` in `d > 1` are
+  refused with an `ArgumentError`; `Type2GeneratingVlasov` has no method there. On oblique Landau
+  damping with `|k| = 0.5` and `alpha = 0.25`, the electric energy per unit volume is within
+  `0.039` (2D, 6000 particles, default modes, to `t = 12`) and `0.066` (3D, 8640 particles, 8
+  modes, to `t = 10`) (relative 2-norm) of the 1D Strang-splitting reference. The
+  particle-independent memory of one 3D step stays below the 64 KiB that a test allows, where a
+  grid of 8 points per phase-space dimension takes 2 MiB.
 - **2+1D (`t + x + v`) fibred variational slab for linearised split-parity Vlasov–Poisson
   (`FibredLagrangianProblem`, `LinearisedParityVlasov`, `FibredSpaceTimeAnsatz`,
   `FibredSchurCoupling`, `resonant_velocity_mesh`, `vspan`).** Implements periodic-in-`x` ×
@@ -1721,6 +1786,41 @@ keeping.
     `misfit_gradient!` call `evaluate_value_gradient_at!`, with `0` JET reports in `Float32` and
     `Float64` and `0 B` warm allocation on both kernels, `residual!`, and every call site except
     `fit!(::PINNTraining)`'s pre-loop batch-gradient buffer.
+- **`MethodOfLines` uses chunked `ForwardDiff` differentiation, cached spatial embeddings, and
+  preallocated per-step scratch buffers (updates K147).**
+  - `action_gradient!`, `velocity_gradient!`, and `tangent_map!(J, ::ForwardDiffAnsatz, ...)`
+    propagate up to 8 parameter partials per pass (`Val(8)`, `Val(4)`, `Val(2)`, `Val(1)`) while
+    preserving the tag order `ExtTag < GradientTag < StateTag` (keeping inner chunk width 1 when
+    an outer `ForwardDiff.Dual` already carries partials or under `RunningError`, and computing
+    only `u` without a wasted spatial partial in `tangent_map!`), handling output-input aliasing
+    by copying aliased source vectors before chunking and validating array shapes and 1-based
+    indexing at entry. The three gradient functions throw a `DimensionMismatch` for a `θ` whose
+    length differs from the parameter count of a moving-atom ansatz, and `field_state!` for an
+    ansatz whose component count differs from the problem's (both were a `BoundsError`).
+    `MovingAtomAnsatz` uses stack-allocated indexed parameter views
+    (`ChunkActionParams`, `ChunkVelocityParams`, `ChunkTangentParams`) so warm `residual!`
+    allocates `0 B` in `Float32` and `Float64` at both 96 and 384 nodes (down from 4 288 B for
+    2-atom `:gaussian` and 800 B for `:breather` in `Float64` on base `5890184`).
+  - `SpatialEmbeddings{ST}` precomputes static `(input, slope, B, B′)` tables on
+    `MethodOfLinesCache{ST}` at the quadrature nodes and output grid for `NestedSymbolicAnsatz`
+    (`Free()`, `Dirichlet()`, `Periodic()`), keeping `MethodOfLinesCache{ST}` a 1-parameter
+    concrete struct. `nested_input(::Periodic, ...)` computes `(s, c) = sincos(k * φ)` once per
+    mode. `residual!` falls back to uncached embeddings when the element type carries
+    `RunningError` and `Cache{RunningError{T}}` leaves its embedding tables empty, preserving full
+    round-off propagation through `cos`, `sin`, and the Dirichlet bubble.
+  - `_node_state` returns `NTuple{D, S}` for `D ∈ (1, 2, 3)` (with a preallocated buffer fallback
+    for `D > 3`) and `field_state!` writes directly into output vectors, eliminating the per-node
+    `u`, `v`, `w` vector comprehensions. `MethodOfLinesCache{ST}` preallocates `residual_scratch`
+    (reused by `_residual_scratch` in `guess_residual`), `momentum_scratch`, `θm_scratch`, and
+    `θ̇_scratch` so `update!` allocates no per-step parameter vectors. Warm `residual!`
+    allocations on the 2-parameter kink (`--check-bounds=auto`, Julia 1.13.5, against `5890184`)
+    drop from 154 880 B to 49 760 B at 96 nodes and from 615 680 B to 197 216 B at 384 nodes
+    (`:forwarddiff`), and reach 80 096 B at 96 nodes and 319 712 B at 384 nodes (`:symbolic`);
+    2-step `integrate(int)` on the 8-parameter periodic rotating wave allocates 3 609 552 B in
+    `Float64` and 1 356 256 B in `Float32` (down from 25 447 632 B in `Float64` and 8 767 888 B in
+    `Float32` on base `5890184`). K147
+    in `KNOWN_ISSUES.md` is updated to record the remaining upstream
+    `AbstractNeuralNetworks.Chain` and `SymbolicNeuralNetworks` out-of-place per-node allocations.
 
 - **Fixed-boundary networks, symbolic slabs, and initial-guess fits eliminate redundant
   transcendentals, reversed array strides, and per-step cache rebuilds; K90 is closed.**
@@ -2390,3 +2490,11 @@ keeping.
   a different scheme from the one on the grid it reports. Each box now has the width
   `grid[j + 1] - grid[j]`. Where `xstep` divides the span, results change at round-off only; where
   it does not, `BoxScheme` results change.
+- **A 1D1V Fourier-field particle stays in the half-open `xspan` when a step ends a hair left of
+  its start.** `ComposedFlowMapVlasov`, `PoincareGeneratingVlasov` and `Type2GeneratingVlasov` on a
+  `LowVlasovProblem` wrapped a position `x1` with `x_a + mod(x1 - x_a, L)`, and `mod` rounds to `L`
+  when `x1` lies just below `x_a`: with `x_a = 0` and `L = 17`, `x1 = -1e-18` was stored as `17.0`,
+  which is the right end `x_b`, outside the half-open `xspan` that `integrate` documents. A
+  position that rounds to `x_a + L` is now stored as `x_a`, the guard the 2D2V and 3D3V
+  integrators already have; a non-finite position stays non-finite. Only a particle that lands
+  within rounding of `x_a` from the left is affected, so other runs are unchanged.

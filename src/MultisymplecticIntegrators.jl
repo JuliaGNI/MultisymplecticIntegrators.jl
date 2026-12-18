@@ -18,8 +18,8 @@ using Random: AbstractRNG, Xoshiro
 using SpecialFunctions: erfcinv
 using Symbolics
 
-import SimpleSplines: SplineQuadrature, TensorProductBasis, TensorProductQuadrature,
-                      BSplineBasis, Mesh, UniformMesh, evaluate,
+import SimpleSplines: SplineQuadrature, SpectralOperator, TensorProductBasis,
+                      TensorProductQuadrature, BSplineBasis, Mesh, UniformMesh, evaluate,
                       evaluate! as spline_evaluate!, evaluate_all!,
                       basis, bases, basis_index, basis_integrals, basis_values,
                       breakpoints, degree, mesh, nbasis, ncells, quadrature_nodes,
