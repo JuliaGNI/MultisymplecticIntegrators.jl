@@ -419,7 +419,7 @@ end
         sol = current(solutionstep(int, GeometricSolution(problem)[0]))
         ps = parameters(gproblem(int))
         empty!(log)
-        β = MSI.step_bound(x, sol, ps, int)
+        β = bounded ? MSI.roundoff_bound(x, sol, ps, int) : zero(T)
         n_bound = count(t -> innermost(t) === RE, log)
         empty!(log)
         r = MSI.guess_residual(x, sol, ps, int)
@@ -1175,7 +1175,7 @@ end
             ps = parameters(gproblem(int))
             b = similar(x)
             MSI.residual!(b, x, sol, ps, int)
-            (b, MSI.step_bound(x, sol, ps, int))
+            (b, MSI.roundoff_bound(x, sol, ps, int))
         end
         # each residual lies within its own bound u m of the exact one
         @test maximum(abs, bsym .- bfd) ≤ βfd + βsym

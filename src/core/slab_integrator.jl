@@ -844,17 +844,6 @@ function step_converged(residual, initial_residual, bound, options)
 end
 
 """
-    step_bound(x, sol, params, int)
-
-The round-off bound of the step's residual at its guess `x`: the [`roundoff_bound`](@ref) for an
-integrator of [`roundoff_bounded`](@ref), and zero for any other.
-"""
-function step_bound(x::AbstractVector{T}, sol, params, int) where {T}
-    roundoff_bounded(int) || return zero(T)
-    return roundoff_bound(x, sol, params, int)
-end
-
-"""
     step_residual_and_bound(x, sol, params, int) -> (r₀, β)
 
 The initial residual norm `r₀ = ‖F(x)‖₂` and round-off bound `β` at the step's guess `x`. When
@@ -962,10 +951,10 @@ residual, the round-off bound `β`, and the verdict of [`step_converged`](@ref) 
 `options`.
 
 The iterations are the status's, the residual `r` is the whole system's norm at the returned
-iterate, as [`step_residual`](@ref) gives it, the initial residual `r₀` the norm at the guess, and
-`β` the [`step_bound`](@ref) at the guess. The verdict is the package's rule on these, whatever
-GeometricSolvers' return code: its `SUCCESS` also ends a solve on a step or a rate test; its
-residual test is `fnorm ≤ max(f_abstol + β, f_reltol · r₀)`.
+iterate, as [`step_residual`](@ref) gives it, and the initial residual `r₀` the norm and `β` the
+round-off bound at the guess, as [`step_residual_and_bound`](@ref) gives them. The verdict is the
+package's rule on these, whatever GeometricSolvers' return code: its `SUCCESS` also ends a solve
+on a step or a rate test; its residual test is `fnorm ≤ max(f_abstol + β, f_reltol · r₀)`.
 """
 function record_step!(c, status::GeometricSolvers.SolverStatus, r, r₀, β, options)
     push!(c.iterations, status.iterations)
@@ -1042,9 +1031,10 @@ that [`direct_method`](@ref) gives the ansatz: the solve from zero, `x = -J⁻¹
 iterative refinement, `x ← x - J⁻¹ F(x)`) solves the slab, the cache records the solve, and the
 update writes the solution, the trace and the data the next slab starts from.
 
-The [`step_bound`](@ref) at the guess is the step's round-off bound: the solve stops at it, and
-the record judges the step under it. The step returns the `GeometricSolvers.SolverStatus` of its
-solve, which GeometricIntegratorsBase's run acts on: that of [`solve_bounded!`](@ref), or that of
+The round-off bound `β` of the residual at the guess, which [`step_residual_and_bound`](@ref)
+gives with the norm `r₀` from one evaluation, is the step's: the solve stops at it, and the record
+judges the step under it. The step returns the `GeometricSolvers.SolverStatus` of its solve,
+which GeometricIntegratorsBase's run acts on: that of [`solve_bounded!`](@ref), or that of
 [`direct_status`](@ref) for the direct linear solve. A step whose status is `NONFINITE` or
 `SINGULAR` records nothing and updates nothing.
 """

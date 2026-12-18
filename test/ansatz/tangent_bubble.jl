@@ -482,7 +482,7 @@ end
             ps = parameters(gproblem(int))
             b = similar(x)
             MSI.residual!(b, x, sol, ps, int)
-            (b, MSI.step_bound(x, sol, ps, int))
+            (b, MSI.roundoff_bound(x, sol, ps, int))
         end
         # each residual lies within its own bound u m of the exact one
         @test maximum(abs, bsym .- bfd) ≤ βfd + βsym

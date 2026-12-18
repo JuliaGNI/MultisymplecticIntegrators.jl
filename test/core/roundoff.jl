@@ -316,7 +316,7 @@ end
         x = x0 .* (one(T) .+ T(0.05) .* sin.(T.(eachindex(x0)))) .+ T(0.02)
         pars = parameters(wave_p)
         r_sep = M.guess_residual(x, nothing, pars, int)
-        β_sep = M.step_bound(x, nothing, pars, int)
+        β_sep = M.roundoff_bound(x, nothing, pars, int)
         r_fused, β_fused = @inferred M.roundoff_residual_and_bound(x, nothing, pars, int)
         @test r_fused isa T && β_fused isa T
         @test r_fused > zero(T) && β_fused > zero(T)
