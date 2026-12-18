@@ -280,7 +280,7 @@ end
     # the observed orders of the step pairs (h₁, h₁/2) and (h₁/2, h₁/4) are p₁ = 4 + f(x) and
     # p₂ = 4 + f(x/4), f(x) = log₂((1 + x)/(1 + x/4)) = 3x/(4 ln 2) + O(x²), so the model predicts
     # p₂ − 4 = (p₁ − 4)/4 to first order; the remainder f(x/4) − f(x)/4 = 45x²/(512 ln 2) + O(x³)
-    # lies below |x||p₁ − 4|/4 for |x| ≤ 1/2, by a factor 2.1 at small x and 1.8 at the ends. The
+    # lies below |x||p₁ − 4|/4 for |x| ≤ 1/2, by a factor 2.1 at small x and 1.8 at x = −1/2. The
     # first error ratio ρ₁ = 16(1 + x)/(1 + x/4) gives x̂ = (16 − ρ₁)/(ρ₁/4 − 16), and the check
     # asks |x̂| ≤ 1/2, where the expansion holds. An h² term in the error, an order 2 or a defect
     # of the slab breaks the 4× shrinking, which a window on each order alone does not see.
