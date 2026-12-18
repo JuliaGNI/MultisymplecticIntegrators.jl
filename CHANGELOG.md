@@ -1651,6 +1651,9 @@ keeping.
 
 ### Changed
 
+- `src/couplings/fixed_boundary.jl` is split into the coupling's types, in
+  `src/couplings/fixed_boundary_types.jl`, and its methods, and the module includes each file once.
+  The code moves unchanged.
 - **Incremental MGS2 QR in `FixedBoundary` `fit_bubble!`.**
   - `fit_bubble!` stores `FixedBoundaryFit.table` column-major (`N × m`) and preallocates
     orthonormal basis (`chosen`), upper-triangular factor (`gram`), and rank-1 correlation update

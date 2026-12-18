@@ -56,6 +56,7 @@ Pages = ["src/couplings/coefficient_restriction.jl", "src/couplings/fibred_schur
     "src/couplings/vlasov_maxwell_splitting.jl",
     "src/couplings/vlasov_genfun.jl",
     "src/couplings/weak_multipliers.jl",
+    "src/couplings/fixed_boundary_types.jl",
     "src/couplings/fixed_boundary.jl",
     "src/couplings/hard_constraint_lifting.jl",
     "src/initial_guess/fit_methods.jl", "src/initial_guess/guess.jl"]
