@@ -142,9 +142,11 @@ if !@isdefined(FixedBoundaryData)
     @doc """
         FixedBoundaryFit{ST}
 
-    The workspace of the fit that starts a fixed-boundary slab: the dictionary its method builds, that
-    dictionary tabulated at the slab's nodes and weighted by `√(ωₜωₓ)`, the buffers of the greedy
-    selection over the atoms and the components, and the output weights it leaves.
+    The workspace of the fit that starts a fixed-boundary slab: the dictionary its method builds,
+    that dictionary tabulated column-major (`N × m`) at the slab's nodes and weighted by `√(ωₜωₓ)`,
+    the orthonormal basis `chosen` (`N × St`) and upper-triangular factor `gram` (`St × St`) of the
+    incremental two-pass Modified Gram–Schmidt (MGS2) QR factorisation, the rank-1 correlation
+    update buffers `atom_proj` and `corr_scale`, and the output weights it leaves.
 
     The workspace is keyed on the method converted to `ST` as well as on the sizes, so that a second
     fit of the same size reads its own dictionary and not the first one's; the key compares by
@@ -156,9 +158,13 @@ if !@isdefined(FixedBoundaryData)
         atoms::Matrix{ST}
         table::Matrix{ST}
         target::Matrix{ST}
+        chosen::Matrix{ST}
+        gram::Matrix{ST}
         correlations::Matrix{ST}
         residual::Matrix{ST}
         coefficients::Matrix{ST}
+        atom_proj::Vector{ST}
+        corr_scale::Vector{ST}
         selected::Vector{Int}
         taken::Vector{Bool}
         weighted::Vector{ST}
@@ -167,8 +173,8 @@ if !@isdefined(FixedBoundaryData)
     function FixedBoundaryFit(::Type{ST}) where {ST}
         empty2 = zeros(ST, 0, 0)
         return FixedBoundaryFit{ST}(
-            nothing, empty2, empty2, empty2, empty2, empty2, empty2,
-            Int[], Bool[], zeros(ST, 0))
+            nothing, empty2, empty2, empty2, empty2, empty2, empty2, empty2, empty2,
+            ST[], ST[], Int[], Bool[], zeros(ST, 0))
     end
 
     @doc """
@@ -1090,18 +1096,25 @@ else
                old.β_range, old.γ_range, old.iterations) !=
            (key.nα, key.nβ, key.nγ, key.α_range,
                key.β_range, key.γ_range, key.iterations) ||
-           size(f.table, 2) != N ||
+           size(f.table, 1) != N ||
            size(f.residual, 2) != D || size(f.coefficients, 1) != St ||
-           size(f.atoms, 2) != 3 || size(f.table, 1) != size(f.atoms, 1)
+           size(f.atoms, 2) != 3 || size(f.table, 2) != size(f.atoms, 1) ||
+           size(f.chosen) != (N, St) || size(f.gram) != (St, St) ||
+           length(f.atom_proj) != size(f.atoms, 1) || length(f.corr_scale) != D
             atoms = bubble_atoms(key, ST)
+            m = size(atoms, 1)
             f.atoms = atoms
-            f.table = zeros(ST, size(atoms, 1), N)
+            f.table = zeros(ST, N, m)
             f.target = zeros(ST, N, D)
+            f.chosen = zeros(ST, N, St)
+            f.gram = zeros(ST, St, St)
             f.residual = zeros(ST, N, D)
-            f.correlations = zeros(ST, size(atoms, 1), D)
+            f.correlations = zeros(ST, m, D)
             f.coefficients = zeros(ST, St, D)
+            f.atom_proj = zeros(ST, m)
+            f.corr_scale = zeros(ST, D)
             f.selected = zeros(Int, St)
-            f.taken = falses(size(atoms, 1))
+            f.taken = falses(m)
             f.weighted = zeros(ST, N)
             for q in 1:qt, r in 1:qx
 
@@ -1111,8 +1124,8 @@ else
                 bump = (tb.xnode[r] - a.xspan[1]) * (a.xspan[2] - tb.xnode[r])
                 ω = sqrt(tb.tweight[q] * tb.xweight[r]) * t̂ * (1 - t̂) * bump
                 f.weighted[k] = sqrt(tb.tweight[q] * tb.xweight[r])
-                for i in axes(f.atoms, 1)
-                    f.table[i, k] = ω * tanh(f.atoms[i, 1] * t̂ + f.atoms[i, 2] * ŝ +
+                for i in 1:m
+                    f.table[k, i] = ω * tanh(f.atoms[i, 1] * t̂ + f.atoms[i, 2] * ŝ +
                                          f.atoms[i, 3])
                 end
             end
@@ -1142,26 +1155,99 @@ else
                 end
             end
         end
+        m = size(f.table, 2)
         copyto!(f.residual, f.target)
         fill!(f.taken, false)
+        fill!(f.selected, 0)
+        fill!(f.coefficients, zero(ST))
+        mul!(f.correlations, transpose(f.table), f.residual)
+        if D > 1
+            for d in 1:D
+                s_d = zero(ST)
+                for i in 1:m
+                    s_d = max(s_d, abs(f.correlations[i, d]))
+                end
+                f.corr_scale[d] = s_d
+            end
+        end
         taken = 0
         while taken < St
-            mul!(f.correlations, f.table, f.residual)
             best, pick = zero(ST), 0
-            for i in axes(f.table, 1), d in 1:D
+            for i in 1:m, d in 1:D
 
                 f.taken[i] && continue
-                if abs(f.correlations[i, d]) > best
-                    pick, best = i, abs(f.correlations[i, d])
+                c_id = abs(f.correlations[i, d])
+                if c_id > best
+                    pick, best = i, c_id
                 end
             end
             iszero(best) && break
             f.taken[pick] = true
+            column = view(f.chosen, :, taken + 1)
+            copyto!(column, view(f.table, :, pick))
+            norm2 = sum(abs2, column)
+            # Two-pass Modified Gram–Schmidt (MGS2) keeps orthogonality O(eps(ST)) on
+            # nearly collinear atoms across Float32, Float64 and BigFloat.
+            for j in 1:taken
+                q_j = view(f.chosen, :, j)
+                r_j = dot(q_j, column)
+                f.gram[j, taken + 1] = r_j
+                axpy!(-r_j, q_j, column)
+            end
+            for j in 1:taken
+                q_j = view(f.chosen, :, j)
+                δ = dot(q_j, column)
+                f.gram[j, taken + 1] += δ
+                axpy!(-δ, q_j, column)
+            end
+            gain2 = sum(abs2, column)
+            gain2 > eps(ST) * norm2 || continue
+            gain = sqrt(gain2)
             taken += 1
             f.selected[taken] = pick
-            A = transpose(f.table[f.selected[1:taken], :])
-            f.coefficients[1:taken, :] .= A \ f.target
-            f.residual .= f.target .- A * view(f.coefficients, 1:taken, :)
+            f.gram[taken, taken] = gain
+            rdiv!(column, gain)
+            for d in 1:D
+                c_d = dot(column, view(f.residual, :, d))
+                f.coefficients[taken, d] = c_d
+                axpy!(-c_d, column, view(f.residual, :, d))
+            end
+            # One component: the product with the residual costs one `m × N` product, as the
+            # projection of the rank-1 update does, so it is taken directly with zero drift.
+            if D == 1
+                mul!(f.correlations, transpose(f.table), f.residual)
+                continue
+            end
+            mul!(f.atom_proj, transpose(f.table), column)
+            for d in 1:D
+                c_d = -f.coefficients[taken, d]
+                cur_max = zero(ST)
+                for i in 1:m
+                    val = f.correlations[i, d] + c_d * f.atom_proj[i]
+                    f.correlations[i, d] = val
+                    if !f.taken[i]
+                        cur_max = max(cur_max, abs(val))
+                    end
+                end
+                # Refresh component `d` directly from the residual once its untaken peak drops
+                # below a quarter of its scale since the last refresh, bounding rank-1 drift.
+                if cur_max < f.corr_scale[d] / 4
+                    mul!(view(f.correlations, :, d), transpose(f.table),
+                        view(f.residual, :, d))
+                    s_d = zero(ST)
+                    for i in 1:m
+                        f.taken[i] && continue
+                        s_d = max(s_d, abs(f.correlations[i, d]))
+                    end
+                    f.corr_scale[d] = s_d
+                else
+                    f.corr_scale[d] = max(f.corr_scale[d], cur_max)
+                end
+            end
+        end
+        if taken > 0
+            ldiv!(UpperTriangular(view(f.gram, 1:taken, 1:taken)),
+                view(f.coefficients, 1:taken, :))
         end
         fill!(view(w, (nspatial(a) + 1):length(w)), zero(ST))
         for j in 1:taken
