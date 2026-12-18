@@ -443,7 +443,7 @@ end
                     @test all(isnan, s.gradient)
                 end
 
-                # 2. NaN-sentinel checks on switched call sites.
+                # 2. NaN-sentinel checks on field-only and value-gradient call sites.
                 h = timestep(slab.problem)
                 ev = M.output_evaluation(s)
                 utop, vtop, wtop = (zeros(T, length(ev.points), D) for _ in 1:3)
