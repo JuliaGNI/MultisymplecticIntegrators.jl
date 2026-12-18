@@ -289,8 +289,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K91 · The relative convergence rule asks a fixed-boundary step with a small initial residual for a residual below the floor its slab reaches.
 
-- location: `src/couplings/fixed_boundary.jl` `function fixed_boundary_f_reltol(`,
-  `function default_options(`
+- location: `src/couplings/fixed_boundary_types.jl` `function fixed_boundary_f_reltol(`,
+  `src/couplings/fixed_boundary.jl` `function default_options(`
 - evidence: a step converges at `r ≤ f_abstol + f_reltol · r₀ + β`, with `β` the round-off bound
   of its residual, and the family's `Float64`
   defaults are `f_reltol = 1e-8` and `f_abstol = 0`. The case is a problem with a position-dependent density
@@ -630,7 +630,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K125 · At `Float32`, a caller's `f_reltol = nothing` on a fixed-boundary network solves at the measured `f_reltol = 3e-2` in place of the default `f_reltol = 0`.
 
-- location: `src/couplings/fixed_boundary.jl` `function resolved_f_reltol(`
+- location: `src/couplings/fixed_boundary_types.jl` `function resolved_f_reltol(`
 - evidence: the family's `Float32` default is `f_abstol = 0.0f0` and `f_reltol = 0.0f0`, so that a
   step converges at the round-off bound of its residual alone, and a caller's keyword replaces the
   default of its own key alone. `resolved_f_reltol` reads an `f_reltol` of `nothing` as a caller
