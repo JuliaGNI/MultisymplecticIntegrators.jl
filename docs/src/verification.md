@@ -42,9 +42,7 @@ B-spline self-difference ladder, `h = 0.1` at `nx = 20`, is at `c·h/Δx = 1`, a
 
 ## The families with no table
 
-Five families have no convergence table: the multiplier network, [`NetworkAnsatz`](@ref); the ELM
-family, a `:last_layer` network with [`TrainedHiddenLayer`](@ref); the TrialNN family, a network
-under [`HardConstraintLifting`](@ref); the symbolic family, [`SymbolicAnsatz`](@ref); and the
+Two families have no convergence table: the symbolic family, [`SymbolicAnsatz`](@ref), and the
 fixed-boundary network, [`FixedBoundaryNetwork`](@ref). Their accuracy is set by the network or by
 the expression, not by the time step `h` and the space step `Δx`, so a table of orders in `h` and
 `Δx` would not measure it. Their tests check the implementation instead: the residual against the
@@ -57,8 +55,7 @@ The scripts' benchmark matrix (`scripts/run_benchmark.jl`) runs every family on 
 problems at several resolutions, one process per row, and archives per run the solver's stats, the
 errors, the energy drift and the wall time; a run that fails or does not converge is a result. The
 energy scan and the phase-drift scan of the B-spline family are `scripts/spline_energy_scan.jl`
-and `scripts/spline_phase_drift_scan.jl`, and the network family's regularisation scan is a set of
-rows of the matrix. `scripts/README.md` says how to run them.
+and `scripts/spline_phase_drift_scan.jl`. `scripts/README.md` says how to run them.
 
 ## Structural diagnostic audits and plotting recipes
 

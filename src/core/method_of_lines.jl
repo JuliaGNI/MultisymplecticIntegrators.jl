@@ -42,7 +42,7 @@ parameters, are those that the keyword `derivatives` of [`NestedSymbolicAnsatz`]
 forward-mode pass of ForwardDiff for `:forwarddiff`, and the kernels of SymbolicNeuralNetworks that
 its constructor builds for `:symbolic`; those of a [`MovingAtomAnsatz`](@ref) are ForwardDiff's.
 The two selections agree to round-off and never bit for bit, two builds of one chain's
-kernels can differ in the order of the terms of their sums (K59 in `KNOWN_ISSUES.md`), and the two
+kernels can differ in the order of the terms of their sums, and the two
 selections differ outside the domain of a function of the chain, where the kernels return `NaN`
 and ForwardDiff throws a `DomainError`. Every higher derivative is ForwardDiff's over them: the
 gradients of the action and of the averaged Lagrangian and the Jacobian of the step equation.

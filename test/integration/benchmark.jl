@@ -505,7 +505,7 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
                 @test problem.D == 2
             end
         end
-        # The rows of the network, symbolic, ELM, TrialNN and fixed-boundary families: each family
+        # The rows of the symbolic and fixed-boundary families: each family
         # registers a `benchmark` and no `run`, holds every method on every problem it takes at three
         # resolutions, and each row builds its integrator with its own solver keywords, without a
         # step. A row is never `:smoke`, so the gate's one smoke run runs none of them.
@@ -517,16 +517,8 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
             :fixed_boundary_live_tsr_joint, :fixed_boundary_live_abg_projected,
             :fixed_boundary_live_tsr_projected)
         families = (
-            network_matrix = (count = 18, methods = (:network_all, :network_last_layer),
-                problems = (:wave, :sine_gordon, :vector_wave),
-                build = (network_matrix_problem, network_matrix_method)),
             symbolic_matrix = (count = 3, methods = (:symbolic,), problems = (:wave,),
                 build = (symbolic_matrix_problem, symbolic_matrix_method)),
-            elm_matrix = (count = 6, methods = (:elm,), problems = (:wave, :sine_gordon),
-                build = (elm_matrix_problem, elm_matrix_method)),
-            trialnn_matrix = (
-                count = 6, methods = (:trialnn,), problems = (:wave, :sine_gordon),
-                build = (trialnn_matrix_problem, trialnn_matrix_method)),
             fixed_boundary_matrix = (count = 30, methods = fixed_boundary_methods,
                 problems = (:wave, :sine_gordon),
                 build = (fixed_boundary_problem, fixed_boundary_method)))
@@ -571,22 +563,7 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
                 @test problem.D == (entry.problem === :vector_wave ? 2 : 1)
                 integrator = GeometricIntegrator(problem, method; keywords...)
                 @test integrator isa GeometricIntegrator
-                # A network family's rows solve at `f_abstol = 0` and a measured relative tolerance:
-                # the network family's `network_f_reltol(Float64)` for the network and the TrialNN
-                # rows, the ELM family's `trained_f_reltol(Float64)` for the ELM rows.
-                if name in (:network_matrix, :elm_matrix, :trialnn_matrix)
-                    options = solver(integrator).options
-                    @test options.f_abstol == 0
-                    @test options.f_reltol ==
-                          (name === :elm_matrix ? trained_f_reltol(Float64) :
-                           network_f_reltol(Float64))
-                end
                 # The built method is the one the row names.
-                if name === :network_matrix
-                    @test ansatz(method).mode === entry.parameters.mode
-                    @test entry.parameters.mode ===
-                          (entry.method === :network_last_layer ? :last_layer : :all)
-                end
                 if name === :fixed_boundary_matrix
                     @test MultisymplecticIntegrators.initial_guess(method) isa
                           (entry.parameters.solve === :newton ? Continuation : FitTo)
@@ -596,7 +573,7 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
                 end
             end
         end
-        @test keys(final_times) == Set((:wave, :sine_gordon, :vector_wave))
+        @test keys(final_times) == Set((:wave, :sine_gordon))
         @test all(==(Set([0.2])), values(final_times))
         # The symbolic rows run at the standing wave's period `2l / c = 4` and at the tolerance the
         # symbolic family measured on its affine control.
@@ -636,48 +613,9 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
         @test newton_rows == 6
         @test count(entry -> entry.solver.solver == solvers[:projected],
             family_entries(:fixed_boundary_matrix)) == 12
-        # The network's regularisation scan: both modes on `Wave` at one time step, each at the four
-        # values of the solver's regularisation `λ`, so it has its own block rather than an
-        # entry of `families`, whose check takes three resolutions per method and problem. Each
-        # row builds its integrator with its own solver keywords, without a step.
-        scan = family_entries(:network_regularisation)
-        @test family_benchmark(:network_regularisation) isa Function
-        @test family_run(:network_regularisation) === nothing
-        @test length(scan) == 8
-        @test allunique(entry.stem for entry in scan)
-        for method in (:network_all, :network_last_layer)
-            group = [entry for entry in scan if entry.method === method]
-            @test sort([entry.parameters.regularization_factor for entry in group]) ==
-                  [0.0, 1e-8, 1e-5, 1e-2]
-        end
-        for entry in scan
-            @test entry.tag === :matrix
-            @test entry.problem === :wave
-            @test entry.resolution == (timestep = 0.05,)
-            @test entry.solver.solver.regularization ===
-                  entry.parameters.regularization_factor
-            @test !haskey(entry.solver, :regularization_factor)
-            # A stem and a label that name `λ` keep the rows apart in the tables, which key by stem.
-            @test endswith(entry.stem, "-lambda$(entry.parameters.regularization_factor)")
-            @test occursin("λ = $(entry.parameters.regularization_factor)", entry.label)
-            problem = network_matrix_problem(entry)
-            method = network_matrix_method(entry)
-            @test method isa SpaceTimeMethod
-            @test problem.timestep == entry.resolution.timestep
-            @test keys(problem.params) == problem_keys[:wave]
-            integrator = GeometricIntegrator(problem, method; entry.solver...)
-            options = solver(integrator).options
-            @test options.f_abstol == 0
-            @test options.f_reltol == network_f_reltol(Float64)
-            @test solver(integrator).method.regularization ==
-                  entry.parameters.regularization_factor
-            # The built method is the one the row names.
-            @test ansatz(method).mode ===
-                  (entry.method === :network_last_layer ? :last_layer : :all)
-        end
         # A family of the figure archives contributes no row, and the run-only family is registered.
-        elm = Set(entry.stem for entry in family_entries(:elm))
-        @test !isempty(elm)
-        @test !any(entry -> entry.stem in elm, [row.entry for row in rows])
+        symbolic = Set(entry.stem for entry in family_entries(:symbolic))
+        @test !isempty(symbolic)
+        @test !any(entry -> entry.stem in symbolic, [row.entry for row in rows])
     end
 end

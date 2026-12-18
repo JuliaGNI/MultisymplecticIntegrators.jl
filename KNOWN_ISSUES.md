@@ -42,203 +42,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-10-28; one issue with K21
 
-### K38 · `NetworkAnsatz` in `:all` mode is declined by the method: no solver variant converges it, and its three records are unconverged iterates.
-
-- location: `test/helpers/reference_values.jl:55`, `:59` and `:69`, `src/ansatz/network.jl`
-- evidence: the §A case of the `WAVE_NN_FULLY` entry — `Wave` at `h = 0.05`, `xspan = (0, 1)`,
-  `S = 10`, `tanh`, `Nw = Nb = 50`, the exact solution as the guess with `OrthogonalGreedy()` — run
-  with `NetworkAnsatz(; mode = :all)` and `WeakInitialAndBoundaryConditions()` takes
-  `iterations = [54, 77, 51, 53, 51]` at `residual = [0.1088, 0.1346, 0.2991, 0.6403, 0.6917]`,
-  each from an initial residual of `[15.31, 70.66, 79.15, 50.10, 68.46]`, and `converged = false`
-  at every step, in `Float64`. The entry itself reports `converged = true` at
-  `residual = [0.602, 4.789, 270.7, 39.61, 1575.0]`. Its sup-norm deviation from the entry is
-  `0.5518` over the five steps in `Float64` and `14.74` in `Float32`, on
-  `arm64-apple-darwin27.0.0` (`apple-m4`) at Julia 1.13.3, two BLAS threads; the same entry's
-  `:all` arm with the initial condition as the guess deviates by `0.6894` and `1.340` there. The
-  record is that run and not a reference: the network's rows are the gradient of a discrete action
-  the Newton solve cannot drive to round-off, which is the measured result and not a defect of the
-  assembly. The three-step sine-Gordon case of the `SINE_GORDON_NN_FULLY` entry takes
-  `iterations = [134, 62, 118]` at `residual = [1.79e-3, 5.19e-3, 2.26e-3]`, each from an initial
-  residual of `[0.6580, 0.5470, 0.5158]`, and `converged = false` in `Float64`; the entry reports
-  `converged = true` at `residual = [0.2339, 1.549, 139.9]`. Its sup-norm deviation from the entry
-  is `0.0137` in `Float64` and `0.0222` in `Float32` over the three steps, on the same machine and
-  Julia, and that record too is the run and not a reference. The `WAVE_NN_SYMBOLIC_FULLY` entry is
-  the symbolic integrator of the old stack on the same §A case, and this tree's counterpart to it is
-  the `:all` arm above, whose deviation from it is `0.2451` in `Float64` and `14.74` in `Float32`
-  over the five steps, on the same machine and Julia. The entry's own `u` differs from
-  `WAVE_NN_FULLY`'s by up to `0.7615`, so the two entries are separate records and neither is the
-  other's reference; `maximum(abs, WAVE_NN_FULLY.u)` is `1.48`. The entry reports
-  `converged = true` at `iterations = [5, 2, 27, 7, 1]` and
-  `residual = [0.602, 8.766, 6.202, 65.82, 47.99]`, so that record too is the run and not a
-  reference. The family is declined by the method and kept in the package for comparison. The
-  measurement behind that is a run of this package at `4adae16` with a position-dependent density
-  parameter added, at Julia 1.13 and SimpleSolvers 0.14, in `Float64`, over three slab steps, at
-  `S = 10`, `tanh` and a degree-3 trace basis on `(2, n)` cells. The package's solver runs at its
-  defaults of `4adae16`, `f_abstol = 8 eps = 1.78e-15` and `f_reltol = 1.49e-8`, and the
-  Levenberg–Marquardt and variable-projection variants stop on the relative test
-  `r ≤ 1.49e-8 r₀` alone. The layer case is the linear-layer Klein–Gordon case of a FEEC–FDTD
-  benchmark at 5 GHz (`h = 0.1499`, 71 space intervals), whose density depends on the position;
-  the package does not hold that problem.
-  On the layer case with 71 trace cells the step has no root, with 82 data rows against 40
-  parameters, and stops at `r/r₀ = 4.5e-6, 7.2e-6, 5.1e-5`. On `Wave` with 5 cells it is a
-  nonlinear crawl, at `r/r₀ = 2.2e-4, 0.33, 2.9e-3`: the residual is in the range of `J`, and the
-  true residual grows along the Newton step. Levenberg–Marquardt from the stall reaches `1.6e-5`
-  on `Wave` after 3000 trials, and variable projection reaches `1.2e-5, 1.2e-6, 5.6e-6` on `Wave`
-  and errors of 1.5 to 13 on the layer case: no variant converges on either problem.
-- kind: defect
-- found: 2026-11-07; declined 2026-11-22
-
-### K39 · `NetworkAnsatz` in `:last_layer` mode is declined by the method: its slab has no root, its `WAVE_NN_PARTIALLY` run does not converge, and no cutoff conserves its rotation charge.
-
-- location: `test/helpers/reference_values.jl:57`, `test/initial_guess/trained_hidden_layer.jl`,
-  `src/ansatz/network.jl`
-- evidence: the same §A case with `mode = :last_layer` takes `iterations = [3, 4, 4, 3, 3]` at
-  `residual = [9.41e-4, 1.59e-3, 2.34e-3, 3.12e-3, 2.28e-3]`, each from an initial residual of
-  `[2.175, 32.10, 61.90, 92.79, 119.7]`, and `converged = false` at every step, in `Float64`: the
-  coupling's `16` constraint rows reach only the `10` output weights, so the step's system is rank
-  deficient by at least `6`. The run is measured at `f_abstol = 1.78e-15`, as in the options of the
-  §A entry, and `f_reltol = √eps(Float64) = 1.49e-8`, the default of a `SpaceTimeMethod`, not
-  their `4.44e-16`, and does not meet
-  them: its residuals stay near `1e-3`, at `4.3e-4`, `5.0e-5`, `3.8e-5`, `3.4e-5` and `1.9e-5` of
-  the initial residual. The run does not use `network_f_reltol`; the last four ratios lie below its
-  `1e-4`, which says nothing about convergence under the run's own settings. The run completes and
-  records its stats, and its sup-norm deviation from the §A entry is `581.5` in `Float64` and
-  `580.4` in `Float32`, on `arm64-apple-darwin27.0.0` (`apple-m4`) at Julia 1.13.3, the entry being
-  a diverged iterate whose own `u` reaches `581.76`; the deviation records that entry and not the
-  accuracy of this run. The initial condition as the guess instead of the exact solution gives
-  `580.5` and `580.5` in that order. The affine control at `S = 20`, where the freed output weights
-  carry every row, converges in two iterations to `7.8e-6` of its initial residual in `Float64` and
-  `6.4e-3` in `Float32`, which is what the family's `network_f_reltol` records. The rotation charge
-  of a `:last_layer` run drifts, and no cutoff conserves it: `J_h = Σⱼ (u¹ⱼ λ²ⱼ − u²ⱼ λ¹ⱼ)` over
-  the top trace and the top multiplier of a `VectorWave` run at `β = 0`, `S = 20`, `D = 2`,
-  `degree = 3`, `ncells = (2, 5)`, `f_abstol = 0` and `f_reltol = trained_f_reltol(T)` drifts from
-  `-0.4362` to `-0.5558` over ten steps in `Float64`, a largest deviation of `0.1196`, and from
-  `-0.4101` to `-0.4783` in `Float32`, `0.0682`; both runs converge at every step in two
-  iterations, at largest step ratios of `3.26e-5` and `4.26e-3`. `λ_top` lies in the near-null
-  space of the `:last_layer` saddle point, whose constraint block reaches only the output weights —
-  the `LinearTransport` Jacobian at `S = 10` and `D = 2` has rank 40 of 52 — so resolving it makes
-  the run unstable and truncating it leaves the slab's equations unsatisfied there: at a cutoff of
-  `1e-14` the residual reaches round-off and the charge grows to `7.3e16`, at `1e-10` and `1e-12`
-  to `-1763`, and the drift is identical to five digits at `1e-2` uncapped, at a cap of two
-  iterations, and at `1e-12` with fifty. The factorisation's cutoff in these runs is
-  `sqrt(eps(T))`, LAPACK's default of the `LapackPivotedQR()` of SimpleSolvers 0.14. Measured in
-  `Float64` and `Float32` on `arm64-apple-darwin27.0.0` (`apple-m4`) at Julia 1.13.3, four BLAS
-  threads and `--check-bounds=auto`. The weights are the coupling's own: the trace rule's weights
-  pair `λ_top` with the trace, and the unweighted sum drifts by `8.97`. The family is declined by
-  the method and kept in the package for comparison. The measurement behind that is a run of this
-  package at `4adae16` with a position-dependent density parameter added, at Julia 1.13 and
-  SimpleSolvers 0.14, in `Float64`, over three slab steps unless a count is named, with `tanh` and
-  a degree-3 trace basis on `(2, n)` cells. The package's solver runs at its defaults of
-  `4adae16`, `f_abstol = 8 eps = 1.78e-15` and `f_reltol = 1.49e-8`, and the Levenberg–Marquardt
-  variant stops on the relative test `r ≤ 1.49e-8 r₀` alone. The layer case is the linear-layer
-  Klein–Gordon case of a FEEC–FDTD benchmark at 5 GHz (`h = 0.1499`, 71 space intervals), whose density depends
-  on the position; the package does not hold that problem. The slab has no root: 97–100 % of the
-  residual left at the stall is outside the range of the slab Jacobian. On `Wave` at `S = 10` with
-  5 cells the steps stop at `r/r₀ = 1.5e-3, 6.2e-5, 7.0e-5`, with a constraint block of 16 × 10;
-  on the layer case at `S = 40` with 20 cells the block is 31 × 40 of rank 28. The affine control
-  at `S = 20` has a root behind the `√eps` rank cut: Levenberg–Marquardt over the full SVD
-  converges at 20 of 20 steps on `Wave`, with an error of `5.7e-3 → 0.17` over the 20 steps,
-  against `1.5e-3 → 3.5e-2` for the package's unconverged run. With the data rows reduced to `k`
-  directions of the range of the constraint block, the dropped data grow: on the layer case at
-  `S = 40` and `k = 29`, the block's rank, the error grows from `2.6` to `6.5e24` over 10 steps,
-  and on `Wave` at `k = 6` of rank 10 the dropped data grow from `3.2e-3` to `0.22` in 5 steps.
-- kind: defect
-- found: 2026-11-07; declined 2026-11-22
-
-### K43 · The network family's surface code repeats the symbolic ansatz's.
-
-- location: `src/ansatz/network.jl`, `src/couplings/weak_multipliers.jl`
-- evidence: about 180 lines of the network family nearly repeat the code of `SymbolicAnsatz`:
-  `edge!`, `slab_weak_form!`, `free_residual!`, `keep_top!`, `top_values!`, `initsolver` (an
-  identical body), the `check_coupling` refusals, `coupling_term!` and `coupling_guess!`. They differ
-  only in the surface rule and in the names of the scratch buffers. `network_target_values!`, through
-  its helper `point_target!`, repeats `target_values!` of `src/initial_guess/guess.jl`, whose
-  `ansatz` argument is unused, and the
-  network's `evaluate!(::InitialCondition)` differs from the tensor one only in `trace_basis`. A
-  shared supertype with a surface-rule accessor removes the copy; a reuse of `target_values!` widens
-  its signature.
-- kind: defect
-- found: #44
-
-### K44 · The ELM family, a `:last_layer` `NetworkAnsatz` fitted by `TrainedHiddenLayer`, is declined by the method: its slab has no root, and its two soundings are unconverged iterates of another architecture.
-
-- location: `test/helpers/reference_values.jl:61` and `:71`,
-  `src/initial_guess/trained_hidden_layer.jl`
-- evidence: the `WAVE_ELM_LSGD` entry is the old stack's `LSGD` branch on `Wave` at `h = 0.05`
-  over five steps, a network of two hidden layers of twenty units whose field's derivative came
-  from `Zygote`, and its own record is `iterations = [4, 6, 7, 4, 4]` at
-  `residual = [3.46e-6, 2.25e-4, 2.13e-3, 2.69e-2, 6.22e-1]`, with `energy_error` rising to
-  `2.74e14`. This tree's counterpart is the `:last_layer`
-  network at `S = 20` fitted by `TrainedHiddenLayer(epochs = 100, learning_rate = 1e-5)` from the
-  seed 1234, `degree = 3` and `ncells = (10, 10)`, the old constructor's cells: it takes
-  `iterations = [3, 3, 3, 3, 5]` at `residual = [9.61e-5, 8.91e-5, 1.55e-4, 2.21e-4, 3.87e-4]`,
-  each from an initial residual of `[7.72, 6.92, 8.65, 10.43, 12.42]`, and `converged = false` at
-  every step under `f_reltol = √eps(Float64)`, the default of a `SpaceTimeMethod`. Its sup-norm
-  deviation from the entry's
-  `u` is `1.79e6`, measured in `Float64` in a cold process on `arm64-apple-darwin27.0.0`
-  (`apple-m4`) at Julia 1.13.3, four BLAS threads and `--check-bounds=auto`. The record is that run
-  and not a reference: the two are unconverged iterates of two architectures, one with two hidden
-  layers and one with one. The `SINE_GORDON_ELM_LSGD` entry is the same `LSGD` branch on
-  `SineGordon` over three steps at `h = 0.05`, and its own record is `iterations = [13, 3, 27]` at
-  `residual = [1.56e-7, 2.17e-2, 5.56e-3]`, with `energy_error` rising to `4.89e6`. This tree's
-  counterpart, the same `:last_layer` method on the same cells, takes `iterations = [4, 6, 4]` at
-  `residual = [1.23e-5, 1.22e-5, 1.66e-5]`, each from an initial residual of `[4.31, 4.46, 4.37]`,
-  and `converged = false` at every step. Its sup-norm deviation from the entry's `u` is `151.3`, on
-  the same machine and with the same settings, and that record too is the run and not a reference.
-  The family is declined by the method and kept in the package for comparison. The measurement
-  behind that is a run of this package at `4adae16` with a position-dependent density parameter
-  added, at Julia 1.13 and SimpleSolvers 0.14, in `Float64`, over three slab steps, at `S = 20`,
-  `tanh` and a degree-3 trace basis on `(2, n)` cells, with the package's solver at its defaults
-  of `4adae16`, `f_abstol = 8 eps = 1.78e-15` and `f_reltol = 1.49e-8`. The layer case is the
-  linear-layer Klein–Gordon case of a FEEC–FDTD benchmark at 5 GHz (`h = 0.1499`, 71 space
-  intervals), whose density depends on the position; the package does not hold that problem. The slab has no root.
-  On `Wave` with 5 cells the steps stop at `r/r₀ = 1.9e-5, 1.0e-5, 1.3e-5`, with a constraint block
-  of 16 × 20 of rank 15; on the layer case with 71 cells the block is 82 × 20 of rank 18, 17 and 4,
-  and `‖r‖` goes `0.033 → 0.15 → 30`.
-- kind: defect
-- found: 2026-11-08; declined 2026-11-22
-
-### K47 · `HardConstraintLifting` on a `NetworkAnsatz`, the TrialNN family, is declined by the method: it converges on `Wave` only under variable projection, with the error of the unconverged run, and its two soundings are unconverged iterates.
-
-- location: `test/helpers/reference_values.jl:63` and `:73`,
-  `src/couplings/hard_constraint_lifting.jl`
-- evidence: the §A case of the `WAVE_TRIALNN_OGA2D` entry — `Wave` at `h = 0.05`,
-  `xspan = (0, 1)`, `xstep = 0.05`, `S = 10`, `tanh`, `degree = 3`, `ncells = (2, 5)`, the exact
-  solution as the guess with `OrthogonalGreedy(Nw = 50, Nb = 50)`, five steps — run under
-  `HardConstraintLifting` takes
-  `iterations = [56, 70, 75, 54, 80]` at `residual = [0.01289, 0.07862, 0.0009895, 0.006161,
-  0.005156]`, each from an initial residual of `[2.090, 5.846, 9.451, 12.25, 11.16]`, and
-  `converged = false` at every step, in `Float64`. The entry itself reports `status = :failed` after
-  four steps, at a `NonlinearSolverException`, so the run's sup-norm deviation from its `u` is taken
-  over those four steps and is `0.08319`, where the entry's `u` peaks at `1.2526`. Measured in
-  `Float64` in a cold `run-tests.jl` run on `arm64-apple-darwin27.0.0` (`apple-m4`) at Julia 1.13.3,
-  four BLAS threads and `--check-bounds=auto`; the test asserts that the deviation is finite and
-  writes it with `@info`, and no bound is asserted on it. The record is that run and not a
-  reference: the network's rows are the gradient of a discrete action the Newton solve cannot drive
-  to round-off, as for K38, and the two runs are iterates of two formulations. The same method on
-  `SineGordon`, the case of the `SINE_GORDON_TRIALNN_OGA2D` entry, over three steps at `h = 0.05`
-  takes `iterations = [63, 54, 63]` at `residual = [0.004098, 0.06072, 0.002168]`, each from an
-  initial residual of `[0.5118, 1.0346, 1.5374]`, and `converged = false` at every step, in
-  `Float64`. The entry reports `status = :ok` after its three steps, and the run's sup-norm
-  deviation from its `u` is `0.02603` there, where the entry's `u` peaks at `5.045`, measured on the
-  same machine and with the same settings; the deviation is recorded with `@info` and no bound is
-  asserted on it, and that record too is the run and not a reference. The family is declined by the
-  method and kept in the package for comparison; the lifting on a `TensorBSplineAnsatz` is not part
-  of that decision. The measurement behind it is a run of this package at `4adae16` with a
-  position-dependent density parameter added, at Julia 1.13 and SimpleSolvers 0.14, in `Float64`,
-  over three slab steps, at `S = 10`, `tanh` and a degree-3 trace basis on `(2, n)` cells. The
-  package's solver runs at its defaults of `4adae16`, `f_abstol = 8 eps = 1.78e-15` and
-  `f_reltol = 1.49e-8`, and the Levenberg–Marquardt and variable-projection variants stop on the
-  relative test `r ≤ 1.49e-8 r₀` alone. The layer case is the linear-layer Klein–Gordon case of a FEEC–FDTD
-  benchmark at 5 GHz (`h = 0.1499`, 71 space intervals), whose density depends on the position; the
-  package does not hold that problem. Variable projection converges on `Wave` at every step, in 17
-  to 79 trials, with the error of the unconverged run: `8.8e-2` after step 3, against `9.1e-2` for
-  plain Levenberg–Marquardt and `0.11` for the package's own solve. On the layer case no variant
-  converges: variable projection ends 113 times above the tolerance at step 1, and 6 and 2 times
-  above it at steps 2 and 3, at an error of `0.16`.
-- kind: defect
-- found: 2026-11-09; declined 2026-11-22
-
 ### K50 · No live-branch variant of the fixed-boundary network converges, and its `:last_layer` affine control has no solution under `FitTo(Predictor())`.
 
 - location: `src/couplings/fixed_boundary.jl`, `src/core/levenberg_marquardt.jl`,
@@ -348,56 +151,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: dead code
 - found: #59
 
-### K58 · The TrialNN family has no measured solver tolerance, and the ELM and TrialNN runs solve at the generic defaults.
-
-- location: `scripts/trialnn_matrix_model.jl:29` (`TRIALNN_MATRIX`), `scripts/elm_model.jl:72` and
-  `scripts/trialnn_model.jl:80`
-- evidence: a network family solves at `f_abstol = 0` and a relative `f_reltol` that it measures
-  on its affine control. The network family measured
-  `network_f_reltol(Float64) = 1.0e-4` (`test/helpers/testsetup.jl`
-  `network_f_reltol(::Type{Float64})`) and the ELM family `trained_f_reltol(Float64) = 1.0e-2`
-  (`test/helpers/testsetup.jl` `trained_f_reltol(::Type{Float64})`); no test of
-  `HardConstraintLifting` names an `f_reltol`, so the TrialNN rows take the network family's value.
-  The run families call `integrate(problem, method)` with no solver keywords, so their steps solve
-  at the default options of a `SpaceTimeMethod`, `f_abstol = 8 eps = 1.78e-15` and
-  `f_reltol = √eps = 1.49e-8`, and their archives' convergence is judged on another rule than the
-  matrix rows of the same method.
-- kind: defect
-- found: 2026-11-12
-
-### K59 · A network's generated kernels follow the GC history, so a trained run reproduces only within one process.
-
-- location: `src/ansatz/network.jl` `function network_kernels(` and
-  `function network_functions(`; `SymbolicUtils` 4.56.1, `src/code.jl:1949` (`_cse_compute`) and
-  `src/symbolic_ops/addsub.jl:129` (`_dict_copy_into!` in the call method of `AddWorkerBuffer`,
-  `:96`, which `add_worker` reaches)
-- evidence: `network_kernels` builds the `field` and `gradient` kernels of an architecture once
-  per process, through `network_functions` and `SymbolicNeuralNetworks`' `build_flat_function`,
-  and every `NetworkAnsatz` of that architecture reads them. The CSE pass of `SymbolicUtils` emits a
-  sum's terms in the order of `arguments(expr)`, not `sorted_arguments`, and that order is the term
-  dictionary of whichever hash-consed copy of the term the weak cache holds, so it follows the
-  process's allocation and `GC.gc()` history. 4.56 seeds a sum's dictionary with a bulk copy of an
-  existing one (`_dict_copy_into!`), which keeps that dictionary's slot order, where 4.55 inserts
-  the terms one by one; that this change is the cause is likely and not shown.
-  `julia --startup-file=no --project=. scripts/kernel_build_order.jl 20 5 30 3` at `6036a47`
-  (Julia 1.13.3, `SymbolicUtils` 4.56.1, no `--check-bounds` flag) builds the kernels of
-  `S = 20`, `D = 1` 20 times around the cache, with a `GC.gc()` after every fifth build: the builds
-  fall into two classes, 1–10 and 11–20 in `Float64` and 1–5 and 6–20 in `Float32`, whose kernel
-  values differ by up to `2.5e-15` and `2.2e-7` relative. One differing line is
-  `ps.L1.W[21] * x1[2, k]` against `ps.L1.W[1] * x1[1, k]` in the first term of a sum. The same
-  builds at `1e0301e`, which has no cache, are one class with 4.55.0. The 20 epochs of a
-  `TrainedHiddenLayer` fit carry the rounding difference to the step: at `1e0301e`, where every
-  `NetworkAnsatz` builds its own kernels, test E4a's pair of first steps, looped 30 times per
-  element type with 3 builds and one `GC.gc()` between its two steps, differs in 2 of 30 `Float64`
-  and 2 of 30 `Float32` trials, by up to `3.1e-12` and `1.3e-3` relative, with 4.56.1, and in none
-  with 4.55.0. At `6036a47` the script's part 2 counts none of 30 per element type, because both
-  steps read the one cached pair. Within one process the kernels are therefore one build; two
-  processes whose history differs before that build can generate different kernels, so a trained
-  run does not reproduce bit for bit from one process to the next. Sorted arguments in
-  `SymbolicUtils`' CSE would remove the dependence at its source.
-- kind: upstream
-- found: 2026-11-13
-
 ### K62 · The B-spline slab integrator on the wave equation is stable only up to about `c·h/Δx = 1`.
 
 - location: `src/core/weak_form.jl`
@@ -416,18 +169,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-11-14
 
-### K64 · The hidden-row check of the per-component lifting holds to `16 * eps(T)`, a bound set from one measurement.
-
-- location: `test/couplings/hard_constraint_lifting.jl:438`
-- evidence: the testset "L4 the lifting acts per component on VectorWave, $T" asserts
-  `maximum(abs, b₂[1:(3S)] .- 2 * b₁[1:(3S)]) ≤ 16 * eps(T) * maximum(abs, b₁)` for `Float64`
-  and `Float32`. The largest measured difference is about 11.4 eps of `maximum(abs, b₁)`, in
-  `Float64` on Julia 1.13.4, `windows-latest`
-  (run 43575557665, job 132388889007), so the margin is about 1.4. The bound is the measured
-  worst case rounded up; it is not derived from the error of the sum over the two components.
-- kind: missing test
-- found: #73
-
 ### K66 · No forced run has a space span other than `[0, 1]` or a time span that starts away from `t = 0`.
 
 - location: `test/helpers/manufactured.jl:65`
@@ -440,21 +181,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   offset, but none starts at a time other than `0`.
 - kind: missing test
 - found: #72
-
-### K72 · A cache lookup of a `NetworkAnsatz` integrator allocates.
-
-- location: `src/ansatz/network.jl` `function ansatz_data_type(a::NetworkAnsatz`
-- evidence: `ansatz_data_type` of a `NetworkAnsatz` returns
-  `NetworkSlab{ST, T, typeof(a), typeof(parameter_set(a, Vector{ST}(undef, a.np)))}`, and
-  `parameter_set` builds a parameter set of views into that new vector. The type folds to a
-  constant, but the compiler keeps the call, so `cache(int, T)` allocates the vector at every
-  lookup, and `residual!` and the solve's other calls of `cache(int, ST)` pay for it.
-  `@allocated` of a warm `cache(int, T)` with `T` known at the call site, over the unforced
-  entries of `test/helpers/quality_cases.jl`: 192 and 224 bytes at `Float64` (`D = 1`, `2`) and
-  128 and 144 bytes at `Float32` for the three network methods, and 0 bytes for the other six slab
-  methods, on Julia 1.13.4. A type-level form of the parameter set's type would remove it.
-- kind: defect
-- found: 2026-11-15
 
 ### K76 · `test/ansatz/tensor_bspline.jl` reaches the 60 s that a `core` file may take.
 
@@ -496,31 +222,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: not verified
 - found: 2026-11-21
 
-### K78 · The affine controls of the manual's network and ELM examples do not converge under the default solver options.
-
-- location: `docs/src/network.md:29`
-- evidence: on `Wave.problem(timespan = (0.0, 0.2), timestep = 0.1, xstep = 0.05)`, the second
-  example of `docs/src/network.md`, `NetworkAnsatz(S = 4, mode = :last_layer, xspan = (0.0, 1.0),
-  degree = 2, ncells = (2, 4))` under `WeakInitialAndBoundaryConditions()`, records
-  `iterations = [3, 3]`, `residuals = [0.005585, 0.005472]` from
-  `initial_residuals = [1.2278, 0.5532]` and `converged = [false, false]`. The second example of
-  `docs/src/elm.md`, the same ansatz with `FitTo(PreviousSlab(); method =
-  TrainedHiddenLayer(epochs = 5))` and `linear_solver = true`, records `iterations = [2, 2]`,
-  `residuals = [0.07234, 0.02230]` from `initial_residuals = [0.5681, 11.260]`; its Newton run in
-  the first example ends at the same residuals. The docstring of `NetworkAnsatz`
-  (`src/ansatz/network.jl` `two Newton iterations reach its tolerance`) says that two Newton
-  iterations reach the tolerance of a `:last_layer` step wherever the output weights carry every
-  constraint row of the coupling. `network_f_reltol` of `test/helpers/testsetup.jl` is measured at
-  `S = 20`, with step ratios up to `7.8e-6`; the examples use `S = 4` and `integrate`'s default
-  options. Whether a step at `S = 4` has a root that the residual norm can reach is open. Under the
-  default GeometricSolvers `Newton`, with the SVD cut at `√eps(T)` and `DogLeg()`, the network
-  example ends both steps at `LINESEARCH_FAILED` and records `iterations = [2, 2]` at the same
-  residuals, `[0.005585, 0.005472]` from `[1.2278, 0.5532]`, and `converged = [false, false]`
-  (Julia 1.13.4, GeometricSolvers 0.1.4 and 0.1.5); the direct run of the ELM example does not
-  depend on the nonlinear solver.
-- kind: not verified
-- found: 2026-11-21
-
 ### K79 · Documenter renders the two Markdown assets of `docs/src/assets/` as pages of their own.
 
 - location: `docs/src/assets/convergence_tables.md`
@@ -541,19 +242,22 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: docs
 - found: 2026-11-21
 
-### K83 · `src/couplings/weak_multipliers.jl` has 841 lines, against a target of about 350.
+### K83 · `src/couplings/weak_multipliers.jl` has 697 lines, against a target of about 350.
 
 - location: `src/couplings/weak_multipliers.jl`
-- evidence: `wc -l src/couplings/weak_multipliers.jl` prints `841`. The file holds
+- evidence: `wc -l src/couplings/weak_multipliers.jl` prints `697`. The file holds
   `WeakInitialCondition` and `WeakInitialAndBoundaryConditions`, and the audit of 2026-10-31 set
-  its target at about 350 lines. It has methods for `TensorBSplineAnsatz` (`:95`),
-  `SymbolicAnsatz` (`:480`) and `NetworkAnsatz` (`:653`). The redraw of the kernels and couplings
-  (`e7df04f`) left 395 lines; the symbolic ansatz added 179 (`3094f5f`) and the network ansatz 199
-  (`72a9df4`), as `git diff --shortstat <c>^ <c> -- src/couplings/weak_multipliers.jl` prints.
+  its target at about 350 lines. It has methods for `TensorBSplineAnsatz`
+  (`src/couplings/weak_multipliers.jl`
+  `function space_multiplier_indices(c::MultiplierCoupling, a::TensorBSplineAnsatz)`) and
+  `SymbolicAnsatz` (`src/couplings/weak_multipliers.jl` `# ---- the symbolic ansatz`). The redraw
+  of the kernels and couplings (`e7df04f`) left 395 lines, and the symbolic ansatz added 179
+  (`3094f5f`), as `git diff --shortstat <c>^ <c> -- src/couplings/weak_multipliers.jl` prints.
   The file also contracts its trace tables in scalar loops that a `mul!` on the tables would
-  replace: `row_dot` (`:223`), a row of a table against a vector, and the sum in `basis_load!`
-  (`:194`) of the multipliers' coefficients against the basis at each node. They stay as they are
-  until the rewrite to about 350 lines, of which replacing them is a part.
+  replace: `row_dot` (`src/couplings/weak_multipliers.jl` `function row_dot(`), a row of a table
+  against a vector, and the sum in `basis_load!` (`src/couplings/weak_multipliers.jl`
+  `function basis_load!(`) of the multipliers' coefficients against the basis at each node. They
+  stay as they are until the rewrite to about 350 lines, of which replacing them is a part.
 - kind: defect
 - found: 2026-10-31
 
@@ -605,8 +309,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   110–175 at the turning points of the field (steps 1, 20–21, 40–41, 60–61, 80–81) and up to `6.0e3`
   between them, so with `f_abstol = 0` the relative rule asks those steps for the smallest absolute
   residual of the run. Which steps fail depends on round-off in the history: a 21-step run of the
-  same case differs from the 119-step run from step 7 on, as K59 records for the network's
-  generated kernels. The tolerance stays as it is; an `f_abstol` would be a change of the rule.
+  same case differs from the 119-step run from step 7 on. The tolerance stays as it is; an
+  `f_abstol` would be a change of the rule.
 - kind: defect
 - found: 2026-11-23
 
@@ -700,51 +404,28 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - found: 2026-12-02; a limit of the chosen form: the change that brings in GeometricSolvers
   methods keeps both warnings and records the doubled one
 
-### K99 · A caller's `GeometricSolvers.Newton()` ends a run of the symbolic or the network ansatz at its first step with `SINGULAR`.
+### K99 · A caller's `GeometricSolvers.Newton()` ends a run of the symbolic ansatz with `SINGULAR`.
 
 - location: `src/core/integrate.jl` (the `integrate` docstring)
 - evidence: the default linear solve of `GeometricSolvers.Newton()` is `LUFactorization()`, and a
   `GeometricSolvers.Newton` that a caller names keeps its linear solve: the family cuts an
   `SVDFactorization` that names no cut and changes no other method. The symbolic travelling wave
-  of `test/ansatz/symbolic.jl` (`travelling_problem(Float64)`, `travelling_ansatz(Float64)`,
-  `WeakInitialAndBoundaryConditions()`, five steps) with `solver = GeometricSolvers.Newton()` ends
-  at `SINGULAR after 1 iterations` at n=1 and keeps no trace; on the family's default, `Newton` with the SVD cut at
-  `√eps(T)` and `DogLeg()`, every step converges in one iteration, at residuals of at most
-  `7.4e-15` (Julia 1.13.4, GeometricSolvers 0.1.4 and 0.1.5, GeometricIntegratorsBase 0.7.4). The
-  `:all` `NetworkAnsatz`
-  (`S = 10`, `degree = 3`, `ncells = (2, 5)`, `FitTo(InitialCondition(); method =
-  OrthogonalGreedy())`, `Wave` over five steps) returns `SINGULAR after 4 iterations` at n=1 with
-  `GeometricSolvers.Newton()` (GeometricSolvers 0.1.3 and 0.1.5); with `SVDFactorization` it takes
-  all five steps, and the first four do not converge, as K38 records for every solver
-  (GeometricSolvers 0.1.3). Under GeometricSolvers 0.1.5, on `Wave` with `h = 0.05`,
-  `xstep = 0.05` and the time span `(0, 0.25)`, none of the five steps converges: the steps end at
-  `STALLED` or `MAXITERS`, with `residual / r₀` from `5.9e-7` to `8.8e-2`. Under
-  GeometricIntegratorsBase 0.8 the network run warns "Nonlinear solver failed at timestep n=1:
-  GeometricSolvers returned SINGULAR after 4 iterations" and ends at
-  `ReturnCode.InternalLinearSolveFailed`, with no trace and no record; the testset "a step at
-  SINGULAR ends the run before its record" of `test/integration/step_outcome.jl` asserts it
-  (Julia 1.13.5, GeometricIntegratorsBase 0.8.0, GeometricSolvers 0.1.7).
+  of `test/ansatz/symbolic.jl` (`travelling_problem(T)`, `travelling_ansatz(T)` from its exact
+  start `[1, 1, 2π]`, `WeakInitialAndBoundaryConditions()`, five steps) with
+  `solver = GeometricSolvers.Newton()` converges at steps 1 and 2 and fails at n=3: with
+  `SINGULAR after 74 iterations` in `Float64`, and with `NONFINITE` in `Float32` (Julia 1.13.5,
+  GeometricSolvers 0.1.10, GeometricIntegratorsBase 0.8.4). Under GeometricSolvers 0.1.4 and 0.1.5
+  (Julia 1.13.4, GeometricIntegratorsBase 0.7.4) the same run ended at `SINGULAR after 1
+  iterations` at n=1. From the zero-amplitude start `[0, 1, 2π]` the Jacobian columns of `p₂` and
+  `p₃` are exactly zero, and the caller's `Newton()` ends the run at n=1 with
+  `SINGULAR after 1 iterations` and `ReturnCode.InternalLinearSolveFailed`, with no trace and no
+  record, in `Float64` and in `Float32`; the testset "a step at SINGULAR ends the run before its
+  record" of `test/integration/step_outcome.jl` asserts it. On the family's default, `Newton` with
+  the SVD cut at `√eps(T)` and `DogLeg()`, the same start takes all five steps (Julia 1.13.5,
+  GeometricSolvers 0.1.10, GeometricIntegratorsBase 0.8.4).
 - kind: defect
 - found: PR #95; a limit of the chosen form: a caller's linear solve is kept, and only an
   `SVDFactorization` with no cut of its own takes the family's cut
-
-### K100 · A `:last_layer` network's direct linear solve has no `BigFloat` factorisation, because GeometricSolvers' dense SVD takes only LAPACK element types.
-
-- location: `src/ansatz/network.jl` `direct_method(::NetworkAnsatz`,
-  `src/core/slab_integrator.jl` `function factorise_held(::Nothing`
-- evidence: `factorise_held(nothing, BigFloat[2 1; 1 3], direct_method(ansatz, BigFloat))`, with
-  the `NetworkAnsatz(S = 20, D = 2, mode = :last_layer, degree = 3, ncells = (2, 5))` of E3b at
-  `BigFloat`, raises `MethodError: no method matching
-  factorize!!(::GeometricSolvers.DenseSVD{Matrix{BigFloat}, …},
-  ::GeometricSolvers.SVDFactorization{Nothing, Nothing}, ::Matrix{BigFloat})` (Julia 1.13.4,
-  GeometricSolvers 0.1.3). Under the network's default GeometricSolvers `Newton` the integrator
-  builds at `BigFloat`, and `integrate` of a `:last_layer` network (`S = 4`, `degree = 3`,
-  `ncells = (2, 5)`) with `linear_solver = true` on a `BigFloat` `Wave` raises this `MethodError`
-  at its first step (GeometricSolvers 0.1.4). A B-spline direct run at `BigFloat` factorises with
-  GeometricSolvers' generic LU and converges (R2 of `test/ansatz/tensor_bspline.jl`).
-- kind: upstream
-- found: 2026-12-04, one issue with K53; a limit of the chosen form: the network's linear method is
-  the SVD, with no fallback, by the decision of the direct mode's port to GeometricSolvers
 
 ### K101 · A B-spline direct linear run allocates a fixed amount per run more than on SimpleSolvers' linear solver, because its first factorisation takes a new Jacobian from `jacobian_of`.
 
@@ -764,25 +445,21 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   (`src/core/slab_integrator.jl` `mutable struct SpaceTimeGalerkinCache{`) is concretely typed, so
   `direct_solve!` incurs no run-time dispatch. Each figure is the smallest `@allocated` of three
   runs on a built integrator after a first run (Julia 1.13.4, GeometricSolvers 0.1.4, 1 BLAS thread,
-  `--check-bounds=auto`, MultisymplecticIntegrators `b6369c2` against `8863349`). A network direct
-  step allocates less than at `b6369c2` on E3b and E3c of
-  `test/initial_guess/trained_hidden_layer.jl` and on the run of `docs/src/elm.md`, measured on
-  `96a4880`, before the barrier moved to the two solves.
+  `--check-bounds=auto`, MultisymplecticIntegrators `b6369c2` against `8863349`).
 - kind: defect
 - found: 2026-12-04; a limit of the chosen form: the direct step's Jacobian comes from `jacobian_of`
   by the decision of the direct mode's port to GeometricSolvers
 
-### K104 · A Newton step at `BigFloat` on the default of the symbolic, the network and the fixed-boundary slab throws, because GeometricSolvers' dense SVD takes only LAPACK element types.
+### K104 · A Newton step at `BigFloat` on the default of the symbolic and the fixed-boundary slab throws, because GeometricSolvers' dense SVD takes only LAPACK element types.
 
 - location: `src/ansatz/symbolic.jl`
-  `function default_solver(::SpaceTimeGalerkin{<:SymbolicAnsatz})`, `src/ansatz/network.jl`
-  `function default_solver(::SpaceTimeGalerkin{<:NetworkAnsatz})`, `src/couplings/fixed_boundary.jl`
+  `function default_solver(::SpaceTimeGalerkin{<:SymbolicAnsatz})`,
+  `src/couplings/fixed_boundary.jl`
   `function default_solver(::SpaceTimeGalerkin{<:FixedBoundaryNetwork})`; GeometricSolvers' dense
-  SVD (as K100)
+  SVD
 - evidence: on `Wave.problem(T = BigFloat, timestep = 0.05)` over one step, the default builds
   for every family. A symbolic slab (`p[1] * sin(p[2] * x - p[3] * t)`, `start = [1, 1, 1]`,
-  `WeakInitialAndBoundaryConditions()`, `xstep = 0.25`), an `:all` network slab (`S = 2`,
-  `degree = 3`, `ncells = (2, 5)`, `quadrature_order = 4`) and a fixed-boundary slab
+  `WeakInitialAndBoundaryConditions()`, `xstep = 0.25`) and a fixed-boundary slab
   (`Sx = St = 4`, `ncells = 3`, `xstep = 0.05`, `f_reltol = big"1e-30"`) throw `MethodError: no
   method matching factorize!!(::GeometricSolvers.DenseSVD{Matrix{BigFloat}, …}` at the first
   step. The B-spline slab
@@ -793,45 +470,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: upstream
 - found: 2026-12-05, issue #98; a limit of the chosen form: GeometricSolvers' `Newton` is the
   default of every family, with no fallback at `BigFloat`
-
-### K106 · The steps of the hard-constraint lifting's test slab do not converge on the default solver.
-
-- location: `test/couplings/hard_constraint_lifting.jl:204-253` (L1)
-- evidence: L1 integrates `lifting_problem(T; steps = 1)` and `lifting_problem(T; steps = 2)` with
-  `lifting_method(T)` on the default GeometricSolvers `Newton` with `DogLeg()`. In `Float64` each of
-  the three solves ends at `MAXITERS`, and the two-step run records `converged == [false, false]`
-  with `residual / r₀` of `4.0e-3` and `8.1e-4`; in `Float32` each solve ends at
-  `LINESEARCH_FAILED`, with `3.1e-3` and `1.2e-3`. L1 asserts the lifted field at the boundary and
-  the carried trace, which hold on these iterates. The full step without a globalization stops at
-  a spurious root, whose top trace is at most `2.6e-9` against `1.17`, and fails L1. Under
-  `Backtracking`, `StrongWolfe`, `Bisection` and `LevenbergMarquardt` the `Float64` solves end at
-  `MAXITERS` or `LINESEARCH_FAILED` too, and `solver = SimpleSolvers.Newton()` leaves both steps
-  of the two-step run unconverged in both types (Julia 1.13.4, GeometricSolvers 0.1.4,
-  GeometricIntegratorsBase 0.7.4, SimpleSolvers 0.14.4). The default's figures are the same under
-  GeometricSolvers 0.1.5.
-- kind: defect
-- found: 2026-12-05; a limit of the chosen form: the default takes `GeometricSolvers.DogLeg()`, and
-  none of the globalizations above converges these steps
-
-### K107 · The steps of the two-output network on `VectorWave` do not converge on the default solver.
-
-- location: `test/ansatz/network_cases.jl:73-97` (N4)
-- evidence: N4 integrates ten steps of `VectorWave` (`β = 0.5`, `h = 0.05`) with
-  `network_ansatz(T; S = 10, D = 2)` under `WeakInitialAndBoundaryConditions()` and the
-  `FitTo(InitialCondition(); method = OrthogonalGreedy())` guess, on the default GeometricSolvers
-  `Newton` with `DogLeg()`. In `Float64` every step takes the cap of 100 iterations and warns
-  `MAXITERS`, with `residual / r₀` from `8.3e-4` to `1.6e-2` (step 1: `3.95` to `6.3e-2`); in
-  `Float32` the steps take 5 to 9 iterations and warn `LINESEARCH_FAILED` or `STALLED`, with
-  `residual / r₀` from `2.4e-3` to `0.14`. No step converges. N4 asserts finite states and a
-  residual below the initial one at step 1, which hold. The full step without a globalization
-  grows the residual of step 1 from `3.95` to `4.35e5` and fails N4. Under `Backtracking`,
-  `StrongWolfe`, `Bisection` and `LevenbergMarquardt` the `Float64` solves end at `MAXITERS` or
-  `LINESEARCH_FAILED` too, and `solver = SimpleSolvers.Newton()` converges none of the ten steps in
-  either type (Julia 1.13.4, GeometricSolvers 0.1.4, GeometricIntegratorsBase 0.7.4,
-  SimpleSolvers 0.14.4). The default's figures are the same under GeometricSolvers 0.1.5.
-- kind: defect
-- found: 2026-12-05; a limit of the chosen form: the default takes `GeometricSolvers.DogLeg()`, and
-  none of the globalizations above converges these steps
 
 ### K108 · The default solver stops a linear B-spline slab after one Newton step, and in `Float32` that step leaves the error of A3a's finest mesh above the discretisation error.
 
@@ -1484,26 +1122,19 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-14
 
-### K180 · `solve_output_layer!` allocates on every call, mostly inside `ldiv!` and partly inside `qr!`.
+### K184 · The held-parameter test of the direct linear solve and the leading entries of the lifting's scratch have no user.
 
-- location: `src/initial_guess/trained_hidden_layer.jl` `ldiv!(f.weights, F, f.rhs)`
-- evidence: the solve writes into the preallocated `f.qr_features` and `f.weights`, but
-  `ldiv!(Y, ::Factorization, B)` (`LinearAlgebra/src/factorization.jl:167`, Julia 1.13.5) copies
-  `B` and allocates further workspace for a tall `B`, and `qr!(f.qr_features, ColumnNorm())`
-  allocates the pivoting workspace. Warm `@allocated` in a cold process under
-  `--check-bounds=auto`, Julia 1.13.5, on the `TrainedHiddenLayer` fit of `Wave` with `N = 256`
-  sample points and `D = 1`:
-
-  | element type | `S` | `solve_output_layer!` | `qr!` alone | `ldiv!` alone |
-  |:--|--:|--:|--:|--:|
-  | `Float64` | 8 | 54,480 B | 2,912 B | 51,568 B |
-  | `Float64` | 20 | 58,464 B | 6,688 B | 51,776 B |
-  | `Float32` | 8 | 23,376 B | 1,536 B | 21,840 B |
-  | `Float32` | 20 | 50,400 B | 3,536 B | 46,864 B |
-
-  LAPACK `geqp3!`, `ormqr!` and `trsm!` calls on buffers that `TrainedFit` holds would remove both.
-- kind: defect
-- found: 2026-12-17, the critic; a limit of the `qr!(buf, ColumnNorm())` form in the `TrainedHiddenLayer` preallocated QR scratch requirement
+- location: `src/core/slab_integrator.jl` `held_parameters(block) = 1:0`
+- evidence: `held_parameters` has one method, the default `1:0` (`julia-methods.jl . held_parameters`
+  lists one definition), so the test `held != c.linear_held` in `integrate_step!` never fires and
+  the cache field `linear_held` is always empty; `has_affine_step` is an alias of
+  `is_linear_in_coefficients`. In `src/couplings/hard_constraint_lifting.jl`
+  `tables = 6D + 6D * nf`, the block's `work` reserves `6D + 6D · nf` leading entries that no
+  method reads or writes, and the fallbacks `lifting_tables!(data, ansatz::SpaceTimeAnsatz, …)` and
+  `lifting_reduction_sizes(::SpaceTimeAnsatz, …)` are unreachable, because `check_coupling` refuses
+  every ansatz other than a `TensorBSplineAnsatz` before the block is built.
+- kind: dead code
+- found: #146
 
 ### K181 · `LowVariationalCoupling(; tol = true)` accepts `Bool` for `tol` and converts it to `1.0`.
 

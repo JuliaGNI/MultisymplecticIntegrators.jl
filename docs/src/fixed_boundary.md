@@ -4,12 +4,12 @@ CurrentModule = MultisymplecticIntegrators
 
 # The fixed-boundary network
 
-A [`FixedBoundaryNetwork`](@ref) is a second network method beside the multiplier network: the
-configuration of one time level is the parameter vector of a spatial network that carries the
-problem's side data, and the slab between two levels carries a bubble of `St` hidden units. There
-are no multipliers. The coupling [`FixedBoundary`](@ref) carries the previous level's parameters
-and the momentum that level received, and hands the momentum of the solved level on; the ansatz
-takes this coupling and nothing else.
+A [`FixedBoundaryNetwork`](@ref) is a network method: the configuration of one time level is the
+parameter vector of a spatial network that carries the problem's side data, and the slab between
+two levels carries a bubble of `St` hidden units. There are no multipliers. The coupling
+[`FixedBoundary`](@ref) carries the previous level's parameters and the momentum that level
+received, and hands the momentum of the solved level on; the ansatz takes this coupling and nothing
+else.
 
 The default solver of the method is GeometricSolvers' `Newton` with the truncated SVD
 `GeometricSolvers.SVDFactorization()` as its linear solve, cut at the family's

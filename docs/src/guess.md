@@ -8,7 +8,7 @@ Each slab starts its solve from a guess, the `initial_guess` keyword of
 [`SpaceTimeGalerkin`](@ref). A guess is one of two things:
 
 - [`Continuation`](@ref), **the default**: the previous slab's solution, carried into the new slab.
-  At the first slab there is nothing to carry: a B-spline or network ansatz falls back to
+  At the first slab there is nothing to carry: a B-spline ansatz falls back to
   `FitTo(InitialCondition())` with the ansatz's [`default_fit`](@ref), a symbolic ansatz takes its
   `start` vector, and a fixed-boundary network starts at the slab's datum.
 - [`FitTo`](@ref)`(target; method)`: fit the ansatz to a target on the slab with a fit method. An
@@ -73,33 +73,10 @@ A fit method is a [`SlabFitMethod`](@ref).
 | fit method | for |
 |:--|:--|
 | [`Projection`](@ref) | an ansatz linear in its coefficients: the `L²` projection on the slab's quadrature |
-| [`OrthogonalGreedy`](@ref) | a network: hidden units chosen from a dictionary, output weights by least squares |
-| [`TrainedHiddenLayer`](@ref) | a network in `:last_layer` mode: gradient descent on the hidden layer, output weights by least squares |
-| [`PINNTraining`](@ref) | a network: gradient descent on every free parameter against a sampled target |
 | [`BubbleGreedy`](@ref) | a [`FixedBoundaryNetwork`](@ref): the level and the bubble fitted to the target |
-
-`TrainedHiddenLayer` and `PINNTraining` draw from their own generators, `Xoshiro(1234)` by default,
-never from the global one.
 
 ```@example guess
 guessed(FitTo(InitialCondition(); method = Projection()))
-```
-
-```@example guess
-network(mode) = NetworkAnsatz(S = 4, mode = mode, xspan = (0.0, 1.0), degree = 2,
-    ncells = (2, 4))
-fitted(ansatz, method) = integrate(problem,
-    SpaceTimeGalerkin(ansatz, WeakInitialAndBoundaryConditions();
-        initial_guess = FitTo(InitialCondition(); method))).stats
-fitted(network(:all), OrthogonalGreedy(Nw = 10, Nb = 10))
-```
-
-```@example guess
-fitted(network(:last_layer), TrainedHiddenLayer(epochs = 5))
-```
-
-```@example guess
-fitted(network(:all), PINNTraining(epochs = 10))
 ```
 
 ```@example guess
@@ -129,19 +106,6 @@ end
 
 guessed(FitTo(StandingProfile(); method = Projection()))
 ```
-
-On a [`NetworkAnsatz`](@ref), `TrainedHiddenLayer` and `PINNTraining` also read the target at
-single points: `TrainedHiddenLayer` on the four surfaces of the slab, `PINNTraining` at its sampled
-points. A user-defined target for these two fit methods therefore needs a second method of the
-unexported
-
-```julia
-MultisymplecticIntegrators.target_point!(values, target, cache, ansatz, problem, sol, t̂, x)
-```
-
-which fills `values`, a vector of the `D` components, with the target's value at the point
-`(t̂, x)` of the slab. `t̂` is the slab's own time in `[0, 1]`, at the physical time `t₀ + h t̂`,
-and `x` is in `xspan`. Without this method, the fit raises a `MethodError`.
 
 ## A fit method of your own
 

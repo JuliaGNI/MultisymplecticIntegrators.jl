@@ -50,12 +50,9 @@ const FAMILY_NEWTON = GeometricSolvers.Newton(;
     @test M.bubble_free(wide) == (3 * 10 + 1):(3 * 10 + 10 * 2)
     @test M.nfree(wide) == 8 * 2 + 10 * 2
     @test M.free_indices(wide) == vcat(collect(17:32), 32 .+ collect(31:50))
-    network = NetworkAnsatz(S = 4, xspan = (0.0, 1.0), ncells = (2, 5), degree = 3)
     spline = TensorBSplineAnsatz(degree = 3, ncells = (2, 5), xspan = (0.0, 1.0))
     # `@test_throws` matches its `Regex` against `sprint(showerror, e)`, which prefixes the
     # exception's type, so the anchors hold only when the type is part of the pattern.
-    @test_throws r"^ArgumentError: FixedBoundary takes a FixedBoundaryNetwork, got NetworkAnsatz$" GeometricIntegrator(
-        problem, SpaceTimeGalerkin(network, FixedBoundary()))
     @test_throws r"^ArgumentError: FixedBoundary takes a FixedBoundaryNetwork, got TensorBSplineAnsatz$" GeometricIntegrator(
         problem, SpaceTimeGalerkin(spline, FixedBoundary()))
     for coupling in (WeakInitialAndBoundaryConditions(), WeakInitialCondition(),
@@ -64,9 +61,8 @@ const FAMILY_NEWTON = GeometricSolvers.Newton(;
                            "coupling, got $(nameof(typeof(coupling)))\$") GeometricIntegrator(
             problem, SpaceTimeGalerkin(a, coupling))
     end
-    # `HardConstraintLifting` takes a `NetworkAnsatz` or a `TensorBSplineAnsatz` and names those two
-    # in its own refusal; a `FixedBoundaryNetwork` is neither, so the refusal that answers is this
-    # intersection's.
+    # `HardConstraintLifting` takes a `TensorBSplineAnsatz` and names it in its own refusal; a
+    # `FixedBoundaryNetwork` is none, so the refusal that answers is this intersection's.
     @test_throws r"^ArgumentError: a FixedBoundaryNetwork takes the FixedBoundary coupling, got HardConstraintLifting$" GeometricIntegrator(
         problem, SpaceTimeGalerkin(a, HardConstraintLifting()))
     method = SpaceTimeGalerkin(a, FixedBoundary())
@@ -82,10 +78,9 @@ const FAMILY_NEWTON = GeometricSolvers.Newton(;
     predicted = SpaceTimeGalerkin(a, FixedBoundary(); initial_guess = FitTo(Predictor()))
     @test solver(GeometricIntegrator(problem, predicted)).method isa GeometricSolvers.Newton
     @test length(cache(int).x) == 28
-    # A `PINNTraining` fit on a fixed-boundary network matches the network's refusal for any fit
-    # method and `PINNTraining`'s refusal for any ansatz, so it reaches this intersection's.
-    @test_throws r"^ArgumentError: a FixedBoundaryNetwork is fitted by BubbleGreedy, got PINNTraining$" M.fit!(
-        zeros(1), PINNTraining(epochs = 0), a, nothing, cache(int))
+    # A fit method other than `BubbleGreedy` on a fixed-boundary network is refused by name.
+    @test_throws r"^ArgumentError: a FixedBoundaryNetwork is fitted by BubbleGreedy, got Projection$" M.fit!(
+        zeros(1), Projection(), a, nothing, cache(int))
     @test M.coupling_unknowns(FixedBoundary(), a, problem) == 0
     @test M.free_rows(FixedBoundary(), a) == 28
     @test total_free_coefficients(method, problem) == 28
