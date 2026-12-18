@@ -5,6 +5,11 @@
 #   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag smoke
 #   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag wave1
 #   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag wave2_elm
+#   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag wave2_warped
+#   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag wave2_atoms
+#   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag wave2_zoom
+#   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag wave2_symbolic
+#   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag wave2_vftt_overlap
 #   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag longtime
 #   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag anchor_sweep
 #   julia --startup-file=no --project=scripts scripts/nonvlasov_benchmark.jl --tag reversibility
@@ -22,9 +27,12 @@
 # the report marks its status `(expected)`.
 #
 # The cases cover `BoxScheme`, `TensorBSplineAnsatz`, `CoMovingSplineAnsatz`,
-# `NestedSymbolicAnsatz` + `MethodOfLines`, `VariationalFTTAnsatz`, and `SpatialELMAnsatz`
-# (including `InflowOutflow()`), plus a non-symplectic RK4 control on the same reduced
-# Lagrangian. A further method enters as a case of `build_cases()` with the same archive schema.
+# `NestedSymbolicAnsatz` + `MethodOfLines` (`:forwarddiff` and `:symbolic`),
+# `VariationalFTTAnsatz`, `SpatialELMAnsatz` (including `InflowOutflow()`),
+# `WarpedSplineAnsatz` (including `TangentAdjoint()`), `MovingAtomAnsatz` +
+# `MethodOfLines`, and `ZoomComposedAnsatz`, plus a non-symplectic RK4 control on the
+# same reduced Lagrangian. A further method enters as a case of `build_cases()` with the
+# same archive schema.
 #
 # Wall-time and allocation measurements are not part of this benchmark.
 
@@ -425,6 +433,40 @@ function _periodic_vw_chain()
     return NestedSymbolicChain(Linear(4, 2))
 end
 
+# The symplecticity defect, at the finite-difference step `eps_fd`, and the 4-step
+# reversibility defect of the canonical slab step map of `method` on `problem`. A
+# `WarpedSplineAnsatz` solves its steps to `f_abstol = 1e-14` and takes the step `4e-4`.
+function _slab_defects(problem, method; eps_fd = eps(Float64)^(1 / 5))
+    warped = ansatz(method) isa WarpedSplineAnsatz
+    sfn, q0, p0 = slab_step_map(problem, method;
+        solver_keywords = (f_abstol = warped ? 1e-14 : 1e-13, f_reltol = 0.0))
+    symp = symplecticity_defect(sfn, q0, p0; eps_fd = warped ? 4e-4 : eps_fd).defect
+    return symp, time_reversibility_defect(sfn, q0, p0; nsteps = 4)
+end
+
+# Helper: attach ansatz-specific online structure diagnostics (`WarpedSplineAnsatz` or
+# `MovingAtomAnsatz`) into `pdict` and return `(cond_raw, cond_eq)` for the archive.
+function _attach_ansatz_diagnostics!(pdict::Dict{String, Any}, problem, method, result)
+    cond_raw = NaN
+    cond_eq = NaN
+    if method isa SpaceTimeGalerkin && ansatz(method) isa WarpedSplineAnsatz
+        wd = warped_spline_diagnostics(problem, ansatz(method), result.traces)
+        pdict["min_J"] = wd.min_J
+        pdict["max_J"] = wd.max_J
+        pdict["max_mesh_fraction"] = wd.max_mesh_fraction
+        pdict["energy_phys_max_rel"] = wd.energy_physical.max_rel_err
+        pdict["modified_energy_max_rel"] = wd.energy_modified.max_rel_err
+        cond_raw = wd.max_weighted_mass_cond
+    elseif method isa MethodOfLines && method.ansatz isa MovingAtomAnsatz
+        ad = moving_atom_diagnostics(problem, method.ansatz, result.traces)
+        pdict["max_cond_atom_mass"] = ad.max_cond_atom_mass
+        pdict["min_smin_atom_mass"] = ad.min_smin_atom_mass
+        pdict["min_atom_amplitude"] = ad.min_atom_amplitude
+        cond_eq = ad.max_cond_atom_mass
+    end
+    return cond_raw, cond_eq
+end
+
 # Execute one `Wave` case (Dirichlet or Periodic) and compute physics + structure metrics.
 function _run_wave_case(
         problem, method; stem, label, method_sym, tag, boundary, k_init = 1,
@@ -442,13 +484,18 @@ function _run_wave_case(
     wave_diag(u_, v_, w_) = wave_physics_diagnostics(ts, xs, u_, v_, w_;
         c = problem.params.c, boundary, k_init, xspan = xspan(problem), pulse_sigma)
     phys = wave_diag(us, vs, ws)
+    en = _energy_record(problem, method, r, phys.energy, ts)
     errs = Float64.(solution_error(problem, r.result))
     symp_val = NaN
     rev_val = NaN
-    if do_symp && method isa SpaceTimeGalerkin
-        sfn, q0, p0 = slab_step_map(problem, method)
-        symp_val = symplecticity_defect(sfn, q0, p0).defect
-        rev_val = time_reversibility_defect(sfn, q0, p0; nsteps = 4)
+    if do_symp
+        if method isa SpaceTimeGalerkin
+            symp_val, rev_val = _slab_defects(problem, method)
+        elseif method isa MethodOfLines
+            sfn, q0, p0 = mol_step_map(problem, method)
+            symp_val = symplecticity_defect(sfn, q0, p0; eps_fd = 1e-4).defect
+            rev_val = time_reversibility_defect(sfn, q0, p0; nsteps = 4)
+        end
     end
     ms_val = do_ms && method isa BoxScheme ? _box_ms_residual(problem, r.result.traces) :
              NaN
@@ -460,18 +507,22 @@ function _run_wave_case(
         "max_skewness" => phys.max_skewness,
         "trailing_wave_norm" => phys.trailing_wave_norm)
     _add_exact_baseline!(pdict, wave_diag(_exact_series_1d(problem, ts, xs)...))
+    if method isa MethodOfLines
+        pdict["energy_phys_max_rel"] = en.phys_max_rel
+        pdict["modified_energy_max_rel"] = en.mod_max_rel
+    end
+    cond_raw, cond_eq = _attach_ansatz_diagnostics!(pdict, problem, method, r.result)
     return _make_record(; stem, label, problem = :wave, method = method_sym, tag,
         dofs = r.dofs, horizon = timespan(problem)[2] - timespan(problem)[1],
         dt = timestep(problem), status = r.converged_all ? :ok : :unconverged,
         converged_all = r.converged_all, max_iters = r.max_iters, max_res = r.max_res,
         max_res_over_bound = r.max_ratio, error_kind = "exact_max_abs",
         max_field_error = maximum(errs), final_field_error = errs[end],
-        energy_max_rel = phys.energy.max_rel_err, energy_osc = phys.energy.osc_amplitude,
-        energy_drift_slope = phys.energy.drift_slope,
-        energy_total_drift = phys.energy.total_drift,
+        energy_max_rel = en.ed.max_rel_err, energy_osc = en.ed.osc_amplitude,
+        energy_drift_slope = en.ed.drift_slope, energy_total_drift = en.ed.total_drift,
         symplecticity_defect_val = symp_val, reversibility_defect_val = rev_val,
-        multisymplectic_res = ms_val, physics = pdict, t = ts[2:end],
-        energy_series = r.e_series)
+        multisymplectic_res = ms_val, cond_M_raw = cond_raw, cond_M_equilibrated = cond_eq,
+        physics = pdict, t = en.t_series, energy_series = r.e_series)
 end
 
 function _run_vector_wave_case(problem, method; stem, label, problem_sym, method_sym, tag,
@@ -507,10 +558,13 @@ function _run_vector_wave_case(problem, method; stem, label, problem_sym, method
     symp_val = NaN
     rev_val = NaN
     if do_symp
-        sfn, q0, p0 = method isa MethodOfLines ? mol_step_map(problem, method) :
-                      slab_step_map(problem, method)
-        symp_val = symplecticity_defect(sfn, q0, p0).defect
-        rev_val = time_reversibility_defect(sfn, q0, p0; nsteps = 4)
+        if method isa MethodOfLines
+            sfn, q0, p0 = mol_step_map(problem, method)
+            symp_val = symplecticity_defect(sfn, q0, p0).defect
+            rev_val = time_reversibility_defect(sfn, q0, p0; nsteps = 4)
+        else
+            symp_val, rev_val = _slab_defects(problem, method)
+        end
     end
     pdict = Dict{String, Any}(
         "max_dJ_abs" => phys.max_dJ_abs,
@@ -522,6 +576,7 @@ function _run_vector_wave_case(problem, method; stem, label, problem_sym, method
         pdict["energy_phys_max_rel"] = en.phys_max_rel
         pdict["modified_energy_max_rel"] = en.mod_max_rel
     end
+    cond_raw, cond_eq = _attach_ansatz_diagnostics!(pdict, problem, method, r.result)
     return _make_record(; stem, label, problem = problem_sym, method = method_sym, tag,
         dofs = r.dofs, horizon = timespan(problem)[2] - timespan(problem)[1],
         dt = timestep(problem), status = r.converged_all ? :ok : :unconverged,
@@ -531,7 +586,8 @@ function _run_vector_wave_case(problem, method; stem, label, problem_sym, method
         energy_max_rel = en.ed.max_rel_err, energy_osc = en.ed.osc_amplitude,
         energy_drift_slope = en.ed.drift_slope, energy_total_drift = en.ed.total_drift,
         symplecticity_defect_val = symp_val, reversibility_defect_val = rev_val,
-        noether_drift = phys.max_dJ_abs, physics = pdict, t = en.t_series,
+        noether_drift = phys.max_dJ_abs, cond_M_raw = cond_raw,
+        cond_M_equilibrated = cond_eq, physics = pdict, t = en.t_series,
         energy_series = r.e_series)
 end
 
@@ -592,7 +648,7 @@ end
 
 function _run_sine_gordon_case(problem, method; stem, label, method_sym, tag,
         periodic::Bool = false, v0 = nothing, γ = nothing, breather_period = nothing,
-        do_symp::Bool = false)
+        oracle = nothing, do_symp::Bool = false)
     r = _run_pde_method(problem, method)
     ts, xs, us, vs, ws = _extract_series_1d(problem, r.result; comp = 1)
     if periodic && isapprox(xs[end] - xs[1], xspan(problem)[2] - xspan(problem)[1])
@@ -605,15 +661,28 @@ function _run_sine_gordon_case(problem, method; stem, label, method_sym, tag,
         c = problem.params.c, periodic, v0, γ, breather_period)
     phys = sg_diag(us, vs, ws)
     en = _energy_record(problem, method, r, phys.energy, ts)
-    errs = problem.solutions !== nothing ? Float64.(solution_error(problem, r.result)) :
-           [NaN]
+    err_kind = problem.solutions !== nothing ? "exact_max_abs" :
+               (oracle !== nothing ? "oracle_max_abs" : "none")
+    max_err, fin_err = if problem.solutions !== nothing
+        errs = Float64.(solution_error(problem, r.result))
+        maximum(errs), errs[end]
+    elseif oracle !== nothing
+        errs = _oracle_max_abs_errors(oracle, xs, (us,), ts)
+        maximum(errs), errs[end]
+    else
+        NaN, NaN
+    end
     symp_val = NaN
     rev_val = NaN
     if do_symp
-        sfn, q0, p0 = method isa MethodOfLines ? mol_step_map(problem, method) :
-                      slab_step_map(problem, method)
-        symp_val = symplecticity_defect(sfn, q0, p0).defect
-        rev_val = time_reversibility_defect(sfn, q0, p0; nsteps = 4)
+        if method isa MethodOfLines
+            sfn, q0, p0 = mol_step_map(problem, method)
+            efd = method.ansatz isa MovingAtomAnsatz ? 1e-4 : eps(Float64)^(1 / 5)
+            symp_val = symplecticity_defect(sfn, q0, p0; eps_fd = efd).defect
+            rev_val = time_reversibility_defect(sfn, q0, p0; nsteps = 4)
+        else
+            symp_val, rev_val = _slab_defects(problem, method)
+        end
     end
     pdict = Dict{String, Any}(
         "max_dQ" => phys.max_dQ,
@@ -628,17 +697,18 @@ function _run_sine_gordon_case(problem, method; stem, label, method_sym, tag,
         pdict["energy_phys_max_rel"] = en.phys_max_rel
         pdict["modified_energy_max_rel"] = en.mod_max_rel
     end
+    cond_raw, cond_eq = _attach_ansatz_diagnostics!(pdict, problem, method, r.result)
     return _make_record(; stem, label, problem = :sine_gordon, method = method_sym, tag,
         dofs = r.dofs, horizon = timespan(problem)[2] - timespan(problem)[1],
         dt = timestep(problem), status = r.converged_all ? :ok : :unconverged,
         converged_all = r.converged_all, max_iters = r.max_iters, max_res = r.max_res,
-        max_res_over_bound = r.max_ratio,
-        error_kind = problem.solutions !== nothing ? "exact_max_abs" : "none",
-        max_field_error = maximum(errs), final_field_error = errs[end],
+        max_res_over_bound = r.max_ratio, error_kind = err_kind,
+        max_field_error = max_err, final_field_error = fin_err,
         energy_max_rel = en.ed.max_rel_err, energy_osc = en.ed.osc_amplitude,
         energy_drift_slope = en.ed.drift_slope, energy_total_drift = en.ed.total_drift,
         symplecticity_defect_val = symp_val, reversibility_defect_val = rev_val,
-        noether_drift = phys.max_dP, physics = pdict, t = en.t_series,
+        noether_drift = phys.max_dP, cond_M_raw = cond_raw,
+        cond_M_equilibrated = cond_eq, physics = pdict, t = en.t_series,
         energy_series = r.e_series)
 end
 
@@ -670,6 +740,22 @@ function _run_transport_case(problem, method; stem, label, method_sym, tag,
     u_ex1 = first(_exact_series_1d(problem, ts, xs; comp = 1))
     ψ_ex = first(_exact_series_1d(problem, ts, xs; comp = 2))
     _add_exact_baseline!(pdict, tr_diag(u_ex1, ψ_ex))
+    cond_raw = NaN
+    if method isa SpaceTimeGalerkin && ansatz(method) isa WarpedSplineAnsatz
+        a_w = ansatz(method)
+        wd = warped_spline_diagnostics(problem, a_w, r.result.traces)
+        pdict["min_J"] = wd.min_J
+        pdict["max_J"] = wd.max_J
+        cond_raw = wd.max_weighted_mass_cond
+        if a_w.warp isa Periodic && a_w.nwarp == 0 && !isempty(r.result.traces)
+            ξ1 = Float64(first(MultisymplecticIntegrators.space_quadrature_nodes(a_w)))
+            s_fin = Float64(r.result.traces[end].x[1]) - ξ1
+            s_ex = Float64(problem.params.c) *
+                   Float64(timespan(problem)[2] - timespan(problem)[1])
+            pdict["final_shift"] = s_fin
+            pdict["shift_error"] = abs(s_fin - s_ex)
+        end
+    end
     return _make_record(;
         stem, label, problem = :linear_transport, method = method_sym, tag,
         dofs = r.dofs, horizon = timespan(problem)[2] - timespan(problem)[1],
@@ -679,7 +765,7 @@ function _run_transport_case(problem, method; stem, label, method_sym, tag,
         max_field_error = maximum(errs), final_field_error = errs[end],
         energy_max_rel = isempty(r.e_series) ? NaN : maximum(abs, r.e_series),
         energy_osc = NaN, energy_drift_slope = NaN, energy_total_drift = NaN,
-        physics = pdict, t = ts[2:end], energy_series = r.e_series)
+        cond_M_raw = cond_raw, physics = pdict, t = ts[2:end], energy_series = r.e_series)
 end
 
 function _run_linear_layer_case(problem, method; stem, label, method_sym, tag, V_fn, dV_fn,
@@ -712,11 +798,14 @@ function _run_linear_layer_case(problem, method; stem, label, method_sym, tag, V
     symp_val = NaN
     rev_val = NaN
     if do_symp
-        sfn, q0, p0 = method isa MethodOfLines ? mol_step_map(problem, method) :
-                      slab_step_map(problem, method)
-        efd = (method isa MethodOfLines && method.μ > 0) ? min(1e-5, 0.1 * method.μ) : 1e-4
-        symp_val = symplecticity_defect(sfn, q0, p0; eps_fd = efd).defect
-        rev_val = time_reversibility_defect(sfn, q0, p0; nsteps = 4)
+        if method isa MethodOfLines
+            sfn, q0, p0 = mol_step_map(problem, method)
+            efd = method.μ > 0 ? min(1e-5, 0.1 * method.μ) : 1e-4
+            symp_val = symplecticity_defect(sfn, q0, p0; eps_fd = efd).defect
+            rev_val = time_reversibility_defect(sfn, q0, p0; nsteps = 4)
+        else
+            symp_val, rev_val = _slab_defects(problem, method; eps_fd = 1e-4)
+        end
     end
     ms_val = do_ms && method isa BoxScheme ? _box_ms_residual(problem, r.result.traces) :
              NaN
@@ -729,6 +818,7 @@ function _run_linear_layer_case(problem, method; stem, label, method_sym, tag, V
         pdict["energy_phys_max_rel"] = en.phys_max_rel
         pdict["modified_energy_max_rel"] = en.mod_max_rel
     end
+    cond_raw, cond_eq = _attach_ansatz_diagnostics!(pdict, problem, method, r.result)
     return _make_record(; stem, label, problem = :linear_layer, method = method_sym, tag,
         dofs = r.dofs, horizon = timespan(problem)[2] - timespan(problem)[1],
         dt = timestep(problem), status = r.converged_all ? :ok : :unconverged,
@@ -738,7 +828,8 @@ function _run_linear_layer_case(problem, method; stem, label, method_sym, tag, V
         energy_max_rel = en.ed.max_rel_err, energy_osc = en.ed.osc_amplitude,
         energy_drift_slope = en.ed.drift_slope, energy_total_drift = en.ed.total_drift,
         symplecticity_defect_val = symp_val, reversibility_defect_val = rev_val,
-        multisymplectic_res = ms_val, physics = pdict, t = en.t_series,
+        multisymplectic_res = ms_val, cond_M_raw = cond_raw,
+        cond_M_equilibrated = cond_eq, physics = pdict, t = en.t_series,
         energy_series = r.e_series)
 end
 
@@ -802,6 +893,312 @@ function _run_vftt_case(problem::SeparableLagrangianPDEProblem{d, Float64},
         noether_drift = phys.max_dP, cond_M_raw = phys.max_cond_raw,
         cond_M_equilibrated = phys.max_cond_equilibrated, physics = pdict,
         t = t_mid, energy_series = e_series, notes)
+end
+
+# Execute a 1D periodic φ⁴ `MethodOfLines` case (`MovingAtomAnsatz`) against a 1D periodic
+# Yoshida-4 Fourier oracle.
+function _run_phi4_1d_mol_case(problem::LagrangianPDEProblem, method::MethodOfLines;
+        stem, label, method_sym, tag, oracle, do_symp::Bool = true)
+    r = _run_pde_method(problem, method)
+    ts, xs, us, _, _ = _extract_series_1d(problem, r.result; comp = 1)
+    if isapprox(xs[end] - xs[1], xspan(problem)[2] - xspan(problem)[1])
+        us = [a[1:(end - 1)] for a in us]
+    end
+    me = _mol_trace_energies(problem, method, r.result)
+    ed_phys = energy_oscillation_and_drift(me.t_mid, me.E_phys)
+    ed_mod = energy_oscillation_and_drift(me.t_mid, me.E_mod)
+    rels = map(enumerate(_oracle_indices(oracle.t, ts))) do (n, k)
+        u_ref = vec(oracle.u[k])
+        norm(us[n] .- u_ref) / max(norm(u_ref), eps(Float64))
+    end
+    symp_val = NaN
+    rev_val = NaN
+    if do_symp
+        sfn, q0, p0 = mol_step_map(problem, method)
+        symp_val = symplecticity_defect(sfn, q0, p0; eps_fd = 1e-4).defect
+        rev_val = time_reversibility_defect(sfn, q0, p0; nsteps = 4)
+    end
+    pdict = Dict{String, Any}(
+        "energy_phys_max_rel" => ed_phys.max_rel_err,
+        "modified_energy_max_rel" => ed_mod.max_rel_err)
+    cond_raw, cond_eq = _attach_ansatz_diagnostics!(pdict, problem, method, r.result)
+    return _make_record(; stem, label, problem = :separable, method = method_sym, tag,
+        dofs = r.dofs, horizon = timespan(problem)[2] - timespan(problem)[1],
+        dt = timestep(problem), status = r.converged_all ? :ok : :unconverged,
+        converged_all = r.converged_all, max_iters = r.max_iters, max_res = r.max_res,
+        max_res_over_bound = r.max_ratio, error_kind = "oracle_rel_l2",
+        max_field_error = maximum(rels), final_field_error = rels[end],
+        energy_max_rel = ed_mod.max_rel_err, energy_osc = ed_mod.osc_amplitude,
+        energy_drift_slope = ed_mod.drift_slope, energy_total_drift = ed_mod.total_drift,
+        symplecticity_defect_val = symp_val, reversibility_defect_val = rev_val,
+        cond_M_raw = cond_raw, cond_M_equilibrated = cond_eq, physics = pdict,
+        t = me.t_mid, energy_series = r.e_series)
+end
+
+# Execute a 1+1D or 2+1D `ZoomComposedAnsatz` case against an independent DST-I Yoshida-4
+# oracle, tracking physical vs. modified energy, `R_perp`, mass conditioning, and canonical
+# step-map symplecticity / reversibility.
+function _run_zoom_case(problem::SeparableLagrangianPDEProblem{d, Float64},
+        ansatz::ZoomComposedAnsatz; stem, label, method_sym = :zoom_composed, tag,
+        oracle = nothing, do_symp::Bool = (d == 1), do_rev::Bool = true,
+        notes::String = "") where {d}
+    res = integrate(problem, ansatz)
+    phys = zoom_physics_diagnostics(problem, ansatz, res)
+    e_series_full = Float64.(energy_error(problem, ansatz, res))
+    e_series = length(e_series_full) == length(res.times) ? e_series_full[2:end] :
+               e_series_full
+    max_err = NaN
+    fin_err = NaN
+    err_kind = "none"
+    if oracle !== nothing
+        err_kind = "oracle_rel_l2"
+        idxs = _oracle_indices(oracle.t, Float64.(res.times))
+        rels = map(enumerate(idxs)) do (n, k)
+            q_n = view(res.q, :, n)
+            if d == 1
+                u_num = [Float64(MultisymplecticIntegrators.zoom_field(
+                             problem, ansatz, q_n,
+                             (xi,))) for xi in oracle.x]
+                u_ref = vec(oracle.u[k])
+                norm(u_num .- u_ref) / max(norm(u_ref), eps(Float64))
+            else
+                U_num = [Float64(MultisymplecticIntegrators.zoom_field(
+                             problem, ansatz, q_n,
+                             (xi, yj))) for xi in oracle.x, yj in oracle.y]
+                u_ref = oracle.u[k]
+                norm(U_num .- u_ref) / max(norm(u_ref), eps(Float64))
+            end
+        end
+        max_err = maximum(rels)
+        fin_err = rels[end]
+    end
+    symp_val = NaN
+    rev_val = NaN
+    if do_symp || do_rev
+        zstep, zq0, zp0 = zoom_step_map(problem, ansatz)
+        do_symp && (symp_val = symplecticity_defect(zstep, zq0, zp0; eps_fd = 1e-4).defect)
+        do_rev && (rev_val = time_reversibility_defect(zstep, zq0, zp0; nsteps = 4))
+    end
+    ts = Float64.(res.times)
+    t_mid = [0.5 * (ts[n] + ts[n + 1]) for n in 1:(length(ts) - 1)]
+    pdict = Dict{String, Any}(
+        "max_inertia_fraction" => phys.max_inertia_fraction,
+        "energy_phys_max_rel" => phys.energy_physical.max_rel_err,
+        "energy_phys_drift_slope" => phys.energy_physical.drift_slope,
+        "init_R_perp" => phys.init_R_perp,
+        "max_R_perp" => phys.max_R_perp,
+        "final_R_perp" => phys.final_R_perp,
+        "dimension" => d,
+        "zoom_max" => Float64(ansatz.zoom_max))
+    max_res = isempty(res.residual) ? 0.0 : Float64(maximum(res.residual))
+    max_ratio = isempty(res.bound) ? NaN :
+                maximum(zip(res.residual, res.bound)) do (r, b)
+        Float64(r) / max(Float64(b), eps(Float64))
+    end
+    dofs = ansatz.zoom_max == 0 ? length(ansatz.q₀) - 2d : length(ansatz.q₀)
+    return _make_record(; stem, label, problem = :separable, method = method_sym, tag,
+        dofs, horizon = timespan(problem)[2] - timespan(problem)[1],
+        dt = timestep(problem), status = res.converged ? :ok : :unconverged,
+        converged_all = Bool(res.converged), max_iters = 0, max_res,
+        max_res_over_bound = max_ratio, error_kind = err_kind,
+        max_field_error = max_err, final_field_error = fin_err,
+        energy_max_rel = phys.energy_modified.max_rel_err,
+        energy_osc = phys.energy_modified.osc_amplitude,
+        energy_drift_slope = phys.energy_modified.drift_slope,
+        energy_total_drift = phys.energy_modified.total_drift,
+        symplecticity_defect_val = symp_val, reversibility_defect_val = rev_val,
+        cond_M_raw = phys.max_cond_raw, cond_M_equilibrated = phys.max_cond_equilibrated,
+        normal_residual = phys.max_R_perp, physics = pdict, t = t_mid,
+        energy_series = e_series, notes)
+end
+
+# ---- Wave 2b problem & initial-state builders --------------------------------
+
+function _warped_twopeak_transport_problem(; T = Float64, timespan = (0.0, 2.0),
+        timestep = 0.1, xstep = 2π / 256)
+    L = T(2π)
+    f(x) = exp(T(-22) * (one(T) - cos(x - T(π)))) +
+           T(0.6) * exp(T(-35) * (one(T) - cos(x - (T(π) + T(0.35)))))
+    df(x) = ForwardDiff.derivative(f, x)
+    sols = (u = field_exact((t, x, p) -> (f(x - p.c * t), zero(T)), 2),
+        v = field_exact((t, x, p) -> (-p.c * df(x - p.c * t), zero(T)), 2),
+        w = field_exact((t, x, p) -> (df(x - p.c * t), zero(T)), 2))
+    xsp = (zero(T), L)
+    tspan = (T(timespan[1]), T(timespan[2]))
+    return LagrangianPDEProblem(LinearTransport.density(); D = 2,
+        ics_function = (x, p) -> field_initial_data(sols, x, p, 2, tspan[1]),
+        bcs_function = (t, p) -> field_side_data(sols, t, p, 2, xsp),
+        solutions = sols, timespan = tspan, timestep = T(timestep), xspan = xsp,
+        xstep = T(xstep), params = (c = one(T),))
+end
+
+function _warped_sg_pulse_problem(; T = Float64, timespan = (0.0, 0.8), timestep = 0.04,
+        xstep = 2π / 64)
+    L = T(2π)
+    f(x) = T(0.8) * exp(T(-8) * (one(T) - cos(x - T(π))))
+    df(x) = T(-6.4) * sin(x - T(π)) * exp(T(-8) * (one(T) - cos(x - T(π))))
+    sols = (u = field_exact((t, x, p) -> f(x), 1),
+        v = field_exact((t, x, p) -> -T(0.4) * df(x), 1),
+        w = field_exact((t, x, p) -> df(x), 1))
+    xsp = (zero(T), L)
+    tspan = (T(timespan[1]), T(timespan[2]))
+    return LagrangianPDEProblem(SineGordon.density(params = (c = one(T),));
+        ics_function = (x, p) -> field_initial_data(sols, x, p, 1, tspan[1]),
+        bcs_function = (t, p) -> field_side_data(sols, t, p, 1, xsp),
+        timespan = tspan, timestep = T(timestep), xspan = xsp, xstep = T(xstep),
+        params = (c = one(T),))
+end
+
+function _atoms_wave_pulse_problem(; T = Float64, timespan = (0.0, 1.0), timestep = 0.02,
+        xstep = 1.0 / 96)
+    wd, off, half = T(0.14), T(0.15), T(0.5)
+    F(ξ) = exp(-sin(T(π) * (ξ - half))^2 / wd^2)
+    Fp(ξ) = -2 * T(π) * sin(T(π) * (ξ - half)) * cos(T(π) * (ξ - half)) / wd^2 * F(ξ)
+    U(t, x) = (F(x - t - off) + F(x + t + off)) / 2
+    V(t, x) = (-Fp(x - t - off) + Fp(x + t + off)) / 2
+    W(t, x) = (Fp(x - t - off) + Fp(x + t + off)) / 2
+    sols = (u = (t, x, p) -> U.(t, x), v = (t, x, p) -> V.(t, x), w = (t, x, p) -> W.(t, x))
+    ics = (x, p) -> (u = reshape(U.(zero(T), x), :, 1), v = reshape(V.(zero(T), x), :, 1),
+        w = reshape(W.(zero(T), x), :, 1))
+    side(t, x) = (u = [U(t, x)], v = [V(t, x)], w = [W(t, x)])
+    bcs = (t, p) -> (left = side(t, zero(T)), right = side(t, one(T)))
+    return LagrangianPDEProblem(Wave.density(params = (c = one(T),));
+        ics_function = ics, bcs_function = bcs, solutions = sols,
+        timespan = (T(timespan[1]), T(timespan[2])), timestep = T(timestep),
+        xspan = (zero(T), one(T)), xstep = T(xstep), params = (c = one(T),))
+end
+
+function _atoms_breather_problem(; T = Float64, ω = 0.6, η = 0.8, t0 = 0.5,
+        timespan = (0.0, 4.0), timestep = 0.05, xspan = (-15.0, 15.0), xstep = 30.0 / 160)
+    ωT, ηT, t0T = T(ω), T(η), T(t0)
+    g(t, x) = (ηT / ωT) * sin(ωT * (t + t0T)) / cosh(ηT * x)
+    gt(t, x) = ηT * cos(ωT * (t + t0T)) / cosh(ηT * x)
+    gx(t, x) = -g(t, x) * ηT * tanh(ηT * x)
+    U(t, x) = 4 * atan(g(t, x))
+    V(t, x) = 4 * gt(t, x) / (1 + g(t, x)^2)
+    W(t, x) = 4 * gx(t, x) / (1 + g(t, x)^2)
+    sols = (u = (t, x, p) -> U.(t, x), v = (t, x, p) -> V.(t, x), w = (t, x, p) -> W.(t, x))
+    ics = (x, p) -> (u = reshape(U.(zero(T), x), :, 1), v = reshape(V.(zero(T), x), :, 1),
+        w = reshape(W.(zero(T), x), :, 1))
+    a, b = T(xspan[1]), T(xspan[2])
+    side(t, x) = (u = [U(t, x)], v = [V(t, x)], w = [W(t, x)])
+    bcs = (t, p) -> (left = side(t, a), right = side(t, b))
+    return LagrangianPDEProblem(
+        SineGordon.density(params = (c = one(T), velocity = zero(T)));
+        ics_function = ics, bcs_function = bcs, solutions = sols,
+        timespan = (T(timespan[1]), T(timespan[2])), timestep = T(timestep), xspan = (a, b),
+        xstep = T(xstep), params = (c = one(T), ω = ωT, η = ηT, t0 = t0T))
+end
+
+function _phi4_1d_periodic_problem(; T = Float64, c = 1.0, m = sqrt(0.15), β = 0.75,
+        timespan = (0.0, 1.4), timestep = 0.04, xstep = 2π / 96)
+    u = Symbolics.variable(:u)
+    v = Symbolics.variable(:v)
+    w = Symbolics.variable(:w)
+    cs = Symbolics.variable(:c)
+    ms = Symbolics.variable(:m)
+    βs = Symbolics.variable(:β)
+    L_expr = (v^2 - cs^2 * w^2 - ms^2 * u^2) / 2 - βs * u^4 / 4
+    params = (c = T(c), m = T(m), β = T(β))
+    d = LagrangianDensity(L_expr, u, v, w; params)
+    Ldom = T(2π)
+    # Two periodic Gaussian atoms: one right-moving, one left-moving on [0, 2π].
+    F1(x) = T(0.6) * exp(-sin(T(π) * (x - T(2.0)) / Ldom)^2 / T(0.18)^2)
+    F2(x) = T(0.5) * exp(-sin(T(π) * (x - T(4.3)) / Ldom)^2 / T(0.20)^2)
+    dF1(x) = ForwardDiff.derivative(F1, x)
+    dF2(x) = ForwardDiff.derivative(F2, x)
+    u0(x) = F1(x) + F2(x)
+    v0(x) = -T(0.6) * dF1(x) + T(0.5) * dF2(x)
+    w0(x) = dF1(x) + dF2(x)
+    ics = (xv, p) -> (u = reshape(u0.(xv), :, 1), v = reshape(v0.(xv), :, 1),
+        w = reshape(w0.(xv), :, 1))
+    side(x) = (u = [u0(x)], v = [v0(x)], w = [w0(x)])
+    bcs = (t, p) -> (left = side(zero(T)), right = side(Ldom))
+    return LagrangianPDEProblem(d; D = 1, ics_function = ics, bcs_function = bcs,
+        solutions = nothing, timespan = (T(timespan[1]), T(timespan[2])),
+        timestep = T(timestep), xspan = (zero(T), Ldom), xstep = T(xstep), params = params)
+end
+
+function _zoom_warp_1d(ξ, (a, b), c, β, σ, zoom_max)
+    γ = zoom_max / (1 + exp(-β))
+    g(z) = z - γ * σ * tanh((z - c) / σ)
+    return a + (b - a) * (g(ξ) - g(a)) / (g(b) - g(a))
+end
+
+function _zoom_centre_start(target, side, β, σ; zoom_max = 0.82)
+    c = target
+    for _ in 1:8
+        c -= (_zoom_warp_1d(c, side, c, β, σ, zoom_max) - target) * 0.8
+    end
+    return c
+end
+
+_zoom_packet(x) = 0.85 * exp(-((x - (π - 0.7)) / 0.2)^2 / 2)
+_zoom_packet_x(x) = -(x - (π - 0.7)) / 0.2^2 * _zoom_packet(x)
+_zoom_pulse(x, y) = 0.85 * exp(-(((x - (π - 0.5)) / 0.26)^2 + ((y - π) / 0.5)^2) / 2)
+_zoom_pulse_x(x, y) = -(x - (π - 0.5)) / 0.26^2 * _zoom_pulse(x, y)
+_zoom_pulse_y(x, y) = -(y - π) / 0.5^2 * _zoom_pulse(x, y)
+
+function _zoom_start_state(d::Int, M::Int, nq::Int; α₀, α̇₀, zoom_max = 0.82, σ = 0.9)
+    a, b = 0.0, 2π
+    L = b - a
+    ξ = [a + (i - 0.5) * L / nq for i in 1:nq]
+    Φ = [sqrt(2 / L) * sin(m * π * (ξi - a) / L) for ξi in ξ, m in 1:M]
+    warp(μ, ξi, t) = _zoom_warp_1d(ξi, (a, b), α₀[2μ - 1] + t * α̇₀[2μ - 1],
+        α₀[2μ] + t * α̇₀[2μ], σ, zoom_max)
+    x = [warp(μ, ξi, 0.0) for ξi in ξ, μ in 1:d]
+    ẋ = [ForwardDiff.derivative(t -> warp(μ, ξi, t), 0.0) for ξi in ξ, μ in 1:d]
+    if d == 1
+        U = _zoom_packet.(x[:, 1])
+        Ut = -_zoom_packet_x.(x[:, 1]) .+ ẋ[:, 1] .* _zoom_packet_x.(x[:, 1])
+        C, Ċ = (L / nq) .* (Φ' * U), (L / nq) .* (Φ' * Ut)
+    else
+        U = [_zoom_pulse(x[i, 1], x[j, 2]) for i in 1:nq, j in 1:nq]
+        Ut = [-_zoom_pulse_x(x[i, 1], x[j, 2]) +
+              ẋ[i, 1] * _zoom_pulse_x(x[i, 1], x[j, 2]) +
+              ẋ[j, 2] * _zoom_pulse_y(x[i, 1], x[j, 2]) for i in 1:nq, j in 1:nq]
+        C, Ċ = (L / nq)^2 .* (Φ' * U * Φ), (L / nq)^2 .* (Φ' * Ut * Φ)
+    end
+    return [collect(Float64, α₀); vec(C)], [collect(Float64, α̇₀); vec(Ċ)]
+end
+
+# The Yoshida-4 DST-I oracle of the 1D Dirichlet φ⁴ zoom cases (`m² = 0.15`, `β = 0.75`,
+# `t ∈ [0, 1.4]`) on `N` interior modes with step `dt`; it stores the boundary nodes too.
+function _zoom_oracle_1d(N, dt)
+    x_int, _, _ = dirichlet_sine_grid(N, (0.0, 2π))
+    u0 = reshape(_zoom_packet.(x_int), :, 1)
+    v0 = reshape(-_zoom_packet_x.(x_int), :, 1)
+    accel!(out, U, D2, _) = begin
+        mul!(out, D2, U)
+        @. out = out - 0.15 * U - 0.75 * U^3
+        return nothing
+    end
+    return yoshida4_dirichlet_1d(u0, v0, (0.0, 2π), (0.0, 1.4), dt, accel!)
+end
+
+# The Yoshida-4 DST-I oracle of the 2D trapped Dirichlet φ⁴ zoom cases (`m² = 0.15`,
+# `β = 0.75`, trap `(0, 4)`, `t ∈ [0, 1]`) on `N × N` interior modes with step `dt`; it
+# stores the interior nodes only.
+function _zoom_oracle_2d(N, dt)
+    xs, _, _ = dirichlet_sine_grid(N, (0.0, 2π))
+    u0 = [_zoom_pulse(xi, yj) for xi in xs, yj in xs]
+    v0 = [-_zoom_pulse_x(xi, yj) for xi in xs, yj in xs]
+    return yoshida4_dirichlet_2d(u0, v0, (0.0, 2π), (0.0, 2π), (0.0, 1.0), dt;
+        c = 1.0, m = sqrt(0.15), β = 0.75, trap = (0.0, 4.0))
+end
+
+# The relative L² difference at the final time between the zoom oracle `or` on `N` modes
+# with step `dt` and its refinement on `2N + 1` modes with step `dt / 2`, on the nodes of
+# `or`: the oracle's own error estimate. Every second node of the refinement is a node of
+# `or`, from the first in 1D (boundary nodes stored) and from the second in 2D (not stored).
+function _zoom_oracle_refinement_diff_1d(or, N, dt)
+    u_f = _zoom_oracle_1d(2N + 1, dt / 2).u[end][1:2:end, :]
+    return norm(or.u[end] .- u_f) / max(norm(u_f), eps(Float64))
+end
+
+function _zoom_oracle_refinement_diff_2d(or, N, dt)
+    u_f = _zoom_oracle_2d(2N + 1, dt / 2).u[end][2:2:end, 2:2:end]
+    return norm(or.u[end] .- u_f) / max(norm(u_f), eps(Float64))
 end
 
 # ---- Registry of all cases ---------------------------------------------------
@@ -1617,6 +2014,570 @@ function build_cases()
                 oracle(64, 0.0025))
             rec
         end)
+
+    # ==== TAG: WAVE2_WARPED (WarpedSplineAnsatz + TangentAdjoint) ====
+
+    add!("transport-per-gauss-warped-w2",
+        "LinearTransport Per Gauss · WarpedSpline (TangentAdjoint)", :linear_transport,
+        :warped_spline, :wave2_warped,
+        () -> begin
+            p = _periodic_transport_problem(timespan = (0.0, 0.5), timestep = 0.025,
+                xstep = 1.0 / 64)
+            xm = _graded_periodic_mesh(16, (0.0, 1.0), 0.5; beta = 0.65)
+            a = WarpedSplineAnsatz(degree = (1, 3), ncells = 1, xmesh = xm,
+                warp = Periodic(), nwarp = 0, eps_alpha = 1e-2)
+            _run_transport_case(p, SpaceTimeGalerkin(a, TangentAdjoint());
+                stem = "transport-per-gauss-warped-w2",
+                label = "LinearTransport Per Gauss · WarpedSpline (TangentAdjoint)",
+                method_sym = :warped_spline, tag = :wave2_warped, periodic = true)
+        end)
+
+    add!("transport-twopeak-warped-ta-w2",
+        "LinearTransport Two-Peak · WarpedSpline (TangentAdjoint)", :linear_transport,
+        :warped_spline, :wave2_warped,
+        () -> begin
+            p = _warped_twopeak_transport_problem(timespan = (0.0, 2.0), timestep = 0.1)
+            xm = _graded_periodic_mesh(18, (0.0, 2π), π; beta = 0.72)
+            a = WarpedSplineAnsatz(degree = (1, 3), ncells = 1, xmesh = xm,
+                warp = Periodic(), nwarp = 0, eps_alpha = 1e-2)
+            _run_transport_case(p, SpaceTimeGalerkin(a, TangentAdjoint());
+                stem = "transport-twopeak-warped-ta-w2",
+                label = "LinearTransport Two-Peak · WarpedSpline (TangentAdjoint)",
+                method_sym = :warped_spline, tag = :wave2_warped, periodic = true)
+        end)
+
+    add!("transport-twopeak-warped-cr-w2",
+        "LinearTransport Two-Peak · WarpedSpline (CoeffRestriction control)",
+        :linear_transport, :warped_spline, :wave2_warped,
+        () -> begin
+            p = _warped_twopeak_transport_problem(timespan = (0.0, 2.0), timestep = 0.1)
+            xm = _graded_periodic_mesh(18, (0.0, 2π), π; beta = 0.72)
+            a = WarpedSplineAnsatz(degree = (1, 3), ncells = 1, xmesh = xm,
+                warp = Periodic(), nwarp = 0, eps_alpha = 1e-2)
+            _run_transport_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
+                stem = "transport-twopeak-warped-cr-w2",
+                label = "LinearTransport Two-Peak · WarpedSpline (CoeffRestriction control)",
+                method_sym = :warped_spline, tag = :wave2_warped, periodic = true)
+        end)
+
+    add!("sg-pulse-warped-w2", "SineGordon Per Pulse · WarpedSpline (Periodic nwarp=1)",
+        :sine_gordon, :warped_spline, :wave2_warped,
+        () -> begin
+            p = _warped_sg_pulse_problem(timespan = (0.0, 0.8), timestep = 0.04,
+                xstep = 2π / 64)
+            function oracle(N, dt)
+                x_or, _, _ = periodic_fourier_grid(N, (0.0, 2π))
+                ics = p.ics_function(x_or, p.params)
+                accel!(out, U, D2, _) = begin
+                    mul!(out, D2, U)
+                    @. out = out - sin(U)
+                    return nothing
+                end
+                return yoshida4_periodic_1d(
+                    ics.u, ics.v, (0.0, 2π), (0.0, 0.8), dt, accel!)
+            end
+            or = oracle(64, 0.004)
+            xm = _graded_periodic_mesh(10, (0.0, 2π), π; beta = 0.5)
+            a = WarpedSplineAnsatz(degree = (1, 3), ncells = 1, xmesh = xm,
+                warp = Periodic(), nwarp = 1, eps_alpha = 1e-2)
+            rec = _run_sine_gordon_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
+                stem = "sg-pulse-warped-w2",
+                label = "SineGordon Per Pulse · WarpedSpline (Periodic nwarp=1)",
+                method_sym = :warped_spline, tag = :wave2_warped, periodic = true,
+                oracle = or, do_symp = true)
+            rec["physics"]["oracle_refinement_diff"] = _oracle_refinement_diff_1d(or,
+                oracle(128, 0.002))
+            rec
+        end)
+
+    add!("sg-hirota-warped-w2", "SineGordon Hirota · WarpedSpline (Periodic nwarp=2)",
+        :sine_gordon, :warped_spline, :wave2_warped,
+        () -> begin
+            p = _hirota_collision_problem(timespan = (-2.0, 2.0), timestep = 0.05,
+                xspan = (-10.0, 10.0), xstep = 0.25)
+            a = WarpedSplineAnsatz(
+                degree = (1, 3), ncells = (1, 24), xspan = (-10.0, 10.0),
+                warp = Periodic(), nwarp = 2, eps_alpha = 1e-2)
+            _run_sine_gordon_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
+                stem = "sg-hirota-warped-w2",
+                label = "SineGordon Hirota · WarpedSpline (Periodic nwarp=2)",
+                method_sym = :warped_spline, tag = :wave2_warped, periodic = true)
+        end)
+
+    add!("layer-airy-warped-w2", "LinearLayer Airy · WarpedSpline (Dirichlet nwarp=2)",
+        :linear_layer, :warped_spline, :wave2_warped,
+        () -> begin
+            p = LinearLayer.problem(timespan = (0.0, 1.0), timestep = 0.025, xstep = 0.025)
+            pp = p.params
+            V_fn(x) = pp.ω^2 + pp.a^2 * (pp.z2 + pp.a * x)
+            dV_fn(_) = pp.a^3
+            a = WarpedSplineAnsatz(degree = (1, 3), ncells = (1, 6), xspan = (0.0, 1.0),
+                warp = Dirichlet(), nwarp = 2, eps_alpha = 1e-2)
+            _run_linear_layer_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
+                stem = "layer-airy-warped-w2",
+                label = "LinearLayer Airy · WarpedSpline (Dirichlet nwarp=2)",
+                method_sym = :warped_spline, tag = :wave2_warped, V_fn, dV_fn,
+                ω_exact = pp.ω, do_symp = true)
+        end)
+
+    add!("vecwave-nl-dir-warped-w2",
+        "VectorWave NL Dir (β=1) · WarpedSpline (Dirichlet nwarp=2)", :vector_wave,
+        :warped_spline, :wave2_warped,
+        () -> begin
+            a = WarpedSplineAnsatz(degree = (1, 3), ncells = (1, 14), xspan = (0.0, 1.0),
+                warp = Dirichlet(), nwarp = 2, eps_alpha = 1e-2)
+            _vecwave_nl_dir_case(a; stem = "vecwave-nl-dir-warped-w2",
+                label = "VectorWave NL Dir (β=1) · WarpedSpline (Dirichlet nwarp=2)",
+                method_sym = :warped_spline, tag = :wave2_warped)
+        end)
+
+    add!("rev-warped-default-vs-tight", "Reversibility · WarpedSpline (LinearLayer)",
+        :linear_layer, :warped_spline, :wave2_warped,
+        () -> begin
+            p = LinearLayer.problem(timespan = (0.0, 0.5), timestep = 0.025, xstep = 0.025)
+            a = WarpedSplineAnsatz(degree = (1, 3), ncells = (1, 6), xspan = (0.0, 1.0),
+                warp = Dirichlet(), nwarp = 2, eps_alpha = 1e-2)
+            m = SpaceTimeGalerkin(a, CoefficientRestriction())
+            s_def, q0, p0 = slab_step_map(p, m; solver_keywords = (;))
+            s_tight, _, _ = slab_step_map(p, m;
+                solver_keywords = (f_abstol = 1e-14, f_reltol = 0.0))
+            rev_def = time_reversibility_defect(s_def, q0, p0; nsteps = 10)
+            rev_tight = time_reversibility_defect(s_tight, q0, p0; nsteps = 10)
+            _make_record(; stem = "rev-warped-default-vs-tight",
+                label = "Reversibility · WarpedSpline (LinearLayer)",
+                problem = :linear_layer, method = :warped_spline, tag = :wave2_warped,
+                dofs = total_free_coefficients(m, p), horizon = 10 * timestep(p),
+                dt = timestep(p), status = :ok, converged_all = true, max_iters = 0,
+                max_res = 0.0, max_res_over_bound = NaN, error_kind = "none",
+                max_field_error = NaN, final_field_error = NaN, energy_max_rel = NaN,
+                energy_osc = NaN, energy_drift_slope = NaN, energy_total_drift = NaN,
+                reversibility_defect_val = rev_def,
+                physics = Dict{String, Any}("rev_default" => rev_def,
+                    "rev_tight_1e14" => rev_tight))
+        end)
+
+    # ==== TAG: WAVE2_ATOMS (MovingAtomAnsatz on MethodOfLines) ====
+
+    add!("wave-per-pulse-atoms-w2", "Wave Per 2-Packet · MovingAtom (:gaussian, K=2)",
+        :wave, :moving_atoms, :wave2_atoms,
+        () -> begin
+            p = _atoms_wave_pulse_problem(timespan = (0.0, 0.24), timestep = 0.02)
+            ans = MovingAtomAnsatz(:gaussian; atoms = 2, nq = 96)
+            θ0 = [0.5, 0.5, 0.35, 0.65, 0.14, 0.14]
+            _run_wave_case(p, MethodOfLines(ans, θ0);
+                stem = "wave-per-pulse-atoms-w2",
+                label = "Wave Per 2-Packet · MovingAtom (:gaussian, K=2)",
+                method_sym = :moving_atoms, tag = :wave2_atoms, boundary = :periodic,
+                do_symp = true)
+        end)
+
+    add!("wave-per-pulse-overlap-atoms-w2",
+        "Wave Per 2-Packet Overlap Singularity · MovingAtom (:gaussian, K=2)",
+        :wave, :moving_atoms, :wave2_atoms,
+        () -> begin
+            p = _atoms_wave_pulse_problem(timespan = (0.0, 1.0), timestep = 0.02)
+            ans = MovingAtomAnsatz(:gaussian; atoms = 2, nq = 96)
+            θ0 = [0.5, 0.5, 0.35, 0.65, 0.14, 0.14]
+            _run_wave_case(p, MethodOfLines(ans, θ0);
+                stem = "wave-per-pulse-overlap-atoms-w2",
+                label = "Wave Per 2-Packet Overlap Singularity · MovingAtom (:gaussian, K=2)",
+                method_sym = :moving_atoms, tag = :wave2_atoms, boundary = :periodic,
+                do_symp = false)
+        end;
+        expected = :unconverged,
+        reason = "two identical Gaussian atoms coincide at t = 0.35 (x_1 = x_2, w_1 = w_2), " *
+                 "producing an exact atom-overlap gauge singularity detected by atom_mass")
+
+    add!("sg-breather-atoms-w2", "SineGordon Breather (h=0.05) · MovingAtom (:breather)",
+        :sine_gordon, :moving_atoms, :wave2_atoms,
+        () -> begin
+            p = _atoms_breather_problem(timespan = (0.0, 4.0), timestep = 0.05)
+            ans = MovingAtomAnsatz(:breather; nq = 160)
+            θ0 = [(0.8 / 0.6) * sin(0.6 * 0.5), 0.8]
+            _run_sine_gordon_case(p, MethodOfLines(ans, θ0);
+                stem = "sg-breather-atoms-w2",
+                label = "SineGordon Breather (h=0.05) · MovingAtom (:breather)",
+                method_sym = :moving_atoms, tag = :wave2_atoms, periodic = false,
+                do_symp = true)
+        end)
+
+    add!("sg-breather-atoms-fine-w2",
+        "SineGordon Breather (h=0.025) · MovingAtom (:breather)", :sine_gordon,
+        :moving_atoms, :wave2_atoms,
+        () -> begin
+            p = _atoms_breather_problem(timespan = (0.0, 4.0), timestep = 0.025)
+            ans = MovingAtomAnsatz(:breather; nq = 160)
+            θ0 = [(0.8 / 0.6) * sin(0.6 * 0.5), 0.8]
+            _run_sine_gordon_case(p, MethodOfLines(ans, θ0);
+                stem = "sg-breather-atoms-fine-w2",
+                label = "SineGordon Breather (h=0.025) · MovingAtom (:breather)",
+                method_sym = :moving_atoms, tag = :wave2_atoms, periodic = false,
+                do_symp = false)
+        end)
+
+    add!("sg-breather-atoms-crossing-anchored-w2",
+        "SineGordon Breather Zero-Crossing · MovingAtom (anchored μ=1e-2)",
+        :sine_gordon, :moving_atoms, :wave2_atoms,
+        () -> begin
+            p = _atoms_breather_problem(timespan = (0.0, 6.0), timestep = 0.05)
+            ans = MovingAtomAnsatz(:breather; nq = 160)
+            θ0 = [(0.8 / 0.6) * sin(0.6 * 0.5), 0.8]
+            rec = _run_sine_gordon_case(p,
+                MethodOfLines(ans, θ0; anchor = :kinetic, μ = 1e-2);
+                stem = "sg-breather-atoms-crossing-anchored-w2",
+                label = "SineGordon Breather Zero-Crossing · MovingAtom (anchored μ=1e-2)",
+                method_sym = :moving_atoms, tag = :wave2_atoms, periodic = false,
+                do_symp = false)
+            rec["physics"]["mu"] = 1e-2
+            rec
+        end)
+
+    add!("sg-breather-atoms-crossing-unanchored-w2",
+        "SineGordon Breather Zero-Crossing · MovingAtom (unanchored μ=0)",
+        :sine_gordon, :moving_atoms, :wave2_atoms,
+        () -> begin
+            p = _atoms_breather_problem(timespan = (0.0, 6.0), timestep = 0.05)
+            ans = MovingAtomAnsatz(:breather; nq = 160)
+            θ0 = [(0.8 / 0.6) * sin(0.6 * 0.5), 0.8]
+            rec = _run_sine_gordon_case(p, MethodOfLines(ans, θ0);
+                stem = "sg-breather-atoms-crossing-unanchored-w2",
+                label = "SineGordon Breather Zero-Crossing · MovingAtom (unanchored μ=0)",
+                method_sym = :moving_atoms, tag = :wave2_atoms, periodic = false,
+                do_symp = false)
+            rec["physics"]["mu"] = 0.0
+            rec
+        end)
+
+    add!("phi4-1d-atoms-w2", "Separable 1D φ⁴ · MovingAtom (:gaussian, K=2)", :separable,
+        :moving_atoms, :wave2_atoms,
+        () -> begin
+            p = _phi4_1d_periodic_problem(timespan = (0.0, 0.8), timestep = 0.04,
+                xstep = 2π / 96)
+            c, m, β = p.params.c, p.params.m, p.params.β
+            function oracle(N, dt)
+                x_or, _, _ = periodic_fourier_grid(N, (0.0, 2π))
+                ics = p.ics_function(x_or, p.params)
+                accel!(out, U, D2, _) = begin
+                    mul!(out, D2, U)
+                    @. out = c^2 * out - m^2 * U - β * U^3
+                    return nothing
+                end
+                return yoshida4_periodic_1d(
+                    ics.u, ics.v, (0.0, 2π), (0.0, 0.8), dt, accel!)
+            end
+            or = oracle(96, 0.004)
+            ans = MovingAtomAnsatz(:gaussian; atoms = 2, nq = 96)
+            θ0 = [0.6, 0.5, 2.0, 4.3, 0.18, 0.20]
+            rec = _run_phi4_1d_mol_case(p, MethodOfLines(ans, θ0);
+                stem = "phi4-1d-atoms-w2",
+                label = "Separable 1D φ⁴ · MovingAtom (:gaussian, K=2)",
+                method_sym = :moving_atoms, tag = :wave2_atoms, oracle = or, do_symp = true)
+            or_fine = oracle(192, 0.002)
+            u_f = or_fine.u[end][1:2:end, :]
+            rec["physics"]["oracle_refinement_diff"] = norm(or.u[end] .- u_f) /
+                                                       max(norm(u_f), eps(Float64))
+            rec
+        end)
+
+    add!("rev-atoms-default-vs-tight", "Reversibility · MovingAtom (Wave 2-Packet)", :wave,
+        :moving_atoms, :wave2_atoms,
+        () -> begin
+            p = _atoms_wave_pulse_problem(timespan = (0.0, 0.4), timestep = 0.02)
+            ans = MovingAtomAnsatz(:gaussian; atoms = 2, nq = 96)
+            m = MethodOfLines(ans, [0.5, 0.5, 0.35, 0.65, 0.14, 0.14])
+            s_def, q0, p0 = mol_step_map(p, m; solver_keywords = (;))
+            s_tight, _, _ = mol_step_map(p, m;
+                solver_keywords = (f_abstol = 1e-14, f_reltol = 0.0))
+            rev_def = time_reversibility_defect(s_def, q0, p0; nsteps = 10)
+            rev_tight = time_reversibility_defect(s_tight, q0, p0; nsteps = 10)
+            _make_record(; stem = "rev-atoms-default-vs-tight",
+                label = "Reversibility · MovingAtom (Wave 2-Packet)", problem = :wave,
+                method = :moving_atoms, tag = :wave2_atoms, dofs = 6,
+                horizon = 10 * timestep(p), dt = timestep(p), status = :ok,
+                converged_all = true, max_iters = 0, max_res = 0.0,
+                max_res_over_bound = NaN, error_kind = "none", max_field_error = NaN,
+                final_field_error = NaN, energy_max_rel = NaN, energy_osc = NaN,
+                energy_drift_slope = NaN, energy_total_drift = NaN,
+                reversibility_defect_val = rev_def,
+                physics = Dict{String, Any}("rev_default" => rev_def,
+                    "rev_tight_1e14" => rev_tight))
+        end)
+
+    # ==== TAG: WAVE2_ZOOM (ZoomComposedAnsatz on Dirichlet / Trapped φ⁴) ====
+
+    add!("sep-1d-zoom-w2", "Separable 1D Dir φ⁴ · ZoomComposed (M=10, 12 DOFs)",
+        :separable, :zoom_composed, :wave2_zoom,
+        () -> begin
+            p = SeparableLagrangianPDEProblem(; xspan = ((0.0, 2π),),
+                timespan = (0.0, 1.4), timestep = 0.04, c = 1.0, m = sqrt(0.15), β = 0.75,
+                x_boundary = Dirichlet())
+            or = _zoom_oracle_1d(95, 0.008)
+            c0 = _zoom_centre_start(π - 0.7, (0.0, 2π), 1.8, 0.9)
+            q0, q̇0 = _zoom_start_state(1, 10, 96; α₀ = (c0, 1.8), α̇₀ = (1.0, 0.0))
+            ans = ZoomComposedAnsatz(q0, q̇0; nq = 96, width = 0.9, zoom_max = 0.82,
+                inertia = 2e-3)
+            rec = _run_zoom_case(p, ans; stem = "sep-1d-zoom-w2",
+                label = "Separable 1D Dir φ⁴ · ZoomComposed (M=10, 12 DOFs)",
+                tag = :wave2_zoom, oracle = or, do_symp = true, do_rev = true)
+            rec["physics"]["oracle_refinement_diff"] = _zoom_oracle_refinement_diff_1d(or,
+                95, 0.008)
+            rec
+        end)
+
+    add!("sep-1d-zoom-fine-w2", "Separable 1D Dir φ⁴ (h=0.02) · ZoomComposed (M=10)",
+        :separable, :zoom_composed, :wave2_zoom,
+        () -> begin
+            p = SeparableLagrangianPDEProblem(; xspan = ((0.0, 2π),),
+                timespan = (0.0, 1.4), timestep = 0.02, c = 1.0, m = sqrt(0.15), β = 0.75,
+                x_boundary = Dirichlet())
+            or = _zoom_oracle_1d(95, 0.005)
+            c0 = _zoom_centre_start(π - 0.7, (0.0, 2π), 1.8, 0.9)
+            q0, q̇0 = _zoom_start_state(1, 10, 96; α₀ = (c0, 1.8), α̇₀ = (1.0, 0.0))
+            ans = ZoomComposedAnsatz(q0, q̇0; nq = 96, width = 0.9, zoom_max = 0.82,
+                inertia = 2e-3)
+            rec = _run_zoom_case(p, ans; stem = "sep-1d-zoom-fine-w2",
+                label = "Separable 1D Dir φ⁴ (h=0.02) · ZoomComposed (M=10)",
+                tag = :wave2_zoom, oracle = or, do_symp = false, do_rev = false)
+            rec["physics"]["oracle_refinement_diff"] = _zoom_oracle_refinement_diff_1d(or,
+                95, 0.005)
+            rec
+        end)
+
+    add!("sep-1d-static-sine-m12-w2",
+        "Separable 1D Dir φ⁴ · Static Sine Control (M=12, 12 DOFs)", :separable,
+        :zoom_static_control, :wave2_zoom,
+        () -> begin
+            p = SeparableLagrangianPDEProblem(; xspan = ((0.0, 2π),),
+                timespan = (0.0, 1.4), timestep = 0.04, c = 1.0, m = sqrt(0.15), β = 0.75,
+                x_boundary = Dirichlet())
+            or = _zoom_oracle_1d(95, 0.008)
+            c0 = _zoom_centre_start(π - 0.7, (0.0, 2π), 1.8, 0.9)
+            q0, q̇0 = _zoom_start_state(1, 12, 96; α₀ = (c0, 1.8), α̇₀ = (0.0, 0.0),
+                zoom_max = 0.0)
+            ans = ZoomComposedAnsatz(q0, q̇0; nq = 96, width = 0.9, zoom_max = 0.0,
+                inertia = 2e-3)
+            rec = _run_zoom_case(p, ans; stem = "sep-1d-static-sine-m12-w2",
+                label = "Separable 1D Dir φ⁴ · Static Sine Control (M=12, 12 DOFs)",
+                method_sym = :zoom_static_control, tag = :wave2_zoom, oracle = or,
+                do_symp = true, do_rev = false)
+            rec["physics"]["oracle_refinement_diff"] = _zoom_oracle_refinement_diff_1d(or,
+                95, 0.008)
+            rec
+        end)
+
+    add!("sep-2d-zoom-w2", "Separable 2D Trapped φ⁴ · ZoomComposed (M=7, 53 DOFs)",
+        :separable, :zoom_composed, :wave2_zoom,
+        () -> begin
+            p = SeparableLagrangianPDEProblem(; xspan = ((0.0, 2π), (0.0, 2π)),
+                timespan = (0.0, 1.0), timestep = 0.04, c = 1.0, m = sqrt(0.15), β = 0.75,
+                x_boundary = Dirichlet(), trap = (0.0, 4.0))
+            or = _zoom_oracle_2d(31, 0.01)
+            c0 = _zoom_centre_start(π - 0.5, (0.0, 2π), 1.8, 0.9)
+            q0, q̇0 = _zoom_start_state(2, 7, 28; α₀ = (c0, 1.8, π, 1.2),
+                α̇₀ = (1.0, 0.0, 0.0, 0.0))
+            ans = ZoomComposedAnsatz(q0, q̇0; nq = 28, width = 0.9, zoom_max = 0.82,
+                inertia = 2e-3)
+            rec = _run_zoom_case(p, ans; stem = "sep-2d-zoom-w2",
+                label = "Separable 2D Trapped φ⁴ · ZoomComposed (M=7, 53 DOFs)",
+                tag = :wave2_zoom, oracle = or, do_symp = false, do_rev = true)
+            rec["physics"]["oracle_refinement_diff"] = _zoom_oracle_refinement_diff_2d(or,
+                31, 0.01)
+            rec
+        end)
+
+    add!("sep-2d-static-sine-m8-w2",
+        "Separable 2D Trapped φ⁴ · Static Sine Control (M=8, 64 DOFs)", :separable,
+        :zoom_static_control, :wave2_zoom,
+        () -> begin
+            p = SeparableLagrangianPDEProblem(; xspan = ((0.0, 2π), (0.0, 2π)),
+                timespan = (0.0, 1.0), timestep = 0.04, c = 1.0, m = sqrt(0.15), β = 0.75,
+                x_boundary = Dirichlet(), trap = (0.0, 4.0))
+            or = _zoom_oracle_2d(31, 0.01)
+            c0 = _zoom_centre_start(π - 0.5, (0.0, 2π), 1.8, 0.9)
+            q0, q̇0 = _zoom_start_state(2, 8, 28; α₀ = (c0, 1.8, π, 1.2),
+                α̇₀ = (0.0, 0.0, 0.0, 0.0), zoom_max = 0.0)
+            ans = ZoomComposedAnsatz(q0, q̇0; nq = 28, width = 0.9, zoom_max = 0.0,
+                inertia = 2e-3)
+            rec = _run_zoom_case(p, ans; stem = "sep-2d-static-sine-m8-w2",
+                label = "Separable 2D Trapped φ⁴ · Static Sine Control (M=8, 64 DOFs)",
+                method_sym = :zoom_static_control, tag = :wave2_zoom, oracle = or,
+                do_symp = false, do_rev = false)
+            rec["physics"]["oracle_refinement_diff"] = _zoom_oracle_refinement_diff_2d(or,
+                31, 0.01)
+            rec
+        end)
+
+    add!("rev-zoom-default-vs-tight", "Reversibility · ZoomComposed (1D Dir φ⁴)",
+        :separable, :zoom_composed, :wave2_zoom,
+        () -> begin
+            p = SeparableLagrangianPDEProblem(; xspan = ((0.0, 2π),),
+                timespan = (0.0, 0.4), timestep = 0.04, c = 1.0, m = sqrt(0.15), β = 0.75,
+                x_boundary = Dirichlet())
+            c0 = _zoom_centre_start(π - 0.7, (0.0, 2π), 1.8, 0.9)
+            q0, q̇0 = _zoom_start_state(1, 10, 96; α₀ = (c0, 1.8), α̇₀ = (1.0, 0.0))
+            ans = ZoomComposedAnsatz(q0, q̇0; nq = 96, width = 0.9, zoom_max = 0.82,
+                inertia = 2e-3)
+            s_def, zq0, zp0 = zoom_step_map(p, ans)
+            opts_t = GeometricSolvers.Options(Float64; f_abstol = 1e-14, f_reltol = 0.0,
+                x_abstol = 1e-15, x_reltol = 1e-15, max_iterations = 60,
+                norm = GeometricSolvers.MaxNorm())
+            s_tight, _, _ = zoom_step_map(p, ans; options = opts_t)
+            rev_def = time_reversibility_defect(s_def, zq0, zp0; nsteps = 10)
+            rev_tight = time_reversibility_defect(s_tight, zq0, zp0; nsteps = 10)
+            _make_record(; stem = "rev-zoom-default-vs-tight",
+                label = "Reversibility · ZoomComposed (1D Dir φ⁴)", problem = :separable,
+                method = :zoom_composed, tag = :wave2_zoom, dofs = length(q0),
+                horizon = 10 * timestep(p), dt = timestep(p), status = :ok,
+                converged_all = true, max_iters = 0, max_res = 0.0,
+                max_res_over_bound = NaN, error_kind = "none", max_field_error = NaN,
+                final_field_error = NaN, energy_max_rel = NaN, energy_osc = NaN,
+                energy_drift_slope = NaN, energy_total_drift = NaN,
+                reversibility_defect_val = rev_def,
+                physics = Dict{String, Any}("rev_default" => rev_def,
+                    "rev_tight_1e14" => rev_tight))
+        end)
+
+    # ==== TAG: WAVE2_SYMBOLIC (NestedSymbolicAnsatz derivatives = :symbolic parity) ====
+
+    add!("sg-kink-nested-sym-w2",
+        "SineGordon Kink · NestedSymbolic (:symbolic kernels)", :sine_gordon,
+        :nested_symbolic_sym, :wave2_symbolic,
+        () -> begin
+            p = SineGordon.problem(timespan = (0.0, 2.0), timestep = 0.05,
+                xspan = (-16.0, 16.0), xstep = 0.25)
+            γ = SineGordon.lorentz_factor(p.params)
+            ans_sym = NestedSymbolicAnsatz(_kink_chain(); x_boundary = Free(), ncells = 64,
+                nq = 6, quadrature_span = (-16.0, 16.0), derivatives = :symbolic)
+            ans_fd = NestedSymbolicAnsatz(_kink_chain(); x_boundary = Free(), ncells = 64,
+                nq = 6, quadrature_span = (-16.0, 16.0), derivatives = :forwarddiff)
+            m_sym = MethodOfLines(ans_sym, [γ, 0.0])
+            m_fd = MethodOfLines(ans_fd, [γ, 0.0])
+            rec = _run_sine_gordon_case(p, m_sym;
+                stem = "sg-kink-nested-sym-w2",
+                label = "SineGordon Kink · NestedSymbolic (:symbolic kernels)",
+                method_sym = :nested_symbolic_sym, tag = :wave2_symbolic, periodic = false,
+                v0 = p.params.velocity, γ, do_symp = true)
+            r_sym = integrate(p, m_sym)
+            r_fd = integrate(p, m_fd)
+            rec["physics"]["parity_max_diff_vs_fd"] = maximum(
+                maximum(abs, r_sym.solution.u[k] .- r_fd.solution.u[k])
+            for k in eachindex(r_sym.solution.u))
+            rec
+        end)
+
+    add!("vecwave-per-nested-sym-w2",
+        "PeriodicVectorWave · NestedSymbolic (:symbolic kernels)", :periodic_vector_wave,
+        :nested_symbolic_sym, :wave2_symbolic,
+        () -> begin
+            p = PeriodicVectorWave.problem(timespan = (0.0, 2.0), timestep = 0.05,
+                xstep = 2π / 32)
+            a_amp = p.params.a
+            ans_sym = NestedSymbolicAnsatz(_periodic_vw_chain(); x_boundary = Periodic(),
+                modes = (1, 3), ncells = 16, nq = 4, derivatives = :symbolic)
+            ans_fd = NestedSymbolicAnsatz(_periodic_vw_chain(); x_boundary = Periodic(),
+                modes = (1, 3), ncells = 16, nq = 4, derivatives = :forwarddiff)
+            θ0 = [a_amp, 0.0, 0.0, a_amp, 0.0, 0.0, 0.0, 0.0]
+            m_sym = MethodOfLines(ans_sym, θ0)
+            m_fd = MethodOfLines(ans_fd, θ0)
+            rec = _run_vector_wave_case(p, m_sym;
+                stem = "vecwave-per-nested-sym-w2",
+                label = "PeriodicVectorWave · NestedSymbolic (:symbolic kernels)",
+                problem_sym = :periodic_vector_wave, method_sym = :nested_symbolic_sym,
+                tag = :wave2_symbolic, c = p.params.c, m = p.params.m, β = p.params.β,
+                periodic = true, rotating_a = a_amp, rotating_k = p.params.k,
+                do_symp = true)
+            r_sym = integrate(p, m_sym)
+            r_fd = integrate(p, m_fd)
+            rec["physics"]["parity_max_diff_vs_fd"] = maximum(
+                maximum(abs, r_sym.solution.u[k] .- r_fd.solution.u[k])
+            for k in eachindex(r_sym.solution.u))
+            rec
+        end)
+
+    add!("layer-airy-nested-sym-w2",
+        "LinearLayer Airy · NestedSymbolic (:symbolic kernels)", :linear_layer,
+        :nested_symbolic_sym, :wave2_symbolic,
+        () -> begin
+            p = LinearLayer.problem(timespan = (0.0, 2.0), timestep = 0.05, xstep = 0.025)
+            pp = p.params
+            V_fn(x) = pp.ω^2 + pp.a^2 * (pp.z2 + pp.a * x)
+            dV_fn(_) = pp.a^3
+            ans_sym = NestedSymbolicAnsatz(_airy_chain(); x_boundary = Dirichlet(),
+                ncells = 16, nq = 4, derivatives = :symbolic)
+            ans_fd = NestedSymbolicAnsatz(_airy_chain(); x_boundary = Dirichlet(),
+                ncells = 16, nq = 4, derivatives = :forwarddiff)
+            θ0 = fit_parameters(ans_sym, p, [0.5, 0.5, 0.1, 0.1, 0.1])
+            m_sym = MethodOfLines(ans_sym, θ0; anchor = :kinetic, μ = 5e-2)
+            m_fd = MethodOfLines(ans_fd, θ0; anchor = :kinetic, μ = 5e-2)
+            rec = _run_linear_layer_case(p, m_sym;
+                stem = "layer-airy-nested-sym-w2",
+                label = "LinearLayer Airy · NestedSymbolic (:symbolic kernels)",
+                method_sym = :nested_symbolic_sym, tag = :wave2_symbolic, V_fn, dV_fn,
+                ω_exact = pp.ω, do_symp = true)
+            r_sym = integrate(p, m_sym)
+            r_fd = integrate(p, m_fd)
+            rec["physics"]["parity_max_diff_vs_fd"] = maximum(
+                maximum(abs, r_sym.solution.u[k] .- r_fd.solution.u[k])
+            for k in eachindex(r_sym.solution.u))
+            rec
+        end)
+
+    add!("rev-nested-sym-default-vs-tight",
+        "Reversibility · NestedSymbolic (:symbolic, SineGordon Kink)", :sine_gordon,
+        :nested_symbolic_sym, :wave2_symbolic,
+        () -> begin
+            p = SineGordon.problem(timespan = (0.0, 2.0), timestep = 0.1,
+                xspan = (-16.0, 16.0), xstep = 0.25)
+            γ = SineGordon.lorentz_factor(p.params)
+            ans = NestedSymbolicAnsatz(_kink_chain(); x_boundary = Free(), ncells = 64,
+                nq = 6, quadrature_span = (-16.0, 16.0), derivatives = :symbolic)
+            m = MethodOfLines(ans, [γ, 0.0])
+            s_def, q0, p0 = mol_step_map(p, m; solver_keywords = (;))
+            s_tight, _, _ = mol_step_map(p, m;
+                solver_keywords = (f_abstol = 1e-14, f_reltol = 0.0))
+            rev_def = time_reversibility_defect(s_def, q0, p0; nsteps = 20)
+            rev_tight = time_reversibility_defect(s_tight, q0, p0; nsteps = 20)
+            _make_record(; stem = "rev-nested-sym-default-vs-tight",
+                label = "Reversibility · NestedSymbolic (:symbolic, SineGordon Kink)",
+                problem = :sine_gordon, method = :nested_symbolic_sym,
+                tag = :wave2_symbolic, dofs = 2, horizon = 2.0, dt = 0.1, status = :ok,
+                converged_all = true, max_iters = 0, max_res = 0.0,
+                max_res_over_bound = NaN, error_kind = "none", max_field_error = NaN,
+                final_field_error = NaN, energy_max_rel = NaN, energy_osc = NaN,
+                energy_drift_slope = NaN, energy_total_drift = NaN,
+                reversibility_defect_val = rev_def,
+                physics = Dict{String, Any}("rev_default" => rev_def,
+                    "rev_tight_1e14" => rev_tight))
+        end)
+
+    # ==== TAG: WAVE2_VFTT_OVERLAP (inertia scaled as the small-width Gaussian overlap) ====
+    # `L w / √(2π)` is the small-width limit of the overlap `∫φ² = L e⁻ᵃ I₀(a)`, `a = 1/w²`,
+    # of the factor `φ = exp(-sin²(πx/L)/w²)`; at `w = 0.35` it is 1.6 % below it per axis.
+
+    for d_dim in (2, 4, 6)
+        add!("sep-$(d_dim)d-vftt-overlap",
+            "Separable $(d_dim)D φ⁴ · VariationalFTT (overlap-scaled ε_d)", :separable,
+            :vftt, :wave2_vftt_overlap,
+            () -> begin
+                L = 1.0
+                w_ref = 0.35
+                ε_d = 1e-4 * (L * w_ref / sqrt(2π))^d_dim
+                sides = ntuple(_ -> (0.0, L), d_dim)
+                p = SeparableLagrangianPDEProblem(; xspan = sides, timespan = (0.0, 0.225),
+                    timestep = 0.015, c = 0.3, m = 0.5, β = 0.5)
+                q0 = vcat(0.7, fill(0.30, d_dim), fill(0.35, d_dim),
+                    0.5, fill(0.70, d_dim), fill(0.36, d_dim))
+                q̇0 = vcat(0.0, fill(0.20, d_dim), fill(0.0, d_dim),
+                    0.0, fill(-0.15, d_dim), fill(0.0, d_dim))
+                ans = VariationalFTTAnsatz(q0, q̇0; nq = 16, inertia = ε_d)
+                rec = _run_vftt_case(p, ans; stem = "sep-$(d_dim)d-vftt-overlap",
+                    label = "Separable $(d_dim)D φ⁴ · VariationalFTT (overlap-scaled ε_d)",
+                    tag = :wave2_vftt_overlap, do_symp = false,
+                    notes = "Small-width 1D periodic-Gaussian overlap inertia scaling ε_d = 1e-4 (L w / √(2π))^d")
+                rec["physics"]["inertia_eps"] = ε_d
+                rec
+            end)
+    end
 
     return cases
 end
