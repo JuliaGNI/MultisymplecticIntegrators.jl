@@ -1518,7 +1518,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 - location: `src/baselines/box_scheme.jl` `T <: Union{Float64, ComplexF64}}`
 - evidence: `_solve_box_tangent!(::SparseMatrixCSC{T, Int}, B::Matrix{T}, ::Int, ::Int)` dispatches
-  on `T <: Union{Float64, ComplexF64}` and solves via `lu(A) \ B`, while
+  on `T <: Union{Float64, ComplexF64}` and solves via `ldiv!(lu(A), B)`, while
   `test/baselines/box_scheme.jl` exercises `box_tangent_steps` and `_solve_box_tangent!` only in
   `Float64`, `Float32`, and `BigFloat`. A warm probe verified `ComplexF64` agreement with
   `Matrix(A) \ B` within `8 * eps(Float64)`; a kept `ComplexF64` unit test in
@@ -1535,3 +1535,14 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   dense `AutoForwardDiff()`.
 - kind: found late
 - found: 2026-12-18, the critic
+
+### K188 · The step of a `MethodOfLines` evaluates the residual at its guess twice, once for `r₀` and once for the round-off bound `β`.
+
+- location: `src/core/method_of_lines.jl` `β = step_bound(x, sol, params, int)`
+- evidence: `integrate_step!` for a `MethodOfLines` calls `guess_residual(x, sol, params, int)`
+  and then `step_bound(x, sol, params, int)` on the same `x`. The slab and box steps take both
+  values from one `RunningError{T}` evaluation through `step_residual_and_bound`
+  (`src/core/slab_integrator.jl` `function step_residual_and_bound(`), which accepts the same
+  arguments.
+- kind: defect
+- found: #148

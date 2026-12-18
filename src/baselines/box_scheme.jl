@@ -756,15 +756,16 @@ function _box_tangent_interleaved_perms(nx::Int, D::Int)
     return row_perm, col_perm
 end
 
-# Solve the sparse box tangent system `A * X = B` without upcasting `Float32` to `Float64`:
-# UMFPACK (`LinearAlgebra.lu`) for `Float64`/`ComplexF64`, native-`Float32` `O(D² n)` banded
-# pivoted LU (`LAPACK.gbtrf!` + `LAPACK.gbtrs!` under box-interleaved ordering with bandwidth
-# `(5D, 4D)`) for `Float32`, and dense fallback for generic `AbstractFloat` (including `BigFloat`).
+# Solve the sparse box tangent system `A * X = B` in place of `B`, without upcasting `Float32` to
+# `Float64`: UMFPACK (`LinearAlgebra.lu`) for `Float64`/`ComplexF64`, native-`Float32` `O(D² n)`
+# banded pivoted LU (`LAPACK.gbtrf!` + `LAPACK.gbtrs!` under box-interleaved ordering, stored with
+# bandwidths `(5D, 4D)`, which hold the bandwidths `(5D - 1, 4D - 1)` above) for `Float32`, and
+# dense fallback for generic `AbstractFloat` (including `BigFloat`).
 function _solve_box_tangent!(
         A::SparseMatrixCSC{T, Int}, B::Matrix{T}, ::Int, ::Int) where {
         T <: Union{Float64, ComplexF64}}
     size(B, 2) == 0 && return B
-    return lu(A) \ B
+    return ldiv!(lu(A), B)
 end
 
 function _solve_box_tangent!(
@@ -802,7 +803,7 @@ end
 function _solve_box_tangent!(
         A::SparseMatrixCSC{T, Int}, B::Matrix{T}, ::Int, ::Int) where {T <: AbstractFloat}
     size(B, 2) == 0 && return B
-    return Matrix(A) \ B
+    return ldiv!(lu(Matrix(A)), B)
 end
 
 function box_tangent_steps(problem::LagrangianPDEProblem{T}, λ::T, c²::T,

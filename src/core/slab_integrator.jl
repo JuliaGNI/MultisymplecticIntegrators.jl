@@ -175,8 +175,9 @@ function rebuild_newton(m::GeometricSolvers.Newton, linsolve, jacobian = m.jacob
 end
 
 # Attach colored sparse AD for methods with a structural sparsity pattern when the caller leaves
-# `newton.jacobian === nothing`, and upgrade the default `Float64` `LUFactorization()` to
-# `UMFPACKFactorization()` where `GeometricSolvers` accepts a sparse factor without dense fallback.
+# `newton.jacobian === nothing`, and upgrade a `Float64` `LUFactorization()`, the default's or the
+# caller's, to `UMFPACKFactorization()` where `GeometricSolvers` accepts a sparse factor without
+# dense fallback.
 function with_sparse_solver(newton::GeometricSolvers.Newton, method::SpaceTimeMethod,
         caches::CacheDict, linear_solver_method, ::Type{T}) where {T}
     newton.jacobian === nothing || return newton
@@ -205,10 +206,11 @@ The solver of a slab or of the box scheme for a GeometricSolvers `Newton`: the c
 and an `SVDFactorization` with no cut of its own then takes the method's [`newton_cut`](@ref) at
 the element type of the unknowns. When `jacobian === nothing` and [`slab_sparsity_pattern`](@ref)
 supplies a structural `SparseMatrixCSC{Bool, Int}`, colored forward-mode AD (`AutoSparse`) is
-attached and the default `Float64` `LUFactorization()` is upgraded to `UMFPACKFactorization()`
-(`LUFactorization()` on `Float32` and `BigFloat` keeps pivoted dense LU with colored sparse AD),
-preserving caller overrides, `SVDFactorization()`, nonzero `regularization`, and
-`LevenbergMarquardt` globalization.
+attached, and a `Float64` `LUFactorization()` is upgraded to `UMFPACKFactorization()`, whether it
+is the default's or the caller's (`LUFactorization()` on `Float32` and `BigFloat` keeps pivoted
+dense LU with colored sparse AD). A `linear_solver_method`, an `SVDFactorization()`, a nonzero
+`regularization` and a `LevenbergMarquardt` globalization are kept. A caller who sets the
+`jacobian` of the `Newton`, such as `AutoForwardDiff()`, keeps the dense Jacobian and the dense LU.
 The other options reach the solver as they are: the family's own `initsolver` for a
 GeometricSolvers method where it has one, GeometricIntegratorsBase's otherwise. A problem for which
 the method has no cache reaches that `initsolver` with the caller's method, which raises the

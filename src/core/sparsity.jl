@@ -210,11 +210,9 @@ function slab_sparsity_pattern(
     # test rows `k in 1:nt` across spatially overlapping `(j_r, j_c)`.
     # (`HardConstraintLifting` requires `x_boundary = Dirichlet()` on `TensorBSplineAnsatz`,
     # so the endpoint basis values `ψa` and `ψb` vanish identically.)
-    data = c.coupling
-    work = data.work
-    nn = size(data.bottom_u, 1)
-    o = 6 * D + 6 * D * nt + nn
-    φ₀ = view(work, (o + 2 * nx + 1):(o + 2 * nx + nt))
+    tb = first(bases(basis(a)))
+    t₀ = zero(first(xspan(a)))
+    φ₀ = [evaluate(tb, i, t₀) for i in 1:nt]
 
     for d_c in 1:D
         d_range = coupled ? (1:D) : (d_c:d_c)
