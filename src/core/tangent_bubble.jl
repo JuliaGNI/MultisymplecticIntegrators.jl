@@ -128,7 +128,7 @@ end
 
 # The parameters `θ` seeded with `direction` under `TangentBubbleTag`, in the form that
 # `node_state` reads, with a zero velocity.
-function bubble_parameters(method::TangentBubbleMethod, θ, direction, ::Type{S}) where {S}
+function bubble_seeded_parameters(method::TangentBubbleMethod, θ, direction, ::Type{S}) where {S}
     E = Dual{TangentBubbleTag, S, 1}
     θε = E[Dual{TangentBubbleTag}(S(θ[i]), S(direction[i])) for i in eachindex(θ)]
     return seeded_parameters(ansatz(method), method.lines.layout, θε, zero(θε), E, StateTag)
@@ -194,8 +194,8 @@ function slab_action(method::TangentBubbleMethod, problem::LagrangianPDEProblem{
     span = xspan(problem)
     h = timestep(problem)
     τs, Ws = gauss_legendre(2, T)
-    psa = bubble_parameters(method, θa, a, S)
-    psb = bubble_parameters(method, θb, zeros(S, length(θb)), S)
+    psa = bubble_seeded_parameters(method, θa, a, S)
+    psb = bubble_seeded_parameters(method, θb, zeros(S, length(θb)), S)
     field = zero(S)
     for r in eachindex(nodes)
         parts = slab_node(an, psa, psb, E(S(nodes[r])), span)
@@ -248,8 +248,8 @@ function slab_field!(state::F, u::AbstractVector, v::AbstractVector, w::Abstract
         method::TangentBubbleMethod, problem::LagrangianPDEProblem{T}, points, θa, θb,
         a) where {F, T}
     E = Dual{TangentBubbleTag, T, 1}
-    psa = bubble_parameters(method, θa, a, T)
-    psb = bubble_parameters(method, θb, zeros(T, length(θb)), T)
+    psa = bubble_seeded_parameters(method, θa, a, T)
+    psb = bubble_seeded_parameters(method, θb, zeros(T, length(θb)), T)
     an = ansatz(method)
     span = xspan(problem)
     n = length(points)
@@ -270,10 +270,10 @@ end
 
 The cache of a [`TangentBubbleMethod`](@ref): the nodes and the weights of the ansatz's rule, the
 nodes of the output grid, the initial parameters `θ⁰`, velocity `θ̇⁰` and momentum `p₀` of the
-method of lines; the parameters `θₙ`, the momentum `pₙ` and the amplitudes `a` of the last step and the
-parameters `θₙ₋₁` before them; the solver's vector `[θₙ₊₁; a]`; the trace of the last step; the
-record of the solve of every step; and, in `roundoff_x` and `roundoff_b`, the iterate and the
-residual of the evaluation of [`roundoff_bound`](@ref), in the cache of element type
+method of lines; the parameters `θₙ`, the momentum `pₙ` and the amplitudes `a` of the last step
+and the parameters `θₙ₋₁` before them; the solver's vector `[θₙ₊₁; a]`; the trace of the last
+step; the record of the solve of every step; and, in `roundoff_x` and `roundoff_b`, the iterate
+and the residual of the evaluation of [`roundoff_bound`](@ref), in the cache of element type
 `RunningError{T}`, empty in every other cache.
 """
 mutable struct TangentBubbleCache{ST} <: IntegratorCache{ST}

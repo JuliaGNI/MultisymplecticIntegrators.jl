@@ -19,9 +19,9 @@ holds, `ansatz/variational_ftt.jl`, which *The variational functional tensor tra
 `couplings/tangent_adjoint.jl`; *The method of lines* holds `ansatz/nested_symbolic.jl`,
 `core/method_of_lines.jl` and `core/tangent_bubble.jl`; *The moving-atom ansatz* holds
 `ansatz/moving_atoms.jl`; *Couplings and initial guesses* holds `couplings/` except
-`couplings/tangent_adjoint.jl`, and `initial_guess/`; and *Example problems and diagnostics* holds the problem layer, `diagnostics.jl`, the submodules of the
-five example problems and the figures. The page *The slab seam* says how the parts of the slab
-integrator fit together.
+`couplings/tangent_adjoint.jl`, and `initial_guess/`; and *Example problems and diagnostics* holds
+the problem layer, `diagnostics.jl`, the submodules of the five example problems and the figures.
+The page *The slab seam* says how the parts of the slab integrator fit together.
 
 Each block that documents the top-level module names the source files of its layer, and Documenter
 matches a file by the end of its path, so a source file that no block names leaves its docstrings

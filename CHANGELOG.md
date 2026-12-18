@@ -410,9 +410,9 @@ keeping.
   the same arguments, which the method holds; `anchor = :positional` and every other anchor throw
   an `ArgumentError`. The solution's `v` is the slab's velocity at the end of the step,
   `[Φ(θₙ₊₁) − Φ(θₙ) − b]/h`, and the trace is the slab's state at `τ = ½` with the amplitudes as
-  `a`, which `energy_error(problem, method::TangentBubbleMethod, traces)` reads. On a chain linear
-  in its parameters the method is the two-point Gauss continuous Galerkin scheme of degree 2 in
-  time, of order 4. In `Float64`, the rotating wave of `PeriodicVectorWave` on `Linear(4, 2)` has
+  `a`, which `energy_error(problem, method::TangentBubbleMethod, traces)` and `noether_charge`
+  read. On a chain linear in its parameters the method is the two-point Gauss continuous Galerkin
+  scheme of degree 2 in time, of order 4. In `Float64`, the rotating wave of `PeriodicVectorWave` on `Linear(4, 2)` has
   the relative `L²` errors `1.573e-8`, `9.834e-10` and `6.149e-11` at `t = 2` for `h = 0.05`,
   `0.025` and `0.0125`, of observed orders `3.9998` and `3.9995`, the energy deviation `4.0e-13` and
   the drift `5.9e-15 |J₀|` of the discrete angular momentum `pₙ · G θₙ`; the prototype's vector

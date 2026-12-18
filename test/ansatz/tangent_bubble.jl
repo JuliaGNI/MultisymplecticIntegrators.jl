@@ -248,6 +248,18 @@ end
             J = angular_momenta(momentum_history(problem, method))
             @test maximum(abs, J .- J[1]) ≤ (T === Float64 ? 1e-12 : 5e-6) * abs(J[1])
             assert_no_upcast(J, T)
+            # the rotation charge of the traces at τ = ½, conserved, and against the exact
+            # charge at t = h/2 by the periodic trapezoid rule, to the O(h³) of the state at τ = ½
+            charge = noether_charge(problem, method, result.traces)
+            @test maximum(abs, charge .- charge[1]) ≤
+                  (T === Float64 ? 1e-12 : 5e-6) * abs(charge[1])
+            xs = collect(range(zero(T), T(2π); length = 257)[1:256])
+            ue = problem.solutions.u(T(h) / 2, xs, problem.params)
+            ve = problem.solutions.v(T(h) / 2, xs, problem.params)
+            exact = T(2π) / 256 *
+                    sum(ue[j] * ve[256 + j] - ue[256 + j] * ve[j] for j in 1:256)
+            @test isapprox(charge[1], exact; rtol = 2 * T(h)^3)
+            assert_no_upcast(charge, T)
             if T === Float64
                 RUNS["rotating wave"] = (problem = problem, method = method, error = e,
                     rel_dE = maximum(energy), symp_defect = NaN,
@@ -315,7 +327,7 @@ end
 
 @testset "The kink converges and is recorded, T = $T" for T in (Float64, Float32)
     # the field chord of a moving kink leaves the kink's manifold, so its error, energy and
-    # symplecticity enter the Pareto record with no bound (the user's Q6)
+    # symplecticity enter the Pareto record with no bound
     problem = SineGordon.problem(T = T, timespan = (zero(T), T(2)), timestep = T(0.05))
     γ = T(SineGordon.lorentz_factor(problem.params))
     method = TangentBubbleMethod(kink_ansatz(), [γ, zero(T)])
@@ -339,8 +351,9 @@ end
 end
 
 @testset "The Pareto record and the slab Hessian" begin
-    # the probe measured the largest condition number over the steps 9.99 (kink), 3.000
-    # (rotating), 3.001 (vector data) and 1.836e4 (Airy), and nullity 0 at every step
+    # the largest condition number of the slab Hessian over the steps is 9.99 (kink), 3.000
+    # (rotating), 3.001 (vector data) and 1.836e4 (Airy), with nullity 0 at every step; the
+    # bounds hold the first step's
     bound = Dict("rotating wave" => 4.5, "vector wave data" => 4.5, "Airy layer" => 2.8e4)
     labels = ("kink", "rotating wave", "vector wave data", "Airy layer")
     records = map(labels) do label
