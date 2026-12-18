@@ -1623,6 +1623,38 @@ keeping.
 
 ### Changed
 
+- **Colored sparse Jacobians, sparse direct solvers, banded `Float32` box tangents, and fused
+  initial-guess round-off evaluation (updates K84; records K195).**
+  - `Project.toml` adds `ADTypes = "1.23"` and `SparseMatrixColorings = "0.4.23"`. Exact structural
+    Jacobian sparsity patterns (`slab_sparsity_pattern` in `src/core/sparsity.jl`) cover
+    `TensorBSplineAnsatz` (`CoefficientRestriction`, `WeakInitialCondition`,
+    `WeakInitialAndBoundaryConditions` with `:bspline` and `:lagrange` multipliers, and
+    `HardConstraintLifting`), `CoMovingSplineAnsatz` (`CoefficientRestriction`), and `BoxScheme`,
+    while dense ansätze (`SymbolicAnsatz`, `SpatialELMAnsatz`, `FixedBoundaryNetwork`) fall back
+    to dense differentiation.
+  - `initsolver(::GeometricSolvers.Newton, ::SpaceTimeMethod, ...)` attaches
+    `AutoSparse(AutoForwardDiff(); sparsity_detector = KnownJacobianSparsityDetector(P),
+    coloring_algorithm = GreedyColoringAlgorithm())` when `newton.jacobian === nothing` across
+    `Float64`, `Float32`, and `BigFloat`, and upgrades the default `Float64` `LUFactorization()`
+    to `GeometricSolvers.UMFPACKFactorization()` when `linear_solver_method === nothing`,
+    `regularization == 0`, and globalization is not `LevenbergMarquardt`. `Float32` and `BigFloat`
+    keep `LUFactorization()` (pivoted dense LU with colored sparse AD), `CoMovingSplineAnsatz`
+    keeps `SVDFactorization()`, caller overrides are preserved, and chord Newton
+    (`Newton(; globalization = Backtracking(), reuse = k, keep_factor = true)`) works with the
+    sparse path. `Sparspak` is omitted because `Sparspak 0.3.15` produces `NaN` on unsymmetric and
+    saddle-point `Float32` and `BigFloat` systems (recorded as K195); K84 is narrowed to the
+    remaining dense `linear_solver = true` path.
+  - `box_tangent_steps` assembles the tangent operator sparsely without allocating an `nunk × nunk`
+    dense matrix on `Float64`, `ComplexF64`, or `Float32`: it solves via `LinearAlgebra.lu(A) \ B`
+    on `Float64`/`ComplexF64`, native-`Float32` `O(D² n)` banded pivoted LU
+    (`LinearAlgebra.LAPACK.gbtrf!` and `LAPACK.gbtrs!` under box-interleaved ordering with
+    bandwidth `(5D, 4D)`, zero upcasting) on `Float32`, and a dense fallback on `BigFloat`.
+  - `running_residual_and_bound`, `roundoff_residual_and_bound`, and `step_residual_and_bound`
+    compute both the initial residual norm `r₀` and the round-off bound `β` from a single
+    `RunningError{T}` evaluation (0 B warm allocation), eliminating the redundant `guess_residual`
+    pass in `integrate_step!` for `SpaceTimeGalerkin` and `BoxScheme` when `roundoff_bounded(int)`
+    holds.
+
 - **Persistent workspaces and reused solvers for `RationalChebyshevKvHAnsatz` and
   `VariationalFTTAnsatz`, analytical `VFTTModel` mass matrix, and `diagnostics_every` for
   `VariationalFTTAnsatz` and `VlasovMaxwellSplitting`.**

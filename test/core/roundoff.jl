@@ -1,5 +1,8 @@
 using ForwardDiff
+using GeometricBase: parameters
 using GeometricIntegratorsBase
+using GeometricSolutions: GeometricSolution
+import GeometricSolvers as GS
 using LinearAlgebra: norm
 using MultisymplecticIntegrators
 using Test
@@ -180,15 +183,28 @@ end
 
 # The bound evaluates in the vectors `roundoff_x` and `roundoff_b` of the cache of element type
 # `RunningError{T}`, so after its first evaluation it allocates nothing on a slab or on the box
-# scheme. A step after the first then allocates no more than on `main` before the bound: the
-# smallest step of each run below, measured at 72cef72 on these cases (Julia 1.13.5, macOS aarch64,
-# `--check-bounds=auto`), is 576 / 304 B for the tensor B-spline slab (`Float64` / `Float32`),
-# 0 / 0 B for its direct linear solve and 3936 / 2896 B for the box scheme. The smallest step is
-# one where no record of the solve grows; a step where the records grow adds the growth of the
-# `bounds` record.
+# scheme. Under explicit dense `AutoForwardDiff()` + `LUFactorization()` (and under the default
+# `Float32` `AutoSparse` + pivoted dense LU), the smallest warm step stays within the ceilings
+# measured at 72cef72 (576 / 304 B for the tensor B-spline slab, 0 / 0 B for its direct linear
+# solve, and 3936 / 2896 B for the box scheme). Under the default `Float64` `AutoSparse` +
+# `UMFPACKFactorization()`, colored Jacobian evaluation (`GeometricSolvers.jacobian!!`) and
+# triangular solve (`GeometricSolvers.ldiv!!`) allocate 0 B, while a warm step stays within
+# 128 KiB (UMFPACK's internal refactorisation workspace).
+function _jac_allocations(J, jp, prob, x, p)
+    GS.jacobian!!(J, jp, prob, x, p)
+    return @allocated GS.jacobian!!(J, jp, prob, x, p)
+end
+
+function _ldiv_allocations(d, fac, r)
+    GS.ldiv!!(d, fac, r)
+    return @allocated GS.ldiv!!(d, fac, r)
+end
+
 @testset "the bound allocates nothing after its first evaluation, $T" for T in (Float64, Float32)
     main = T === Float64 ? (tbs = 576, direct = 0, box = 3936) :
            (tbs = 304, direct = 0, box = 2896)
+    dense_newton = GS.Newton(; linsolve = GS.LUFactorization(),
+        globalization = GS.DogLeg(), jacobian = M.AutoForwardDiff())
     wave(span, xstep) = Wave.problem(T = T, timespan = (zero(T), T(span)),
         timestep = T(0.05), xstep = T(xstep), xspan = (zero(T), one(T)))
     tbs(ncells) = TensorBSplineAnsatz(
@@ -200,8 +216,10 @@ end
             SpaceTimeGalerkin(tbs((2, 4)), CoefficientRestriction(); linear_solver = true)),
         box = (wave(0.2, 0.05), BoxScheme()))
     for (name, (problem, method)) in pairs(cases)
-        integrate(GeometricIntegrator(problem, method))
-        int = GeometricIntegrator(problem, method)
+        # Explicit dense Newton keeps the dense ceilings; direct linear solve stays 0 B
+        kw = name === :direct ? (;) : (; solver = dense_newton)
+        integrate(GeometricIntegrator(problem, method; kw...))
+        int = GeometricIntegrator(problem, method; kw...)
         steps = later_step_allocations(int)
         x = copy(M.nlsolution(int))
         z = RE{T}.(x)
@@ -219,5 +237,106 @@ end
                 @test minimum(steps) ≤ main[name]
             end
         end
+
+        name === :direct && continue
+        # Default sparse AD solver: Float32 stays within the tight ceilings; Float64 UMFPACK has
+        # 0 B colored Jacobian and 0 B ldiv!! and warm step <= 128 KiB
+        integrate(GeometricIntegrator(problem, method))
+        int_sp = GeometricIntegrator(problem, method)
+        steps_sp = later_step_allocations(int_sp)
+        x_sp = copy(M.nlsolution(int_sp))
+        z_sp = RE{T}.(x_sp)
+        r_sp = residual_allocations(similar(z_sp), z_sp, int_sp)
+        if Base.JLOptions().check_bounds != 1
+            @test bound_allocations(x_sp, int_sp) == 0
+            name === :box && @test r_sp == 0
+            if T === Float32
+                @test minimum(steps_sp) ≤ main[name]
+            else
+                s = GeometricIntegratorsBase.solver(int_sp)
+                st = s.state
+                sol0 = GeometricIntegratorsBase.current(
+                    GeometricIntegratorsBase.solutionstep(int_sp, GeometricSolution(problem)[0]))
+                p_step = (sol0, parameters(problem),
+                    GeometricIntegratorsBase.withoutsolver(int_sp))
+                @test _jac_allocations(st.J, st.jacprep, s.prob, x_sp, p_step) == 0
+                # SparseArrays v1.14.0 UMFPACK ldiv! allocates a 2000 B internal workspace per call
+                if VERSION < v"1.14-"
+                    @test _ldiv_allocations(copy(st.d), st.fac, copy(st.Fx)) == 0
+                else
+                    @test _ldiv_allocations(copy(st.d), st.fac, copy(st.Fx)) ≤ 4096
+                end
+                @test minimum(steps_sp) ≤ 128 * 1024
+            end
+        end
+    end
+end
+
+function _fused_allocations(f::F, x, p, int) where {F}
+    f(x, nothing, p, int)
+    return @allocated f(x, nothing, p, int)
+end
+
+@testset "fused residual and round-off bound, $T" for T in (Float64, Float32)
+    # Empty residual buffer returns (zero(T), zero(T)) with element type T
+    empty_b = RE{T}[]
+    empty_z = RE{T}[]
+    empty_x = T[]
+    r_empty, β_empty = @inferred M.running_residual_and_bound(
+        (b, z) -> nothing, empty_b, empty_z, empty_x, 2)
+    @test r_empty === zero(T)
+    @test β_empty === zero(T)
+
+    # Non-empty running_residual_and_bound agrees with 2-norm of values and p-norm of bounds
+    x_vec = T[1.25, -0.75, 0.5]
+    b_re = Vector{RE{T}}(undef, length(x_vec))
+    z_re = Vector{RE{T}}(undef, length(x_vec))
+    f_simple!(b, z) = (
+        b[1] = z[1]^2 + z[2]; b[2] = z[2] * z[3] - one(z[1]); b[3] = sin(z[3]))
+    for pnorm in (2, Inf)
+        r_val, β_val = M.running_residual_and_bound(f_simple!, b_re, z_re, x_vec, pnorm)
+        @test r_val isa T
+        @test β_val isa T
+        @test r_val ≈ norm([e.value for e in b_re], 2) rtol = 8 * eps(T)
+        @test β_val ≈ eps(T) * norm([e.bound for e in b_re], pnorm) rtol = 8 * eps(T)
+        @test abs(r_val - norm([e.bound for e in b_re], 2)) > T(1e-2) * r_val
+    end
+
+    # Fused roundoff_residual_and_bound and step_residual_and_bound match separate calls
+    wave_p = Wave.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+        xstep = T(0.1), xspan = (zero(T), one(T)))
+    tbs_m = SpaceTimeGalerkin(
+        TensorBSplineAnsatz(degree = 2, ncells = (2, 10), xspan = (zero(T), one(T)), n = 3),
+        CoefficientRestriction())
+    for (label, method) in (("tensor B-spline slab", tbs_m), ("box scheme", BoxScheme()))
+        int = GeometricIntegrator(wave_p, method)
+        integrate(int)
+        x0 = M.nlsolution(int)
+        # Perturb off the converged iterate so r₀ is O(1) while β is O(eps(T))
+        x = x0 .* (one(T) .+ T(0.05) .* sin.(T.(eachindex(x0)))) .+ T(0.02)
+        pars = parameters(wave_p)
+        r_sep = M.guess_residual(x, nothing, pars, int)
+        β_sep = M.step_bound(x, nothing, pars, int)
+        r_fused, β_fused = @inferred M.roundoff_residual_and_bound(x, nothing, pars, int)
+        @test r_fused isa T && β_fused isa T
+        @test r_fused > zero(T) && β_fused > zero(T)
+        @test isapprox(r_fused, r_sep; rtol = 8 * eps(T))
+        @test isapprox(β_fused, β_sep; rtol = 8 * eps(T))
+        r_step, β_step = @inferred M.step_residual_and_bound(x, nothing, pars, int)
+        @test r_step === r_fused && β_step === β_fused
+        # skipped where a run forces `--check-bounds=yes`
+        if Base.JLOptions().check_bounds != 1
+            @test (@allocated collect(x)) > 0
+            @test _fused_allocations(M.roundoff_residual_and_bound, x, pars, int) == 0
+            @test _fused_allocations(M.step_residual_and_bound, x, pars, int) == 0
+        end
+
+        # Non-default tolerances disable the round-off bound: β === zero(T), r₀ matches guess_residual
+        int_unbounded = GeometricIntegrator(wave_p, method; f_abstol = T(1e-4))
+        integrate(int_unbounded)
+        r_ub, β_ub = @inferred M.step_residual_and_bound(x, nothing, pars, int_unbounded)
+        @test r_ub isa T && β_ub === zero(T)
+        @test isapprox(r_ub, M.guess_residual(x, nothing, pars, int_unbounded); rtol = 8 *
+                                                                                       eps(T))
     end
 end
