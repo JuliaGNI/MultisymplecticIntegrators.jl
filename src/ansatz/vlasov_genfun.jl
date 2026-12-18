@@ -97,11 +97,11 @@ On the spatial box `x_a + [0, L_1) × … × [0, L_d)` of the problem, a mode is
 `d`-tuples of integers, not `Bool`s, of magnitude at most `typemax(Int)`, each non-zero, with no
 mode twice and no pair `m`, `-m`; its order is the order of the coefficients. `nmodes`, an integer
 `≥ 1` that is not a `Bool`, gives the modes `(1,), …, (nmodes,)` of a 1D problem and is refused in
-`d > 1`. With neither, a 1D problem
-takes `nmodes = 6`, and a problem in `d > 1` the modes with `|m|² ≤ 4` whose last non-zero entry is
-positive, in lexicographic order: in 2D `(-1, 1), (0, 1), (0, 2), (1, 0), (1, 1), (2, 0)`, and 16
-modes in 3D. The ansatz refuses both keywords together, and `integrate` refuses modes whose length
-is not the dimension of the problem; each with an `ArgumentError`.
+`d > 1`. With neither, a 1D problem takes `nmodes = 6`, and a problem in `d > 1` the modes with
+`|m|² ≤ 4` whose last non-zero entry is positive, in lexicographic order: in 2D
+`(-1, 1), (0, 1), (0, 2), (1, 0), (1, 1), (2, 0)`, and 16 modes in 3D. The ansatz refuses both
+keywords together, and `integrate` refuses modes whose length is not the dimension of the problem;
+each with an `ArgumentError`.
 
 The particles are the nodes and weights that [`sample_particles`](@ref)`(sampler, problem)`
 returns: `sampler` is a [`HaltonSampler`](@ref), a [`QuietStartSampler`](@ref) (1D only), or any

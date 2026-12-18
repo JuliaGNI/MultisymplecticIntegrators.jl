@@ -61,7 +61,8 @@ end
     PoincareGeneratingVlasov(; order = 2, tol = nothing, max_iterations::Integer = 40)
 
 The Poincaré generating-function slab coupling of a [`GeneratingFunctionVlasovAnsatz`](@ref) on a
-[`LowVlasovProblem`](@ref). With `x̄ = (x_n + x_{n+1})/2` and `v̄ = (v_n + v_{n+1})/2`, each
+[`LowVlasovProblem`](@ref), and with `order = 2` on a [`LowVlasov2DProblem`](@ref) with `B0 == 0`
+or a [`LowVlasov3DProblem`](@ref). With `x̄ = (x_n + x_{n+1})/2` and `v̄ = (v_n + v_{n+1})/2`, each
 particle solves
 
 `x_{n+1} - x_n = h ∂_v G(x̄, v̄)`, `v_{n+1} - v_n = -h ∂_x G(x̄, v̄)`,
@@ -793,7 +794,8 @@ the fields of the 1D1V result, with `positions` and `velocities` as `d × N` mat
 Besides the refusals of the 1D1V method, an `ArgumentError` refuses, before sampling, a 2D problem
 with `B0 != 0`, `PoincareGeneratingVlasov(order = 4)`, an ansatz with `nmodes`, and modes whose
 length is not `d`; after sampling, it refuses sampled positions or velocities that are not
-`d × N` matrices for `N ≥ 1` weights. No method pairs [`Type2GeneratingVlasov`](@ref) with these problems.
+`d × N` matrices for `N ≥ 1` weights. No method pairs [`Type2GeneratingVlasov`](@ref) with these
+problems.
 """
 function integrate(problem::_LowVlasovMultiD,
         method::SpaceTimeGalerkin{<:GeneratingFunctionVlasovAnsatz,
