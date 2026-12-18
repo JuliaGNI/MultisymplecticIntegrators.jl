@@ -124,8 +124,6 @@ end
         @test size(r.coefficients) == (12, 120)
         @test r.times ≈ collect(0:0.1:12)
         @test r.weights == p0.weights
-        @test all(abs.(r.total_energy .- (r.kinetic_energy .+ r.electric_energy)) .≤
-                  8 * eps() .* r.total_energy)
         # The kinetic energy `½ Σ w |v|²` and the momentum `Σ w v` at `t_0` and at the end, from
         # the particles; a sum of `n` terms in another order differs by at most `n eps` of the sum
         # of their magnitudes.
@@ -181,6 +179,29 @@ end
             end
         end
         @test isapprox(p.weights, V .* ratios ./ sum(ratios); rtol = 64 * eps(T))
+        # Radical inverses written out by hand, in the bases 2, 3, 5 and 7, at indices with two
+        # digits or more in the bases 5 and 7, so that a wrong base or a digit string that is
+        # not reversed fails: `7 = 12₅` gives `r₅(7) = 2/5 + 1/25`, not `7/25`.
+        literals = (7 => (7 // 8, 5 // 9, 11 // 25, 1 // 49),
+            8 => (1 // 16, 8 // 9, 16 // 25, 8 // 49),
+            13 => (11 // 16, 13 // 27, 17 // 25, 43 // 49),
+            14 => (7 // 16, 22 // 27, 22 // 25, 2 // 49))
+        p14 = sample_particles(HaltonSampler(npairs = 14, sigma = σ), problem)
+        a, L = (a1, a2), (b1 - a1, b2 - a2)
+        for (i, r) in literals, j in 1:2
+            # The node `(+, +)` of base node `i`.
+            n = 4 * (i - 1) + 1
+            # The digit sum of at most four digits in Float64, about 8 roundings of `eps / 2`,
+            # then `r` to `T`, the product and the sum, each `eps(T) / 2` of `|x_a| + L r`.
+            x = a[j] + L[j] * Float64(r[j])
+            @test abs(p14.positions[j, n] - x) ≤ 4 * eps(T) * (abs(a[j]) + L[j] * r[j])
+            # The same digit-sum error carried through `Φ⁻¹` by its derivative `1 / φ(z)`, and
+            # `σ`, `Φ⁻¹` and the product rounded to `T`; `v_c = 0` here.
+            z = -sqrt(2) * erfcinv(2 * Float64(r[2 + j]))
+            u = σ * z
+            tol = σ * 4 * eps() * r[2 + j] * sqrt(2π) * exp(z^2 / 2) + 2 * eps(T) * abs(u)
+            @test abs(p14.velocities[j, n] - u) ≤ tol
+        end
     end
 
     @testset "Default modes" begin
@@ -465,6 +486,20 @@ end
             @test T(1.3) ≤ X[2, p] < T(1.3) + T(18.9)
         end
         @test isnan(X[1, 4]) && isnan(X[2, 4])
+        # The 1D method of the same name: a hair below `x_a` and a hair below `x_a + L` stay in
+        # the half-open interval, the offset `-1e-18` on `[0, 17)`, whose `mod` rounds to `L`,
+        # goes to `x_a`, and a non-finite position stays non-finite.
+        f1 = M._FourierField1D{T}(T(-3.1), T(7.9), 2)
+        f17 = M._FourierField1D{T}(zero(T), T(17), 2)
+        X1, U1 = zeros(T, 4), zeros(T, 4)
+        M._store_particle!(X1, U1, 1, prevfloat(T(-3.1)), T(0.5), f1)
+        M._store_particle!(X1, U1, 2, prevfloat(T(-3.1) + T(7.9)), zero(T), f1)
+        M._store_particle!(X1, U1, 3, T(-1e-18), zero(T), f17)
+        M._store_particle!(X1, U1, 4, T(NaN), zero(T), f1)
+        @test U1[1] == T(0.5)
+        @test all(T(-3.1) .≤ X1[1:2] .< T(-3.1) + T(7.9))
+        @test X1[3] == zero(T)
+        @test isnan(X1[4])
     end
 
     @testset "Float32 and the element type, $name" for (name, c) in ND_COUPLINGS

@@ -2372,3 +2372,11 @@ keeping.
   a different scheme from the one on the grid it reports. Each box now has the width
   `grid[j + 1] - grid[j]`. Where `xstep` divides the span, results change at round-off only; where
   it does not, `BoxScheme` results change.
+- **A 1D1V Fourier-field particle stays in the half-open `xspan` when a step ends a hair left of
+  its start.** `ComposedFlowMapVlasov`, `PoincareGeneratingVlasov` and `Type2GeneratingVlasov` on a
+  `LowVlasovProblem` wrapped a position `x1` with `x_a + mod(x1 - x_a, L)`, and `mod` rounds to `L`
+  when `x1` lies just below `x_a`: with `x_a = 0` and `L = 17`, `x1 = -1e-18` was stored as `17.0`,
+  which is the right end `x_b`, outside the half-open `xspan` that `integrate` documents. A
+  position that rounds to `x_a + L` is now stored as `x_a`, the guard the 2D2V and 3D3V
+  integrators already have; a non-finite position stays non-finite. Only a particle that lands
+  within rounding of `x_a` from the left is affected, so other runs are unchanged.

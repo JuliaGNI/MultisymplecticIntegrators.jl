@@ -1501,14 +1501,3 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   LAPACK `geqp3!`, `ormqr!` and `trsm!` calls on buffers that `TrainedFit` holds would remove both.
 - kind: defect
 - found: 2026-12-17, the critic; a limit of the `qr!(buf, ColumnNorm())` form in the `TrainedHiddenLayer` preallocated QR scratch requirement
-
-### K183 · The 1D generating-function couplings can store a particle at `x_b`, outside the half-open `xspan`.
-
-- location: `src/couplings/vlasov_genfun.jl` `X[p] = f.x_a + mod(x1 - f.x_a, f.L)`
-- evidence: `mod(-1e-20, 1.0) == 1.0`, so a step that ends a hair left of `x_a` stores
-  `x_a + L == x_b`, and the docstring of `integrate` says the positions are wrapped into `xspan`.
-  On a field with `x_a = 0`, `L = 17`, `M._store_particle!` of the 1D method gives `x = 17.0` for
-  `x1 = -1e-18`. The 2D and 3D method of the same name maps such a position to `x_a`; the same
-  guard, `y == f.x_a + f.L ? f.x_a : y`, closes the 1D line.
-- kind: found late
-- found: 2026-12-17

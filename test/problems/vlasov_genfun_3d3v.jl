@@ -184,6 +184,30 @@ end
             end
         end
         @test isapprox(p.weights, V3 .* ratios ./ sum(ratios); rtol = 64 * eps(T))
+        # Radical inverses written out by hand, in the bases 2, 3, 5 and 7, 11, 13, at indices
+        # with two digits or more in the bases 5 to 13, so that a wrong base or a digit string
+        # that is not reversed fails: `14 = 13₁₁` gives `r₁₁(14) = 3/11 + 1/121`, not `14/121`.
+        literals = (7 => (7 // 8, 5 // 9, 11 // 25, 1 // 49, 7 // 11, 7 // 13),
+            8 => (1 // 16, 8 // 9, 16 // 25, 8 // 49, 8 // 11, 8 // 13),
+            13 => (11 // 16, 13 // 27, 17 // 25, 43 // 49, 23 // 121, 1 // 169),
+            14 => (7 // 16, 22 // 27, 22 // 25, 2 // 49, 34 // 121, 14 // 169))
+        p14 = sample_particles(HaltonSampler(npairs = 14, sigma = σ), problem)
+        for (i, r) in literals, j in 1:3
+            # The node `(+, +, +)` of base node `i`.
+            n = 8 * (i - 1) + 1
+            # The digit sum of at most four digits in Float64, about 8 roundings of `eps / 2`,
+            # then `r` to `T`, the product and the sum, each `eps(T) / 2` of `|x_a| + L r`.
+            Lj = b[j] - a[j]
+            x = a[j] + Lj * Float64(r[j])
+            @test abs(p14.positions[j, n] - x) ≤ 4 * eps(T) * (abs(a[j]) + Lj * r[j])
+            # The same digit-sum error carried through `Φ⁻¹` by its derivative `1 / φ(z)`, and
+            # `σ`, `Φ⁻¹`, the product and the sum `v_c + u` rounded to `T`.
+            z = -sqrt(2) * erfcinv(2 * Float64(r[3 + j]))
+            u = σ * z
+            tol = σ * 4 * eps() * r[3 + j] * sqrt(2π) * exp(z^2 / 2) +
+                  2 * eps(T) * (abs(vc[j]) + abs(u))
+            @test abs(p14.velocities[j, n] - (vc[j] + u)) ≤ tol
+        end
         # A small normal `σ`: the weights still sum to the volume.
         @test floatmin(T) ≤ T(1e-20)
         p_small = sample_particles(HaltonSampler(npairs = 5, sigma = 1e-20), problem)

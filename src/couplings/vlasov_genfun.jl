@@ -617,9 +617,12 @@ end
 _momentum_history(V::Vector{T}, n::Int) where {T} = Vector{T}(undef, n)
 _momentum_history(V::Matrix{T}, n::Int) where {T} = Matrix{T}(undef, size(V, 1), n)
 
-# Store the step's particle `p` and wrap its position into the box, coordinate by coordinate.
+# Store the step's particle `p` and wrap its position into the box, coordinate by coordinate. A
+# wrapped position that rounds to `x_a + L`, such as that of an offset a hair below zero, goes to
+# `x_a`, so that it stays in the half-open box. A non-finite position stays non-finite.
 function _store_particle!(X::Vector, V::Vector, p::Int, x1, v1, f::_FourierField1D)
-    X[p] = f.x_a + mod(x1 - f.x_a, f.L)
+    y = f.x_a + mod(x1 - f.x_a, f.L)
+    X[p] = y == f.x_a + f.L ? f.x_a : y
     V[p] = v1
     return nothing
 end
@@ -627,9 +630,6 @@ end
 function _store_particle!(X::Matrix, V::Matrix, p::Int, x1::NTuple{D}, v1::NTuple{D},
         f::_FourierFieldND{D}) where {D}
     for j in 1:D
-        # A wrapped position that rounds to `x_a + L_j`, such as that of an offset a hair below
-        # zero, goes to `x_a`, so that it stays in the half-open box. A non-finite position
-        # stays non-finite.
         y = f.x_a[j] + mod(x1[j] - f.x_a[j], f.L[j])
         X[j, p] = y == f.x_a[j] + f.L[j] ? f.x_a[j] : y
         V[j, p] = v1[j]
