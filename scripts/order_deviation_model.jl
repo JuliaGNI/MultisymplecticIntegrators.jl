@@ -23,7 +23,8 @@
 # 3. an error δ of the reference, or an error floor ε of the computed results, moves p₂ − p₁/4 by
 #    at most ((1 + e₃/e₂) + (e₃/e₂ + e₃/e₁)/4) δ/(e₃ ln 2) ≈ 1.08 δ/(e₃ ln 2) to first order, so
 #    the allowance admits a floor up to ε = 2r e₃/1.08;
-# 4. at the test's r = 1.3621e-3, from its reference at the fixed step h₃/8, the check refuses
+# 4. at the test's r = 1.3621e-3, the difference of its RK4 results at the fixed steps h₃/8 and
+#    h₃/16 relative to e₃, with the errors measured against the result at h₃/16, the check refuses
 #    the error h⁴ + c h² from c = 2.4e-6, which the window 4 ± 0.3 passes up to c = 2.1e-4; it
 #    refuses a global order 2, passes a pure order 4, and needs |x̂| ≤ 1/2 to refuse a global
 #    order 6.
@@ -63,7 +64,7 @@ function check(errors, r)
 end
 
 steps = (0.1, 0.05, 0.025)
-# the Richardson ratio of the test's reference at h₃/8, Julia 1.13.5
+# the test's r, from its RK4 results at h₃/8 and h₃/16, Julia 1.13.5
 r = 1.3621e-3
 
 # 2. the μh⁴ term, at κ = 0 and m = μh₁⁴: the left side matches −45m/(256 ln 2), the model term

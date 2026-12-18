@@ -286,16 +286,17 @@ end
     # The reference is RK4 on the Euler–Lagrange equations M θ̈ = −Σ_r w_r [c² F′ᵣᵀF′ᵣθ +
     # m² FᵣᵀFᵣθ + β|uᵣ|² Fᵣᵀuᵣ] of the averaged density ½|v|² − ½c²|w|² − ½m²|u|² − ¼β|u|⁴,
     # with u = Fᵣθ, F′ᵣ = ∂ₓF(xᵣ) and M = Σ_r w_r FᵣᵀFᵣ on the nodes of the ansatz's rule, from the
-    # method's own start (θ⁰, θ̇⁰), at the fixed step h₃/8. Its Richardson difference r e₃ against
-    # the half step bounds its error, which moves p₂ − p₁/4 by at most (17/16 + 17/1024) r/ln 2 <
-    # 2r/ln 2 to first order; r ≤ 1e-2 refuses a reference of a lower order. The tolerance that
+    # method's own start (θ⁰, θ̇⁰), at the fixed steps h₃/8 and h₃/16. The errors e₁, e₂, e₃ are
+    # measured against the result at h₃/16, and the difference r e₃ of the two results bounds its
+    # error, which moves p₂ − p₁/4 by at most (17/16 + 17/1024) r/ln 2 < 2r/ln 2 to first order;
+    # r ≤ 1e-2 refuses a reference of a lower order. The tolerance that
     # admits the data is this reference allowance: r = 1.4e-3 gives 3.9e-3 against the measured
     # 1.3e-4. The check assumes, and does not test, that what the model leaves out stays below
     # the allowance: the μh⁴ term moves p₂ − p₁/4 by −45μh₁⁴/(256 ln 2), admitted up to
     # |μ|h₁⁴ ≈ 0.016, and an error floor ε of the computed results moves it as the reference
     # error does, admitted up to ε = 3.4e-12. The floor here is about 1e-14: with a converged
     # reference the allowance falls below the 1e-5 that it causes, and the unchanged method fails,
-    # so the reference step stays at h₃/8. The check refuses an error C₄(h⁴ + c h²) from
+    # so the reference steps stay at h₃/8 and h₃/16. The check refuses an error C₄(h⁴ + c h²) from
     # c = 2.4e-6, which the window 4 ± 0.3 passes up to c = 2.1e-4.
     # `scripts/order_deviation_model.jl` derives these bounds. Float64 alone resolves the errors
     # of 1e-9.
