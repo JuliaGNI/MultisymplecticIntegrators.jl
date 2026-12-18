@@ -758,9 +758,10 @@ keeping.
   `Newton` with an LU solve and backtracking, at options of its own, `f_abstol = 8 eps(T)` in the
   max norm, `f_reltol = 0` and `x_reltol = 4 eps(T)`, in place of the default options of a
   `SpaceTimeMethod` without a round-off bound. The method has one (`has_roundoff_bound` is true):
-  each step solves through `solve_bounded!` at its `step_bound`, so that the stop scales with the
-  state, and the record of `solve_stats` and the `stats` of `integrate` carry that bound of each
-  step as `bounds`; the cache holds `bounds`, `roundoff_x` and `roundoff_b`. On the Airy layer
+  each step solves through `solve_bounded!` at its round-off bound from `step_residual_and_bound`,
+  so that the stop scales with the state, and the record of `solve_stats` and the `stats` of
+  `integrate` carry that bound of each step as `bounds`; the cache holds `bounds`, `roundoff_x` and
+  `roundoff_b`. On the Airy layer
   scaled by `s = 1e4`, every step passes the residual test in 2–3 iterations, where all 20 steps
   stalled at the former `64 eps(T)` and `step_status` accepted them, in 3–7 iterations.
   GeometricSolvers reports a solve that stalls at the round-off of `θ`, its last step within the
@@ -1671,6 +1672,30 @@ keeping.
   index are gone.
 
 ### Changed
+
+- **`MethodOfLines` and `TangentBubbleMethod` share one step, and the step evaluates its residual
+  at the guess once; the known issue K188 is closed.** Both methods are subtypes of the new
+  internal abstract type `ParameterStepMethod <: SpaceTimeMethod`, and their caches of
+  `ParameterStepCache{ST} <: IntegratorCache{ST}`. One method each of `integrate_step!`,
+  `solve_stats`, `reset!`, `nlsolution`, `default_solver`, `default_options` and `newton_cut`
+  serves both; the `reset!` of a `TangentBubbleCache` calls the shared one and zeroes the
+  amplitudes `a` and `trace_a` beside it. `has_roundoff_bound` tests the one abstract type. The
+  step takes the initial residual `r₀` and the round-off bound `β` from one `RunningError{T}`
+  evaluation through `step_residual_and_bound`, as the slab and box steps do, in place of an
+  evaluation in `T` for `r₀` and one in `RunningError{T}` for `β`. Under a caller's tolerance,
+  which turns the bound off, `r₀` comes from one evaluation in `T`, as before. The recorded `r₀`
+  can move by the round-off of the residual, within `√n β`; the other records, the solution and
+  the trace are unchanged. On the Airy layer (`LinearLayer`, ten steps of `h = 0.05`,
+  `μ = 5e-2`, Julia 1.13.5, cold processes), the solution and the bounds of a run are bit for bit
+  those of `main` at `29283d1`, the first two `r₀` move by at most one ulp, and a run allocates
+  3.5 % less with `MethodOfLines` (1566 → 1511 KiB per step at `ncells = 8`, 6033 → 5820 KiB at
+  `ncells = 32`) and 4.0 % to 4.3 % less with `TangentBubbleMethod` (31061 → 29815 KiB,
+  113029 → 108153 KiB). The step times differ by less than the noise of the loaded machine. The
+  internal `step_bound(x, sol, params, int)` is removed: after the shared step it has no caller in
+  `src/`, because every step (slab, box scheme, method of lines, tangent bubble) takes `r₀` and `β`
+  from `step_residual_and_bound`, which gives `β = roundoff_bound` where `roundoff_bounded(int)`
+  holds and zero where it does not. The tests that called it call `roundoff_bound` where the bound
+  is on and take `β` from `step_residual_and_bound`, or use zero, where it is off.
 
 - `src/couplings/fixed_boundary.jl` is split into the coupling's types, in
   `src/couplings/fixed_boundary_types.jl`, and its methods, and the module includes each file once.

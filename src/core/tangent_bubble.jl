@@ -73,7 +73,8 @@ The constructor above throws an `ArgumentError` for an `anchor` other than `:kin
 anchor is not `:kinetic`. The cache throws what the cache of the method of lines throws, the
 refusal of a tangent map of nullity above zero at `θ⁰` with `gauge_check = true` included.
 """
-struct TangentBubbleMethod{M <: MethodOfLines{<:NestedSymbolicAnsatz}} <: SpaceTimeMethod
+struct TangentBubbleMethod{M <: MethodOfLines{<:NestedSymbolicAnsatz}} <:
+       ParameterStepMethod
     lines::M
     function TangentBubbleMethod(lines::M) where {M <:
                                                   MethodOfLines{<:NestedSymbolicAnsatz}}
@@ -97,21 +98,6 @@ ansatz(method::TangentBubbleMethod) = ansatz(method.lines)
 function Base.show(io::IO, method::TangentBubbleMethod)
     print(io, "TangentBubbleMethod with $(length(method.lines.parameters)) parameters, ",
         "μ = $(method.lines.μ)")
-end
-
-default_solver(method::TangentBubbleMethod) = default_solver(method.lines)
-
-newton_cut(::TangentBubbleMethod, ::Type) = nothing
-
-"""
-    default_options(method::TangentBubbleMethod, problem)
-
-The solver options of the [`MethodOfLines`](@ref) of the same arguments: `f_abstol = 8 eps(T)`,
-`f_reltol = 0` and `x_reltol = 4 eps(T)` in the element type `T` of the problem, and the max norm
-in the residual test.
-"""
-function default_options(method::TangentBubbleMethod, problem::GeometricProblem)
-    return default_options(method.lines, problem)
 end
 
 """
@@ -292,7 +278,7 @@ step; the record of the solve of every step; and, in `roundoff_x` and `roundoff_
 and the residual of the evaluation of [`roundoff_bound`](@ref), in the cache of element type
 `RunningError{T}`, empty in every other cache.
 """
-mutable struct TangentBubbleCache{ST} <: IntegratorCache{ST}
+mutable struct TangentBubbleCache{ST} <: ParameterStepCache{ST}
     nodes::Vector{ST}
     weights::Vector{ST}
     grid::Vector{ST}
@@ -335,8 +321,6 @@ end
 
 CacheType(ST, problem::LagrangianPDEProblem, ::TangentBubbleMethod) = TangentBubbleCache{ST}
 
-nlsolution(c::TangentBubbleCache) = c.x
-
 function Base.show(io::IO, cache::TangentBubbleCache{ST}) where {ST}
     print(io, "TangentBubbleCache{$ST} with $(length(cache.θ)) parameters")
 end
@@ -344,41 +328,12 @@ end
 """
     reset!(cache::TangentBubbleCache)
 
-Return the cache to the start of a run: the initial parameters and momentum as the last step's,
-zero amplitudes, no step taken, no record of a solve, and the zero trace of a new cache.
+The [`reset!`](@ref) of a [`ParameterStepCache`](@ref), and zero amplitudes `a` and `trace_a`.
 """
 function reset!(c::TangentBubbleCache)
-    c.steps = 0
-    copyto!(c.θ, c.θ0)
-    copyto!(c.p, c.p0)
-    copyto!(c.previous, c.θ0)
     fill!(c.a, 0)
-    fill!(c.trace_u, 0)
-    fill!(c.trace_v, 0)
-    fill!(c.trace_w, 0)
-    fill!(c.trace_θ, 0)
     fill!(c.trace_a, 0)
-    c.anchor = zero(c.anchor)
-    empty!(c.iterations)
-    empty!(c.residuals)
-    empty!(c.initial_residuals)
-    empty!(c.bounds)
-    empty!(c.converged)
-    return nothing
-end
-
-"""
-    solve_stats(cache::TangentBubbleCache)
-
-The records of the steps' nonlinear solves, `(; iterations, residuals, initial_residuals, bounds,
-converged)`, one entry per step taken since the last [`reset!`](@ref), as for a method of lines:
-`converged` is whether the code of the status that [`step_status`](@ref) returns is `SUCCESS`,
-`residuals` the norm the solve returned, and `bounds` the [`step_bound`](@ref) of the step at its
-guess.
-"""
-function solve_stats(c::TangentBubbleCache)
-    return (; iterations = c.iterations, residuals = c.residuals,
-        initial_residuals = c.initial_residuals, bounds = c.bounds, converged = c.converged)
+    return invoke(reset!, Tuple{ParameterStepCache}, c)
 end
 
 """
@@ -443,34 +398,6 @@ function initial_guess!(sol, history, params,
         a .= c.a
     end
     return nothing
-end
-
-"""
-    integrate_step!(sol, history, params, int)
-
-One step of a [`TangentBubbleMethod`](@ref), as a step of a method of lines: the solve of the step
-equations for `[θₙ₊₁; a]` at `f_abstol` raised by the [`step_bound`](@ref) at the guess, the status
-of [`step_status`](@ref) with the Frobenius norm of the ForwardDiff Jacobian of
-[`residual!`](@ref), the record of the solve, and [`update!`](@ref). A step whose status is
-`NONFINITE` or `SINGULAR` records nothing and updates nothing.
-"""
-function integrate_step!(sol, history, params,
-        int::GeometricIntegrator{<:TangentBubbleMethod, <:LagrangianPDEProblem})
-    c = cache(int)
-    x = nlsolution(int)
-    r₀ = guess_residual(x, sol, params, int)
-    β = step_bound(x, sol, params, int)
-    status = solve_bounded!(int, sol, params, β)
-    ends_run(status) && return status
-    status = step_status(status, x, solver(int).options,
-        () -> norm(jacobian((b, y) -> residual!(b, y, sol, params, int), similar(x), x)))
-    push!(c.iterations, status.iterations)
-    push!(c.residuals, status.fnorm)
-    push!(c.initial_residuals, r₀)
-    push!(c.bounds, β)
-    push!(c.converged, status.code == GeometricSolvers.SUCCESS)
-    update!(sol, params, x, int)
-    return status
 end
 
 """

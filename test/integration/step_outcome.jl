@@ -238,7 +238,8 @@ end
         problem = wave(1; span = 0.05, xstep = 0.05)
         int = GeometricIntegrator(problem, comoving_slab(T))
         x = copy(M.nlsolution(int))
-        @test M.step_bound(x, nothing, nothing, int) === zero(T)
+        @test last(M.step_residual_and_bound(x, nothing, parameters(problem), int)) ===
+              zero(T)
     end
 end
 

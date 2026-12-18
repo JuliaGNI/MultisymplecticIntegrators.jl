@@ -1,4 +1,15 @@
 """
+    ParameterStepMethod <: SpaceTimeMethod
+
+A method whose step solves for the parameters of its ansatz at the end of the step, from the
+parameters and the momentum of the last step: [`MethodOfLines`](@ref) and
+[`TangentBubbleMethod`](@ref). The two share the default solver and its options, the step
+[`integrate_step!`](@ref), and the [`reset!`](@ref) and [`solve_stats`](@ref) of their caches, each
+a [`ParameterStepCache`](@ref).
+"""
+abstract type ParameterStepMethod <: SpaceTimeMethod end
+
+"""
     MethodOfLines(ansatz::NestedSymbolicAnsatz, parameters::AbstractVector;
         anchor = :kinetic, μ = 0, gauge_check = true) <: SpaceTimeMethod
     MethodOfLines(ansatz::MovingAtomAnsatz, parameters::AbstractVector;
@@ -103,7 +114,7 @@ amplitude and a width far below the spacing of the nodes, and does not refuse a 
 which the trace's `θ` monitors.
 """
 struct MethodOfLines{A <: Union{NestedSymbolicAnsatz, MovingAtomAnsatz}, L} <:
-       SpaceTimeMethod
+       ParameterStepMethod
     ansatz::A
     parameters::Vector{Float64}
     layout::L
@@ -163,24 +174,25 @@ function Base.show(io::IO, method::MethodOfLines)
         "anchor = $(repr(method.anchor)), μ = $(method.μ)")
 end
 
-function default_solver(::MethodOfLines)
+function default_solver(::ParameterStepMethod)
     return GeometricSolvers.Newton(; linsolve = GeometricSolvers.LUFactorization(),
         globalization = GeometricSolvers.Backtracking())
 end
 
-newton_cut(::MethodOfLines, ::Type) = nothing
+newton_cut(::ParameterStepMethod, ::Type) = nothing
 
 """
-    default_options(method::MethodOfLines, problem)
+    default_options(method::ParameterStepMethod, problem)
 
-The solver options of a method of lines: GeometricIntegratorsBase's `default_options` with
-`f_abstol = 8 eps(T)`, `f_reltol = 0` and `x_reltol = 4 eps(T)` in the element type `T` of the
-problem, and the max norm in the residual test. A step converges at the [`roundoff_bound`](@ref)
-of its step equation in that norm, `eps(T) ‖m‖∞`, which the solve adds to `f_abstol` (see
-[`has_roundoff_bound`](@ref)), so that the stop scales with the state as the residual's floor
-does. A step can also stop at the round-off of `θ`, which [`step_status`](@ref) reads.
+The solver options of a method of lines and of a tangent bubble method: GeometricIntegratorsBase's
+`default_options` with `f_abstol = 8 eps(T)`, `f_reltol = 0` and `x_reltol = 4 eps(T)` in the
+element type `T` of the problem, and the max norm in the residual test. A step converges at the
+[`roundoff_bound`](@ref) of its step equations in that norm, `eps(T) ‖m‖∞`, which the solve adds to
+`f_abstol` (see [`has_roundoff_bound`](@ref)), so that the stop scales with the state as the
+residual's floor does. A step can also stop at the round-off of its unknowns, which
+[`step_status`](@ref) reads.
 """
-function default_options(::MethodOfLines, problem::GeometricProblem)
+function default_options(::ParameterStepMethod, problem::GeometricProblem)
     T = datatype(problem)
     return (min_iterations = 1, f_abstol = 8 * eps(T), f_reltol = zero(T),
         x_reltol = 4 * eps(T), norm = GeometricSolvers.MaxNorm())
@@ -1209,6 +1221,17 @@ function field_state!(u::AbstractVector, v::AbstractVector, w::AbstractVector,
 end
 
 """
+    ParameterStepCache{ST}
+
+The cache of a [`ParameterStepMethod`](@ref), whose fields the shared functions read: the initial
+parameters `θ0` and momentum `p0`; the parameters `θ` and the momentum `p` of the last step and the
+parameters `previous` before them; the solver's vector `x`; the trace `trace_u`, `trace_v`,
+`trace_w`, `trace_θ` and `anchor` of the last step; the records `iterations`, `residuals`,
+`initial_residuals`, `bounds` and `converged` of the steps' solves; and the step count `steps`.
+"""
+abstract type ParameterStepCache{ST} <: IntegratorCache{ST} end
+
+"""
     MethodOfLinesCache{ST}
 
 The cache of a method of lines: the nodes and the weights of the ansatz's rule, the nodes of the
@@ -1223,7 +1246,7 @@ quadrature nodes and the output grid (empty in a `RunningError{T}` cache and for
 A cache serves one integrator on one task. Its scratch buffers make [`guess_residual`](@ref) and
 [`update!`](@ref) non-reentrant on one cache, and no lock guards them.
 """
-mutable struct MethodOfLinesCache{ST} <: IntegratorCache{ST}
+mutable struct MethodOfLinesCache{ST} <: ParameterStepCache{ST}
     nodes::Vector{ST}
     weights::Vector{ST}
     grid::Vector{ST}
@@ -1370,19 +1393,19 @@ function _residual_scratch(c::MethodOfLinesCache{T}, x::AbstractVector{T}) where
     return similar(x)
 end
 
-nlsolution(c::MethodOfLinesCache) = c.x
+nlsolution(c::ParameterStepCache) = c.x
 
 function Base.show(io::IO, cache::MethodOfLinesCache{ST}) where {ST}
     print(io, "MethodOfLinesCache{$ST} with $(length(cache.x)) parameters")
 end
 
 """
-    reset!(cache::MethodOfLinesCache)
+    reset!(cache::ParameterStepCache)
 
 Return the cache to the start of a run: the initial parameters and momentum as the last step's, no
 step taken, no record of a solve, and the zero trace and anchor energy of a new cache.
 """
-function reset!(c::MethodOfLinesCache)
+function reset!(c::ParameterStepCache)
     c.steps = 0
     copyto!(c.θ, c.θ0)
     copyto!(c.p, c.p0)
@@ -1401,15 +1424,16 @@ function reset!(c::MethodOfLinesCache)
 end
 
 """
-    solve_stats(cache::MethodOfLinesCache)
+    solve_stats(cache::ParameterStepCache)
 
 The records of the steps' nonlinear solves, as the named tuple
 `(; iterations, residuals, initial_residuals, bounds, converged)`, one entry per step taken since
 the last [`reset!`](@ref): `converged` is whether the code of the status that
-[`step_status`](@ref) returns is `SUCCESS`, `residuals` the norm the solve returned, and `bounds`
-the [`step_bound`](@ref) of the step at its guess.
+[`step_status`](@ref) returns is `SUCCESS`, `residuals` the norm the solve returned, and
+`initial_residuals` and `bounds` the norm and the round-off bound of the step's residual at its
+guess, as [`step_residual_and_bound`](@ref) gives them.
 """
-function solve_stats(c::MethodOfLinesCache)
+function solve_stats(c::ParameterStepCache)
     return (; iterations = c.iterations, residuals = c.residuals,
         initial_residuals = c.initial_residuals, bounds = c.bounds, converged = c.converged)
 end
@@ -1470,23 +1494,24 @@ end
 """
     integrate_step!(sol, history, params, int)
 
-One step of a method of lines: the integrator's nonlinear solver determines `θₙ₊₁`, the cache
-records the solve, and [`update!`](@ref) writes the step into the solution and the cache.
+One step of a [`ParameterStepMethod`](@ref): the integrator's nonlinear solver determines the
+step's unknowns, `θₙ₊₁` for a method of lines and `[θₙ₊₁; a]` for a tangent bubble method, the
+cache records the solve, and [`update!`](@ref) writes the step into the solution and the cache.
 
-The [`step_bound`](@ref) at the guess is the step's round-off bound, which [`solve_bounded!`](@ref)
-adds to `f_abstol`. The step returns the `GeometricSolvers.SolverStatus` of that solve as
-[`step_status`](@ref) reads it, with the Frobenius norm of the ForwardDiff Jacobian of
-[`residual!`](@ref) at the returned parameters, which it evaluates only for a `STALLED` status
-whose last step lies within the step test; GeometricIntegratorsBase's run acts on that status. A
-step whose status is `NONFINITE` or `SINGULAR` records nothing and updates nothing. The record of
-a step is converged where the returned code is `SUCCESS`.
+The norm `r₀` and the round-off bound `β` of the residual at the guess come from one evaluation,
+by [`step_residual_and_bound`](@ref), and [`solve_bounded!`](@ref) adds `β` to `f_abstol`. The
+step returns the `GeometricSolvers.SolverStatus` of that solve as [`step_status`](@ref) reads it,
+with the Frobenius norm of the ForwardDiff Jacobian of [`residual!`](@ref) at the returned
+unknowns, which it evaluates only for a `STALLED` status whose last step lies within the step
+test; GeometricIntegratorsBase's run acts on that status. A step whose status is `NONFINITE` or
+`SINGULAR` records nothing and updates nothing. The record of a step is converged where the
+returned code is `SUCCESS`.
 """
 function integrate_step!(sol, history, params,
-        int::GeometricIntegrator{<:MethodOfLines, <:LagrangianPDEProblem})
+        int::GeometricIntegrator{<:ParameterStepMethod, <:LagrangianPDEProblem})
     c = cache(int)
     x = nlsolution(int)
-    r₀ = guess_residual(x, sol, params, int)
-    β = step_bound(x, sol, params, int)
+    r₀, β = step_residual_and_bound(x, sol, params, int)
     status = solve_bounded!(int, sol, params, β)
     ends_run(status) && return status
     status = step_status(status, x, solver(int).options,
