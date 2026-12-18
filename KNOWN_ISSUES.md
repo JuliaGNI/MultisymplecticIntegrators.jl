@@ -1210,16 +1210,19 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: 2026-12-14
 
-### K147 · The residual of a method of lines allocates at every quadrature node in every gradient pass.
+### K147 · `NestedSymbolicAnsatz` `residual!` still allocates per quadrature node inside upstream chain and symbolic-kernel evaluations.
 
-- location: `src/core/method_of_lines.jl` `@inline function node_state(`
-- evidence: each evaluation of a node allocates the chain's input (`[x]` or the periodic
-  features), the three `u`, `v` and `w` comprehensions of `node_state` and the chain's output, and
-  the gradient of the action runs one pass per parameter. The minimum of 5 warm calls of
-  `residual!` on the kink, 2 parameters, in a fresh process with `--check-bounds=auto` (Julia
-  1.13.5): 154 880 B at 96 nodes and 615 680 B at 384 nodes, linear in the node count. No
-  `@allocated` assertion covers this path.
-- kind: found late
+- location: `src/core/method_of_lines.jl` `@inline function _node_state(::Val{D}, a::ForwardDiffNestedAnsatz,`
+- evidence: chunked `ForwardDiff` differentiation, cached `SpatialEmbeddings`, and tuple-based
+  `_node_state` eliminate all package-side per-node allocations (`MovingAtomAnsatz` `residual!`
+  allocates 0 B at both 96 and 384 nodes). The remaining per-node allocations on
+  `NestedSymbolicAnsatz` come from out-of-place `AbstractNeuralNetworks.Chain` layer evaluations
+  (`a.chain(x_buf, ps)`) and `SymbolicNeuralNetworks` `build_flat_function` kernels
+  (`a.kernels.value`, `slope`, `gradient`), which allocate fresh output arrays on each node call.
+  Warm `residual!` on the 2-parameter kink (`--check-bounds=auto`, Julia 1.13.5): 49 760 B at 96
+  nodes and 197 216 B at 384 nodes (512 B/node) for `:forwarddiff`, and 80 096 B at 96 nodes and
+  319 712 B at 384 nodes (832 B/node) for `:symbolic`.
+- kind: upstream
 - found: 2026-12-14
 
 ### K150 · The accuracy tolerances of the method-of-lines tests are set from measured values, not derived from their error sources.
@@ -1260,7 +1263,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K152 · The order-4 particle stop of `PoincareGeneratingVlasov` is not met on a large Fourier field, so the run reports `converged = false`.
 
-- location: `src/couplings/vlasov_genfun.jl` `function _particle_stop(`
+- location: `src/couplings/vlasov_genfun.jl` `function _particle_stop(s1, s2, u1, u2)`
 - evidence: `landau_damping(; k = 0.02, alpha = 0.5, vmax = 6, timespan = (0, 1),
   timestep = 0.1)` with `HaltonSampler(npairs = 200, sigma = 1.6)` and `nmodes = 6` has
   `‖θ‖∞ ≈ 1317`. `PoincareGeneratingVlasov(order = 4)` returns `converged = false`, also with 60
@@ -1538,3 +1541,43 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   Checking `promote_type(eltype(stepper.x), T) === eltype(stepper.x)` refuses narrowing calls.
 - kind: found late
 - found: 2026-12-18, the critic (pre-existing on `origin/main` at `5890184`)
+
+### K181 · `LowVariationalCoupling(; tol = true)` accepts `Bool` for `tol` and converts it to `1.0`.
+
+- location: `src/couplings/low_variational.jl` `function LowVariationalCoupling(; scheme::Symbol = :midpoint,`
+- evidence: `LowVariationalCoupling(; tol = true)` constructs
+  `LowVariationalCoupling{Float64, 0}(:midpoint, 1.0, 40, 0, 1)` instead of throwing an
+  `ArgumentError`, because the keyword constructor accepts `tol::Union{Nothing, Real}` and converts
+  it with `tval = float(tol)` (`src/couplings/low_variational.jl` `tval = float(tol)`) without a
+  `tol isa Bool` check (pre-existing on `origin/main` at `5890184`, Julia 1.13.5). Adding
+  `tol isa Bool && throw(ArgumentError(...))` closes it.
+- kind: defect
+- found: 2026-12-17, the critic (pre-existing)
+
+### K182 · `LowVariationalCoupling(; anderson = k)` with a runtime `Int` variable infers as `LowVariationalCoupling{Nothing}`.
+
+- location: `src/couplings/low_variational.jl` `struct LowVariationalCoupling{TT <: Union{Nothing, AbstractFloat}, M} <: SlabCoupling`
+- evidence: `Core.Compiler.return_type(k -> LowVariationalCoupling(; anderson = k), Tuple{Int})`
+  returns `LowVariationalCoupling{Nothing}` (a `UnionAll` over `M`), while constant-folded calls
+  such as `LowVariationalCoupling()` and `LowVariationalCoupling(; anderson = 4)` infer concretely
+  (`LowVariationalCoupling{Nothing, 0}` and `LowVariationalCoupling{Nothing, 4}`; Julia 1.13.5).
+  Parameterising `LowVariationalCoupling{TT, M}` on `M = Int(anderson)` is the form that keeps
+  `_integrate_low*` concrete with zero `JET.report_opt` reports when forwarding `Val(M)` to
+  `GeometricSolvers.Anderson(Val(M))`.
+- kind: defect
+- found: 2026-12-17, the critic; a limit of the `JET.report_opt` concreteness requirement on `_integrate_low*`
+
+### K183 · No 1D1V Anderson test verifies that `max_iterations` tracks the maximum across steps when a later step takes fewer iterations.
+
+- location: `test/problems/low_vlasov_1d1v.jl` `@testset "Anderson acceleration in 1D1V, $T" for T in (Float32, Float64)`
+- evidence: replacing `max_it_used = max(max_it_used, iters)` with `max_it_used = iters` in the
+  1D midpoint Anderson loop (`src/couplings/low_variational.jl`
+  `function _integrate_low_run!(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T},`) survives
+  the 1D1V Anderson and `diagnostics_every` testsets (`0` failures), because the testset asserts
+  only `@test res_a.max_iterations < res_p.max_iterations` (`test/problems/low_vlasov_1d1v.jl`
+  `@test res_a.max_iterations < res_p.max_iterations`, where both single-step and two-step runs
+  report `10` against Picard's `18`) and the tight-cap check uses `max_iterations = 1` per step. A
+  multi-step Anderson test whose final step takes strictly fewer iterations than an earlier step,
+  asserting the exact `res_a.max_iterations`, closes it.
+- kind: missing test
+- found: 2026-12-18, the critic (non-blocking)
