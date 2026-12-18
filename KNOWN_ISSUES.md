@@ -1501,3 +1501,45 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   LAPACK `geqp3!`, `ormqr!` and `trsm!` calls on buffers that `TrainedFit` holds would remove both.
 - kind: defect
 - found: 2026-12-17, the critic; a limit of the `qr!(buf, ColumnNorm())` form in the `TrainedHiddenLayer` preallocated QR scratch requirement
+
+### K191 · `TangentBubbleMethod(lines::MethodOfLines)` accepts a method of lines with the positional anchor, and applies the kinetic anchor to it.
+
+- location: `src/core/tangent_bubble.jl` `struct TangentBubbleMethod{M <: MethodOfLines{<:NestedSymbolicAnsatz}} <: SpaceTimeMethod`
+- evidence: the keyword constructor refuses `anchor = :positional` with an `ArgumentError`, but
+  the default constructor of the struct takes any `MethodOfLines` of a nested symbolic chain.
+  `TangentBubbleMethod(MethodOfLines(ansatz, θ⁰; anchor = :positional, μ = 0.05))` builds, and
+  `slab_anchor` reads only `μ` and the nonlinear block, so its slab action equals that of the
+  kinetic anchor (`−0.78609` for both, on the Airy chain of the tests, in the critic's probe). An inner constructor that
+  checks `lines.anchor === :kinetic` would refuse it.
+- kind: found late
+- found: 2026-12-18, the critics of part E1b
+
+### K192 · The test of the bubble's tag nesting runs on `Float64` duals only.
+
+- location: `test/ansatz/tangent_bubble.jl` `@testset "The bubble's tag nests between the gradient's and the state's" begin`
+- evidence: every other numeric testset of the file loops over `(Float64, Float32)`; this one
+  builds its duals of `Float64` alone. The order `≺` of `TangentBubbleTag` does not depend on the
+  value type, so the `Float32` run would check the same methods; a loop over both types closes it.
+- kind: missing test
+- found: 2026-12-18, the critics of part E1b
+
+### K193 · The private `slab_field!` of a `TangentBubbleMethod` adds an undocumented method to a generic with another argument contract.
+
+- location: `src/core/tangent_bubble.jl` `function slab_field!(state::F, u::AbstractVector, v::AbstractVector, w::AbstractVector,`
+- evidence: the seven other methods of `slab_field!`, such as those of
+  `src/ansatz/comoving_spline.jl` and `src/ansatz/network.jl`, fill the field arrays `u`, `v` and
+  `w` of a slab from the solver's vector `x`; this method takes a state function first, writes
+  the state of the bubble's slab at given points, and has no docstring. A
+  name of its own, such as `bubble_field!`, would keep the two contracts apart.
+- kind: docs
+- found: 2026-12-18, the critics of part E1b
+
+### K194 · `slab_action` of a `TangentBubbleMethod` does not check the length of the amplitudes.
+
+- location: `src/core/tangent_bubble.jl` `function slab_action(method::TangentBubbleMethod, problem::LagrangianPDEProblem{T}, nodes,`
+- evidence: `bubble_seeded_parameters` reads `direction[i]` for the indices of `θ`, so an `a`
+  longer than `θₙ` is truncated in silence and a shorter one throws a `BoundsError`. The step
+  equations always pass `a` of the chain's length; a direct call is the one that sees it. A check
+  of `length(a) == length(θa)` with an `ArgumentError` would refuse both.
+- kind: defect
+- found: 2026-12-18, the critics of part E1b

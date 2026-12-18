@@ -67,7 +67,7 @@ it.
 
 # The checks
 
-The constructor throws an `ArgumentError` for an `anchor` other than `:kinetic`, and the
+The constructor above throws an `ArgumentError` for an `anchor` other than `:kinetic`, and the
 `ArgumentError`s of the constructor of [`MethodOfLines`](@ref) for the parameters and `μ`. The
 cache throws what the cache of the method of lines throws, the refusal of a tangent map of nullity
 above zero at `θ⁰` with `gauge_check = true` included.
