@@ -254,8 +254,9 @@ end
     (size(embed.input) == (nin, n) && size(embed.slope) == (nin, n) &&
      length(embed.B) == n && length(embed.B′) == n) ||
         throw(DimensionMismatch(
-            "spatial embeddings have size $(size(embed.input)) / $(length(embed.B)), " *
-            "expected ($(nin), $(n)) / $(n)"))
+            "spatial embeddings have sizes input $(size(embed.input)), slope " *
+            "$(size(embed.slope)), B $(length(embed.B)), B′ $(length(embed.B′)); expected " *
+            "input and slope ($(nin), $(n)), B and B′ $(n)"))
     return nothing
 end
 
@@ -285,6 +286,24 @@ end
 @inline function _zero_dual(::Type{TT}, ::Val{C}, v::S) where {TT, C, S}
     z = zero(S)
     return Dual{TT}(v, ntuple(_ -> z, Val(C))...)
+end
+
+# The C-partial Dual of `v` for parameter `j` in the chunk `offset+1 : offset+C`: the partial `d` in
+# slot `j - offset` for `j` inside the chunk, and all zeros outside it.
+@inline function _chunk_dual(::Type{TT}, ::Val{C}, v::S, j::Int, offset::Int,
+        d::S) where {TT, C, S}
+    return (offset < j ≤ offset + C) ? _unit_dual(TT, Val(C), v, j - offset, d) :
+           _zero_dual(TT, Val(C), v)
+end
+
+# The seeded midpoint `(θa[j] + θb[j])/2` and velocity `(θb[j] − θa[j])/h` of parameter `j` for one
+# chunk of `action_gradient!`, with the partials `dm` and `dv`.
+Base.@propagate_inbounds function _action_seed(::Type{TT}, ::Val{C}, θa, θb, h, dm::S,
+        dv::S, j::Int, offset::Int) where {TT, C, S}
+    m = (S(θa[j]) + S(θb[j])) / 2
+    v = (S(θb[j]) - S(θa[j])) / h
+    return _chunk_dual(TT, Val(C), m, j, offset, dm),
+    _chunk_dual(TT, Val(C), v, j, offset, dv)
 end
 
 # Scale a chain value or velocity by the boundary bubble `B` under `Dirichlet()`, and leave it
@@ -571,16 +590,10 @@ function _chunk_action_anchor(method::MethodOfLines, μ, θ0, θa, θb, h, dm::S
     for j in method.nonlinear
         if method.anchor === :kinetic
             v = (S(θb[j]) - S(θa[j])) / h
-            dj = (offset < j ≤ offset + C) ?
-                 _unit_dual(TT, Val(C), v, j - offset, dv) :
-                 _zero_dual(TT, Val(C), v)
-            total += dj^2
+            total += _chunk_dual(TT, Val(C), v, j, offset, dv)^2
         else
             m = (S(θa[j]) + S(θb[j])) / 2 - S(θ0[j])
-            dj = (offset < j ≤ offset + C) ?
-                 _unit_dual(TT, Val(C), m, j - offset, dm) :
-                 _zero_dual(TT, Val(C), m)
-            total += dj^2
+            total += _chunk_dual(TT, Val(C), m, j, offset, dm)^2
         end
     end
     energy = μ * total / 2
@@ -605,18 +618,8 @@ end
 
 @inline function Base.getindex(p::ChunkActionParams{C, S, SG, TT}, j::Int) where {
         C, S, SG, TT}
-    @inbounds begin
-        m = (S(p.θa[j]) + S(p.θb[j])) / 2
-        v = (S(p.θb[j]) - S(p.θa[j])) / p.h
-    end
-    if p.offset < j ≤ p.offset + C
-        k = j - p.offset
-        θm_j = _unit_dual(TT, Val(C), m, k, p.dm)
-        θ̇_j = _unit_dual(TT, Val(C), v, k, p.dv)
-    else
-        θm_j = _zero_dual(TT, Val(C), m)
-        θ̇_j = _zero_dual(TT, Val(C), v)
-    end
+    θm_j, θ̇_j = @inbounds _action_seed(TT, Val(C), p.θa, p.θb, p.h, p.dm, p.dv, j,
+        p.offset)
     return Dual{StateTag}(θm_j, zero(SG), θ̇_j)
 end
 
@@ -638,9 +641,7 @@ end
         θ_j = _zero_dual(TT, Val(C), S(p.θ[j]))
         v = S(p.θ̇[j])
     end
-    θ̇_j = (p.offset < j ≤ p.offset + C) ?
-          _unit_dual(TT, Val(C), v, j - p.offset, one(S)) :
-          _zero_dual(TT, Val(C), v)
+    θ̇_j = _chunk_dual(TT, Val(C), v, j, p.offset, one(S))
     return Dual{StateTag}(θ_j, zero(SG), θ̇_j)
 end
 
@@ -653,9 +654,7 @@ Base.eltype(::Type{ChunkTangentParams{C, S, TT, V}}) where {C, S, TT, V} = Dual{
 
 @inline function Base.getindex(p::ChunkTangentParams{C, S, TT}, j::Int) where {C, S, TT}
     v = @inbounds S(p.θ[j])
-    return (p.offset < j ≤ p.offset + C) ?
-           _unit_dual(TT, Val(C), v, j - p.offset, one(S)) :
-           _zero_dual(TT, Val(C), v)
+    return _chunk_dual(TT, Val(C), v, j, p.offset, one(S))
 end
 
 # Evaluate `L̄` for one chunk `offset+1 : offset+C` of `action_gradient!`.
@@ -675,16 +674,7 @@ function _action_lagrangian_chunk(a::ForwardDiffNestedAnsatz, method::MethodOfLi
     nθ = length(θa)
     seeded = Vector{Dual{StateTag, SG, 2}}(undef, nθ)
     @inbounds for j in 1:nθ
-        m = (S(θa[j]) + S(θb[j])) / 2
-        v = (S(θb[j]) - S(θa[j])) / h
-        if offset < j ≤ offset + C
-            k = j - offset
-            θm_j = _unit_dual(TT, Val(C), m, k, dm)
-            θ̇_j = _unit_dual(TT, Val(C), v, k, dv)
-        else
-            θm_j = _zero_dual(TT, Val(C), m)
-            θ̇_j = _zero_dual(TT, Val(C), v)
-        end
+        θm_j, θ̇_j = _action_seed(TT, Val(C), θa, θb, h, dm, dv, j, offset)
         seeded[j] = Dual{StateTag}(θm_j, zero(SG), θ̇_j)
     end
     ps = unflatten(method.layout, seeded)
@@ -699,16 +689,7 @@ function _action_lagrangian_chunk(a::KernelNestedAnsatz, method::MethodOfLines,
     θm = Vector{SG}(undef, nθ)
     θ̇ = Vector{SG}(undef, nθ)
     @inbounds for j in 1:nθ
-        m = (S(θa[j]) + S(θb[j])) / 2
-        v = (S(θb[j]) - S(θa[j])) / h
-        if offset < j ≤ offset + C
-            k = j - offset
-            θm[j] = _unit_dual(TT, Val(C), m, k, dm)
-            θ̇[j] = _unit_dual(TT, Val(C), v, k, dv)
-        else
-            θm[j] = _zero_dual(TT, Val(C), m)
-            θ̇[j] = _zero_dual(TT, Val(C), v)
-        end
+        θm[j], θ̇[j] = _action_seed(TT, Val(C), θa, θb, h, dm, dv, j, offset)
     end
     return _integrate_lagrangian(a, problem, nodes, weights, (θm, θ̇), tm, embed, SG)
 end
@@ -820,11 +801,7 @@ function _chunk_velocity_anchor(method::MethodOfLines, μ, θ̇, offset::Int, ::
     total = zero(SG)
     (iszero(μ) || method.anchor !== :kinetic) && return total
     for j in method.nonlinear
-        v = S(θ̇[j])
-        dj = (offset < j ≤ offset + C) ?
-             _unit_dual(TT, Val(C), v, j - offset, one(S)) :
-             _zero_dual(TT, Val(C), v)
-        total += dj^2
+        total += _chunk_dual(TT, Val(C), S(θ̇[j]), j, offset, one(S))^2
     end
     return μ * total / 2
 end
@@ -845,9 +822,7 @@ function _velocity_lagrangian_chunk(a::ForwardDiffNestedAnsatz, method::MethodOf
     seeded = Vector{Dual{StateTag, SG, 2}}(undef, nθ)
     @inbounds for j in 1:nθ
         θ_j = _zero_dual(TT, Val(C), S(θ[j]))
-        θ̇_j = (offset < j ≤ offset + C) ?
-              _unit_dual(TT, Val(C), S(θ̇[j]), j - offset, one(S)) :
-              _zero_dual(TT, Val(C), S(θ̇[j]))
+        θ̇_j = _chunk_dual(TT, Val(C), S(θ̇[j]), j, offset, one(S))
         seeded[j] = Dual{StateTag}(θ_j, zero(SG), θ̇_j)
     end
     ps = unflatten(method.layout, seeded)
@@ -863,9 +838,7 @@ function _velocity_lagrangian_chunk(a::KernelNestedAnsatz, method::MethodOfLines
     θ̇_vec = Vector{SG}(undef, nθ)
     @inbounds for j in 1:nθ
         θ_vec[j] = _zero_dual(TT, Val(C), S(θ[j]))
-        θ̇_vec[j] = (offset < j ≤ offset + C) ?
-                   _unit_dual(TT, Val(C), S(θ̇[j]), j - offset, one(S)) :
-                   _zero_dual(TT, Val(C), S(θ̇[j]))
+        θ̇_vec[j] = _chunk_dual(TT, Val(C), S(θ̇[j]), j, offset, one(S))
     end
     return _integrate_lagrangian(a, problem, nodes, weights, (θ_vec, θ̇_vec), t, embed, SG)
 end
@@ -1228,6 +1201,9 @@ solve of every step; `roundoff_x` and `roundoff_b` for [`roundoff_bound`](@ref) 
 element type `RunningError{T}`, empty in every other cache; per-step scratch buffers for
 [`guess_residual`](@ref) and [`update!`](@ref); and precomputed [`SpatialEmbeddings`](@ref) at the
 quadrature nodes and the output grid (empty in a `RunningError{T}` cache and for moving atoms).
+
+A cache serves one integrator on one task. Its scratch buffers make [`guess_residual`](@ref) and
+[`update!`](@ref) non-reentrant on one cache, and no lock guards them.
 """
 mutable struct MethodOfLinesCache{ST} <: IntegratorCache{ST}
     nodes::Vector{ST}

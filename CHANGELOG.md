@@ -1666,7 +1666,8 @@ keeping.
     drop from 154 880 B to 49 760 B at 96 nodes and from 615 680 B to 197 216 B at 384 nodes
     (`:forwarddiff`), and reach 80 096 B at 96 nodes and 319 712 B at 384 nodes (`:symbolic`);
     2-step `integrate(int)` on the 8-parameter periodic rotating wave allocates 3 609 552 B in
-    `Float64` and 1 356 256 B in `Float32` (down from 9.4 MB in `Float64` on base `5890184`). K147
+    `Float64` and 1 356 256 B in `Float32` (down from 25 447 632 B in `Float64` and 8 767 888 B in
+    `Float32` on base `5890184`). K147
     in `KNOWN_ISSUES.md` is updated to record the remaining upstream
     `AbstractNeuralNetworks.Chain` and `SymbolicNeuralNetworks` out-of-place per-node allocations.
 

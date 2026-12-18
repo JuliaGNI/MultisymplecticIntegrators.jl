@@ -1388,7 +1388,10 @@ end
             @test agrees(Jres, Jres_ref, 16 * eps(T))
             assert_no_upcast(Jres, T)
 
-            # Outer ForwardDiff.jacobian over velocity_gradient! uses inner chunk cap 1
+            # Outer ForwardDiff.jacobian over velocity_gradient! with cached embeddings, whose
+            # outer Dual caps the inner chunk width at 1, against the Hessian
+            @test MSI._action_chunk_cap(T) === Val(MSI.MOL_CHUNK_SIZE)
+            @test MSI._action_chunk_cap(ForwardDiff.Dual{Nothing, T, 1}) === Val(1)
             vel_f = (b, v) -> MSI.velocity_gradient!(
                 b, m, prob, c.nodes, c.weights, c.θ0, θa, v, tm_step, c.node_embeddings)
             Jv = ForwardDiff.jacobian(vel_f, similar(θ̇), θ̇,
@@ -1431,6 +1434,22 @@ end
                 MSI.velocity_gradient!(view(buf_v, 3:(nθ + 2)), m, prob, nodes, weights,
                     θ0, θa, view(buf_v, 1:nθ), tm)
                 @test agrees(view(buf_v, 3:(nθ + 2)), refv, 8 * eps(T))
+
+                # g = view(buf, 3:12) overlaps θ0 = view(buf, 1:10) under a positional anchor on
+                # every parameter: chunk 1 writes g[7:8], which is θ0[9:10], and chunk 2 reads
+                # θ0[9:10] in the anchor, so only the copy of θ0 keeps the gradient right
+                if nθ == 10
+                    m_pos = MethodOfLines(
+                        ansatz, m.parameters, m.layout, 1:nθ, :positional,
+                        m.μ, false)
+                    f_pos = ϑ -> step_action(m_pos, prob, nodes, weights, θ0, ϑ, θb, tm)
+                    ref_pos = ForwardDiff.gradient(f_pos, θa,
+                        ForwardDiff.GradientConfig(f_pos, θa, ForwardDiff.Chunk{1}()))
+                    buf_0 = vcat(copy(θ0), zeros(T, 2))
+                    MSI.action_gradient!(view(buf_0, 3:(nθ + 2)), m_pos, prob, nodes,
+                        weights, view(buf_0, 1:nθ), θa, θb, tm, Val(1))
+                    @test agrees(view(buf_0, 3:(nθ + 2)), ref_pos, 8 * eps(T))
+                end
 
                 # residual!(x, x, ...) aliases b === x
                 b_ref = similar(θb)
@@ -1550,7 +1569,8 @@ end
                 @test all(v -> v isa Float32, J_any)
             end
 
-            # RunningError roundoff_bound matches uncached running_bound (no 15x-50x underestimation)
+            # RunningError roundoff_bound, which runs residual! uncached, matches running_bound on
+            # the uncached action_gradient!
             β_cached = MSI.roundoff_bound(x, sol, ps_prob, int)
             b_re = zeros(MSI.RunningError{T}, length(x))
             z_re = zeros(MSI.RunningError{T}, length(x))
@@ -1571,7 +1591,8 @@ end
             @test c.θm_scratch !== c.θ̇_scratch
             @test c.momentum_scratch !== c.θm_scratch
 
-            # Atomic update!: if writing sol fails mid-update, c.p, c.θ, and c.steps stay intact
+            # update! that fails on a solution of the wrong size leaves c.p, c.θ, and c.steps
+            # intact; it has already written the trace and the anchor
             p_before = copy(c.p)
             θ_before = copy(c.θ)
             steps_before = c.steps
@@ -1628,6 +1649,86 @@ end
     end
 end
 
+@testset "MethodOfLines node state at D = 3 and D = 4" begin
+    # D = 3 takes the tuple node state and D = 4 the buffer node state, uncached and cached. The
+    # reference reads u from nested_field, w by ForwardDiff in x and v by ForwardDiff along θ̇.
+    function vector_problem(::Type{T}, D, span) where {T}
+        d = VectorWave.vector_density(; params = (c = T(0.7),), D, m = T(0.3), β = T(0.4))
+        a, b = span
+        L = b - a
+        k = 2 * T(π) / L
+        amp = T[0.5, 0.4, 0.3, 0.2][1:D]
+        ics = (x, p) -> begin
+            φ = k .* (x .- a)
+            (u = hcat((amp[i] .* cos.(i .* φ) for i in 1:D)...),
+                v = hcat((amp[i] .* sin.(i .* φ) for i in 1:D)...),
+                w = hcat((-i * k * amp[i] .* sin.(i .* φ) for i in 1:D)...))
+        end
+        side = (u = amp, v = zeros(T, D), w = zeros(T, D))
+        return LagrangianPDEProblem(d; D, ics_function = ics,
+            bcs_function = (t, p) -> (left = side, right = side),
+            timespan = (zero(T), T(0.1)), timestep = T(0.05), xspan = span,
+            xstep = L / 16, params = (c = T(0.7),),
+            forcing = (t, x, p) -> ntuple(i -> T(i) / 10 * cos(t + i * x), D))
+    end
+
+    function reference_lagrangian(m, prob, nodes, weights, θ, θ̇, t)
+        a = m.ansatz
+        span = prob.xspan
+        D = components(prob)
+        field(x, ϑ) = MSI.nested_field(a, unflatten(m.layout, ϑ), x, span)
+        total = zero(promote_type(eltype(θ), eltype(θ̇)))
+        for r in eachindex(nodes)
+            xr = nodes[r]
+            u = field(xr, θ)
+            w = ForwardDiff.derivative(x -> field(x, θ), xr)
+            v = ForwardDiff.derivative(s -> field(xr, θ .+ s .* θ̇), zero(eltype(θ)))
+            density = MSI.node_lagrangian(prob.density, u, v, w,
+                MSI.point_parameters(prob.params, xr))
+            f = MSI.forcing_value(prob, t, xr)
+            for d in 1:D
+                density += MSI.forcing_component(prob, f, d) * u[d]
+            end
+            total += weights[r] * density
+        end
+        return total
+    end
+
+    @testset "T = $T, D = $D, deriv = $deriv" for T in (Float64, Float32), D in (3, 4),
+        deriv in (:forwarddiff, :symbolic)
+        span = (T(0.5), T(2.0))
+        prob = vector_problem(T, D, span)
+        a = NestedSymbolicAnsatz(
+            NestedSymbolicChain(Linear(6, D)); x_boundary = Periodic(),
+            modes = (1, 2, 3), ncells = 4, nq = 4, derivatives = deriv)
+        nθ = 6 * D
+        rng = Xoshiro(20261218)
+        θ = T[T(0.3) + T(0.2) * randn(rng) for _ in 1:nθ]
+        θ̇ = T[T(0.25) * randn(rng) for _ in 1:nθ]
+        t = T(0.025)
+        m = MethodOfLines(a, θ; gauge_check = false)
+        c = cache(GeometricIntegrator(prob, m))
+        nodes, weights = c.nodes, c.weights
+
+        L_ref = reference_lagrangian(m, prob, nodes, weights, θ, θ̇, t)
+        L = MSI.averaged_lagrangian(m, prob, nodes, weights, c.θ0, θ, θ̇, t)
+        @test agrees(L, L_ref, 8 * eps(T))
+        @test !agrees(moved_largest([L_ref], 9 * eps(T)), [L_ref], 8 * eps(T))
+        assert_no_upcast(L, T)
+
+        f_v = ϑ̇ -> reference_lagrangian(m, prob, nodes, weights, θ, ϑ̇, t)
+        refv = ForwardDiff.gradient(f_v, θ̇,
+            ForwardDiff.GradientConfig(f_v, θ̇, ForwardDiff.Chunk{1}()))
+        for embed in (nothing, c.node_embeddings)
+            gv = similar(θ̇)
+            MSI.velocity_gradient!(gv, m, prob, nodes, weights, c.θ0, θ, θ̇, t, embed)
+            @test agrees(gv, refv, 8 * eps(T))
+            assert_no_upcast(gv, T)
+        end
+        @test !agrees(moved_largest(refv, 9 * eps(T)), refv, 8 * eps(T))
+    end
+end
+
 struct ZeroBasedMolVec{T, V <: AbstractVector{T}} <: AbstractVector{T}
     data::V
 end
@@ -1667,6 +1768,14 @@ Base.IndexStyle(::Type{<:ZeroBasedMolVec}) = Base.IndexLinear()
             zeros(T, 2), m, prob, nodes, weights[1:2], θ, θ, θ, T(0.025), Val(1))
         @test_throws r"^DimensionMismatch: spatial embeddings have size" MSI.action_gradient!(
             zeros(T, 2), m, prob, nodes, weights, θ, θ, θ, T(0.025), Val(1), bad_embed)
+        # a slope table or a B′ table of the wrong size alone shows in the message
+        bad_slope = MSI.SpatialEmbeddings{T}(
+            embed.input, embed.slope[:, 1:2], embed.B, embed.B′)
+        @test_throws r"^DimensionMismatch: spatial embeddings have sizes input \(1, 6\), slope \(1, 2\), B 6, B′ 6; expected input and slope \(1, 6\), B and B′ 6$" MSI.action_gradient!(
+            zeros(T, 2), m, prob, nodes, weights, θ, θ, θ, T(0.025), Val(1), bad_slope)
+        bad_B′ = MSI.SpatialEmbeddings{T}(embed.input, embed.slope, embed.B, embed.B′[1:3])
+        @test_throws r"^DimensionMismatch: spatial embeddings have sizes input \(1, 6\), slope \(1, 6\), B 6, B′ 3; expected input and slope \(1, 6\), B and B′ 6$" MSI.action_gradient!(
+            zeros(T, 2), m, prob, nodes, weights, θ, θ, θ, T(0.025), Val(1), bad_B′)
         @test_throws r"^ArgumentError: offset arrays are not supported" MSI.action_gradient!(
             zb, m, prob, nodes, weights, θ, θ, θ, T(0.025), Val(1))
         @test_throws r"^ArgumentError: offset arrays are not supported" MSI.action_gradient!(
@@ -1785,8 +1894,8 @@ end
             @test guess_alloc(x_g, nothing, ps_g, int_g) ≤
                   res_alloc(b_g, x_g, nothing, ps_g, int_g) + 32
 
-            # 2-step integrate allocations on the 8-parameter periodic rotating wave stay well
-            # below the base 9.4 MB figure in both Float64 and Float32.
+            # 2-step integrate allocations on the 8-parameter periodic rotating wave stay below
+            # 5 MB in Float64 and 2.5 MB in Float32.
             prob_2 = PeriodicVectorWave.problem(
                 T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05))
             a_2 = NestedSymbolicAnsatz(periodic_chain(); x_boundary = Periodic(),
