@@ -873,6 +873,8 @@ residual_agrees(a, b, T, scale) = all(abs.(a .- b) .<= 8 * eps(T) * scale)
             timestep = T(0.1), k = T(0.7))
         @test_throws r"^ArgumentError: diagnostics_every must be ≥ 0, got -1$" integrate(
             prob_g, method; diagnostics_every = -1)
+        @test_throws r"^ArgumentError: diagnostics_every must be ≥ 0, got " integrate(
+            prob_g, method; diagnostics_every = typemin(Int))
         @test_throws r"^ArgumentError: diagnostics_every must be an integer, not a Bool, got true$" integrate(
             prob_g, method; diagnostics_every = true)
         @test_throws r"^ArgumentError: diagnostics_every must be an integer, not a Bool, got false$" integrate(
@@ -880,6 +882,30 @@ residual_agrees(a, b, T, scale) = all(abs.(a .- b) .<= 8 * eps(T) * scale)
         @test_throws Regex(
             "^ArgumentError: diagnostics_every must be ≤ typemax\\(Int\\), got $(typemax(UInt64))\$") integrate(
             prob_g, method; diagnostics_every = typemax(UInt64))
+        @test_throws r"^ArgumentError: diagnostics_every must be ≤ typemax\(Int\)," integrate(
+            prob_g, method; diagnostics_every = Int128(typemax(Int)) + 1)
+        @test_throws r"^ArgumentError: diagnostics_every must be ≤ typemax\(Int\)," integrate(
+            prob_g, method; diagnostics_every = BigInt(typemax(Int)) + 1)
+        r_big = @inferred integrate(prob_g, method; diagnostics_every = BigInt(typemax(Int)))
+        r_ref_g = integrate(prob_g, method; diagnostics_every = 1)
+        @test r_big.times isa Vector{T}
+        @test r_big.times == [r_ref_g.times[1], r_ref_g.times[end]]
+        @test r_big.positions == r_ref_g.positions
+        @test r_big.velocities == r_ref_g.velocities
+        @test r_big.weights == r_ref_g.weights
+
+        # Verify `_vm_diagnostics` is skipped on non-diagnostic steps via the internal diagnostics seam.
+        for (k, expected_calls) in ((0, 0), (1, 6), (2, 4), (100, 2))
+            calls = Ref(0)
+            rc = M._vm_integrate(prob_g, method; diagnostics_every = k,
+                diagnostics = s -> (calls[] += 1; M._vm_diagnostics(s)))
+            @test calls[] == expected_calls
+            @test length(rc.times) == expected_calls
+            @test rc.positions == r_ref_g.positions
+            @test rc.velocities == r_ref_g.velocities
+            @test rc.weights == r_ref_g.weights
+        end
+
         if JET.JET_AVAILABLE
             rep = JET.report_opt(
                 (p, m) -> integrate(p, m; diagnostics_every = 2),

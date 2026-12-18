@@ -28,6 +28,22 @@ halves(z) = (z[1:(length(z) ÷ 2)], z[(length(z) ÷ 2 + 1):end])
 # `n` entries.
 relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(Eref[1:n])
 
+struct ZeroBasedKvHVec{T} <: AbstractVector{T}
+    data::Vector{T}
+end
+Base.axes(v::ZeroBasedKvHVec) = (0:(length(v.data) - 1),)
+Base.size(v::ZeroBasedKvHVec) = (length(v.data),)
+Base.getindex(v::ZeroBasedKvHVec, i::Int) = v.data[i + 1]
+Base.setindex!(v::ZeroBasedKvHVec, x, i::Int) = (v.data[i + 1] = x)
+
+struct ZeroBasedKvHMat{T} <: AbstractMatrix{T}
+    data::Matrix{T}
+end
+Base.axes(m::ZeroBasedKvHMat) = (0:(size(m.data, 1) - 1), 0:(size(m.data, 2) - 1))
+Base.size(m::ZeroBasedKvHMat) = size(m.data)
+Base.getindex(m::ZeroBasedKvHMat, i::Int, j::Int) = m.data[i + 1, j + 1]
+Base.setindex!(m::ZeroBasedKvHMat, x, i::Int, j::Int) = (m.data[i + 1, j + 1] = x)
+
 @testset "RationalChebyshevKvHAnsatz" begin
     @testset "Free streaming of the Landau start, T = $T" for T in (Float64, Float32)
         problem = landau(T)
@@ -681,18 +697,33 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
         end
         @test maximum(abs, r_w .- r_ref) ≤ tol * max(maximum(abs, r_ref), maximum(abs, z1))
 
-        # RunningError and ForwardDiff.Dual through _kvh_residual! with persistent params.
+        # RunningError and ForwardDiff.Dual through _kvh_residual! and 5-arg kvh_gradient!.
         p_full = M._kvh_step_params(basis, z0, t)
         z_err = M.RunningError{T}.(z1, zero(T))
         r_err = @inferred M._kvh_residual!(similar(z_err), z_err, p_full)
         @test eltype(r_err) === M.RunningError{T}
         @test all(x -> isfinite(x.value) && isfinite(x.bound), r_err)
+        g_err_w = @inferred M.kvh_gradient!(
+            similar(z_err), basis, z_err, t, p_full.work_err)
+        g_err_ref = M.kvh_gradient!(similar(z_err), basis, z_err, t)
+        @test eltype(g_err_w) === M.RunningError{T}
+        @test all(
+            i -> g_err_w[i].value == g_err_ref[i].value &&
+                 g_err_w[i].bound == g_err_ref[i].bound,
+            eachindex(g_err_w))
         J_res = ForwardDiff.jacobian(
             zv -> M._kvh_residual!(similar(zv), zv, p_full), z1)
         assert_no_upcast(J_res, T)
         @test all(isfinite, J_res)
+        TagT = typeof(ForwardDiff.Tag(M._kvh_residual!, T))
+        z_jvp = [ForwardDiff.Dual{TagT}(z1[i], T(0.1) * (i % 3 - 1)) for i in eachindex(z1)]
+        r_jvp = @inferred M._kvh_residual!(similar(z_jvp), z_jvp, p_full)
+        @test eltype(r_jvp) === eltype(z_jvp)
+        @test all(
+            d -> isfinite(ForwardDiff.value(d)) &&
+                 isfinite(ForwardDiff.partials(d, 1)), r_jvp)
 
-        # Warm 0 B allocations through concrete function barriers.
+        # Warm 0 B allocations through concrete function barriers (primal, RunningError, 1-partial JVP).
         alloc_ctrl(f::F, v::V) where {F, V} = (f(v); @allocated f(v))
         alloc_g5(f::F, g::G, b::B, z::Z, e::E_, w::W) where {F, G, B, Z, E_, W} = (
             f(g, b, z, e, w); @allocated f(g, b, z, e, w))
@@ -705,13 +736,110 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
             @test alloc_r3(M._kvh_residual!, r_w, z1, p) == 0
             @test alloc_r3(M._kvh_residual!, r_w, z1, p_full) == 0
             @test alloc_r3(M._kvh_residual!, r_err, z_err, p_full) == 0
+            @test alloc_r3(M._kvh_residual!, r_jvp, z_jvp, p_full) == 0
         end
 
-        # Gradient output buffer length guard (both short and long buffers).
+        # Buffer size, 1-based indexing, and non-mutation (D1/D20) guards.
+        χ_before = copy(work.χ)
+        E_before = copy(work.E)
         @test_throws r"^DimensionMismatch: the gradient buffer has length" M.kvh_gradient!(
             z0[1:(end - 1)], basis, z0, E, work)
+        @test work.χ == χ_before
         @test_throws r"^DimensionMismatch: the gradient buffer has length" M.kvh_gradient!(
-            vcat(z0, one(T)), basis, z0, E, work)
+            vcat(z0, one(T)), basis, z0, t, work)
+        @test work.E == E_before && work.χ == χ_before
+        @test_throws r"^DimensionMismatch: the state has length" M.kvh_gradient!(
+            similar(z0), basis, z0[1:(end - 2)], E, work)
+        @test_throws r"^DimensionMismatch: the state has length" M.kvh_gradient!(
+            similar(z0), basis, z0[1:(end - 2)], t, work)
+        wrong_work = M._KvHWorkspace{T}(basis.Nx - 1, basis.Nv)
+        @test_throws r"^DimensionMismatch: the KvH workspace has size" M.kvh_gradient!(
+            similar(z0), basis, z0, E, wrong_work)
+        @test_throws r"^DimensionMismatch: the KvH workspace has size" M.kvh_gradient!(
+            similar(z0), basis, z0, t, wrong_work)
+        @test_throws r"^DimensionMismatch: the KvH workspace has size" M._kvh_density!(
+            wrong_work, basis)
+        @test_throws r"^DimensionMismatch: the KvH workspace has size" M._kvh_modes!(
+            wrong_work, basis, E)
+        @test_throws r"^DimensionMismatch: the KvH workspace has size" M._kvh_record(
+            basis, z0, t, wrong_work)
+        bad_E = Matrix{Complex{T}}(undef, basis.Nx - 1, basis.Nv)
+        @test_throws r"^DimensionMismatch: the phase matrix has size" M.kvh_gradient!(
+            similar(z0), basis, z0, bad_E, work)
+        @test_throws r"^DimensionMismatch: the phase matrix has size" M._kvh_phase_matrix!(
+            bad_E, basis, t)
+        @test_throws r"^DimensionMismatch: the phase matrix has size" M._kvh_modes!(
+            work, basis, bad_E)
+        @test_throws r"^DimensionMismatch: the wavefunction buffer has size" M._kvh_chi!(
+            Matrix{Complex{T}}(undef, basis.Nx - 1, basis.Nv), basis, z0)
+        @test_throws r"^DimensionMismatch: the residual buffer has length" M._kvh_residual!(
+            similar(z0, length(z0) - 2), z1, p_full)
+        @test_throws r"^DimensionMismatch: the state z1 has length" M._kvh_residual!(
+            similar(z0), z1[1:(end - 2)], p_full)
+        @test_throws r"^DimensionMismatch: the state zn has length" M._kvh_residual!(
+            similar(z0), z1, (; basis, zn = z0[1:(end - 2)], E))
+        @test_throws r"^DimensionMismatch: the phase matrix has size" M._kvh_residual!(
+            similar(z0), z1, (; basis, zn = z0, E = bad_E))
+        @test_throws r"^DimensionMismatch: the KvH JVP buffer has length" M._kvh_jvp_workspace(
+            Vector{T}(undef, 4), eltype(z_jvp), basis.Nx, basis.Nv)
+
+        # 0-based offset arrays are refused before any @inbounds indexing.
+        z_off = ZeroBasedKvHVec(copy(z0))
+        E_off = ZeroBasedKvHMat(copy(E))
+        offset_err = r"^ArgumentError: offset arrays are not supported"
+        @test_throws offset_err M._kvh_chi!(copy(work.χ), basis, z_off)
+        @test_throws offset_err M._kvh_chi(basis, z_off)
+        @test_throws offset_err M._kvh_phase_matrix!(E_off, basis, t)
+        @test_throws offset_err M._kvh_modes!(work, basis, E_off)
+        @test_throws offset_err M.kvh_gradient!(similar(z0), basis, z_off, E, work)
+        @test_throws offset_err M.kvh_gradient!(
+            ZeroBasedKvHVec(similar(z0)), basis, z0, E, work)
+        @test_throws offset_err M._kvh_residual!(similar(z0), z_off, p_full)
+        @test_throws offset_err M._kvh_residual!(ZeroBasedKvHVec(similar(z0)), z1, p_full)
+    end
+
+    @testset "KvH precision non-narrowing and mixed-type residual" begin
+        prob32 = landau(Float32; tend = 0.1)
+        basis32 = M.kvh_basis(prob32, RationalChebyshevKvHAnsatz(; Nx = 4, Nv = 4, Lv = 2.0f0))
+        z32 = M.kvh_initial_state(basis32, prob32)
+        z64 = Float64.(z32)
+        work32 = M._KvHWorkspace{Float32}(4, 4)
+        E32 = M._kvh_phase_matrix(basis32, 0.5f0)
+        fill!(work32.E, ComplexF32(7, 9))
+        fill!(work32.χ, ComplexF32(3, 4))
+        @test_throws r"^ArgumentError: the KvH workspace element type Float32 would narrow Float64$" M.kvh_gradient!(
+            similar(z64), basis32, z64, 0.5f0, work32)
+        @test all(==(ComplexF32(7, 9)), work32.E) && all(==(ComplexF32(3, 4)), work32.χ)
+        @test_throws r"^ArgumentError: the KvH workspace element type Float32 would narrow Float64$" M.kvh_gradient!(
+            similar(z64), basis32, z64, E32, work32)
+        @test all(==(ComplexF32(3, 4)), work32.χ)
+
+        prob64 = landau(Float64; tend = 0.1)
+        basis64 = M.kvh_basis(prob64, RationalChebyshevKvHAnsatz(; Nx = 4, Nv = 4, Lv = 2.0))
+        E64 = M._kvh_phase_matrix(basis64, 0.5)
+        @test_throws r"^ArgumentError: the phase matrix element type Float32 would narrow Float64$" M._kvh_phase_matrix!(
+            Matrix{ComplexF32}(undef, 4, 4), basis64, 0.5)
+        @test_throws r"^ArgumentError: the KvH workspace element type Float32 would narrow Float64$" M._kvh_modes!(
+            work32, basis64, E64)
+
+        # Float64 basis with Float32 or Int state promotes to Float64 without narrowing or InexactError.
+        z0_64 = M.kvh_initial_state(basis64, prob64)
+        zn_32 = Float32.(z0_64)
+        z1_32 = Float32.(z0_64 .+ 0.02)
+        r_mix = M._kvh_residual!(similar(z0_64), z1_32, (;
+            basis = basis64, zn = zn_32, E = E64))
+        r_f64 = M._kvh_residual!(
+            similar(z0_64), Float64.(z1_32), (;
+                basis = basis64, zn = Float64.(zn_32), E = E64))
+        @test maximum(abs, r_mix .- r_f64) ≤ 8 * eps(Float64) * maximum(abs, r_f64)
+        zn_int = ones(Int, length(z0_64))
+        z1_int = fill(2, length(z0_64))
+        r_int = M._kvh_residual!(similar(z0_64), z1_int, (;
+            basis = basis64, zn = zn_int, E = E64))
+        r_int_ref = M._kvh_residual!(
+            similar(z0_64), Float64.(z1_int), (;
+                basis = basis64, zn = Float64.(zn_int), E = E64))
+        @test maximum(abs, r_int .- r_int_ref) ≤ 8 * eps(Float64) * maximum(abs, r_int_ref)
     end
 
     @testset "Multi-step persistent integrate agrees with kvh_step, T = $T, vanhove = $vanhove" for T in (
@@ -745,12 +873,13 @@ relerr(E, Eref, n = length(Eref)) = norm(Float64.(E[1:n]) .- Eref[1:n]) / norm(E
         end
 
         # Persistent solver and workspace keep per-step allocations to the output-vector entries.
-        if vanhove && Base.JLOptions().check_bounds != 1
+        if Base.JLOptions().check_bounds != 1
             alloc_int(f::F, pr::P, an::A) where {F, P, A} = (
                 f(pr, an); @allocated f(pr, an))
             p2 = landau(T; tend = 0.1)
             p10 = landau(T; tend = 0.5)
-            a8 = RationalChebyshevKvHAnsatz(; Nx = 8, Nv = 32, Lv = T(2.5), Vc = T(7))
+            a8 = RationalChebyshevKvHAnsatz(;
+                Nx = 8, Nv = 32, Lv = T(2.5), Vc = T(7), vanhove)
             b2 = alloc_int(integrate, p2, a8)
             b10 = alloc_int(integrate, p10, a8)
             @test b10 - b2 < 10_000

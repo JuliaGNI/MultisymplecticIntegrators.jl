@@ -248,10 +248,11 @@ function _VFTTScratch{S}(nq::Int, R::Int, d::Int) where {S}
         Array{S}(undef, R, R, d))
 end
 
-function _vftt_lagrangian_scratch(model::VFTTModel{d, T}, n::Int) where {d, T}
-    _VFTTScratch{T}(model.nq, n ÷ (1 + 2d), d)
+function _vftt_lagrangian_scratch(
+        model::VFTTModel{d, T}, n::Int, ::Type{S} = T) where {d, T, S}
+    _VFTTScratch{S}(model.nq, n ÷ (1 + 2d), d)
 end
-_vftt_lagrangian_scratch(::SeparableModel, ::Int) = nothing
+_vftt_lagrangian_scratch(::SeparableModel, ::Int, ::Type{S} = Any) where {S} = nothing
 
 # Kinetic contraction from precomputed 1D Gram matrices `(M, Mt, Mtt)`, plus inertia.
 function _vftt_kinetic_from_grams(model::VFTTModel{d, T}, q, q̇, M, Mt, Mtt) where {d, T}
@@ -358,13 +359,27 @@ function _vftt_potential(model::VFTTModel{d, T}, q) where {d, T}
 end
 
 # The Lagrangian and the energy of the tensor rule at `(q, q̇)`, reusing `scratch`.
-function _vftt_lagrangian(model::VFTTModel{d, T}, q, q̇, scratch::_VFTTScratch) where {d, T}
+function _vftt_lagrangian(
+        model::VFTTModel{d, T}, q, q̇, scratch::_VFTTScratch{S}) where {d, T, S}
+    Base.require_one_based_indexing(q, q̇)
     bs = 1 + 2d
-    R = length(q) ÷ bs
+    n = length(q)
+    (n > 0 && n % bs == 0) || throw(DimensionMismatch(
+        "_vftt_lagrangian: q has length $n, expected a positive multiple of 1 + 2d = $bs"))
+    length(q̇) == n || throw(DimensionMismatch(
+        "_vftt_lagrangian: q̇ has length $(length(q̇)), expected $n"))
+    R = n ÷ bs
     nq = model.nq
+    (size(scratch.Φ) == (nq, R, d) && size(scratch.Φx) == (nq, R) &&
+     size(scratch.Φt) == (nq, R) && size(scratch.M) == (R, R, d) &&
+     size(scratch.K) == (R, R, d) && size(scratch.Mt) == (R, R, d) &&
+     size(scratch.Mtt) == (R, R, d)) || throw(DimensionMismatch(
+        "_vftt_lagrangian: scratch size $(size(scratch.Φ)) does not match ($nq, $R, $d)"))
+    P = promote_type(T, eltype(q), eltype(q̇))
+    promote_type(S, P) === S || throw(ArgumentError(
+        "_vftt_lagrangian: scratch element type $S would narrow $P"))
     Φ, Φx, Φt = scratch.Φ, scratch.Φx, scratch.Φt
     M, K, Mt, Mtt = scratch.M, scratch.K, scratch.Mt, scratch.Mtt
-    S = eltype(Φ)
     for μ in 1:d
         x0 = model.lower[μ]
         L = model.lengths[μ]
@@ -426,8 +441,14 @@ _vftt_lagrangian(model::SeparableModel, q, q̇, ::Nothing) = _vftt_lagrangian(mo
 
 # The Lagrangian and the energy of the tensor rule at `(q, q̇)`.
 function _vftt_lagrangian(model::VFTTModel{d, T}, q, q̇) where {d, T}
+    Base.require_one_based_indexing(q, q̇)
     bs = 1 + 2d
-    R = length(q) ÷ bs
+    n = length(q)
+    (n > 0 && n % bs == 0) || throw(DimensionMismatch(
+        "_vftt_lagrangian: q has length $n, expected a positive multiple of 1 + 2d = $bs"))
+    length(q̇) == n || throw(DimensionMismatch(
+        "_vftt_lagrangian: q̇ has length $(length(q̇)), expected $n"))
+    R = n ÷ bs
     S = promote_type(T, eltype(q), eltype(q̇))
     scratch = _VFTTScratch{S}(model.nq, R, d)
     return _vftt_lagrangian(model, q, q̇, scratch)
@@ -489,8 +510,11 @@ end
 # for `VFTTModel`, built from one 1D node pass per axis and six `R × R × d` Gram matrices.
 # Generic in `S = promote_type(T, eltype(q))`, so nested `ForwardDiff.Dual` inputs pass through.
 function _vftt_mass_matrix(model::VFTTModel{d, T}, q::AbstractVector) where {d, T}
+    Base.require_one_based_indexing(q)
     bs = 1 + 2d
     n = length(q)
+    (n > 0 && n % bs == 0) || throw(DimensionMismatch(
+        "_vftt_mass_matrix: q has length $n, expected a positive multiple of 1 + 2d = $bs"))
     R = n ÷ bs
     nq = model.nq
     S = promote_type(T, eltype(q))
@@ -676,55 +700,95 @@ function (S::VFTTAction)(x::AbstractVector, _)
     return S.h * L
 end
 
-# Discrete action `q_a -> S(q_a, q_b)` at fixed `q_b`, for the `n`-variable step residual
-# `∂S/∂q_n(q_n, q_{n+1}) + p_n = 0`.
-struct _VFTTBottomAction{M <: SeparableModel, T, U <: AbstractVector}
+# Tags for the nested inner gradient (`q_n`) and outer Jacobian (`q_{n+1}`) of a VFTT/Zoom step.
+struct _VFTTGradTag end
+struct _VFTTJacTag end
+≺(::Type{Tag{_VFTTJacTag, T}}, ::Type{Tag{_VFTTGradTag, T}}) where {T} = true
+≺(::Type{Tag{_VFTTGradTag, T}}, ::Type{Tag{_VFTTJacTag, T}}) where {T} = false
+
+# Discrete action `q_a -> S(q_a, q_b)` at fixed `q_b`, reusing preallocated midpoint and scratch
+# buffers when supplied, for the `n`-variable step residual `∂S/∂q_n(q_n, q_{n+1}) + p_n = 0`.
+struct _VFTTBottomAction{M <: SeparableModel, T, U <: AbstractVector, S, V}
     model::M
     h::T
     q_b::U
+    scratch::S
+    q_mid::V
+    q̇_mid::V
 end
 
 function (f::_VFTTBottomAction)(q_a::AbstractVector)
-    L, _ = _vftt_lagrangian(f.model, (q_a .+ f.q_b) ./ 2, (f.q_b .- q_a) ./ f.h)
-    return f.h * L
+    q_b = f.q_b
+    h = f.h
+    qm = f.q_mid
+    qdm = f.q̇_mid
+    if qm !== nothing
+        @inbounds for i in eachindex(qm)
+            qm[i] = (q_a[i] + q_b[i]) / 2
+            qdm[i] = (q_b[i] - q_a[i]) / h
+        end
+        L, _ = _vftt_lagrangian(f.model, qm, qdm, f.scratch)
+        return h * L
+    end
+    L, _ = _vftt_lagrangian(f.model, (q_a .+ q_b) ./ 2, (q_b .- q_a) ./ h)
+    return h * L
 end
 
-# Step residual `F!(r, q_{n+1}, sp)` for `∂S/∂q_n(q_n, q_{n+1}) + p_n = 0`, using a compile-time
-# chunk size `C` so `GeometricSolvers.init` returns a concrete solver type.
-struct _VFTTStepResidual{M <: SeparableModel, T, C}
+# Step residual `F!(r, q_{n+1}, sp)` for `∂S/∂q_n(q_n, q_{n+1}) + p_n = 0` with preallocated
+# `GradientConfig` and dual scratch buffers for primal residual and Jacobian passes.
+struct _VFTTStepResidual{M <: SeparableModel, T, GC, S1, V1, S2, V2}
     model::M
     h::T
-    chunk::Chunk{C}
+    gcfg::GC
+    scratch1::S1
+    q_mid1::V1
+    q̇_mid1::V1
+    scratch2::S2
+    q_mid2::V2
+    q̇_mid2::V2
 end
 
-function (res::_VFTTStepResidual)(r::AbstractVector, u::AbstractVector, sp)
-    f = _VFTTBottomAction(res.model, res.h, u)
-    gradient!(r, f, sp.q_n, GradientConfig(f, sp.q_n, res.chunk))
+function (res::_VFTTStepResidual{M_, T})(
+        r::AbstractVector, u::AbstractVector, sp) where {M_, T}
+    if eltype(u) === T
+        f = _VFTTBottomAction(res.model, res.h, u, res.scratch1, res.q_mid1, res.q̇_mid1)
+    elseif res.q_mid2 !== nothing &&
+           promote_type(eltype(res.gcfg.duals), eltype(u)) === eltype(res.q_mid2)
+        f = _VFTTBottomAction(res.model, res.h, u, res.scratch2, res.q_mid2, res.q̇_mid2)
+    else
+        f = _VFTTBottomAction(res.model, res.h, u, nothing, nothing, nothing)
+    end
+    gradient!(r, f, sp.q_n, res.gcfg, Val(false))
     @inbounds for i in eachindex(r)
         r[i] += sp.p_n[i]
     end
     return r
 end
 
-# Step Jacobian `J!(J, q_{n+1}, sp) = ∂F/∂q_{n+1}` with compile-time chunk size `C`.
-struct _VFTTStepJacobian{R <: _VFTTStepResidual, C}
+struct _VFTTStepJacCall{R <: _VFTTStepResidual, P}
     res::R
-    chunk::Chunk{C}
+    sp::P
+end
+(c::_VFTTStepJacCall)(out, u) = c.res(out, u, c.sp)
+
+# Step Jacobian `J!(J, q_{n+1}, sp) = ∂F/∂q_{n+1}` with preallocated `JacobianConfig`.
+struct _VFTTStepJacobian{R <: _VFTTStepResidual, JC}
+    res::R
+    jcfg::JC
 end
 
 function (jac::_VFTTStepJacobian)(J::AbstractMatrix, u::AbstractVector, sp)
-    g(out, uv) = jac.res(out, uv, sp)
-    cfg = JacobianConfig(g, sp.r_buf, u, jac.chunk)
-    jacobian!(J, g, sp.r_buf, u, cfg)
+    jacobian!(J, _VFTTStepJacCall(jac.res, sp), sp.r_buf, u, jac.jcfg, Val(false))
     return J
 end
 
 # The problem, the method and the options of a step, the workspace of the momenta, the persistent
 # `GeometricSolvers.NonlinearSolver` (with compile-time chunk size `10` for `n ≥ 10` or
-# `min(1 + 2d, 10)` otherwise so its type is union-split), and the workspace of the round-off bound
-# in `RunningError` arithmetic. Every solve takes at least two Newton steps: in `Float32` the
-# residual of the extrapolated guess, and the remainder of one Newton step, can already lie below
-# the stop, and a solve that stops there leaves the energy off the `Float64` trace.
+# `min(1 + 2d, 10)` otherwise, and preallocated AD configs and dual scratch buffers), and the
+# workspace of the round-off bound in `RunningError` arithmetic. `problem` is retained for callers
+# driving `StationarityProblem` directly. Every solve takes at least two Newton steps: in `Float32`
+# the residual of the extrapolated guess, and the remainder of one Newton step, can already lie
+# below the stop, and a solve that stops there leaves the energy off the `Float64` trace.
 function _build_vftt_stepper(model::SeparableModel{d, T}, h::T, n::Int,
         step_chunk::Chunk{C}) where {d, T, C}
     S = VFTTAction(model, h, n)
@@ -740,11 +804,25 @@ function _build_vftt_stepper(model::SeparableModel{d, T}, h::T, n::Int,
     bound_x = zeros(RunningError{T}, 2n)
     bound_gradient = similar(bound_x)
     bound_config = GradientConfig(action, bound_x, grad_chunk)
-    step_res = _VFTTStepResidual(model, h, step_chunk)
-    step_jac = _VFTTStepJacobian(step_res, step_chunk)
-    nlproblem = GeometricSolvers.NonlinearProblem(step_res, step_jac)
+    q_n = zeros(T, n)
+    p_n = zeros(T, n)
+    r_buf = zeros(T, n)
     solver_u = zeros(T, n)
-    solver_p = (; q_n = zeros(T, n), p_n = zeros(T, n), r_buf = zeros(T, n))
+    gcfg = GradientConfig(nothing, q_n, step_chunk, Tag(_VFTTGradTag(), T))
+    jcfg = JacobianConfig(nothing, r_buf, solver_u, step_chunk, Tag(_VFTTJacTag(), T))
+    D1 = eltype(gcfg.duals)
+    D2 = promote_type(D1, eltype(jcfg.duals[2]))
+    scratch1 = _vftt_lagrangian_scratch(model, n, D1)
+    scratch2 = _vftt_lagrangian_scratch(model, n, D2)
+    q_mid1 = Vector{D1}(undef, n)
+    q̇_mid1 = Vector{D1}(undef, n)
+    q_mid2 = Vector{D2}(undef, n)
+    q̇_mid2 = Vector{D2}(undef, n)
+    step_res = _VFTTStepResidual(
+        model, h, gcfg, scratch1, q_mid1, q̇_mid1, scratch2, q_mid2, q̇_mid2)
+    step_jac = _VFTTStepJacobian(step_res, jcfg)
+    nlproblem = GeometricSolvers.NonlinearProblem(step_res, step_jac)
+    solver_p = (; q_n, p_n, r_buf)
     solver = GeometricSolvers.init(nlproblem, solver_u, method, solver_p; options)
     return (; problem, method, options, action, config, x, gradient = similar(x), n,
         bound_x, bound_gradient, bound_config, bound_b = similar(bound_x, n),
@@ -769,6 +847,13 @@ end
 function vftt_step!(stepper, q_n::AbstractVector{T}, p_n::AbstractVector{T},
         guess::AbstractVector{T}) where {T}
     (; options, action, config, x, gradient, n, solver, solver_u, solver_p) = stepper
+    Base.require_one_based_indexing(q_n, p_n, guess)
+    length(q_n) == n || throw(DimensionMismatch(
+        "vftt_step!: q_n has length $(length(q_n)), expected $n"))
+    length(p_n) == n || throw(DimensionMismatch(
+        "vftt_step!: p_n has length $(length(p_n)), expected $n"))
+    length(guess) == n || throw(DimensionMismatch(
+        "vftt_step!: guess has length $(length(guess)), expected $n"))
     copyto!(view(x, 1:n), q_n)
     copyto!(view(x, (n + 1):(2n)), guess)
     bound = running_bound(stepper.bound_b, stepper.bound_x, x, Inf) do b, z
@@ -901,16 +986,6 @@ function integrate(problem::SeparableLagrangianPDEProblem, ansatz::VariationalFT
     return vftt_run(vftt_step!, problem, ansatz; diagnostics_every)
 end
 
-# Validate `diagnostics_every`: an integer `≥ 0`, not a `Bool`, and at most `typemax(Int)`.
-function _vftt_diagnostics_every(n::Integer)
-    n isa Bool &&
-        throw(ArgumentError("diagnostics_every must be an integer, not a Bool, got $n"))
-    n ≥ 0 || throw(ArgumentError("diagnostics_every must be ≥ 0, got $n"))
-    n ≤ typemax(Int) ||
-        throw(ArgumentError("diagnostics_every must be ≤ typemax(Int), got $n"))
-    return Int(n)
-end
-
 # The records of a run beside those of every model: none for the tensor train, whose run keeps the
 # fields of its result; `_perp_trace` and `_perp_record!` of another model add `R_perp`.
 _perp_trace(::VFTTModel, ::Int) = nothing
@@ -928,7 +1003,7 @@ end
 # `VariationalFTTAnsatz` or a `ZoomComposedAnsatz`, through its `vftt_start`.
 function vftt_run(step!::F, problem::SeparableLagrangianPDEProblem{d, T},
         ansatz; diagnostics_every::Integer = 1) where {F, d, T}
-    diag_every = _vftt_diagnostics_every(diagnostics_every)
+    diag_every = _diagnostics_every(diagnostics_every)
     q₀, q̇₀, model = vftt_start(problem, ansatz)
     n = length(q₀)
     scratch = _vftt_lagrangian_scratch(model, n)

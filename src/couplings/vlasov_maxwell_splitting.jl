@@ -448,7 +448,7 @@ function _vm_diagnostics(s::_VMState{T}) where {T}
 end
 
 # Validate `diagnostics_every`: an integer `≥ 0`, not a `Bool`, and at most `typemax(Int)`.
-function _vm_diagnostics_every(n::Integer)
+function _diagnostics_every(n::Integer)
     n isa Bool &&
         throw(ArgumentError("diagnostics_every must be an integer, not a Bool, got $n"))
     n ≥ 0 || throw(ArgumentError("diagnostics_every must be ≥ 0, got $n"))
@@ -488,7 +488,13 @@ whose energy overflows gives `Inf` or `NaN` in the histories and throws no error
 """
 function integrate(problem::VlasovMaxwell1D2VProblem{T},
         method::VlasovMaxwellSplitting; diagnostics_every::Integer = 1) where {T}
-    diag_every = _vm_diagnostics_every(diagnostics_every)
+    return _vm_integrate(problem, method; diagnostics_every)
+end
+
+function _vm_integrate(problem::VlasovMaxwell1D2VProblem{T},
+        method::VlasovMaxwellSplitting; diagnostics_every::Integer = 1,
+        diagnostics::F = _vm_diagnostics) where {T, F}
+    diag_every = _diagnostics_every(diagnostics_every)
     t0, t1 = timespan(problem)
     h = timestep(problem)
     nsteps = ntimesteps(t0, t1, h)
@@ -509,7 +515,7 @@ function integrate(problem::VlasovMaxwell1D2VProblem{T},
         diag_idx = 1
         times[1] = t0
         kinetic_energy[1], Ex_energy[1], Ey_energy[1], Bz_energy[1],
-        gauss_residual[1], py_residual[1] = _vm_diagnostics(s)
+        gauss_residual[1], py_residual[1] = diagnostics(s)
     end
     for n in 1:nsteps
         _vm_step!(s, h) ||
@@ -519,7 +525,7 @@ function integrate(problem::VlasovMaxwell1D2VProblem{T},
             times[diag_idx] = t0 + n * h
             kinetic_energy[diag_idx], Ex_energy[diag_idx], Ey_energy[diag_idx],
             Bz_energy[diag_idx], gauss_residual[diag_idx],
-            py_residual[diag_idx] = _vm_diagnostics(s)
+            py_residual[diag_idx] = diagnostics(s)
         end
     end
     total_energy = kinetic_energy .+ Ex_energy .+ Ey_energy .+ Bz_energy

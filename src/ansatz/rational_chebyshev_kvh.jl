@@ -211,6 +211,10 @@ _kvh_jvp_buf_length(Nx::Int, Nv::Int) = 2 * (26 * Nx * Nv + 2 * Nx)
 # Build a zero-allocation `_KvHWorkspace{S}` over a flat `Vector{T}` when `sizeof(S) == 2 sizeof(T)`.
 @inline function _kvh_jvp_workspace(
         buf::Vector{T}, ::Type{S}, Nx::Int, Nv::Int) where {T <: AbstractFloat, S <: Real}
+    Base.require_one_based_indexing(buf)
+    req = _kvh_jvp_buf_length(Nx, Nv)
+    length(buf) ≥ req || throw(DimensionMismatch(
+        "the KvH JVP buffer has length $(length(buf)), expected at least $req"))
     n = Nx * Nv
     nc = 4 * n
     nr = 2 * n
@@ -255,6 +259,26 @@ _kvh_jvp_buf_length(Nx::Int, Nv::Int) = 2 * (26 * Nx * Nv + 2 * Nx)
         χ, g, χξ, χv, dg, f, fhat, Φhat, Φ, adj_dg, G, tmp_c, tmp_r, E, ρ, zm, grad)
 end
 
+@inline function _check_kvh_workspace(work::_KvHWorkspace, basis::KvHBasis)
+    Nx, Nv = basis.Nx, basis.Nv
+    n = Nx * Nv
+    dims = (Nx, Nv)
+    (size(work.χ) == dims && size(work.g) == dims && size(work.χξ) == dims &&
+     size(work.χv) == dims && size(work.dg) == dims && size(work.f) == dims &&
+     size(work.fhat) == dims && size(work.Φhat) == dims && size(work.Φ) == dims &&
+     size(work.adj_dg) == dims && size(work.G) == dims && size(work.tmp_c) == dims &&
+     size(work.tmp_r) == dims && size(work.E) == dims &&
+     length(work.ρ) == Nx && length(work.zm) == 2n && length(work.grad) == 2n) ||
+        throw(DimensionMismatch(
+            "the KvH workspace has size $(size(work.χ)), not ($Nx, $Nv)"))
+    Base.require_one_based_indexing(work.χ)
+    Base.require_one_based_indexing(work.E)
+    Base.require_one_based_indexing(work.ρ)
+    Base.require_one_based_indexing(work.zm)
+    Base.require_one_based_indexing(work.grad)
+    return nothing
+end
+
 @inline function _kvh_get_workspace(p, ::Type{S}) where {S}
     if hasfield(typeof(p), :work) && p.work isa _KvHWorkspace{S}
         return p.work
@@ -280,6 +304,10 @@ end
 
 # Write `χ = Q + iP` of a state `z = (vec Q, vec P)` into `χ`.
 function _kvh_chi!(χ::AbstractMatrix, basis::KvHBasis, z::AbstractVector)
+    Base.require_one_based_indexing(χ)
+    Base.require_one_based_indexing(z)
+    size(χ) == (basis.Nx, basis.Nv) || throw(DimensionMismatch(
+        "the wavefunction buffer has size $(size(χ)), not ($(basis.Nx), $(basis.Nv))"))
     n = basis.Nx * basis.Nv
     length(z) == 2n || throw(DimensionMismatch(
         "the state has length $(length(z)), not 2 Nx Nv = $(2n)"))
@@ -291,6 +319,7 @@ end
 
 # The complex matrix `χ = Q + iP` of a state `z = (vec Q, vec P)`.
 function _kvh_chi(basis::KvHBasis, z::AbstractVector)
+    Base.require_one_based_indexing(z)
     n = basis.Nx * basis.Nv
     length(z) == 2n || throw(DimensionMismatch(
         "the state has length $(length(z)), not 2 Nx Nv = $(2n)"))
@@ -324,6 +353,7 @@ end
 
 # In-place density weight `work.f` (and `work.χξ`, `work.χv` when `basis.vanhove`) from `work.χ`.
 function _kvh_density!(work::_KvHWorkspace, basis::KvHBasis)
+    _check_kvh_workspace(work, basis)
     Nx, Nv = basis.Nx, basis.Nv
     χ, g, f = work.χ, work.g, work.f
     if !basis.vanhove
@@ -352,16 +382,22 @@ end
 
 # Write windowed phase matrix `E[m, j] = W(vⱼ) e^{-i kₘ vⱼ t}` for `m ≥ 2` (with zero at `m = 1`
 # and at the Nyquist mode `m = Nx ÷ 2 + 1` of an even `Nx`) into `E`.
-function _kvh_phase_matrix!(E::AbstractMatrix{Complex{T}}, basis::KvHBasis{T},
-        t::T) where {T}
+function _kvh_phase_matrix!(E::AbstractMatrix{Complex{S}}, basis::KvHBasis{T},
+        t::T) where {S, T}
+    Base.require_one_based_indexing(E)
     Nx, Nv = basis.Nx, basis.Nv
+    size(E) == (Nx, Nv) || throw(DimensionMismatch(
+        "the phase matrix has size $(size(E)), not ($Nx, $Nv)"))
+    promote_type(S, T) === S || throw(ArgumentError(
+        "the phase matrix element type $S would narrow $T"))
     nyq = iseven(Nx) ? Nx ÷ 2 + 1 : 0
     @inbounds for j in 1:Nv
         wj = basis.window[j]
         vt = basis.vs[j] * t
-        E[1, j] = zero(Complex{T})
+        E[1, j] = zero(Complex{S})
         for m in 2:Nx
-            E[m, j] = m == nyq ? zero(Complex{T}) : wj * cis(-basis.kx[m] * vt)
+            E[m, j] = m == nyq ? zero(Complex{S}) :
+                      Complex{S}(wj * cis(-basis.kx[m] * vt))
         end
     end
     return E
@@ -376,8 +412,15 @@ end
 
 # In-place density modes `work.ρ` from `work.f` and precomputed phase matrix `E`.
 function _kvh_modes!(work::_KvHWorkspace{S}, basis::KvHBasis{T},
-        E::AbstractMatrix{Complex{T}}) where {S, T}
+        E::AbstractMatrix{<:Complex}) where {S, T}
+    Base.require_one_based_indexing(E)
     Nx, Nv = basis.Nx, basis.Nv
+    size(E) == (Nx, Nv) || throw(DimensionMismatch(
+        "the phase matrix has size $(size(E)), not ($Nx, $Nv)"))
+    _check_kvh_workspace(work, basis)
+    R = promote_type(T, real(eltype(E)))
+    promote_type(S, R) === S || throw(ArgumentError(
+        "the KvH workspace element type $S would narrow $R"))
     mul!(work.fhat, basis.F, work.f)
     ρ = work.ρ
     fhat = work.fhat
@@ -466,25 +509,48 @@ function kvh_gradient!(g::AbstractVector, basis::KvHBasis{T}, z::AbstractVector,
 end
 
 function kvh_gradient!(g::AbstractVector, basis::KvHBasis{T}, z::AbstractVector,
-        t::Real, work::_KvHWorkspace{T}) where {T}
+        t::Real, work::_KvHWorkspace{S}) where {T, S}
+    Base.require_one_based_indexing(g)
+    Base.require_one_based_indexing(z)
+    Nx, Nv = basis.Nx, basis.Nv
+    n = Nx * Nv
+    length(z) == 2n || throw(DimensionMismatch(
+        "the state has length $(length(z)), not 2 Nx Nv = $(2n)"))
+    length(g) == 2n || throw(DimensionMismatch(
+        "the gradient buffer has length $(length(g)), not 2 Nx Nv = $(2n)"))
+    _check_kvh_workspace(work, basis)
+    R = promote_type(T, real(eltype(z)))
+    promote_type(S, R) === S || throw(ArgumentError(
+        "the KvH workspace element type $S would narrow $R"))
     _kvh_phase_matrix!(work.E, basis, convert(T, t))
     return kvh_gradient!(g, basis, z, work.E, work)
 end
 
 function kvh_gradient!(g::AbstractVector, basis::KvHBasis{T}, z::AbstractVector,
-        E::AbstractMatrix{Complex{T}}) where {T}
-    S = promote_type(T, real(eltype(z)))
+        E::AbstractMatrix{<:Complex}) where {T}
+    S = promote_type(T, real(eltype(z)), real(eltype(E)))
     work = _KvHWorkspace{S}(basis.Nx, basis.Nv)
     return kvh_gradient!(g, basis, z, E, work)
 end
 
 function kvh_gradient!(g::AbstractVector, basis::KvHBasis{T}, z::AbstractVector,
-        E::AbstractMatrix{Complex{T}}, work::_KvHWorkspace{S}) where {T, S}
+        E::AbstractMatrix{<:Complex}, work::_KvHWorkspace{S}) where {T, S}
+    Base.require_one_based_indexing(g)
+    Base.require_one_based_indexing(z)
+    Base.require_one_based_indexing(E)
     Nx, Nv = basis.Nx, basis.Nv
     n = Nx * Nv
-    _kvh_chi!(work.χ, basis, z)
+    length(z) == 2n || throw(DimensionMismatch(
+        "the state has length $(length(z)), not 2 Nx Nv = $(2n)"))
     length(g) == 2n || throw(DimensionMismatch(
         "the gradient buffer has length $(length(g)), not 2 Nx Nv = $(2n)"))
+    size(E) == (Nx, Nv) || throw(DimensionMismatch(
+        "the phase matrix has size $(size(E)), not ($Nx, $Nv)"))
+    _check_kvh_workspace(work, basis)
+    R = promote_type(T, real(eltype(z)), real(eltype(E)))
+    promote_type(S, R) === S || throw(ArgumentError(
+        "the KvH workspace element type $S would narrow $R"))
+    _kvh_chi!(work.χ, basis, z)
     _kvh_density!(work, basis)
     _kvh_modes!(work, basis, E)
     # dH̃ = Re ∑ₘ (L / kₘ²) conj(ρ̂ₘ) dρ̂ₘ = ∑ᵢⱼ Φᵢⱼ dfᵢⱼ
@@ -555,19 +621,34 @@ end
 # `𝕁∇H̃ = (∂H̃/∂P, -∂H̃/∂Q)`.
 function _kvh_residual!(r::AbstractVector, z1::AbstractVector, p)
     (; basis, zn, E) = p
-    S = promote_type(eltype(zn), eltype(z1))
+    Base.require_one_based_indexing(r)
+    Base.require_one_based_indexing(z1)
+    Base.require_one_based_indexing(zn)
+    Base.require_one_based_indexing(E)
+    Nx, Nv = basis.Nx, basis.Nv
+    n = Nx * Nv
+    length(zn) == 2n || throw(DimensionMismatch(
+        "the state zn has length $(length(zn)), not 2 Nx Nv = $(2n)"))
+    length(z1) == 2n || throw(DimensionMismatch(
+        "the state z1 has length $(length(z1)), not 2 Nx Nv = $(2n)"))
+    length(r) == 2n || throw(DimensionMismatch(
+        "the residual buffer has length $(length(r)), not 2 Nx Nv = $(2n)"))
+    size(E) == (Nx, Nv) || throw(DimensionMismatch(
+        "the phase matrix has size $(size(E)), not ($Nx, $Nv)"))
+    S = promote_type(
+        eltype(basis.xs), real(eltype(zn)), real(eltype(z1)), real(eltype(E)))
     work = _kvh_get_workspace(p, S)
+    _check_kvh_workspace(work, basis)
     zm = work.zm
     grad = work.grad
-    @inbounds for k in eachindex(zm)
-        zm[k] = (zn[k] + z1[k]) / 2
+    @inbounds for k in 1:(2n)
+        zm[k] = (convert(S, zn[k]) + convert(S, z1[k])) / 2
     end
     kvh_gradient!(grad, basis, zm, E, work)
     c = basis.h / (2 * basis.wx * basis.wchi)
-    n = length(zn) ÷ 2
     @inbounds for k in 1:n
-        r[k] = z1[k] - zn[k] - c * grad[n + k]
-        r[n + k] = z1[n + k] - zn[n + k] + c * grad[k]
+        r[k] = convert(S, z1[k]) - convert(S, zn[k]) - c * grad[n + k]
+        r[n + k] = convert(S, z1[n + k]) - convert(S, zn[n + k]) + c * grad[k]
     end
     return r
 end
@@ -726,6 +807,7 @@ end
 # The kinetic energy `w_tot ∑ᵢⱼ W(vⱼ) (vⱼ²/2) fᵢⱼ`, the electric energy and the norm of a state.
 function _kvh_record(basis::KvHBasis{T}, z::AbstractVector{T}, t::T,
         work::_KvHWorkspace{T} = _KvHWorkspace{T}(basis.Nx, basis.Nv)) where {T}
+    _check_kvh_workspace(work, basis)
     _kvh_chi!(work.χ, basis, z)
     _kvh_density!(work, basis)
     _kvh_phase_matrix!(work.E, basis, t)

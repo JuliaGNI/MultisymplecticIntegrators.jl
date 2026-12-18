@@ -10,6 +10,14 @@ using Test
 
 include("../helpers/testsetup.jl")
 
+struct ZeroBasedVFTTVec{T} <: AbstractVector{T}
+    data::Vector{T}
+end
+Base.axes(v::ZeroBasedVFTTVec) = (0:(length(v.data) - 1),)
+Base.size(v::ZeroBasedVFTTVec) = (length(v.data),)
+Base.getindex(v::ZeroBasedVFTTVec, i::Int) = v.data[i + 1]
+Base.setindex!(v::ZeroBasedVFTTVec, x, i::Int) = (v.data[i + 1] = x)
+
 # The rectangle rule of the φ⁴ density on the full tensor grid of `nq` nodes per axis, point by
 # point, in Float64, plus the inertia of the centres and widths: the reference of the exact 1D
 # contractions. It reads `q` and `q̇` in the layout of the ansatz, rank `r` the block
@@ -832,6 +840,8 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         ans_g = VariationalFTTAnsatz(COLLISION_Q0, COLLISION_V0; nq = 16, inertia = T(1e-4))
         @test_throws r"^ArgumentError: diagnostics_every must be ≥ 0, got -1$" integrate(
             prob_g, ans_g; diagnostics_every = -1)
+        @test_throws r"^ArgumentError: diagnostics_every must be ≥ 0, got " integrate(
+            prob_g, ans_g; diagnostics_every = typemin(Int))
         @test_throws r"^ArgumentError: diagnostics_every must be an integer, not a Bool, got true$" integrate(
             prob_g, ans_g; diagnostics_every = true)
         @test_throws r"^ArgumentError: diagnostics_every must be an integer, not a Bool, got false$" integrate(
@@ -839,5 +849,118 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         @test_throws Regex(
             "^ArgumentError: diagnostics_every must be ≤ typemax\\(Int\\), got $(typemax(UInt64))\$") integrate(
             prob_g, ans_g; diagnostics_every = typemax(UInt64))
+        @test_throws r"^ArgumentError: diagnostics_every must be ≤ typemax\(Int\)," integrate(
+            prob_g, ans_g; diagnostics_every = Int128(typemax(Int)) + 1)
+        @test_throws r"^ArgumentError: diagnostics_every must be ≤ typemax\(Int\)," integrate(
+            prob_g, ans_g; diagnostics_every = BigInt(typemax(Int)) + 1)
+        r_big = @inferred integrate(prob_g, ans_g; diagnostics_every = BigInt(typemax(Int)))
+        r_ref_g = integrate(prob_g, ans_g; diagnostics_every = 1)
+        @test r_big.cond_M isa Vector{T}
+        @test r_big.cond_M == [r_ref_g.cond_M[1], r_ref_g.cond_M[end]]
+        @test r_big.q == r_ref_g.q && r_big.p == r_ref_g.p
+
+        # Skipping per-step mass-matrix / condition-number diagnostics saves > 10 kB over 6 steps.
+        if Base.JLOptions().check_bounds != 1
+            h6 = T(0.015)
+            prob6 = SeparableLagrangianPDEProblem(; xspan = unit_box(T, 2),
+                timespan = (zero(T), 6 * h6), timestep = h6, c = T(0.5), m = T(0.5),
+                β = T(1.0))
+            alloc_diag(p::P, a::A, k::Int) where {P, A} = (
+                integrate(p, a; diagnostics_every = k);
+                @allocated integrate(p, a; diagnostics_every = k))
+            b1 = alloc_diag(prob6, ans_g, 1)
+            b0 = alloc_diag(prob6, ans_g, 0)
+            @test b1 - b0 > 10_000
+        end
+    end
+
+    @testset "VFTT shape, indexing, scratch, and stepper guards" begin
+        for T in (Float64, Float32, BigFloat)
+            sides = ((zero(T), one(T)), (zero(T), T(1.3)))
+            prob = SeparableLagrangianPDEProblem(; xspan = sides,
+                timespan = (zero(T), T(0.03)), timestep = T(0.015), c = T(0.5), m = T(0.5),
+                β = T(1.0))
+            q_ok = T[0.8, 0.3, 0.3, 0.2, 0.2]
+            ans = VariationalFTTAnsatz(q_ok, zero(q_ok); nq = 8, inertia = T(1e-3))
+            model = vftt_model(prob, ans)
+
+            # Analytical _vftt_mass_matrix refuses empty, short, and non-multiple-of-(1+2d) vectors.
+            @test_throws r"^DimensionMismatch: _vftt_mass_matrix: q has length 0," vftt_mass_matrix(
+                prob, ans, T[])
+            @test_throws r"^DimensionMismatch: _vftt_mass_matrix: q has length 3," vftt_mass_matrix(
+                prob, ans, T[0.8, 0.3, 0.3])
+            @test_throws r"^DimensionMismatch: _vftt_mass_matrix: q has length 6," vftt_mass_matrix(
+                prob, ans, vcat(q_ok, one(T)))
+            @test_throws r"^DimensionMismatch: _vftt_mass_matrix: q has length 7," vftt_mass_matrix(
+                prob, ans, ones(T, 7))
+            offset_err = r"^ArgumentError: offset arrays are not supported"
+            @test_throws offset_err vftt_mass_matrix(
+                prob, ans, ZeroBasedVFTTVec(copy(q_ok)))
+
+            # _vftt_lagrangian (with and without scratch) refuses bad lengths, bad scratch, and offset arrays.
+            scratch = MultisymplecticIntegrators._VFTTScratch{T}(8, 1, 2)
+            bad_scratch = MultisymplecticIntegrators._VFTTScratch{T}(6, 1, 2)
+            @test_throws r"^DimensionMismatch: _vftt_lagrangian: q has length 0," MultisymplecticIntegrators._vftt_lagrangian(
+                model, T[], T[])
+            @test_throws r"^DimensionMismatch: _vftt_lagrangian: q has length 3," MultisymplecticIntegrators._vftt_lagrangian(
+                model, T[0.8, 0.3, 0.3], T[0.0, 0.0, 0.0], scratch)
+            @test_throws r"^DimensionMismatch: _vftt_lagrangian: q̇ has length 4, expected 5$" MultisymplecticIntegrators._vftt_lagrangian(
+                model, q_ok, zeros(T, 4), scratch)
+            @test_throws r"^DimensionMismatch: _vftt_lagrangian: scratch size" MultisymplecticIntegrators._vftt_lagrangian(
+                model, q_ok, zero(q_ok), bad_scratch)
+            @test_throws offset_err MultisymplecticIntegrators._vftt_lagrangian(
+                model, ZeroBasedVFTTVec(copy(q_ok)), zero(q_ok), scratch)
+            @test_throws offset_err MultisymplecticIntegrators._vftt_lagrangian(
+                model, q_ok, ZeroBasedVFTTVec(zero(q_ok)), scratch)
+        end
+
+        # Narrow Float32 scratch with Float64 state throws ArgumentError without narrowing.
+        prob32 = SeparableLagrangianPDEProblem(; xspan = unit_box(Float32, 2),
+            timespan = (0.0f0, 0.03f0), timestep = 0.015f0, c = 0.5f0, m = 0.5f0, β = 1.0f0)
+        q32 = Float32[0.8, 0.3, 0.3, 0.2, 0.2]
+        model32 = vftt_model(prob32, VariationalFTTAnsatz(q32, zero(q32); nq = 8, inertia = 1.0f-3))
+        scratch32 = MultisymplecticIntegrators._VFTTScratch{Float32}(8, 1, 2)
+        @test_throws r"^ArgumentError: _vftt_lagrangian: scratch element type Float32 would narrow Float64$" MultisymplecticIntegrators._vftt_lagrangian(
+            model32, Float64.(q32), zeros(Float64, 5), scratch32)
+
+        # vftt_step! guards input lengths and 1-based indexing before writing, and stays low-allocation.
+        for T in (Float64, Float32)
+            h = T(0.015)
+            prob = SeparableLagrangianPDEProblem(; xspan = unit_box(T, 2),
+                timespan = (zero(T), 2 * h), timestep = h, c = T(0.5), m = T(0.5), β = T(1.0))
+            q0 = T.(COLLISION_Q0)
+            v0 = T.(COLLISION_V0)
+            ans = VariationalFTTAnsatz(q0, v0; nq = 12, inertia = T(1e-4))
+            model = vftt_model(prob, ans)
+            stepper = vftt_stepper(model, h, length(q0))
+            p0 = vftt_mass_matrix(prob, ans, q0) * v0
+            g0 = q0 .+ h .* v0
+            fill!(stepper.x, T(42))
+            fill!(stepper.solver_u, T(43))
+            fill!(stepper.solver_p.q_n, T(44))
+            fill!(stepper.solver_p.p_n, T(45))
+            @test_throws r"^DimensionMismatch: vftt_step!: q_n has length 9, expected 10$" vftt_step!(
+                stepper, q0[1:9], p0, g0)
+            @test_throws r"^DimensionMismatch: vftt_step!: p_n has length 9, expected 10$" vftt_step!(
+                stepper, q0, p0[1:9], g0)
+            @test_throws r"^DimensionMismatch: vftt_step!: guess has length 9, expected 10$" vftt_step!(
+                stepper, q0, p0, g0[1:9])
+            offset_err = r"^ArgumentError: offset arrays are not supported"
+            @test_throws offset_err vftt_step!(
+                stepper, ZeroBasedVFTTVec(copy(q0)), p0, g0)
+            @test_throws offset_err vftt_step!(
+                stepper, q0, ZeroBasedVFTTVec(copy(p0)), g0)
+            @test_throws offset_err vftt_step!(
+                stepper, q0, p0, ZeroBasedVFTTVec(copy(g0)))
+            @test all(==(T(42)), stepper.x)
+            @test all(==(T(43)), stepper.solver_u)
+            @test all(==(T(44)), stepper.solver_p.q_n)
+            @test all(==(T(45)), stepper.solver_p.p_n)
+            if Base.JLOptions().check_bounds != 1
+                alloc_step(stp::S, qv::V, pv::V, gv::V) where {S, V} = (
+                    vftt_step!(stp, qv, pv, gv); @allocated vftt_step!(stp, qv, pv, gv))
+                @test alloc_step(stepper, q0, p0, g0) < (T === Float64 ? 200_000 : 120_000)
+            end
+        end
     end
 end
