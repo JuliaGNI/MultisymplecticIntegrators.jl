@@ -513,9 +513,9 @@ The cache block of a [`SpatialELMAnsatz`](@ref): the coefficient array `coeffs` 
 `tabulations`, the assembly tables of each component's basis; `output` and `trace`, each
 component's basis at the output grid and at the nodes of the space rule; the values and the slopes
 of the time functions at the top of the slab; the space interval, the boundary condition, whether
-the inflow end is the left one, `start`, the start time of the slab, and `sides`, the
-[`SideTable`](@ref) of the slab's side values at `[0; tnodes; 1]` in `T`, which has no column where
-the boundary condition carries no lift.
+the inflow end is the left one, `start`, the start time of the slab, `sides`, the [`SideTable`](@ref) of the slab's side values at
+`[0; tnodes; 1]` in `T` (which has no column where the boundary condition carries no lift), and
+sum-factorization scratch buffers `sf_val`, `sf_slp` (`qt × r`) and `wf_buf` (`qt × qx`).
 """
 struct SpatialELMSlab{ST, T, BC <: BoundaryCondition}
     coeffs::Array{ST, 3}
@@ -531,6 +531,9 @@ struct SpatialELMSlab{ST, T, BC <: BoundaryCondition}
     inflow_left::Bool
     start::Vector{T}
     sides::SideTable{T}
+    sf_val::Matrix{ST}
+    sf_slp::Matrix{ST}
+    wf_buf::Matrix{ST}
 end
 
 # The basis of component `d`: the first one, except under `InflowOutflow`, where component 1 takes the
@@ -601,6 +604,8 @@ function ansatz_data(a::SpatialELMAnsatz{T, BC}, problem::LagrangianPDEProblem,
     time = _time_tabulation(a)
     spaces = Dict(side => _space_tabulation(a, side) for side in unique(sides))
     coeffs = zeros(ST, nt, nx, D)
+    qt = nquadrature(time)
+    qx = length(a.nodes)
     p = _time_degree(a.time_scheme)
     slab = SpatialELMSlab{ST, T, BC}(
         coeffs, similar(coeffs), zeros(ST, nx, D),
@@ -610,7 +615,8 @@ function ansatz_data(a::SpatialELMAnsatz{T, BC}, problem::LagrangianPDEProblem,
         [_time_function(p, k, one(T))[1] for k in 1:nt],
         [_time_function(p, k, one(T))[2] for k in 1:nt],
         xspan(a), a.x_boundary, inflow, [timespan(problem)[1]],
-        SideTable{T}(time.node, elm_side_components(a.x_boundary, D)))
+        SideTable{T}(time.node, elm_side_components(a.x_boundary, D)),
+        zeros(ST, qt, nx), zeros(ST, qt, nx), zeros(ST, qt, qx))
     elm_tabulate_sides!(slab, problem)
     return slab
 end
@@ -636,22 +642,166 @@ end
 output_evaluation(s::SpatialELMSlab) = s.output
 trace_evaluation(s::SpatialELMSlab) = s.trace
 
-function slab_field!(
-        u::AbstractArray{ST, 3}, v::AbstractArray{ST, 3}, w::AbstractArray{ST, 3},
-        s::SpatialELMSlab{ST}, x::AbstractVector{ST}, bottom, nf::Integer,
-        h) where {ST}
-    scatter!(s.coeffs, x, bottom, nf)
-    for d in axes(s.coeffs, 3)
-        slab_values!(view(u, :, :, d:d), view(v, :, :, d:d), view(w, :, :, d:d),
-            view(s.coeffs, :, :, d:d), s.tabulations[d], h)
+function _elm_slab_field_blas!(u, v, w, coeffs, tab::SlabTabulation{T}, hh::T,
+        sf_val::Matrix{T}, sf_slp::Matrix{T}, d::Integer) where {T <:
+                                                                 Union{Float32, Float64}}
+    t, x = tab.time, tab.space
+    C = view(coeffs, :, :, d)
+    U = view(u, :, :, d)
+    V = view(v, :, :, d)
+    W = view(w, :, :, d)
+    mul!(sf_val, t.value, C)
+    mul!(sf_slp, t.slope, C)
+    mul!(U, sf_val, transpose(x.value))
+    mul!(V, sf_slp, transpose(x.value))
+    for i in axes(V, 2), q in axes(V, 1)
+
+        V[q, i] /= hh
+    end
+    mul!(W, sf_val, transpose(x.slope))
+    return nothing
+end
+
+function _elm_slab_field_generic!(u, v, w, coeffs, tab::SlabTabulation, hh::ST,
+        sf_val::Matrix{ST}, sf_slp::Matrix{ST}, d::Integer) where {ST}
+    t, x = tab.time, tab.space
+    qt, nt = size(t.value)
+    qx, r = size(x.value)
+    for j in 1:r
+        for q in 1:qt
+            sv = zero(ST)
+            ss = zero(ST)
+            for k in 1:nt
+                c = coeffs[k, j, d]
+                sv += c * t.value[q, k]
+                ss += c * t.slope[q, k]
+            end
+            sf_val[q, j] = sv
+            sf_slp[q, j] = ss
+        end
+    end
+    for i in 1:qx
+        for q in 1:qt
+            u[q, i, d] = zero(ST)
+            v[q, i, d] = zero(ST)
+            w[q, i, d] = zero(ST)
+        end
+        for j in 1:r
+            ψ = x.value[i, j]
+            ψ′ = x.slope[i, j]
+            for q in 1:qt
+                sv = sf_val[q, j]
+                u[q, i, d] += sv * ψ
+                v[q, i, d] += sf_slp[q, j] * ψ
+                w[q, i, d] += sv * ψ′
+            end
+        end
+        for q in 1:qt
+            v[q, i, d] /= hh
+        end
     end
     return nothing
 end
 
-function slab_weak_form!(s::SpatialELMSlab, ∂u, ∂v, ∂w, h)
-    for d in axes(s.residual, 3)
-        interior_weak_form!(view(s.residual, :, :, d:d), view(∂u, :, :, d:d),
-            view(∂v, :, :, d:d), view(∂w, :, :, d:d), s.tabulations[d], h)
+function slab_field!(
+        u::AbstractArray{ST, 3}, v::AbstractArray{ST, 3}, w::AbstractArray{ST, 3},
+        s::SpatialELMSlab{ST, T}, x::AbstractVector{ST}, bottom, nf::Integer,
+        h) where {ST, T}
+    scatter!(s.coeffs, x, bottom, nf)
+    hh = convert(ST, h)
+    if ST <: Union{Float32, Float64} && T === ST &&
+       u isa StridedArray{ST, 3} && v isa StridedArray{ST, 3} && w isa StridedArray{ST, 3}
+        for d in axes(s.coeffs, 3)
+            _elm_slab_field_blas!(u, v, w, s.coeffs, s.tabulations[d], hh,
+                s.sf_val, s.sf_slp, d)
+        end
+    else
+        for d in axes(s.coeffs, 3)
+            _elm_slab_field_generic!(u, v, w, s.coeffs, s.tabulations[d], hh,
+                s.sf_val, s.sf_slp, d)
+        end
+    end
+    return nothing
+end
+
+function _elm_slab_weak_form_blas!(residual, ∂u, ∂v, ∂w, tab::SlabTabulation{T}, hh::T,
+        sf_val::Matrix{T}, sf_slp::Matrix{T}, wf_buf::Matrix{T},
+        d::Integer) where {T <: Union{Float32, Float64}}
+    t, x = tab.time, tab.space
+    qt = nquadrature(t)
+    qx = nquadrature(x)
+    for i in 1:qx
+        wx = x.weight[i]
+        for q in 1:qt
+            wf_buf[q, i] = hh * (t.weight[q] * wx) * ∂u[q, i, d]
+        end
+    end
+    mul!(sf_val, wf_buf, x.value)
+    for i in 1:qx
+        wx = x.weight[i]
+        for q in 1:qt
+            wf_buf[q, i] = hh * (t.weight[q] * wx) * ∂w[q, i, d]
+        end
+    end
+    mul!(sf_val, wf_buf, x.slope, one(T), one(T))
+    for i in 1:qx
+        wx = x.weight[i]
+        for q in 1:qt
+            wf_buf[q, i] = (t.weight[q] * wx) * ∂v[q, i, d]
+        end
+    end
+    mul!(sf_slp, wf_buf, x.value)
+    R = view(residual, :, :, d)
+    mul!(R, transpose(t.value), sf_val)
+    mul!(R, transpose(t.slope), sf_slp, one(T), one(T))
+    return nothing
+end
+
+function _elm_slab_weak_form_generic!(residual, ∂u, ∂v, ∂w, tab::SlabTabulation, hh::ST,
+        sf_val::Matrix{ST}, sf_slp::Matrix{ST}, d::Integer) where {ST}
+    t, x = tab.time, tab.space
+    qt, nt = size(t.value)
+    qx, r = size(x.value)
+    fill!(sf_val, zero(ST))
+    fill!(sf_slp, zero(ST))
+    for i in 1:qx
+        wx = convert(ST, x.weight[i])
+        for j in 1:r
+            wψ = wx * x.value[i, j]
+            wψ′ = wx * x.slope[i, j]
+            hwψ = hh * wψ
+            hwψ′ = hh * wψ′
+            for q in 1:qt
+                sf_val[q, j] += hwψ * ∂u[q, i, d] + hwψ′ * ∂w[q, i, d]
+                sf_slp[q, j] += wψ * ∂v[q, i, d]
+            end
+        end
+    end
+    for j in 1:r
+        for k in 1:nt
+            acc = zero(ST)
+            for q in 1:qt
+                acc += t.weight[q] * (sf_val[q, j] * t.value[q, k] +
+                        sf_slp[q, j] * t.slope[q, k])
+            end
+            residual[k, j, d] = acc
+        end
+    end
+    return nothing
+end
+
+function slab_weak_form!(s::SpatialELMSlab{ST, T}, ∂u, ∂v, ∂w, h) where {ST, T}
+    hh = convert(ST, h)
+    if ST <: Union{Float32, Float64} && T === ST
+        for d in axes(s.residual, 3)
+            _elm_slab_weak_form_blas!(s.residual, ∂u, ∂v, ∂w, s.tabulations[d], hh,
+                s.sf_val, s.sf_slp, s.wf_buf, d)
+        end
+    else
+        for d in axes(s.residual, 3)
+            _elm_slab_weak_form_generic!(s.residual, ∂u, ∂v, ∂w, s.tabulations[d], hh,
+                s.sf_val, s.sf_slp, d)
+        end
     end
     return nothing
 end

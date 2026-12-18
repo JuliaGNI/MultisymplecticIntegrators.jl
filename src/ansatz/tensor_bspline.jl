@@ -246,7 +246,8 @@ quadrature, which the ansatz owns. `output` and `trace` evaluate the space basis
 and at the nodes of the space quadrature. `top_derivatives[a, k + 1]` is the `k`-th derivative of
 the time function `a` at the top of the slab, for `k` from 0 to the time degree, and
 `top_expansion`, of size `(Nx, D, degree + 1)`, the buffer that the extrapolation of the previous
-slab expands the top time cell into.
+slab expands the top time cell into. `sf_val` and `sf_slp` are `(qt × Nx)` sum-factorization
+scratch matrices reused by [`slab_values!`](@ref) and [`interior_weak_form!`](@ref).
 """
 struct TensorBSplineSlab{ST, T}
     coeffs::Array{ST, 3}
@@ -257,6 +258,20 @@ struct TensorBSplineSlab{ST, T}
     trace::PointEvaluation{T}
     top_derivatives::Matrix{T}
     top_expansion::Array{ST, 3}
+    sf_val::Matrix{ST}
+    sf_slp::Matrix{ST}
+end
+
+function TensorBSplineSlab{ST, T}(
+        coeffs::Array{ST, 3}, residual::Array{ST, 3}, top::Matrix{ST},
+        tabulation::SlabTabulation{T}, output::PointEvaluation{T},
+        trace::PointEvaluation{T}, top_derivatives::Matrix{T},
+        top_expansion::Array{ST, 3}) where {ST, T}
+    qt = nquadrature(tabulation.time)
+    nx = size(coeffs, 2)
+    return TensorBSplineSlab{ST, T}(
+        coeffs, residual, top, tabulation, output, trace, top_derivatives,
+        top_expansion, zeros(ST, qt, nx), zeros(ST, qt, nx))
 end
 
 """
@@ -271,13 +286,16 @@ function ansatz_data(a::TensorBSplineAnsatz{T}, problem::LagrangianPDEProblem,
     coeffs = zeros(ST, nt, nx, components(problem))
     xb = space_basis(a)
     tb = time_basis(a)
+    tab = SlabTabulation(quadrature(a))
+    qt = nquadrature(tab.time)
     order = degree(tb)
     return TensorBSplineSlab{ST, T}(
         coeffs, similar(coeffs), zeros(ST, nx, components(problem)),
-        SlabTabulation(quadrature(a)), PointEvaluation(xb, xgrid(problem)),
+        tab, PointEvaluation(xb, xgrid(problem)),
         PointEvaluation(xb, space_quadrature_nodes(a)),
         [evaluate(tb, j, one(T), k) for j in 1:nt, k in 0:order],
-        zeros(ST, nx, components(problem), order + 1))
+        zeros(ST, nx, components(problem), order + 1),
+        zeros(ST, qt, nx), zeros(ST, qt, nx))
 end
 
 """
@@ -334,13 +352,13 @@ function slab_field!(
         s::TensorBSplineSlab{ST}, x::AbstractVector{ST}, bottom, nf::Integer,
         h) where {ST}
     scatter!(s.coeffs, x, bottom, nf)
-    slab_values!(u, v, w, s.coeffs, s.tabulation, h)
+    slab_values!(u, v, w, s.coeffs, s.tabulation, h, s.sf_val, s.sf_slp)
     return nothing
 end
 
 """The interior weak form of the density's derivatives `∂u`, `∂v`, `∂w`, into the block."""
 function slab_weak_form!(s::TensorBSplineSlab, ∂u, ∂v, ∂w, h)
-    interior_weak_form!(s.residual, ∂u, ∂v, ∂w, s.tabulation, h)
+    interior_weak_form!(s.residual, ∂u, ∂v, ∂w, s.tabulation, h, s.sf_val, s.sf_slp)
     return nothing
 end
 
