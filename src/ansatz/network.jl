@@ -46,7 +46,8 @@ of `SymbolicNeuralNetworks` cannot reach raises that package's own error, which 
 ansatz = NetworkAnsatz(S = 10, xspan = (0.0, 1.0), ncells = (2, 5), degree = 3)
 ```
 """
-struct NetworkAnsatz{T, C, FT, JT, TB <: TensorBSplineAnsatz{T}, Q} <: SpaceTimeAnsatz
+struct NetworkAnsatz{T, C, FT, JT, VT, VJT, TB <: TensorBSplineAnsatz{T}, Q} <:
+       SpaceTimeAnsatz
     chain::C
     xspan::NTuple{2, T}
     mode::Symbol
@@ -54,6 +55,8 @@ struct NetworkAnsatz{T, C, FT, JT, TB <: TensorBSplineAnsatz{T}, Q} <: SpaceTime
     quadrature::Q
     field::FT
     gradient::JT
+    value::VT
+    value_gradient::VJT
     S::Int
     D::Int
     np::Int
@@ -86,9 +89,11 @@ function NetworkAnsatz(; S::Integer, activation = tanh, mode::Symbol = :all, xsp
     free = mode === :all ? n : length(last_layer)
     start = mode === :all ? 1 : Base.first(last_layer)
     field, gradient = network_kernels(Int(S), Int(D), activation)
-    return NetworkAnsatz{T, typeof(chain), typeof(field), typeof(gradient), typeof(trace),
-        typeof(q)}(chain, xsp, mode, trace, q, field, gradient, Int(S), Int(D), n,
-        free, start)
+    value, value_gradient = network_value_kernels(Int(S), Int(D), activation)
+    return NetworkAnsatz{T, typeof(chain), typeof(field), typeof(gradient),
+        typeof(value), typeof(value_gradient), typeof(trace), typeof(q)}(
+        chain, xsp, mode, trace, q, field, gradient, value, value_gradient,
+        Int(S), Int(D), n, free, start)
 end
 
 # The degree of the trace basis in its time direction, which is the one the rule's order follows.
@@ -151,6 +156,40 @@ function network_kernels(S::Int, D::Int, activation)
     return lock(NETWORK_KERNELS) do kernels
         get!(kernels, (S, D, activation)) do
             network_functions(SymbolicNeuralNetwork(network_chain(S, D, activation)), D)
+        end
+    end
+end
+
+"""
+    network_value_functions(symbolic, D)
+
+The two executable functions of a network of `D` outputs for the field value alone, generated once
+from its symbolic expression: `value(input, parameters)` returns the `D` field components `u`, and
+`value_gradient(input, parameters)` their `D × NP` parameter derivative `∂u/∂θ`.
+"""
+function network_value_functions(symbolic::SymbolicNeuralNetwork, D::Integer)
+    components = symbolic.model(symbolic.input, params(symbolic))
+    equations = [components[d] for d in 1:D]
+    return (build_flat_function(equations, symbolic),
+        build_flat_function(flat_parameter_gradient(equations, symbolic), symbolic))
+end
+
+# Value-only kernels cached per architecture `(S, D, activation)`, separate from
+# `NETWORK_KERNELS` so callers needing only `(u, ∂u/∂θ)` avoid computing `∂_{t̂}u`, `∂ₓu` and their
+# parameter derivatives.
+const NETWORK_VALUE_KERNELS = Base.Lockable(Dict{Tuple{Int, Int, Any}, Tuple{Any, Any}}())
+
+"""
+    network_value_kernels(S, D, activation)
+
+The `value` and `value_gradient` of [`network_value_functions`](@ref) for the network of `S`
+hidden units and `D` outputs, built once per process for each architecture `(S, D, activation)`
+and shared by every [`NetworkAnsatz`](@ref) of that architecture.
+"""
+function network_value_kernels(S::Int, D::Int, activation)
+    return lock(NETWORK_VALUE_KERNELS) do kernels
+        get!(kernels, (S, D, activation)) do
+            network_value_functions(SymbolicNeuralNetwork(network_chain(S, D, activation)), D)
         end
     end
 end
@@ -325,10 +364,10 @@ The fit draws no point and evaluates no target: both are the sample's. It takes 
 where the free entries of `w` are all zero — a `tanh` network is stationary at the zero parameters
 every block begins with — and the parameters it is given anywhere else, so a `:last_layer` fit
 leaves the block's hidden layer untouched either way. The gradient is the derivative of the field
-with respect to each free parameter, which the block's `gradient` holds at every point it evaluates,
-so the descent needs no differentiation of its own. The batch gradient is allocated once, before the
-epoch loop, and each point is evaluated into the block's own scratch, so no epoch and no batch
-allocates.
+with respect to each free parameter, which the block's `value_gradient` holds at every point it
+evaluates, so the descent needs no differentiation of its own. The batch gradient is allocated
+once, before the epoch loop, and each point is evaluated into the block's own scratch, so no epoch
+and no batch allocates.
 
 The free parameters alone are written, and they are written into the block as well as into `w`, so
 that the evaluation of every point reads the parameters the descent has reached; a parameter the
@@ -359,11 +398,11 @@ function fit!(w::AbstractVector{ST}, method::PINNTraining, ansatz::NetworkAnsatz
             last = min(first + method.batch - 1, n)
             fill!(gradient, zero(ST))
             for i in first:last
-                evaluate_at!(s, points[i, 1], points[i, 2])
+                evaluate_value_gradient_at!(s, points[i, 1], points[i, 2])
                 for d in 1:D
-                    misfit = s.values[d] - values[i, d]
+                    misfit = s.value_buf[d] - values[i, d]
                     for k in 1:nf
-                        gradient[k] += misfit * s.gradient[d, lo + k - 1]
+                        gradient[k] += misfit * s.value_gradient[d, lo + k - 1]
                     end
                 end
             end
@@ -488,7 +527,7 @@ function target_point!(values::AbstractVector{ST}, ::PreviousSlab,
         return target_point!(values, InitialCondition(), c, ansatz, problem, sol, t̂, x)
     end
     s = c.ansatz
-    evaluate_at!(s, one(ST), convert(ST, x))
+    evaluate_field_at!(s, one(ST), convert(ST, x))
     for d in eachindex(values)
         values[d] = s.values[d] + convert(ST, t̂) * s.values[ansatz.D + d]
     end
@@ -533,11 +572,13 @@ coupling's rows read them. `tabulation` is the ansatz's own rule and `trace_tabu
 basis', which the coupling's tables are built on; `output` and `trace` are the two point sets the
 core evaluates the top of the slab at, and `fit` the workspace of the greedy fit.
 
-`values` and `gradient` are the scratch of one evaluation — the `3D` values of the field, its two
-derivatives and their parameter derivative — `input` its two-entry argument, and `parameter_set`
-the parameters laid out as the network's kernels read them, as views into `params`, so that every
-evaluation reads the parameters of the last write into `params`. `train` is the workspace of the
-[`TrainedHiddenLayer`](@ref) fit, which trains the hidden layer in place.
+`values` and `gradient` are the scratch of one full evaluation — the `3D` values of the field, its
+two derivatives and their parameter derivative — while `value_buf` and `value_gradient` hold the
+`D` field values and their `D × np` parameter derivative for value-only evaluations. `input` is the
+two-entry argument, and `parameter_set` the parameters laid out as the network's kernels read them,
+as views into `params`, so that every evaluation reads the parameters of the last write into
+`params`. `train` is the workspace of the [`TrainedHiddenLayer`](@ref) fit, which trains the hidden
+layer in place.
 """
 struct NetworkSlab{ST, T, A <: NetworkAnsatz{T}, P}
     ansatz::A
@@ -567,6 +608,8 @@ struct NetworkSlab{ST, T, A <: NetworkAnsatz{T}, P}
     input::Vector{ST}
     values::Vector{ST}
     gradient::Matrix{ST}
+    value_buf::Vector{ST}
+    value_gradient::Matrix{ST}
     parameter_set::P
     fit::NetworkFit{ST}
     train::TrainedFit{ST}
@@ -599,8 +642,8 @@ function ansatz_data(a::NetworkAnsatz{T}, problem::LagrangianPDEProblem,
         tabulation, trace_tabulation,
         NetworkPoints(collect(T, xgrid(problem))),
         NetworkPoints(collect(T, trace_tabulation.space.node)),
-        zeros(ST, 2), zeros(ST, 3D), zeros(ST, 3D, a.np), ps, NetworkFit(ST),
-        TrainedFit(ST))
+        zeros(ST, 2), zeros(ST, 3D), zeros(ST, 3D, a.np), zeros(ST, D),
+        zeros(ST, D, a.np), ps, NetworkFit(ST), TrainedFit(ST))
 end
 
 """
@@ -636,6 +679,36 @@ scratch, without allocating.
     s.input[2] = x
     flat_kernel!(a.field)(s.values, s.input, s.parameter_set, 1)
     flat_kernel!(a.gradient)(s.gradient, s.input, s.parameter_set, 1)
+    return nothing
+end
+
+"""
+    evaluate_field_at!(slab, t̂, x)
+
+Evaluate the field and its two derivatives (`[u; ∂_{t̂}u; ∂ₓu]`) at one point into the block's
+`values` scratch without evaluating the parameter gradient or allocating.
+"""
+@inline function evaluate_field_at!(s::NetworkSlab, t̂, x)
+    a = s.ansatz
+    s.input[1] = t̂
+    s.input[2] = x
+    flat_kernel!(a.field)(s.values, s.input, s.parameter_set, 1)
+    return nothing
+end
+
+"""
+    evaluate_value_gradient_at!(slab, t̂, x)
+
+Evaluate the field `u` and its parameter derivative `∂u/∂θ` at one point into the block's
+`value_buf` and `value_gradient` scratch without evaluating spatial or temporal derivatives or
+allocating.
+"""
+@inline function evaluate_value_gradient_at!(s::NetworkSlab, t̂, x)
+    a = s.ansatz
+    s.input[1] = t̂
+    s.input[2] = x
+    flat_kernel!(a.value)(s.value_buf, s.input, s.parameter_set, 1)
+    flat_kernel!(a.value_gradient)(s.value_gradient, s.input, s.parameter_set, 1)
     return nothing
 end
 
@@ -690,11 +763,11 @@ function edge!(u::AbstractMatrix{ST}, J::AbstractArray{ST, 3}, s::NetworkSlab{ST
     a = s.ansatz
     D, nf = a.D, a.nfree
     for (r, (t̂, x)) in enumerate(zip(times, spaces))
-        evaluate_at!(s, convert(ST, t̂), convert(ST, x))
+        evaluate_value_gradient_at!(s, convert(ST, t̂), convert(ST, x))
         for d in 1:D
-            u[r, d] = s.values[d]
+            u[r, d] = s.value_buf[d]
             for k in 1:nf
-                J[r, d, k] = s.gradient[d, a.first_free + k - 1]
+                J[r, d, k] = s.value_gradient[d, a.first_free + k - 1]
             end
         end
     end
@@ -764,7 +837,7 @@ function top_values!(u::AbstractMatrix{ST}, v::AbstractMatrix{ST}, w::AbstractMa
     fill!(v, zero(ST))
     fill!(w, zero(ST))
     for i in eachindex(evaluation.points)
-        evaluate_at!(s, one(ST), convert(ST, evaluation.points[i]))
+        evaluate_field_at!(s, one(ST), convert(ST, evaluation.points[i]))
         for d in 1:D
             u[i, d] = s.values[d]
             v[i, d] = s.values[D + d] * inv_hh
@@ -879,7 +952,7 @@ function evaluate!(sample::AbstractArray{ST, 3}, ::PreviousSlab,
     s = c.ansatz
     D = size(sample, 3)
     for r in axes(sample, 2)
-        evaluate_at!(s, one(ST), s.tabulation.space.node[r])
+        evaluate_field_at!(s, one(ST), s.tabulation.space.node[r])
         for d in 1:D, q in axes(sample, 1)
 
             t̂ = convert(ST, s.tabulation.time.node[q])

@@ -183,16 +183,16 @@ function misfit_gradient!(f::TrainedFit{ST}, w::AbstractVector{ST}, nh::Integer,
     D = size(f.values, 2)
     total = zero(ST)
     for k in axes(f.points, 2)
-        evaluate_at!(s, f.points[1, k], f.points[2, k])
+        evaluate_value_gradient_at!(s, f.points[1, k], f.points[2, k])
         ω = f.measure[k]
         for d in 1:D
-            u = s.values[d]
+            u = s.value_buf[d]
             f.values[k, d] = u
             diff = u - f.target[k, d]
             total += ω * abs2(diff)
             ζ = 2 * ω * diff
             for θ in 1:nh
-                f.gradient[θ] += ζ * s.gradient[d, θ]
+                f.gradient[θ] += ζ * s.value_gradient[d, θ]
             end
         end
     end
