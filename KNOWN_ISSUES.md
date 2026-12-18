@@ -1277,3 +1277,17 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   dense `AutoForwardDiff()`.
 - kind: found late
 - found: 2026-12-18, the critic
+
+### K199 · The order window `3.8 ≤ o ≤ 4.2` of the rotating-wave test of `TangentBubbleMethod` is not derived from its error source and passes a real h² defect.
+
+- location: `test/ansatz/tangent_bubble.jl` `@test all(o -> 3.8 ≤ o ≤ 4.2, orders)`
+- evidence: the testset bounds each observed order of the steps `h = 0.05`, `0.025` and `0.0125`
+  by a fixed window, with no derivation from the h² term of the error of a symmetric
+  fourth-order method or from the error of the exact solution it compares against. A global
+  error `h⁴ + 2e-5 h²`, an h² defect, gives the observed orders `3.966` and `3.872` on these
+  steps, which the window passes. The RK4 testset of the same file checks the data-derived
+  shrinking `|p₂ − 4 − (p₁ − 4)/4| ≤ 2r/ln 2 + |x̂| |p₁ − 4|/4` of the h² model
+  (`scripts/order_deviation_model.jl`); the rotating wave has an exact solution, so the same
+  check applies there with the reference term replaced by the round-off of the error norm.
+- kind: missing test
+- found: #153
