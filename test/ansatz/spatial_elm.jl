@@ -897,6 +897,32 @@ end
             v_bf = zeros(BigFloat, qt, qx, D)
             w_bf = zeros(BigFloat, qt, qx, D)
             M.slab_field!(u_bf, v_bf, w_bf, s_bf, x_bf, bot_bf, nf, h_bf)
+            u_ref_bf = zeros(BigFloat, qt, qx, D)
+            v_ref_bf = zeros(BigFloat, qt, qx, D)
+            w_ref_bf = zeros(BigFloat, qt, qx, D)
+            for d in 1:D
+                td, xd = s_bf.tabulations[d].time, s_bf.tabulations[d].space
+                for q in 1:qt, i in 1:qx
+
+                    val, vel, grad = zero(BigFloat), zero(BigFloat), zero(BigFloat)
+                    for k in 1:nt, j in 1:r
+
+                        cv = s_bf.coeffs[k, j, d]
+                        val += cv * BigFloat(td.value[q, k]) * BigFloat(xd.value[i, j])
+                        vel += cv * BigFloat(td.slope[q, k]) * BigFloat(xd.value[i, j])
+                        grad += cv * BigFloat(td.value[q, k]) * BigFloat(xd.slope[i, j])
+                    end
+                    u_ref_bf[q, i, d] = val
+                    v_ref_bf[q, i, d] = vel / h_bf
+                    w_ref_bf[q, i, d] = grad
+                end
+            end
+            @test maximum(abs, u_bf .- u_ref_bf) ≤
+                  32 * eps(BigFloat) * max(one(BigFloat), maximum(abs, u_ref_bf))
+            @test maximum(abs, v_bf .- v_ref_bf) ≤
+                  32 * eps(BigFloat) * max(one(BigFloat), maximum(abs, v_ref_bf))
+            @test maximum(abs, w_bf .- w_ref_bf) ≤
+                  32 * eps(BigFloat) * max(one(BigFloat), maximum(abs, w_ref_bf))
             du_bf = BigFloat[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:D]
             dv_bf = BigFloat[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:D]
             dw_bf = BigFloat[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:D]

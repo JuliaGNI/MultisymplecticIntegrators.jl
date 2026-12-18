@@ -61,6 +61,15 @@ function SlabTabulation(q::TensorProductQuadrature{T, 2}) where {T}
     return SlabTabulation{T}(AxisTabulation(rules[1]), AxisTabulation(rules[2]))
 end
 
+function _matrices_alias(A::AbstractMatrix, B::AbstractMatrix)
+    A === B && return true
+    pA, pB = parent(A), parent(B)
+    pA === pB || return false
+    idxA, idxB = parentindices(A), parentindices(B)
+    length(idxA) == length(idxB) || return true
+    return !any(k -> isdisjoint(idxA[k], idxB[k]), eachindex(idxA))
+end
+
 """
     slab_values!(u, v, w, coeffs, tabulation, h)
     slab_values!(u, v, w, coeffs, tabulation, h, sf_val, sf_slp)
@@ -81,10 +90,13 @@ function slab_values!(
     qx = nquadrature(x)
     nx = size(coeffs, 2)
     D = size(coeffs, 3)
+    Base.require_one_based_indexing(sf_val, sf_slp)
     size(sf_val) == (qt, nx) ||
         throw(DimensionMismatch("sf_val has size $(size(sf_val)), expected ($qt, $nx)"))
     size(sf_slp) == (qt, nx) ||
         throw(DimensionMismatch("sf_slp has size $(size(sf_slp)), expected ($qt, $nx)"))
+    _matrices_alias(sf_val, sf_slp) &&
+        throw(ArgumentError("slab_values!: sf_val and sf_slp must not alias"))
     hh = convert(ST, h)
     for d in 1:D
         # Stage 1: contract time into (qt × nx) scratch buffers
@@ -250,10 +262,13 @@ function interior_weak_form!(residual::AbstractArray{ST, 3}, ∂u::AbstractArray
     qt = nquadrature(t)
     qx = nquadrature(x)
     nx = size(residual, 2)
+    Base.require_one_based_indexing(sf_val, sf_slp)
     size(sf_val) == (qt, nx) ||
         throw(DimensionMismatch("sf_val has size $(size(sf_val)), expected ($qt, $nx)"))
     size(sf_slp) == (qt, nx) ||
         throw(DimensionMismatch("sf_slp has size $(size(sf_slp)), expected ($qt, $nx)"))
+    _matrices_alias(sf_val, sf_slp) &&
+        throw(ArgumentError("interior_weak_form!: sf_val and sf_slp must not alias"))
     hh = convert(ST, h)
     fill!(residual, zero(ST))
     for d in axes(residual, 3)

@@ -1625,17 +1625,17 @@ keeping.
 
 - **Sum-factorized slab assembly across `weak_form.jl`, `TensorBSplineSlab`, `CoMovingSplineSlab`,
   and `SpatialELMSlab`, and precomputed sparse coupling operators in `weak_multipliers.jl`
-  (updates K83).**
+  (updates K83; records K198).**
   - `slab_values!` and `interior_weak_form!` in `src/core/weak_form.jl` gain 8-argument
     sum-factorized methods taking preallocated `(qt × Nx)` `ST`-typed scratch matrices `sf_val`
-    and `sf_slp`, contracting time and space in two `O(qt nx wt + qt qx wx)` stages with stride-1
-    inner loops in `q` instead of one `O(qt qx wt wx)` 4-nested loop. The existing 6-argument
-    methods stay intact and delegate to the 8-argument methods. `TensorBSplineSlab{ST, T}` stores
-    `sf_val` and `sf_slp` (keeping an 8-argument compatibility constructor) and wires `slab_field!`
-    and `slab_weak_form!` to them.
-  - `CoMovingSplineSlab{ST, T, XB}` stores `sf_val` and `sf_slp` and evaluates `slab_field!` and
-    `slab_weak_form!` (including the collective shift residual `residual_s`) via two-stage
-    sum-factorization.
+    and `sf_slp` (guarded for size, 1-based indexing, and non-aliasing), contracting time and space
+    in two `O(qt nx wt + qt qx wx)` stages with stride-1 inner loops in `q` instead of one
+    `O(qt qx wt wx)` 4-nested loop. The existing 6-argument methods stay intact and delegate to the
+    8-argument methods. `TensorBSplineSlab{ST, T}` stores `sf_val` and `sf_slp` (keeping an
+    8-argument compatibility constructor) and wires `slab_field!` and `slab_weak_form!` to them.
+  - `CoMovingSplineSlab{ST, T, XB}` stores `sf_val` and `sf_slp`, delegating `slab_field!` to
+    8-argument `slab_values!` with the shift slope adjustment and evaluating `slab_weak_form!`
+    (including the collective shift residual `residual_s`) via two-stage sum-factorization.
   - `SpatialELMSlab{ST, T, BC}` stores `sf_val`, `sf_slp`, and `wf_buf`, dispatching dense spatial
     and time contractions in `slab_field!` and `slab_weak_form!` to allocation-free BLAS `mul!`
     when `ST <: Union{Float32, Float64} && T === ST` and to allocation-free generic sum-factorized
@@ -1643,14 +1643,19 @@ keeping.
     `InflowOutflow` basis selection (`s.tabulations[d]`).
   - `MultiplierWork{ST}` in `src/couplings/weak_multipliers.jl` precomputes sparse coupling
     matrices `space_coupling::SparseMatrixCSC{ST, Int}` (`O(p nx)` nonzeros for
-    `BSplineMultiplier`) and `time_coupling::SparseMatrixCSC{ST, Int}`, static boundary support
-    index lists (`left_space_idx`, `right_space_idx`) built from raw `T`-typed basis values before
-    conversion to `ST`, and per-slab projected targets `target_proj` and `boundary_target_proj`
-    (refreshed in `slab_bottom!` and copied in `copy_coupling_data!`) while keeping
+    `BSplineMultiplier`) and `time_coupling::SparseMatrixCSC{ST, Int}` (keeping the `!iszero`
+    sparsity pattern from basis type `T` and evaluating kept nonzeros in `ST` arithmetic when
+    `ST !== T` so `RunningError{T}` quadrature and `V \ I` bounds are preserved), static boundary
+    support index lists (`left_space_idx`, `right_space_idx`) built from raw `T`-typed basis values
+    before conversion to `ST`, quadrature weights `space_weights` and `time_weights`, and per-slab
+    projected targets `target_proj` and `boundary_target_proj` (refreshed in `slab_bottom!`; copied
+    directly in `copy_coupling_data!` when `ST1 === ST2` or `ST1 <: ForwardDiff.Dual{<:Any, ST2}`,
+    and re-projected in `ST1` from `target`/`boundary_target` otherwise) while keeping
     `fieldcount(MultiplierData) == 12`, `w.target`, `w.boundary_target`, and `SymbolicAnsatz`
     intact. `coupling_term!`, `bottom_multiplier!`, and `end_coefficients!` for
     `TensorBSplineAnsatz` replace dense per-residual quadrature loops (`basis_load!` and
     `trace_constraint!`) with allocation-free CSC matvecs and static boundary index loops.
+  - `test/Project.toml` declares `SparseArrays` in `[deps]`.
   - Warm `residual!` allocates `0 B` in `Float32` and `Float64` across `TensorBSplineAnsatz`
     (`CoefficientRestriction`, `WeakInitialCondition`, `WeakInitialAndBoundaryConditions`),
     `CoMovingSplineAnsatz`, and `SpatialELMAnsatz` (cold process, `--check-bounds=auto`,

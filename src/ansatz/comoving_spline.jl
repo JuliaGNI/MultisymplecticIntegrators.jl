@@ -433,12 +433,8 @@ function slab_field!(
     t = s.tabulation.time
     xtab = s.tabulation.space
     hh = convert(ST, h)
-    nx = size(s.coeffs, 2)
-    D = size(s.coeffs, 3)
     qt = nquadrature(t)
     qx = nquadrature(xtab)
-    sf_val = s.sf_val
-    sf_slp = s.sf_slp
     for q in 1:qt
         sp = zero(ST)
         for k in axes(t.index, 2)
@@ -448,48 +444,11 @@ function slab_field!(
         end
         s.s_prime[q] = sp
     end
-    for d in 1:D
-        # Stage 1: contract time into (qt × nx) scratch buffers
-        for j in 1:nx
-            for q in 1:qt
-                sf_val[q, j] = zero(ST)
-                sf_slp[q, j] = zero(ST)
-            end
-            for k in axes(t.index, 2)
-                for q in 1:qt
-                    ik = t.index[q, k]
-                    ik == 0 && continue
-                    c = s.coeffs[ik, j, d]
-                    sf_val[q, j] += c * t.value[q, k]
-                    sf_slp[q, j] += c * t.slope[q, k]
-                end
-            end
-        end
-        # Stage 2: contract space with stride-1 inner loop in q
-        for r in 1:qx
-            for q in 1:qt
-                u[q, r, d] = zero(ST)
-                v[q, r, d] = zero(ST)
-                w[q, r, d] = zero(ST)
-            end
-            for l in axes(xtab.index, 2)
-                jl = xtab.index[r, l]
-                jl == 0 && continue
-                ψ = xtab.value[r, l]
-                ψ′ = xtab.slope[r, l]
-                for q in 1:qt
-                    sv = sf_val[q, jl]
-                    u[q, r, d] += sv * ψ
-                    v[q, r, d] += sf_slp[q, jl] * ψ
-                    w[q, r, d] += sv * ψ′
-                end
-            end
-            for q in 1:qt
-                grad = w[q, r, d]
-                v[q, r, d] = v[q, r, d] / hh - (s.s_prime[q] / hh) * grad
-                s.w_slab[q, r, d] = grad
-            end
-        end
+    slab_values!(u, v, w, s.coeffs, s.tabulation, hh, s.sf_val, s.sf_slp)
+    for d in axes(s.coeffs, 3), r in 1:qx, q in 1:qt
+        grad = w[q, r, d]
+        v[q, r, d] -= (s.s_prime[q] / hh) * grad
+        s.w_slab[q, r, d] = grad
     end
     return nothing
 end

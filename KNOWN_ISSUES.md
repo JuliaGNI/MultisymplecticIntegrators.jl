@@ -242,10 +242,10 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: docs
 - found: 2026-11-21
 
-### K83 · `src/couplings/weak_multipliers.jl` has 800 lines, against a target of about 350.
+### K83 · `src/couplings/weak_multipliers.jl` has 832 lines, against a target of about 350.
 
 - location: `src/couplings/weak_multipliers.jl`
-- evidence: `wc -l src/couplings/weak_multipliers.jl` prints `800`. The file holds
+- evidence: `wc -l src/couplings/weak_multipliers.jl` prints `832`. The file holds
   `WeakInitialCondition` and `WeakInitialAndBoundaryConditions`, and the audit of 2026-10-31 set
   its target at about 350 lines. It has methods for `TensorBSplineAnsatz`
   (`src/couplings/weak_multipliers.jl`
@@ -1276,3 +1276,20 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   dense `AutoForwardDiff()`.
 - kind: found late
 - found: 2026-12-18, the critic
+
+### K198 · `slab_values!` and `interior_weak_form!` do not check the full shapes, 1-based indexing or aliasing of their field and residual arrays.
+
+- location: `src/core/weak_form.jl` `throw(ArgumentError("slab_values!: sf_val and sf_slp must not alias"))`,
+  `src/core/weak_form.jl` `fill!(residual, zero(ST))`
+- evidence: both 6-argument and 8-argument `slab_values!` and `interior_weak_form!` validate the
+  sizes, 1-based indexing and non-aliasing of the scratch matrices `sf_val` and `sf_slp`, but do
+  not check the shapes or 1-based axes of `u`, `v`, `w`, `coeffs`, `residual`, `∂u`, `∂v` and `∂w`
+  or aliasing between `residual` and `∂u`/`∂v`/`∂w` before `fill!(residual, zero(ST))`. On
+  `TensorBSplineAnsatz(degree = 1, ncells = (1, 1), xspan = (0.0, 1.0), x_boundary = Free())`
+  (`qt = qx = nt = nx = 2`, `h = 0.1`, Julia 1.13.5): passing an oversized `(3, 2, 1)` output
+  `u_big` filled with `99.0` to `slab_values!` leaves `u_big[3, 1, 1] == 99.0` untouched without
+  throwing `DimensionMismatch`, and aliasing `residual === ∂u` in `interior_weak_form!` corrupts
+  the result by `maximum(abs, r_alias .- r_ref) = 0.08415` because `fill!(residual, zero(ST))`
+  zeroes `∂u` before reading it. Pre-existing on `origin/main` (`fbfea90`).
+- kind: defect
+- found: 2026-12-18, the critic (pre-existing on `origin/main` at `fbfea90`)

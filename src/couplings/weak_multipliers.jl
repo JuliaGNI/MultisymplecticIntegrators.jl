@@ -115,7 +115,7 @@ const MultiplierWork{ST} = @NamedTuple{
     lambda_bottom::Matrix{ST}, space_coupling::SparseMatrixCSC{ST, Int},
     time_coupling::SparseMatrixCSC{ST, Int}, target_proj::Matrix{ST},
     boundary_target_proj::Matrix{ST}, left_space_idx::Vector{Int},
-    right_space_idx::Vector{Int}}
+    right_space_idx::Vector{Int}, space_weights::Vector{ST}, time_weights::Vector{ST}}
 """The block of a weak-multiplier coupling `C` in the slab cache."""
 struct MultiplierData{ST, C <: MultiplierCoupling} <: CouplingData
     coupling::C
@@ -147,8 +147,10 @@ function coupling_data(c::MultiplierCoupling, a::TensorBSplineAnsatz{T},
     right_raw = T[evaluate(xb, i, xs[2]) for i in 1:nx]
     left_space_idx = findall(!iszero, left_raw)
     right_space_idx = findall(!iszero, right_raw)
-    space_coupling = _coupling_matrix(ST, b, xb, rules[2], sidx)
-    time_coupling = _coupling_matrix(ST, b, tb, rules[1], bidx)
+    space_weights = ST.(xw)
+    time_weights = ST.(tw)
+    space_coupling = _coupling_matrix(ST, b, xb, rules[2], sidx, λb, space_weights)
+    time_coupling = _coupling_matrix(ST, b, tb, rules[1], bidx, μb, time_weights)
     zm(m) = zeros(ST, m, D)
     traces = (bottom_test = ev(tb, nt, zero(T)), top_test = ev(tb, nt, one(T)),
         left_space = ST.(left_raw), right_space = ST.(right_raw),
@@ -161,7 +163,8 @@ function coupling_data(c::MultiplierCoupling, a::TensorBSplineAnsatz{T},
         lambda_bottom = zm(qx), space_coupling = space_coupling,
         time_coupling = time_coupling, target_proj = zm(nλ),
         boundary_target_proj = zm(2 * nμ), left_space_idx = left_space_idx,
-        right_space_idx = right_space_idx)
+        right_space_idx = right_space_idx, space_weights = space_weights,
+        time_weights = time_weights)
     return MultiplierData{ST, typeof(c)}(c, zm(nλ), zm(nλ), zm(qx), zm(2 * nμ), λb, μb,
         least_squares(λb, xw), least_squares(μb, tw), zm(nx), traces, work)
 end
@@ -204,51 +207,66 @@ function least_squares(basis::AbstractMatrix{ST}, weights) where {ST}
     load = basis * Diagonal(ST.(weights))
     return (load * transpose(basis)) \ load
 end
-# Precompute the constant (nbasis × nmult) sparse coupling matrix M[j, p] = ∫ Φ_j ψ_p dμ in the
-# basis element type T, dropping exact zero(T) entries before converting nonzeros to ST.
-function _coupling_matrix(::Type{ST}, basis_kind::BSplineMultiplier, tr,
-        rule::SplineQuadrature{T}, idx::AbstractVector{<:Integer}) where {ST, T}
+function _coupling_entry(::Type{ST}, Φ0T::SparseMatrixCSC{T, Int},
+        w_ST::Vector{ST}, mult_basis::AbstractMatrix{ST},
+        row::Int, col::Int) where {ST, T}
+    rv = rowvals(Φ0T)
+    nz = nonzeros(Φ0T)
+    acc = zero(ST)
+    for k in nzrange(Φ0T, row)
+        r = rv[k]
+        acc += convert(ST, nz[k]) * (w_ST[r] * mult_basis[col, r])
+    end
+    return acc
+end
+
+# Precompute the constant (nbasis × nmult) sparse coupling matrix M[j, p] = ∫ Φ_j ψ_p dμ.
+# Keep the !iszero sparsity pattern from the basis element type T; when ST !== T, evaluate
+# kept nonzeros in ST arithmetic so RunningError{T} quadrature and V \ I bounds are preserved.
+function _coupling_matrix(::Type{ST}, ::BSplineMultiplier, tr,
+        rule::SplineQuadrature{T}, idx::AbstractVector{<:Integer},
+        mult_basis::AbstractMatrix{ST}, w_ST::Vector{ST}) where {ST, T}
     n, m = nbasis(tr), length(idx)
     m == 0 && return sparse(Int[], Int[], ST[], n, 0)
     Φ0 = basis_values(rule, 0)
     w = quadrature_weights(rule)
-    ΨT = sparse(transpose(Φ0[idx, :]))
-    M_T = Φ0 * (Diagonal(w) * ΨT)
-    I_idx = Int[]
-    J_idx = Int[]
-    V_val = ST[]
-    rv = rowvals(M_T)
-    nz = nonzeros(M_T)
-    for col in 1:m
-        for ptr in nzrange(M_T, col)
-            v = nz[ptr]
-            iszero(v) && continue
-            push!(I_idx, rv[ptr])
-            push!(J_idx, col)
-            push!(V_val, convert(ST, v))
-        end
+    M_T = Φ0 * (Diagonal(w) * sparse(transpose(Φ0[idx, :])))
+    Φ0T = ST === T ? nothing : sparse(transpose(Φ0))
+    I_idx, J_idx, V_val = Int[], Int[], ST[]
+    rv, nz = rowvals(M_T), nonzeros(M_T)
+    for col in 1:m, ptr in nzrange(M_T, col)
+
+        iszero(nz[ptr]) && continue
+        row = rv[ptr]
+        push!(I_idx, row)
+        push!(J_idx, col)
+        val = ST === T ? convert(ST, nz[ptr]) :
+              _coupling_entry(ST, Φ0T, w_ST, mult_basis, row, col)
+        push!(V_val, val)
     end
     return sparse(I_idx, J_idx, V_val, n, m)
 end
 
 function _coupling_matrix(::Type{ST}, basis_kind::LagrangeMultiplier, tr,
-        rule::SplineQuadrature{T}, idx::AbstractVector{<:Integer}) where {ST, T}
+        rule::SplineQuadrature{T}, idx::AbstractVector{<:Integer},
+        mult_basis::AbstractMatrix{ST}, w_ST::Vector{ST}) where {ST, T}
     n, m = nbasis(tr), length(idx)
     m == 0 && return sparse(Int[], Int[], ST[], n, 0)
     Φ0 = basis_values(rule, 0)
     w = quadrature_weights(rule)
-    λb_T = multiplier_table(basis_kind, tr, quadrature_nodes(rule), idx, T)
+    λb_T = ST === T ? mult_basis :
+           multiplier_table(basis_kind, tr, quadrature_nodes(rule), idx, T)
     M_dense = Φ0 * (Diagonal(w) * transpose(λb_T))
-    I_idx = Int[]
-    J_idx = Int[]
-    V_val = ST[]
+    Φ0T = ST === T ? nothing : sparse(transpose(Φ0))
+    I_idx, J_idx, V_val = Int[], Int[], ST[]
     for col in 1:m, row in 1:n
 
-        v = M_dense[row, col]
-        iszero(v) && continue
+        iszero(M_dense[row, col]) && continue
         push!(I_idx, row)
         push!(J_idx, col)
-        push!(V_val, convert(ST, v))
+        val = ST === T ? convert(ST, M_dense[row, col]) :
+              _coupling_entry(ST, Φ0T, w_ST, mult_basis, row, col)
+        push!(V_val, val)
     end
     return sparse(I_idx, J_idx, V_val, n, m)
 end
@@ -574,8 +592,7 @@ function slab_bottom!(c::SpaceTimeGalerkinCache{ST}, data::MultiplierData{ST},
         w.target .= c.trace_u
         copyto!(data.initial_multiplier, data.top_multiplier)
     end
-    xq = c.ansatz.tabulation.space
-    _project_target!(w.target_proj, 0, data.multiplier_basis, xq.weight, w.target, 0)
+    _project_target!(w.target_proj, 0, data.multiplier_basis, w.space_weights, w.target, 0)
     bottom_multiplier!(data, c, ansatz)
     nμ = size(data.boundary_basis, 1)
     nμ == 0 && return nothing
@@ -588,9 +605,9 @@ function slab_bottom!(c::SpaceTimeGalerkinCache{ST}, data::MultiplierData{ST},
             w.boundary_target[qt + rt, d] = ST(bcs.right.u[d])
         end
     end
-    _project_target!(w.boundary_target_proj, 0, data.boundary_basis, tq.weight,
+    _project_target!(w.boundary_target_proj, 0, data.boundary_basis, w.time_weights,
         w.boundary_target, 0)
-    _project_target!(w.boundary_target_proj, nμ, data.boundary_basis, tq.weight,
+    _project_target!(w.boundary_target_proj, nμ, data.boundary_basis, w.time_weights,
         w.boundary_target, qt)
     return nothing
 end
@@ -607,14 +624,29 @@ function copy_internal_variables!(sol::SolutionStep, c::SpaceTimeGalerkinCache{
         <:Any, <:Any, <:MultiplierData})
     (copyto!(internal(sol).top_multiplier, c.coupling.top_multiplier); nothing)
 end
-function copy_coupling_data!(c::MultiplierData, data::MultiplierData)
+function copy_coupling_data!(
+        c::MultiplierData{ST1}, data::MultiplierData{ST2}) where {ST1, ST2}
     c === data && return nothing
     c.initial_multiplier .= data.initial_multiplier
     c.bottom_load .= data.bottom_load
     c.work.target .= data.work.target
     c.work.boundary_target .= data.work.boundary_target
-    c.work.target_proj .= data.work.target_proj
-    c.work.boundary_target_proj .= data.work.boundary_target_proj
+    if ST1 === ST2 || ST1 <: Dual{<:Any, ST2}
+        c.work.target_proj .= data.work.target_proj
+        c.work.boundary_target_proj .= data.work.boundary_target_proj
+    else
+        w = c.work
+        _project_target!(w.target_proj, 0, c.multiplier_basis, w.space_weights,
+            w.target, 0)
+        nμ = size(c.boundary_basis, 1)
+        if nμ > 0
+            qt = length(w.time_weights)
+            _project_target!(w.boundary_target_proj, 0, c.boundary_basis, w.time_weights,
+                w.boundary_target, 0)
+            _project_target!(w.boundary_target_proj, nμ, c.boundary_basis, w.time_weights,
+                w.boundary_target, qt)
+        end
+    end
     c.work.lambda_bottom .= data.work.lambda_bottom
     return nothing
 end

@@ -724,32 +724,26 @@ function slab_field!(
     return nothing
 end
 
+function _elm_scale_wf!(wf_buf::Matrix{T}, src, tw::Vector{T}, xw::Vector{T},
+        scale::T, d::Integer) where {T}
+    for i in axes(wf_buf, 2)
+        wx = xw[i]
+        for q in axes(wf_buf, 1)
+            wf_buf[q, i] = scale * (tw[q] * wx) * src[q, i, d]
+        end
+    end
+    return nothing
+end
+
 function _elm_slab_weak_form_blas!(residual, ∂u, ∂v, ∂w, tab::SlabTabulation{T}, hh::T,
         sf_val::Matrix{T}, sf_slp::Matrix{T}, wf_buf::Matrix{T},
         d::Integer) where {T <: Union{Float32, Float64}}
     t, x = tab.time, tab.space
-    qt = nquadrature(t)
-    qx = nquadrature(x)
-    for i in 1:qx
-        wx = x.weight[i]
-        for q in 1:qt
-            wf_buf[q, i] = hh * (t.weight[q] * wx) * ∂u[q, i, d]
-        end
-    end
+    _elm_scale_wf!(wf_buf, ∂u, t.weight, x.weight, hh, d)
     mul!(sf_val, wf_buf, x.value)
-    for i in 1:qx
-        wx = x.weight[i]
-        for q in 1:qt
-            wf_buf[q, i] = hh * (t.weight[q] * wx) * ∂w[q, i, d]
-        end
-    end
+    _elm_scale_wf!(wf_buf, ∂w, t.weight, x.weight, hh, d)
     mul!(sf_val, wf_buf, x.slope, one(T), one(T))
-    for i in 1:qx
-        wx = x.weight[i]
-        for q in 1:qt
-            wf_buf[q, i] = (t.weight[q] * wx) * ∂v[q, i, d]
-        end
-    end
+    _elm_scale_wf!(wf_buf, ∂v, t.weight, x.weight, one(T), d)
     mul!(sf_slp, wf_buf, x.value)
     R = view(residual, :, :, d)
     mul!(R, transpose(t.value), sf_val)

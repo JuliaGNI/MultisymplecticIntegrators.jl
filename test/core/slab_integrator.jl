@@ -987,6 +987,14 @@ end
     end
 end
 
+struct _ZeroBasedScratch{E} <: AbstractMatrix{E}
+    data::Matrix{E}
+end
+Base.axes(A::_ZeroBasedScratch) = (0:(size(A.data, 1) - 1), 0:(size(A.data, 2) - 1))
+Base.size(A::_ZeroBasedScratch) = size(A.data)
+Base.getindex(A::_ZeroBasedScratch, i::Int, j::Int) = A.data[i + 1, j + 1]
+Base.setindex!(A::_ZeroBasedScratch, v, i::Int, j::Int) = (A.data[i + 1, j + 1] = v)
+
 @testset "Sum-factorized weak_form and TensorBSplineSlab" begin
     @testset "8-arg sum-factorized kernels against direct 4-nested oracle, $T" for T in (
         Float64, Float32, BigFloat)
@@ -1087,7 +1095,55 @@ end
                 res_out, du, dv, dw, tab, h, bad_sf, sf_slp)
             @test_throws r"^DimensionMismatch: sf_slp has size" M.interior_weak_form!(
                 res_out, du, dv, dw, tab, h, sf_val, bad_sf)
+
+            # Aliased scratch buffers (identical or overlapping views) are refused before
+            # writing outputs; disjoint views of one buffer are accepted.
+            u_saved = copy(u_out)
+            res_saved = copy(res_out)
+            @test_throws r"^ArgumentError: slab_values!: sf_val and sf_slp must not alias$" M.slab_values!(
+                u_out, v_out, w_out, coeffs, tab, h, sf_val, sf_val)
+            @test u_out == u_saved
+            @test_throws r"^ArgumentError: interior_weak_form!: sf_val and sf_slp must not alias$" M.interior_weak_form!(
+                res_out, du, dv, dw, tab, h, sf_val, sf_val)
+            @test res_out == res_saved
+            sf_big = zeros(T, qt, 2 * nx)
+            @test_throws r"^ArgumentError: slab_values!: sf_val and sf_slp must not alias$" M.slab_values!(
+                u_out, v_out, w_out, coeffs, tab, h,
+                view(sf_big, :, 1:nx), view(sf_big, :, 2:(nx + 1)))
+            @test_throws r"^ArgumentError: interior_weak_form!: sf_val and sf_slp must not alias$" M.interior_weak_form!(
+                res_out, du, dv, dw, tab, h,
+                view(sf_big, :, 1:nx), view(sf_big, :, 2:(nx + 1)))
+            u_dv, v_dv, w_dv = similar(u_out), similar(v_out), similar(w_out)
+            res_dv = similar(res_out)
+            M.slab_values!(u_dv, v_dv, w_dv, coeffs, tab, h,
+                view(sf_big, :, 1:nx), view(sf_big, :, (nx + 1):(2 * nx)))
+            M.interior_weak_form!(res_dv, du, dv, dw, tab, h,
+                view(sf_big, :, 1:nx), view(sf_big, :, (nx + 1):(2 * nx)))
+            @test u_dv == u_out && v_dv == v_out && w_dv == w_out
+            @test res_dv == res_out
         end
+
+        # Non-1-based scratch matrices are refused by require_one_based_indexing
+        a_ob = TensorBSplineAnsatz(degree = 2, ncells = (1, 3),
+            xspan = (zero(T), one(T)), x_boundary = Dirichlet())
+        tab_ob = M.SlabTabulation(quadrature(a_ob))
+        qt_ob, qx_ob = M.nquadrature(tab_ob.time), M.nquadrature(tab_ob.space)
+        nt_ob, nx_ob = tab_ob.time.nbasis, tab_ob.space.nbasis
+        c_ob = zeros(T, nt_ob, nx_ob, 1)
+        u_ob = zeros(T, qt_ob, qx_ob, 1)
+        v_ob = zeros(T, qt_ob, qx_ob, 1)
+        w_ob = zeros(T, qt_ob, qx_ob, 1)
+        r_ob = zeros(T, nt_ob, nx_ob, 1)
+        sf_good = zeros(T, qt_ob, nx_ob)
+        sf_zb = _ZeroBasedScratch(zeros(T, qt_ob, nx_ob))
+        @test_throws r"^ArgumentError: offset arrays are not supported" M.slab_values!(
+            u_ob, v_ob, w_ob, c_ob, tab_ob, h, sf_zb, sf_good)
+        @test_throws r"^ArgumentError: offset arrays are not supported" M.slab_values!(
+            u_ob, v_ob, w_ob, c_ob, tab_ob, h, sf_good, sf_zb)
+        @test_throws r"^ArgumentError: offset arrays are not supported" M.interior_weak_form!(
+            r_ob, u_ob, v_ob, w_ob, tab_ob, h, sf_zb, sf_good)
+        @test_throws r"^ArgumentError: offset arrays are not supported" M.interior_weak_form!(
+            r_ob, u_ob, v_ob, w_ob, tab_ob, h, sf_good, sf_zb)
     end
 
     @testset "mixed-precision ST = BigFloat on Float64 tabulation preserves ST precision" begin
