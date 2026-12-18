@@ -9,7 +9,7 @@ using Test
 # that their owners do not mark `public`: `CacheType`, `IntegratorCache`,
 # `copy_internal_variables!`, `default_options`, `initial_guess!`, `internal`, `method`, `residual!`,
 # `solver` and `solver_options` from `GeometricIntegratorsBase`; `Jacobian` and `derivative` from
-# `SymbolicNeuralNetworks`; `layers` from `AbstractNeuralNetworks`; `Chunk`, `Dual`,
+# `SymbolicNeuralNetworks`; `Chunk`, `Dual`,
 # `GradientConfig`, `HessianConfig`, `JacobianConfig`, `Tag`, `gradient`, `gradient!`, `hessian!`,
 # `jacobian`, `value` and `≺` from `ForwardDiff`; and `diffrule` and `diffrules` from `DiffRules`.
 # The one qualified access to a name its owner does not declare public is

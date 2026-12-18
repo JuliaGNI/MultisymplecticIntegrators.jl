@@ -12,8 +12,8 @@ include("../helpers/reference_values.jl")
 const M = MultisymplecticIntegrators
 
 """
-An ansatz that is not linear in its coefficients: it stands in for the network ansatz of a later
-part, whose `Projection()` must be refused.
+An ansatz that is not linear in its coefficients: it stands in for any such ansatz, whose
+`Projection()` must be refused.
 """
 struct NonlinearFixtureAnsatz <: SpaceTimeAnsatz end
 

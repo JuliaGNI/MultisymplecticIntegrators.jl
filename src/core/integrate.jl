@@ -92,8 +92,8 @@ as well as to the rule above:
 The default solver of every method is GeometricSolvers' `Newton`: with the LU of
 `GeometricSolvers.LUFactorization` as its linear solve for a tensor B-spline ansatz, the box
 scheme and a method of lines, and with the truncated SVD of `GeometricSolvers.SVDFactorization`
-for a symbolic, a network and a fixed-boundary network ansatz, cut at `√eps(T)` for the first two
-and at [`fixed_boundary_qr_cut`](@ref) for the third. It globalises the Newton step by the dogleg
+for a symbolic and a fixed-boundary network ansatz, cut at `√eps(T)` for the first and at
+[`fixed_boundary_qr_cut`](@ref) for the second. It globalises the Newton step by the dogleg
 trust region of `GeometricSolvers.DogLeg`, and for a method of lines by the line search of
 `GeometricSolvers.Backtracking`. A step records the solve's `iterations`, its `fnorm` as the
 residual (the whole system's norm at the returned iterate for a block-eliminating solve, which
@@ -119,8 +119,8 @@ norm, with its round-off bound in that norm. At `BigFloat` a step of the truncat
 The keyword `solver` takes another GeometricSolvers method, or the [`LevenbergMarquardt`](@ref)
 method of a fixed-boundary network. A `GeometricSolvers.Newton` that a caller names gets the same
 cut where its linear solve is an `SVDFactorization` with no cut of its own, and keeps any other
-linear solve: `GeometricSolvers.Newton()` solves with its `LUFactorization`, which on the symbolic
-and the network ansatz ends the run at the first step with `SINGULAR` (K99 in `KNOWN_ISSUES.md`).
+linear solve: `GeometricSolvers.Newton()` solves with its `LUFactorization`, which can end a run
+of the symbolic ansatz with `SINGULAR` (K99 in `KNOWN_ISSUES.md`).
 The option `linear_solver_method` replaces the linear solve of a `GeometricSolvers.Newton`, before
 the cut, and must be a linear method of GeometricSolvers, or the integrator's constructor raises an
 `ArgumentError`. An option that GeometricIntegratorsBase 0.8 removed, such as

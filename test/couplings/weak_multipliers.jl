@@ -17,7 +17,6 @@ import GeometricIntegratorsBase: GeometricIntegrator, cache, copy_internal_varia
 include("../helpers/testsetup.jl")
 include("../helpers/reference_values.jl")
 include("../helpers/weak_initial_condition_reference.jl")
-include("../helpers/action_oracle.jl")
 
 const M = MultisymplecticIntegrators
 
@@ -71,8 +70,8 @@ function wave_run(::Type{T}; coupling = WeakInitialCondition(), x_boundary = Dir
 end
 
 """
-The bound of M1's spline arm on the largest energy error of its five steps, per precision, with the
-value this tree measures beside it: `3.47e-7` in `Float64`, at the arm's own `degree = (3, 3)` and
+The bound of M1 on the largest energy error of its five steps, per precision, with the value this
+tree measures beside it: `3.47e-7` in `Float64`, at `degree = (3, 3)` and
 `ncells = (2, 5)`, and `4.44e-5` in `Float32`, at `degree = 2` and `ncells = (2, 20)`. Measured on
 `arm64-apple-darwin27.0.0` (`apple-m4`), Julia 1.13.3, `--check-bounds=auto`, one BLAS thread; each
 bound is about `2.9` times its own measurement.
@@ -683,15 +682,15 @@ end
         @test b_after == b_before
     end
 
-    @testset "M1 the network under WeakInitialAndBoundaryConditions" for T in (Float64,
-        Float32)
-        # the spline arm: the network's own coupling and guess, on the basis whose ends the
-        # coupling's boundary rows carry, converging at every step and reaching the energy error a
-        # second-order scheme gives at this `h`. In `Float64` it runs at the network's own
-        # `degree = (3, 3)` and `ncells = (2, 5)`; in `Float32` those settings do not converge —
+    @testset "M1 the free-boundary spline under WeakInitialAndBoundaryConditions" for T in (
+        Float64, Float32)
+        # the coupling and an exact-solution guess on the basis whose ends the coupling's boundary
+        # rows carry, converging at every step and reaching the energy error a second-order scheme
+        # gives at this `h`. In `Float64` it runs at `degree = (3, 3)` and `ncells = (2, 5)`; in
+        # `Float32` those settings do not converge —
         # steps 2 to 5 stop at `1.08e-6 … 1.42e-6`, the round-off floor of that solve, against a
         # tolerance of `9.73e-7 … 9.79e-7` measured on `arm64-apple-darwin27.0.0` at Julia 1.13.3 —
-        # so that arm keeps the coarser basis it solves.
+        # so `Float32` keeps the coarser basis it solves.
         degree, ncells = T === Float64 ? ((3, 3), (2, 5)) : (2, (2, 20))
         spline_problem, spline_method, _, spline_result = wave_run(T;
             coupling = WeakInitialAndBoundaryConditions(), x_boundary = Free(),
@@ -699,53 +698,6 @@ end
         @test all(spline_result.stats.converged)
         @test maximum(energy_error(spline_problem, spline_method, spline_result.traces)) <
               m1_spline_energy(T)
-        # the network arm: it completes, records its stats, and its residual is the gradient of the
-        # action whose multiplier functions and surface rule are the trace basis'
-        problem = wave_problem(T)
-        ansatz = NetworkAnsatz(S = 10, xspan = (zero(T), one(T)), degree = 3,
-            ncells = (2, 5), quadrature_order = 6)
-        method = SpaceTimeGalerkin(ansatz, WeakInitialAndBoundaryConditions();
-            initial_guess = FitTo(ExactSolution(); method = OrthogonalGreedy()))
-        int = GeometricIntegrator(problem, method)
-        c = cache(int)
-        result = integrate(int)
-        @test length(result.traces) == 5
-        @test length(result.stats.iterations) == 5
-        @test all(isfinite, c.trace_u)
-        # the network's own rule is not the trace basis' rule
-        @test M.quadrature_points(c.ansatz)[1] != c.ansatz.trace_tabulation.time.node
-        # the carried momentum: the second slab enters with the top multiplier of the first
-        carry_problem = wave_problem(T; timespan = (zero(T), T(0.1)))
-        carry = GeometricIntegrator(carry_problem, method)
-        solution = GeometricSolution(carry_problem)
-        carry_step = solutionstep(carry, solution[0])
-        reset!(carry_step, timesteps(solution)[1])
-        M.integrate_step!(current(carry_step), history(carry_step),
-            parameters(carry_step), carry)
-        first_top = copy(cache(carry).coupling.top_multiplier)
-        @test any(x -> !iszero(x), first_top)
-        @test cache(carry).coupling.initial_multiplier != first_top
-        reset!(carry_step, timesteps(solution)[2])
-        M.integrate_step!(current(carry_step), history(carry_step),
-            parameters(carry_step), carry)
-        @test cache(carry).coupling.initial_multiplier == first_top
-        # the residual of the first slab, on a fresh integrator, whose datum is the first one
-        fresh = GeometricIntegrator(problem, method)
-        solution = GeometricSolution(problem)
-        solstep = solutionstep(fresh, solution[0])
-        reset!(solstep, timesteps(solution)[1])
-        cf = cache(fresh)
-        M.slab_bottom!(cf, cf.coupling, problem, ansatz, current(solstep))
-        M.initial_guess!(solstep, nothing, parameters(problem), fresh)
-        oracle = ActionOracle(problem, method)
-        N = unknown_count(oracle)
-        @test N == length(nlsolution(fresh))
-        θ = T.(2 .* rand(Xoshiro(20261107), N) .- 1)
-        b = zeros(T, N)
-        M.residual!(b, θ, nothing, parameters(problem), fresh)
-        ∇S = oracle_residual(oracle, first_datum(oracle), θ)
-        @test maximum(abs, ∇S) ≥ T(1 // 100)
-        @test maximum(abs, b - ∇S) ≤ 100 * eps(T) * maximum(abs, ∇S)
     end
 
     @testset "precomputed lambda_bottom, split end_coefficients!, and zero-allocation residual!, $T" for T in (
@@ -880,59 +832,5 @@ end
         # central differences with the step δ_fd: truncation O(δ_fd²), rounding O(eps/δ_fd)
         @test maximum(abs, J_sym_ad .- J_sym_fd) ≤
               10 * (δ_fd^2 + eps(T) / δ_fd) * maximum(abs, J_sym_ad)
-
-        # 3. NetworkAnsatz: precomputed lambda_bottom refreshes on step 2+ and residual! allocates 0 B
-        a_nn = NetworkAnsatz(S = 4, xspan = (zero(T), one(T)), degree = 2, ncells = (2, 4),
-            quadrature_order = 4)
-        int_nn = GeometricIntegrator(prob, SpaceTimeGalerkin(a_nn, WeakInitialAndBoundaryConditions()))
-        c_nn = cache(int_nn)
-        ss_nn = solutionstep(int_nn, sol[0])
-        reset!(ss_nn, timesteps(sol)[1])
-        M.slab_bottom!(c_nn, c_nn.coupling, prob, a_nn, current(ss_nn))
-        x_nn = copy(nlsolution(c_nn))
-        b_nn = similar(x_nn)
-        if Base.JLOptions().check_bounds != 1
-            # skipped where a run forces --check-bounds=yes
-            @test allocations(M.residual!, b_nn, x_nn, nothing, parameters(prob), int_nn) ==
-                  0
-        end
-        M.integrate_step!(current(ss_nn), history(ss_nn), parameters(ss_nn), int_nn)
-        nn_step1_top = copy(c_nn.coupling.top_multiplier)
-        nn_step0_init = copy(c_nn.coupling.initial_multiplier)
-        @test maximum(abs, nn_step1_top .- nn_step0_init) > T(1e-3)
-        reset!(ss_nn, timesteps(sol)[2])
-        M.slab_bottom!(c_nn, c_nn.coupling, prob, a_nn, current(ss_nn))
-        θ_nn = T[0.5 * (2 * rand(rng) - 1) for _ in 1:length(x_nn)]
-        b_nn2 = zeros(T, length(θ_nn))
-        M.residual!(b_nn2, θ_nn, nothing, parameters(prob), int_nn)
-        # Mutating initial_multiplier after slab_bottom! must NOT change residual!
-        saved_nn = copy(c_nn.coupling.initial_multiplier)
-        c_nn.coupling.initial_multiplier .+= T(100)
-        b_nn_mut = zeros(T, length(θ_nn))
-        M.residual!(b_nn_mut, θ_nn, nothing, parameters(prob), int_nn)
-        @test b_nn_mut == b_nn2
-        c_nn.coupling.initial_multiplier .= saved_nn
-        # Verify step 2 residual matches action with nn_step1_top (not nn_step0_init)
-        s_nn = c_nn.ansatz
-        xt = s_nn.trace_tabulation.space
-        lb_new = transpose(c_nn.coupling.multiplier_basis) * nn_step1_top
-        lb_old = transpose(c_nn.coupling.multiplier_basis) * nn_step0_init
-        Δ_nn = [sum(xt.weight[r] * (lb_new[r, 1] - lb_old[r, 1]) * s_nn.bottom_J[r, 1, k]
-                for r in 1:M.nquadrature(xt)) for k in 1:M.nfree(a_nn)]
-        int_nn_stale = GeometricIntegrator(prob,
-            SpaceTimeGalerkin(a_nn, WeakInitialAndBoundaryConditions()))
-        c_nn_stale = cache(int_nn_stale)
-        c_nn_stale.steps = 1
-        c_nn_stale.trace_u .= c_nn.trace_u
-        c_nn_stale.coupling.top_multiplier .= nn_step0_init
-        M.slab_bottom!(c_nn_stale, c_nn_stale.coupling, prob, a_nn, current(ss_nn))
-        b_nn_stale = zeros(T, length(θ_nn))
-        M.residual!(b_nn_stale, θ_nn, nothing, parameters(prob), int_nn_stale)
-        # the derivation of the symbolic case above; the difference measures ≤ 2 eps of
-        # max(1, |Δ|), and a stale bottom multiplier gives 0, which Δ's size rejects
-        @test maximum(abs, Δ_nn) > 32 * eps(T) * max(one(T), maximum(abs, Δ_nn))
-        @test maximum(abs, (b_nn2[1:M.nfree(a_nn)] .- b_nn_stale[1:M.nfree(a_nn)]) .-
-                           Δ_nn) ≤
-              32 * eps(T) * max(one(T), maximum(abs, Δ_nn))
     end
 end

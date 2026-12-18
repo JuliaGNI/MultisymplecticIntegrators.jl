@@ -16,6 +16,43 @@ keeping.
 
 ### Breaking Changes
 
+- **The multiplier network and its families are removed: `NetworkAnsatz`, `trace_basis`,
+  `OrthogonalGreedy`, `TrainedHiddenLayer` and `PINNTraining` are no longer exported or defined.**
+  The method declined each of these families, as K38, K39, K44 and K47 recorded. The ELM family
+  (a `:last_layer` network fitted by `TrainedHiddenLayer`), the TrialNN family
+  (`HardConstraintLifting` on a network) and the network under the multiplier couplings go with
+  it, together with `NetworkSlab`, `NetworkFit`, `greedy_atoms` and `fit_network!`, the manual's
+  pages *The multiplier network*, *The ELM family* and *The TrialNN family*, the scripts
+  `elm_model.jl`, `elm_matrix_model.jl`, `network_matrix_model.jl`,
+  `network_regularisation_model.jl`, `trialnn_model.jl`, `trialnn_matrix_model.jl`,
+  `trained_hidden_layer_records.jl` and `kernel_build_order.jl`, and the `initialguess` test group.
+  `FixedBoundaryNetwork` stays, and `HardConstraintLifting` takes a `TensorBSplineAnsatz` alone;
+  its refusal of another ansatz names that type only. The three testsets of
+  `test/integration/step_outcome.jl` that ran on a network now run on the symbolic travelling wave
+  from the zero-amplitude start `[0, 1, 2π]` (a step at `SINGULAR`) and on a
+  `CoMovingSplineAnsatz` slab (a family without a round-off bound). `KNOWN_ISSUES.md` loses K38,
+  K39, K43, K44, K47, K58, K59, K64, K72, K78, K100, K106, K107 and K180, which were about the
+  removed code alone, and K83, K91, K99, K101 and K104 lose their network clauses. The retirement
+  leaves a little dead code, which `KNOWN_ISSUES.md` records as K184: the held-parameter test of
+  the direct linear solve, which no ansatz overrides any more, and the leading entries of the
+  lifting's scratch, which no method reads.
+  What replaces each removed name, or that nothing does:
+  - `NetworkAnsatz` and its slab `NetworkSlab` have no replacement as an ansatz under the multiplier
+    couplings. `FixedBoundaryNetwork` stays, and is a different method: a spatial network per time
+    level that carries its side data in the field and has no multiplier. `SpatialELMAnsatz` stays
+    as the ansatz of fixed features (the entry on it below, and `docs/src/spatial_elm.md`).
+  - `trace_basis` has no replacement: it returned the `TensorBSplineAnsatz` inside a network, and a
+    `TensorBSplineAnsatz` is built directly.
+  - `OrthogonalGreedy` and its internals `NetworkFit`, `greedy_atoms` and `fit_network!` have no
+    replacement. The fit methods that remain are `Projection` and, for a `FixedBoundaryNetwork`,
+    `BubbleGreedy`.
+  - `TrainedHiddenLayer` has no replacement. `SpatialELMAnsatz` expands the field in a fixed
+    spatial basis of features that it builds once, when it is constructed, and trains nothing.
+  - `PINNTraining` has no replacement.
+  The legacy names of the migration table below follow: `NN_PDE_Integrator`,
+  `NN_PDE_Integrator_Symbolic`, `OGA2D`, `LSGD` and `PINN` have no replacement, `ELM_PDE_int` is
+  `SpatialELMAnsatz`, and `TrialNN_PDE_int` is `HardConstraintLifting` on a `TensorBSplineAnsatz`.
+
 - **`SineGordon.density` builds `L = ½(c v² − w²) − (1 − cos u)`, so the vacuum `u = v = w = 0`
   has zero energy.** It built `½(c v² − w²) + 1 + cos u`, whose vacuum has the energy density
   `−2`, so that a relative energy error divided the drift by an energy offset of `−2` per unit
@@ -67,7 +104,7 @@ keeping.
     method; it was set to zero.
   - A SimpleSolvers option, such as `linesearch`, `jacobian`, `regularization_factor` or
     `verbosity`, raises GeometricIntegratorsBase's `ArgumentError`, "<key> is a SimpleSolvers
-    option, removed in GeometricIntegratorsBase 0.8", which names the replacement. A network's
+    option, removed in GeometricIntegratorsBase 0.8", which names the replacement. A solve's
     regularisation is `GeometricSolvers.Newton(; regularization = λ)`.
   - Each step returns the `GeometricSolvers.SolverStatus` of `solve_step!`, and `integrate` runs
     GeometricIntegratorsBase's `init` and `solve!` with a callback that stores the trace and applies
@@ -172,8 +209,8 @@ keeping.
     not the `"0.3.5, 0.4, 0.5"` it repeated: 0.3.5 lacks `evaluate!`, which the package needs, and
     the scripts environment includes the package by path, so the package's bound already decided
     the resolution. It lists GeometricSolvers as a dependency, bounded by
-    `"0.1.7"`, and `scripts/experiments.jl` and `scripts/network_regularisation_model.jl` import it
-    directly, not through the `MultisymplecticIntegrators` module, so they do not depend on what
+    `"0.1.7"`, and `scripts/experiments.jl` imports it
+    directly, not through the `MultisymplecticIntegrators` module, so it does not depend on what
     that module exposes. `scripts/fb8_floor.jl` solves with FB8's solver, as test FB8 does:
     `GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization())`, the full Newton
     step, the minimum-norm step of the SVD at the family's cut, with no DogLeg globalisation.
@@ -199,22 +236,20 @@ keeping.
     CoefficientRestriction(); linear_solver = true)` on a linear density
   - `FEM_Multisymplectic_Integrator` → `SpaceTimeGalerkin(TensorBSplineAnsatz(degree = 1, …),
     CoefficientRestriction())`
-  - `NN_PDE_Integrator` → `SpaceTimeGalerkin(NetworkAnsatz(…), WeakInitialAndBoundaryConditions())`
-  - `NN_PDE_Integrator_Symbolic` → `SpaceTimeGalerkin(NetworkAnsatz(…),
-    WeakInitialAndBoundaryConditions())`, whose derivatives are symbolic
+  - `NN_PDE_Integrator` → removed with the multiplier network; nothing replaces it
+  - `NN_PDE_Integrator_Symbolic` → removed with the multiplier network; nothing replaces it
   - `Sindy_PDE_Integrator` → `SpaceTimeGalerkin(SymbolicAnsatz(…),
     WeakInitialAndBoundaryConditions())`
-  - `ELM_PDE_int` → `SpaceTimeGalerkin(NetworkAnsatz(…; mode = :last_layer),
-    WeakInitialAndBoundaryConditions(); initial_guess = FitTo(target; method =
-    TrainedHiddenLayer(…)))`
-  - `TrialNN_PDE_int` → `SpaceTimeGalerkin(NetworkAnsatz(…), HardConstraintLifting())`
-  - `OGA2D` → `OrthogonalGreedy`
-  - `LSGD` → `TrainedHiddenLayer`
-  - `PINN` → `PINNTraining`
+  - `ELM_PDE_int` → `SpatialELMAnsatz`, which expands the field in a fixed spatial basis of
+    features, under `CoefficientRestriction`; the ELM on the multiplier network is removed
+  - `TrialNN_PDE_int` → `SpaceTimeGalerkin(TensorBSplineAnsatz(…; x_boundary = Dirichlet()),
+    HardConstraintLifting())`; the trial solution on a network is removed
+  - `OGA2D` → removed with the multiplier network; nothing replaces it
+  - `LSGD` → removed with the multiplier network; nothing replaces it
+  - `PINN` → removed with the TrialNN family; nothing replaces it
   - `RT` → the time entry of the `n` keyword of `TensorBSplineAnsatz` and `SymbolicAnsatz` (Gauss
-    nodes per cell), `quadrature_order` of `NetworkAnsatz`, and `nq[1]` of `FixedBoundaryNetwork`
-  - `RX` → the space entry of `n`, and `nq[2]` of `FixedBoundaryNetwork`; a network's space rule
-    is its trace basis'
+    nodes per cell), and `nq[1]` of `FixedBoundaryNetwork`
+  - `RX` → the space entry of `n`, and `nq[2]` of `FixedBoundaryNetwork`
   - `λ₀_x_coes`, `λ₁_x_coes`, `μ₀_t_coes`, `μ₁_t_coes` → the `initial_multiplier`,
     `top_multiplier` and `boundary_multiplier` fields of a weak coupling's block
   - the `λ` and `μ` multipliers → `initial_multiplier` and `top_multiplier` for `λ`, and
@@ -229,7 +264,10 @@ keeping.
   and CI's `min` job resolves this bound. The dependency
   list drops `AbstractNeuralNetworks`, `BSplineKit`, `CompactBasisFunctions`, `ForwardDiff`,
   `GeometricMachineLearning`, `IterTools`, `Parameters`, `Plots`, `QuadratureRules`,
-  `StaticArrays`, `SymbolicNeuralNetworks`, `Zygote`, `Random` and `Statistics`. The package
+  `StaticArrays`, `SymbolicNeuralNetworks`, `Zygote`, `Random` and `Statistics`; of these,
+  `AbstractNeuralNetworks`, `SymbolicNeuralNetworks` and `Random` return, with
+  `NeuralNetworkParameters`, for the chains of `NestedSymbolicAnsatz` and `MethodOfLines`, the
+  features of `SpatialELMAnsatz` and the generator of its seeded draw. The package
   carries no `Plots` dependency: the plotting layer of the entry below arrives as the weak
   dependency `[weakdeps] Makie` with `[extensions] MultisymplecticIntegratorsPlots = "Makie"`. Every
   `[compat]` entry is a patch-level floor
@@ -274,9 +312,9 @@ keeping.
   deleted, together with every unconditional `@show`, `println` and `@info`, every `@infiltrate` and
   the commented-out code in `src/`. With them goes the read of an undefined `tn` in `components!` of
   `NN_PDE_Integrator_Symbolic` and `ELM_PDE_int` under `show_status = true`. The `atom repeated`
-  warning of the OGA2D initial guess in `TrialNN_PDE_int` is the exception: it was printed only
-  under `show_status = true` and now prints whenever OGA selects an atom it already holds, on any
-  run. The only live use of the keyword left in `scripts/` is in `scripts/reference_values.jl`,
+  warning of the OGA2D initial guess in `TrialNN_PDE_int` is gone with that initial guess (the
+  entry *The multiplier network and its families are removed*). The only live use of
+  the keyword left in `scripts/` is in `scripts/reference_values.jl`,
   which records the integrators at `294f023` and runs only against that commit.
 - **A density that couples the components of the field receives `NTuple`s, not `AbstractVector`
   views.** A custom density with its own `derivatives` method, such as `VectorWave.VectorDensity`,
@@ -358,20 +396,17 @@ keeping.
   `GeometricSolvers.Newton(; linsolve = GeometricSolvers.LUFactorization(), globalization =
   GeometricSolvers.DogLeg())` for a tensor B-spline slab and the box scheme, and
   `GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization(), globalization =
-  GeometricSolvers.DogLeg())` for a symbolic, a network and a fixed-boundary slab, where
-  SimpleSolvers' `Newton()` took LAPACK's LU and, on the last three, its pivoted QR. The slab's
-  `initsolver` cuts an `SVDFactorization` that names no cut at `√eps(T)` on the symbolic and the
-  network ansatz, the QR's default cut, and at `fixed_boundary_qr_cut(T)` on a fixed-boundary
+  GeometricSolvers.DogLeg())` for a symbolic and a fixed-boundary slab, where
+  SimpleSolvers' `Newton()` took LAPACK's LU and, on the last two, its pivoted QR. The slab's
+  `initsolver` cuts an `SVDFactorization` that names no cut at `√eps(T)` on the symbolic
+  ansatz, the QR's default cut, and at `fixed_boundary_qr_cut(T)` on a fixed-boundary
   network, the QR's cut there; a caller's `GeometricSolvers.Newton` gets the same cut, and keeps a
   cut of its own, its SVD's factor type and any other linear solve. A SimpleSolvers method is no
   solver of the release (the entry *The package runs on GeometricIntegratorsBase 0.8*).
   - A solve is capped at 100 iterations, GeometricSolvers' cap, where SimpleSolvers' was 1000; a
     fixed-boundary network keeps its 300.
   - A step takes a dogleg trust region (`GeometricSolvers.DogLeg()`) where SimpleSolvers took a
-    backtracking line search. The steps of the hard-constraint lifting's test slab and of a
-    two-output network on `VectorWave` do not converge under it, nor under GeometricSolvers'
-    `Backtracking`, `StrongWolfe`, `Bisection` or `LevenbergMarquardt`, as they did not under
-    SimpleSolvers' `Newton()` (K106, K107). The first `Float64` step of the registry's symbolic
+    backtracking line search. The first `Float64` step of the registry's symbolic
     entry ends just above its `f_reltol = 1e-12`, where SimpleSolvers' `Newton()` converged it
     (K109).
   - At `f_reltol = √eps(T)`, GeometricSolvers' own default, in `Float32` a step can end after one
@@ -379,13 +414,13 @@ keeping.
     round-off bound at `min_iterations = 1`, accepts that first iterate too (the entry
     *The package runs on GeometricIntegratorsBase 0.8*).
   - `regularization_factor` and `verbosity` raise GeometricIntegratorsBase's `ArgumentError` when
-    the integrator is built; a network's regularisation is the field `regularization` of a
+    the integrator is built; a solve's regularisation is the field `regularization` of a
     `GeometricSolvers.Newton`.
   - `linear_solver_method` with a `GeometricSolvers.Newton` must be a linear method of
     GeometricSolvers, which replaces the `Newton`'s `linsolve` before the cut; any other value
     raises an `ArgumentError` that names `linsolve`.
   - At `BigFloat` the default of the B-spline slab and the box scheme converges, as SimpleSolvers'
-    did. The symbolic, the network and the fixed-boundary slab, whose SimpleSolvers QR refused
+    did. The symbolic and the fixed-boundary slab, whose SimpleSolvers QR refused
     `BigFloat` with an `ArgumentError` when the integrator was built, now build and throw a
     `MethodError` at step 1, because GeometricSolvers' dense SVD takes only LAPACK element types
     (K104).
@@ -396,21 +431,19 @@ keeping.
     nonlinear solve, where SimpleSolvers' LU threw a `SingularException` (K63).
   - `GeometricIntegratorsBase = "0.7.4"`, whose contract accepts a GeometricSolvers method as a
     `default_solver`.
-  - `scripts/network_regularisation_model.jl` passes
-    `solver = GeometricSolvers.Newton(; regularization = λ)`, and the manual's example of the
-    option in `docs/src/network.md` does too. `scripts/action_residual_spike.jl` checks and times
+  - `scripts/action_residual_spike.jl` checks and times
     the package's forward-mode Jacobian, `jacobian_of`, where it read SimpleSolvers' Jacobian
     from the integrator's solver.
   - The tests that read SimpleSolvers' Jacobian of a default-built solver take `jacobian_of`, and
     the unused imports of `jacobian!` and `jacobianmatrix` go, which removes K103.
 
 - **`transform_field!` of `SpatialELMAnsatz` lifts its field only at tabulated times, and
-  `SymbolicSlab` and `NetworkSlab` lose their field `lambda_bottom`.** Under `Dirichlet` and
+  `SymbolicSlab` loses its field `lambda_bottom`.** Under `Dirichlet` and
   `InflowOutflow`, a normalised time other than 0, 1 and the time nodes of the ansatz's rule now
   raises an `ArgumentError`, where `main` called `bcs_function` at that time. The integrator
   evaluates only at the tabulated times, so a run is unchanged; a direct call at another time is
   the one that sees it. `HardConstraintLifting` keeps its `bcs_function` path off the tabulated
-  times. `lambda_bottom` of the two slabs, which nothing read, is gone; the weak-multiplier coupling
+  times. `lambda_bottom` of the symbolic slab, which nothing read, is gone; the weak-multiplier coupling
   keeps its own in its work buffers. Both are internal API.
 
 ### New Features
@@ -1003,9 +1036,9 @@ keeping.
   with finite norms, where SimpleSolvers' norm was `Inf`. Such a step is recorded as converged under
   the package's relative rule `residual ≤ f_abstol + f_reltol · r₀`: its residual is the round-off
   of one Newton step at the scale of the guess, far below `f_reltol · r₀`. A step that ends at
-  `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` can warn twice (K97). The symbolic and the network
-  ansatz keep a caller's linear solve but for the cut of an `SVDFactorization` that names none, so
-  `GeometricSolvers.Newton()`, with its default `LUFactorization`, ends their run at step 1 with
+  `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` can warn twice (K97). The symbolic
+  ansatz keeps a caller's linear solve but for the cut of an `SVDFactorization` that names none, so
+  `GeometricSolvers.Newton()`, with its default `LUFactorization`, ends its run at step 1 with
   `SINGULAR`, and a rank-revealing `linsolve` such as `SVDFactorization` is needed (K99).
   `test/integration/geometric_solvers.jl` and two testsets of
   `test/couplings/fixed_boundary_steps.jl` test the path.
@@ -1319,9 +1352,9 @@ keeping.
   `β == 0`), refusing a nonlinear ansatz or density with an `ArgumentError`. On the first step,
   `integrate_step!` evaluates the slab Jacobian and factorises it, and every step then solves from
   zero with that factorisation and takes one step of iterative refinement with it. The run
-  factorises once (`factorisations(int) == 1`) while the parameters the step holds fixed stay the
-  same — a tensor or a symbolic ansatz's coefficients never move them — and once more at each step
-  whose guess has moved them, as a `:last_layer` network's retrained hidden layer does.
+  factorises once (`factorisations(int) == 1`): a tensor or a symbolic ansatz holds no parameter
+  fixed, so no guess moves one. The test that would factorise again at a step whose guess has moved
+  the held parameters has no user left (K184).
   `stats.iterations` records 2 for each step. Over five slabs the deviation of the solution from
   the Newton solve is at most 9.5 eps(T) in `Float32` and 13.9 eps(T) in `Float64`.
 - **One pointwise density-derivative path and a function barrier for the step loop.**
@@ -1376,96 +1409,13 @@ keeping.
   wave over five slabs, from the exact parameters and from two starts off them, the two-component
   field of `VectorWave`, the side data of each end, and the registry entry's solved parameters in
   both precisions, its run and its archive.
-- **The network family returns: a `NetworkAnsatz` whose field is a two-layer network, with the
-  orthogonal-greedy fit that seeds it.** `NetworkAnsatz(; S, activation = tanh, mode = :all, xspan,
-  ncells, degree, quadrature_order = nothing, D = 1)` is a `SpaceTimeAnsatz` of one slab whose input
-  is the slab's normalised time `t̂ ∈ [0, 1]` and the physical space coordinate `x`, and whose output
-  is the `D` components of the field: `Chain(Dense(2, S, σ), Dense(S, D, identity;
-  use_bias = false))`, whose parameters are the hidden weights, the hidden biases and the output
-  weights, in the order `L1.W`, `L1.b`, `L2.W` of `NeuralNetworkParameters`. `:all` frees every
-  parameter; `:last_layer` frees the output weights alone and leaves the hidden layer where the fit
-  put it, so a step is affine in its unknowns, and two Newton iterations reach its tolerance
-  wherever the output weights carry every constraint row of the coupling.
-  The parameters live in the ansatz's block in the slab cache and never in the ansatz object, so two
-  integrators that share one ansatz give identical results. The constructor refuses, each with an
-  `ArgumentError` that names the values it compared, an `xspan` that does not hold two increasing
-  values, an `S` or a `D` that is not positive, and a `mode` that is neither `:all` nor
-  `:last_layer`; at the building of the cache it refuses another element type, another `xspan` and a
-  network whose output dimension is not the problem's `D`. A network's Newton system is solved with
-  `SimpleSolvers.LapackPivotedQR()` unless the caller names another `linear_solver_method`: its
-  minimum-norm step drops the directions the rank does not carry, where a plain factorisation meets
-  a zero pivot. An activation that `SymbolicNeuralNetworks` cannot differentiate raises that
-  package's own error, which is not caught. The network carries a `TensorBSplineAnsatz` as
-  `trace_basis(ansatz)`: its functions are
-  the multipliers of `WeakInitialAndBoundaryConditions`, and its rule is the one the coupling's
-  tables and its surface rows are built on, while the field itself is evaluated on a rule of the
-  ansatz's own, one node per cell more in time than the trace basis' and the same in space. The
-  residual is the Euler–Lagrange residual of the slab weighted by the derivative of the field with
-  respect to each free parameter, the four surface rows included, and it equals the gradient of the
-  discrete action of `test/helpers/action_oracle.jl`; the solver's Jacobian equals central
-  differences of it to `√eps(T)` of its scale, in both precisions. On the `NN_PDE_Integrator` case
-  of the reference record at `S = 10`, neither mode meets the default tolerances of the solver and
-  their per-step stats are recorded; the affine control at `S = 20` converges in two iterations to
-  a fraction of its initial residual that each precision's own relative tolerance records. The runs
-  are recorded as K38–K40 and K42 rather than asserted against a tolerance
-  (U13, U24).
 - **The slab core sizes its system through the ansatz, and an ansatz keeps its fixed parameters
   across element types.** `nunknowns(ansatz, coupling, problem)` is the number of an ansatz's own
   unknowns of one slab and `slab_unknowns` the size of the whole system, which
   `total_free_coefficients` returns, so an ansatz that holds its unknowns as a parameter vector
   declares its own count. `copy_ansatz_data!` copies what an ansatz keeps outside the solver's
   vector — the parameters it holds fixed — from the cache of the problem's element type into the one
-  the solver evaluates at, and `residual!` calls it beside `copy_coupling_data!`. A `:last_layer`
-  step frees the output weights alone, so its field and its Jacobian are the hidden layer's, which
-  the fit writes into the block of the problem's element type; without the copy the solver's block
-  would hold that layer at zero and the Jacobian would vanish.
-- **`OrthogonalGreedy` fits a network to a slab target.** `OrthogonalGreedy(; bias_interval = (-π,
-  π), Nw = 50, Nb = 50)` is the fit a network takes by default: a dictionary of `Nw + 1` directions
-  of equal angle on the half-open circle `[0, 2π)`, crossed with `Nb + 1` biases over
-  `bias_interval`, tabulated once at the nodes of the slab's own rule, from which the fit selects
-  `S` atoms by the modulus of their projection on the target and refits the output weights of every
-  component by least squares after each selection. An atom whose remaining direction is shorter than
-  `√eps` of its own length adds no rank and is passed over, so no atom is selected twice. The fit is
-  linear in the output weights alone, so the hidden weights and the biases stay where the dictionary
-  put them; a fit after the first allocates nothing, and the first, which builds the tables,
-  allocates under the `100 MB` the family allows. On the slab of `sin(2πx) cos(πt)` over
-  `[0, 1] × [0, 0.05]` at `S = 8` it stays within `11//10` of the relative `L²` error the old
-  `OGA2D` dictionary and pick rule reach on the same slab, which the test measures with its own copy
-  of that fit.
-  `AbstractNeuralNetworks` (compat `0.10`), `SymbolicNeuralNetworks` (compat `0.10`) and
-  `NeuralNetworkParameters` (compat `0.5`) join `[deps]`, `SimpleSolvers`' floor rises from `0.14.1`
-  to `0.14.2`, the first release whose `NeuralNetworkParameters` bound admits `0.5`, and
-  `test/ansatz/network.jl` joins the `ansatz` test group and
-  `test/initial_guess/orthogonal_greedy.jl` the `initialguess` group.
-- **The ELM family returns as a fit of the network ansatz: `TrainedHiddenLayer`.**
-  `TrainedHiddenLayer(; epochs = 100, learning_rate = 1e-5, rng = Xoshiro(1234))` is the fit of a
-  `NetworkAnsatz` in `:last_layer` mode whose hidden layer is trained instead of taken from a
-  dictionary: every epoch takes one gradient-descent step on the hidden weights and the hidden
-  biases of the misfit between the field and the sample, and then reads the output weights by least
-  squares on the hidden features that step left. `epochs = 0` fits the output layer alone on the
-  hidden layer the `rng` draws; the defaults are the old `LSGD` branch's `nepochs = 100` and
-  `GD_lr = 1e-5`. The gradient is the parameter derivative the ansatz already carries, so no
-  reverse-mode package enters the package and `Zygote` is not a dependency. The fit's sample carries
-  the four surfaces of the slab beside its interior — the two in time at the span's space rule and
-  the two in space at the slab's time rule — with each face weighted by the other direction's
-  weights, so the initial and boundary data enter the fit as they entered the old calibration grid.
-  The sample is the fit's argument, not the block's: the internal `fit_sample` returns the interior
-  sample for every other method and the named tuple `(; interior, faces)` for `TrainedHiddenLayer`,
-  so a direct `fit!` takes its faces from the sample it is given, and an interior array alone is
-  refused with a `MethodError`. The fit's buffers live in the block (`TrainedFit`), which keeps no
-  record of the method or of the draw: they are rebuilt only when the sizes change, and every field
-  is concretely typed. The generator is copied per call and never advanced, and the hidden layer
-  is drawn once in `Float64` and rounded to the element type, so one generator gives one hidden
-  layer in every precision up to rounding. A network in `:all` mode is refused, because Newton
-  determines every layer there.
-  `Random` returns to `[deps]` with a `1` bound, for the generator of the draw alone; the
-  `julia = "1.12"` entry under Breaking Changes records its removal.
-  `test/initial_guess/trained_hidden_layer.jl` joins the `initialguess` test group.
-- **`scripts/elm_model.jl` registers the ELM family in the append-only registry.** One model file
-  builds the family's problem, ansatz, method and archive — the wave equation, at `S = 20` hidden
-  units, `degree = 3` and `ncells = (2, 5)`, at two time steps — and `register_family!(:elm, ELM;
-  run = elm_run)` puts it under `runs/` through the one driver, `scripts/run_family.jl`, without an
-  edit to `scripts/experiments.jl`.
+  the solver evaluates at, and `residual!` calls it beside `copy_coupling_data!`.
 - **The fixed-boundary network, its coupling and Levenberg–Marquardt.** `FixedBoundaryNetwork` makes
   the configuration of one time level the parameter vector of a *spatial* network, carries the side
   data in the field itself and puts a tanh bubble on the slab, so a step solves for the next level's
@@ -1497,9 +1447,10 @@ keeping.
   plateau's `Float64` entry, which the family names as its default, and not the `BigFloat` entry,
   which cannot run (K53 in `KNOWN_ISSUES.md`).
   The thirty rows are the matrix's: `:fixed_boundary_matrix`, below.
-- **The TrialNN family returns as the network ansatz under `HardConstraintLifting`.** The coupling
+- **The hard-constraint lifting returns as `HardConstraintLifting` on a `TensorBSplineAnsatz`.**
+  The coupling
   makes the field of a slab `P[N] + ℓ`: the transfinite projection of the ansatz's field that
-  vanishes at the two ends of `xspan` and on the whole bottom of the slab, plus the transfinite
+  vanishes at the two ends of `xspan` and at the space nodes of the slab's bottom, plus the transfinite
   interpolant of the slab's data — the problem's `bcs_function` at the two ends, and the initial
   condition's bottom on the first slab and the previous slab's top afterwards. The boundary
   conditions are met exactly and the bottom datum at the space nodes of the ansatz's rule, as the
@@ -1512,79 +1463,25 @@ keeping.
   function and its bottom is the initial condition and then the previous top, so a problem built
   with `solutions = nothing` runs under it. As in the family it replaces, the slab carries no
   momentum between steps, which the manual's page on couplings states.
-  For a network the transform projects the field's derivative with respect to every free parameter
-  together with the field, so the residual is the gradient of the slab's discrete action on the free
-  parameters: at `S = 10`, `degree = 3`, `ncells = (2, 5)` and `h = 0.05` on `Wave`, the residual of
-  a seeded random vector differs from the gradient of the action oracle by `1.0e-15` of the
-  gradient's largest entry in `Float64` and `5.8e-7` in `Float32` on the first slab, and by
-  `1.1e-15` and `5.5e-7` on the second, whose datum is the first slab's solved top. The solver's
-  Jacobian differs from central differences by at most `1.18e-10` of its largest entry over 16
-  seeded vectors in `Float64`, against `√eps(Float64) = 1.49e-8`. The field equals the data at the
-  three boundary parts to `1.9e-16` of its scale in `Float64` and `1.0e-7` in `Float32`. The
-  transform's `v` and `w` are the derivatives of the lifted `u` — its derivative in the normalised
-  time over `h`, and its space derivative — which the testset "L1b the lifted field's derivatives
-  are the derivatives of its value" checks against central differences of the transform's own
-  field on linear data. A `TensorBSplineAnsatz` is accepted as well, with
-  `x_boundary = Dirichlet()`, and runs three steps with its boundary data in place; its rows are its
-  own basis functions rather than the projected test functions, so the exact identity is asserted for
-  the network and the coefficient slab's residual is recorded. An ansatz of any other kind, and a
-  coefficient basis that is free at the ends of `xspan`, are refused when the integrator is built
-  rather than failing inside a step.
+  The transform's `v` and `w` are the derivatives of the lifted `u` — its derivative in the
+  normalised time over `h`, and its space derivative — which the testset "L1b the lifted field's
+  derivatives are the derivatives of its value" checks against central differences of the
+  transform's own field on linear data. A `TensorBSplineAnsatz` with `x_boundary = Dirichlet()`
+  runs three steps with its boundary data in place; its rows are its own basis functions rather
+  than the projected test functions, so the slab's residual is recorded, and K77 records that the
+  steps do not converge on `Wave`. An ansatz of any other kind, and a coefficient basis that is
+  free at the ends of `xspan`, are refused when the integrator is built rather than failing inside
+  a step; the lifting takes no network.
   The lifted residual allocates, which the 0 bytes of the unlifted `residual!` under the pointwise
-  bullet do not: the transform calls the problem's boundary function at every time node and, for a
-  coefficient ansatz, builds scratch arrays. A warm `residual!` allocates 5440 B for
-  `TensorBSplineAnsatz(degree = 2, ncells = (2, 5))` and 9280 B for
-  `NetworkAnsatz(S = 10, degree = 3, ncells = (2, 5))` on `Wave` at `h = 0.05` (Julia 1.13.3,
+  bullet do not: the transform calls the problem's boundary function at every time node and builds
+  scratch arrays. A warm `residual!` allocates 5440 B for
+  `TensorBSplineAnsatz(degree = 2, ncells = (2, 5))` on `Wave` at `h = 0.05` (Julia 1.13.3,
   `--check-bounds=auto`, a fresh process, the minimum of five calls); the slab's cache lookup adds
-  none of it.
+  none of it. The entry on the lifting's stored buffers, under Changed, takes it to `0 B`.
   `transform_field!` gains the ansatz's block as an argument, so that a coupling whose transform
   depends on the field's parameters can read them; the slab core passes `c.ansatz` at both of its
   call sites, and `test/core/slab_integrator.jl`'s `Lifted` fixture takes the argument.
   `test/couplings/hard_constraint_lifting.jl` joins the `couplings` test group.
-- **`PINNTraining` fits a network to a sampled target by gradient descent.** After the family's PINN
-  branch and `PINN_for_init.jl` at `294f023`: `epochs` passes over the target's `nsamples` points,
-  each pass cut into consecutive batches of `batch` points in their drawn order, with one plain step
-  of the fixed `step` per batch on that batch's mean squared residual — the last, shorter batch
-  averaged over its own size. The points are drawn once per fit, uniformly over `[0, 1] × xspan`,
-  from a copy of the method's own generator, each coordinate one `Float64` draw rounded to the
-  element type, so a `Float32` fit reads the points of the same fit in `Float64`; the target is
-  evaluated at each of them by `target_point!`, so every target of the guess answers at the physical
-  time of its point, and the method reads no target itself. The gradient is the parameter derivative
-  the ansatz's block already carries, so no optimiser package and no differentiation enters the
-  package. The fit reads the sample's points and target values in place and copies neither; its
-  one buffer, the batch gradient, is allocated once per call, before the epoch loop, and no epoch
-  and no batch allocates: at `S = 10`, `nsamples = 5 000` and `batch = 100`, the counts of
-  `epochs = 1` and `epochs = 10` are equal. From a seeded start in `[-1, 1]` on the sample
-  of `sin(πx) cos(πt)` over `[0, 1] × [0, 0.05]`, the fit's relative `L²` error falls from `1.562` to
-  `0.399` in `Float64` and from `1.979` to `0.117` in `Float32`, factors `3.92` and `16.86`, and on
-  the two-component problem `VectorWave`, whose target is `(sin(πx) cos(πt), sin(2πx) cos(πt) / 2)`,
-  from `1.501` to `0.390` and from `1.276` to `0.368`, factors `3.85` and `3.47`, in a cold process
-  on `arm64-apple-darwin27.0.0` (`apple-m4`) at Julia 1.13.3 with four BLAS threads; the same four
-  fits at Julia 1.12.7 round to the same four factors. The test asserts a factor of `2` and records
-  the measured one. `epochs = 0` leaves the parameters at their initial values, a `:last_layer` fit
-  moves the output weights alone, and an `:all` fit moves every parameter. The fit descends from the
-  parameters the caller hands it, which are the block's own; where every free entry of those is zero
-  — a fresh block, on which a `tanh` network's parameter derivative vanishes — it starts instead
-  from the start of its own sample, one draw in `[-1, 1]` per free parameter, so that a first slab
-  is not a saddle. That holds for an `:all` network alone. A `:last_layer` fit never writes the
-  hidden layer, which is zero on a fresh block, so every `tanh` unit is zero and the field and its
-  derivative with respect to every output weight stay zero: the fit leaves the field at zero, and
-  the first slab's misfit is `1.0` before and after, where `:all` brings it to `0.31`. A `FitTo`
-  that names it on a coefficient ansatz is refused at the first fit, by one `fit!` method that both
-  fitting `apply_guess!` methods call; a `SymbolicAnsatz`, whose `apply_guess!` has no `FitTo`
-  method at all, raises a `MethodError` there before any fit.
-  `test/initial_guess/pinn_training.jl` joins the `initialguess` test group.
-- **`scripts/trialnn_model.jl` registers the TrialNN family in the append-only registry.** One model
-  file builds the family's problem, ansatz, method and archive — `Wave` over five steps and
-  `SineGordon` over three, at `S = 10`, `degree = 3` and `ncells = (2, 5)` — and
-  `register_family!(:trialnn, TRIALNN; run = trialnn_run)` puts them under `runs/` through
-  `scripts/run_family.jl`, without an edit to `scripts/experiments.jl`. The two drivers of the old
-  stack are those two entries, and their 547 comment lines are not carried over.
-  `trialnn_run` raises an error when the run holds fewer traces than the entry has steps, which is
-  when `integrate` stopped early at a `NonlinearSolverException` or a NaN, so `run_family.jl`
-  counts the entry as failed and archives nothing, rather than archiving the truncated run as a
-  success.
-  The family's two §A soundings are unconverged iterates and are recorded as K47 and K48.
 - **The benchmark matrix, with the Preissmann box scheme as its baseline.** The scripts' registry
   gains a second driver: `register_family!` takes `run` for the figure archives and `benchmark` for
   the matrix's rows, a row names its `method`, its `problem`, its `tag` and its `resolution` beside
@@ -1615,11 +1512,8 @@ keeping.
   `energy_error(problem, ::BoxScheme, traces)` as the midpoint rule over the boxes of the output
   grid, and `benchmark_panels`, the data of the two comparison panels: the error of a run's last
   stored step against its cost and against its wall time, one series per method.
-- **The network, symbolic, ELM, TrialNN and fixed-boundary families are rows of the matrix.** Four
-  model files register a family of rows each: `:network_matrix`, the multiplier network in both
-  modes on `Wave`, `SineGordon` and `VectorWave` at three time steps (18 rows); `:symbolic_matrix`,
-  the standing wave at its period at three space resolutions (3); and `:elm_matrix` and
-  `:trialnn_matrix`, on `Wave` and `SineGordon` at three time steps (6 each). The fixed-boundary
+- **The symbolic and fixed-boundary families are rows of the matrix.** A model file registers
+  `:symbolic_matrix`, the standing wave at its period at three space resolutions (3 rows). The fixed-boundary
   family's thirty matrix entries move to `:fixed_boundary_matrix` and keep their stems, so an
   archive of either driver names the same configuration; `:fixed_boundary` keeps the two plateau
   entries as runs. A fixed-boundary entry's `problem` is the symbol `:wave` or `:sine_gordon`, no
@@ -1627,39 +1521,20 @@ keeping.
   its branch's solve `solve`, as a row's `parameters` do, so `solver` is a row's solver method
   alone. `register_family!` takes a `default` stem, and `run_family.jl` without a stem runs
   `default_entry`: the entry the family names, else its cheapest. Every family's rows of one
-  problem end at one time, except the symbolic rows: the fixed-boundary rows, like the network,
-  ELM, TrialNN, spline and box rows, end at `t = 0.2` (2, 4 and 8 steps), and the symbolic rows
+  problem end at one time, except the symbolic rows: the fixed-boundary rows, like the
+  spline and box rows, end at `t = 0.2` (2, 4 and 8 steps), and the symbolic rows
   run over two periods of the standing wave, to `t = 8`. `figures.jl` and `benchmark_tables` group
   one problem's archives by the time of their last stored step, so that no panel and no table
   compares errors at two times; a table is named `<problem>-t<final time>.md`. Every row's problem
   and display name come from one map in `scripts/experiments.jl`: `matrix_problem` builds the
   problem a row names, over the matrix's time span `(0.0, 0.2)`, field span `(0.0, 1.0)` and space
   step `0.05` unless the family names its own, and refuses a problem its family does not take;
-  `matrix_problem_label` gives the display name. The box, spline, network, ELM, TrialNN and
-  fixed-boundary families build their rows' problems through it, which closes K57. Every new row is tagged `:matrix`, so the smoke gate runs
-  none of them. The network, ELM and TrialNN rows solve at
-  `f_abstol = 0` and a relative `f_reltol` of `1e-4`, `1e-2` and `1e-4`, the values that the
-  network and the ELM family measured; the TrialNN family measured none and takes the network
-  family's (K58 in `KNOWN_ISSUES.md`). The diagnostics gain `space_quadrature_weights` and
-  `energy_error` for `NetworkAnsatz`, read on its trace basis' space rule, and for
-  `FixedBoundaryNetwork`, read on its own; `noether_charge` reaches them through the weights, so a
-  `VectorWave` row of a network has a charge. A `SymbolicAnsatz` takes the same methods as a
-  `NetworkAnsatz`, with the same results as before.
-- **The multiplier network has a regularisation scan of 8 matrix rows.**
-  `scripts/network_regularisation_model.jl` registers `:network_regularisation`: both modes on
-  `Wave` at `h = 0.05`, each at the solver's `regularization_factor` `λ ∈ (0.0, 1e-8, 1e-5, 1e-2)`,
-  with the network family's problem, method and tolerances, and stems that end in `-lambda<λ>`. The
-  `λ = 0.0` rows repeat the network family's `h = 0.05` rows on `Wave` as the scan's baseline. The
-  docstring of `integrate` says what the option does: `Newton` adds `λ`, unscaled, to the diagonal
-  of the slab Jacobian before each factorisation, a shift of the Newton matrix and not a Tikhonov
-  term.
-- **`scripts/kernel_build_order.jl` checks whether a network's kernels are generated the same way
-  twice.** It sorts repeated symbolic builds of one network architecture, made around the
-  per-process cache of `network_kernels`, by their generated code and their kernel values, and
-  loops the pair of first steps that test E4a compares bit for bit, with builds and a `GC.gc()`
-  between the two. Its measurements are the evidence of known issue K59: with `SymbolicUtils`
-  4.56.1 the generated code follows the process's `GC.gc()` history, so the cache keeps a run
-  reproducible within one process and not from one process to the next.
+  `matrix_problem_label` gives the display name. The box, spline and
+  fixed-boundary families build their rows' problems through it, which closes K57. Every new row is
+  tagged `:matrix`, so the smoke gate runs none of them. The diagnostics gain
+  `space_quadrature_weights` and `energy_error` for `FixedBoundaryNetwork`, read on its own space
+  rule; `noether_charge` reaches it through the weights. A `SymbolicAnsatz` takes the same methods,
+  read on its trace basis' space rule.
 - **`LagrangianPDEProblem` takes a forcing.** The keyword `forcing = nothing` stores a
   `(t, x, params)` function, in a new last field with its own trailing type parameter, that returns
   the `D` components' values of a load at a point: a real number serves every component, a
@@ -1693,10 +1568,10 @@ keeping.
   asserts `@inferred residual!(b, x, sol, params, int)` and `@inferred cache(int, T)`, and
   `test/quality/jet.jl` asserts that `JET.report_opt` with
   `target_modules = (MultisymplecticIntegrators,)` reports nothing on either. Both run in the `quality`
-  group over 88 entries, built in `test/helpers/quality_cases.jl`: nine of the ten pairs of an
-  ansatz and a coupling that `SpaceTimeGalerkin` accepts, with a network's two modes counted apart
-  (all but a `:last_layer` network under `HardConstraintLifting`), `BoxScheme()` and a
-  `MethodOfLines`, in `Float64`
+  group over 80 entries, built in `test/helpers/quality_cases.jl`: seven pairs of an
+  ansatz and a coupling that `SpaceTimeGalerkin` accepts (the B-spline ansatz under each of its
+  four couplings, and the symbolic, the fixed-boundary and the spatial ELM ansatz under their
+  own), `BoxScheme()` and two `MethodOfLines`, in `Float64`
   and `Float32`, with `D = 1` and `D = 2`, unforced and forced. The unforced entries run on
   `Wave.problem` (`D = 1`) and `VectorWave.problem` (`D = 2`) with `sol = nothing`; the forced ones
   on the manufactured problem of `test/helpers/manufactured.jl`, whose forcing returns a real number
@@ -1737,20 +1612,18 @@ keeping.
 - **The manual has a page for each integrator family, with examples that run at each docs
   build.** The B-spline family under its three couplings, with the direct linear solve and the
   stability bound `c·h/Δx ≤ 1` (K62), and the lifting on a Dirichlet B-spline ansatz shown and not
-  run, because its slab Jacobian is singular to round-off (K77); the multiplier network in both
-  modes, with `regularization_factor`; the ELM, TrialNN, symbolic and fixed-boundary families; and
-  the box scheme. Each example integrates `Wave` for two steps, and a method that may fail shows
+  run, because its slab Jacobian is singular to round-off (K77); the symbolic and fixed-boundary
+  families; and the box scheme. Each example integrates `Wave` for two steps, and a method that may fail shows
   its stats. Three more pages: *The initial guess* runs the default, every target and every fit
   method and a user-defined target; *Verification* shows the committed convergence tables and the
-  long-time energy figure and says why five families have no table; *From the old stack* maps every
+  long-time energy figure and says why two families have no table; *From the old stack* maps every
   feature of `294f023` to its test and its page. `docs/Project.toml` adds `SimpleSplines` and
   `Symbolics`, which the examples load. The "mid-rebuild" notes of `README.md` and the manual's
   index are gone.
 
 ### Changed
 
-- **Incremental MGS2 QR in `FixedBoundary` `fit_bubble!` and split evaluation kernels in
-  `NetworkAnsatz`.**
+- **Incremental MGS2 QR in `FixedBoundary` `fit_bubble!`.**
   - `fit_bubble!` stores `FixedBoundaryFit.table` column-major (`N × m`) and preallocates
     orthonormal basis (`chosen`), upper-triangular factor (`gram`), and rank-1 correlation update
     (`atom_proj`, `corr_scale`) buffers on `FixedBoundaryFit{ST}`. It replaces the per-iteration
@@ -1777,15 +1650,41 @@ keeping.
     at `fcf71c7` in 47 cases, and the 48th swaps two atoms whose exact correlations differ by 0.14
     `eps(Float32)` relative, a round-off tie. The coefficients are within `0.47 cond(A)·eps(T)` of
     a 256-bit least-squares solution, and within `1.1 cond(A)·eps(T)` of the dense solve.
-  - `NetworkAnsatz` adds `evaluate_field_at!` (evaluating `a.field` alone) and
-    `evaluate_value_gradient_at!` (evaluating cached `(value, value_gradient)` kernels stored in
-    `NETWORK_VALUE_KERNELS`, keeping `NETWORK_KERNELS` and `evaluate_at!` intact), with concrete
-    `VT, VJT` type parameters on `NetworkAnsatz` and `value_buf`/`value_gradient` scratch on
-    `NetworkSlab`. `top_values!`, `evaluate!(::PreviousSlab)`, and `target_point!(::PreviousSlab)`
-    call `evaluate_field_at!`, and `edge!`, `fit!(::PINNTraining)`, and `TrainedHiddenLayer`
-    `misfit_gradient!` call `evaluate_value_gradient_at!`, with `0` JET reports in `Float32` and
-    `Float64` and `0 B` warm allocation on both kernels, `residual!`, and every call site except
-    `fit!(::PINNTraining)`'s pre-loop batch-gradient buffer.
+- **Persistent workspaces and reused solvers for `RationalChebyshevKvHAnsatz` and
+  `VariationalFTTAnsatz`, analytical `VFTTModel` mass matrix, and `diagnostics_every` for
+  `VariationalFTTAnsatz` and `VlasovMaxwellSplitting`.**
+  - `KvHBasis` precomputes transposed and scaled auxiliary arrays (`s2`, `s2y`, `DxT`, `DvT`,
+    `DyT`, `FH`, `inv_k2_scale`) while preserving all 17 existing fields. Concrete typed
+    `_KvHWorkspace` buffers eliminate per-call matrix allocations in `kvh_gradient!`,
+    `_kvh_residual!`, and `_kvh_record`: warm primal `kvh_gradient!` and `_kvh_residual!` calls,
+    warm `RunningError` `_kvh_residual!` calls, and 1-partial `ForwardDiff.Dual` GMRES JVPs
+    (backed by a flat `Vector{T}` buffer) allocate `0 B` in `Float32` and `Float64` for both
+    `vanhove = true` and `vanhove = false`. `_integrate_kvh` initializes one `GeometricSolvers.init`
+    solver and reuses it across steps via `GeometricSolvers.solve!` when `step === kvh_step`
+    (preserving the custom `step` seam), updating `p.zn` and `p.E` in place.
+  - `_vftt_mass_matrix(::VFTTModel, q)` now computes the mass matrix analytically from one 1D node
+    pass per axis and six `R × R × d` Gram matrices (generic in `promote_type(T, eltype(q))`,
+    supporting nested `ForwardDiff.Dual`, while keeping the `SeparableModel` ForwardDiff Hessian
+    fallback for `ZoomModel`). Warm `_vftt_mass_matrix` allocations at `d = 2, R = 4, nq = 16`
+    in `Float64` are `7,216 B` for the analytical method and `1,156,848 B` for the generic
+    `SeparableModel` method reached by `invoke` (minimum of 5 warm calls in each of two cold
+    processes, `--check-bounds=auto`, Julia 1.13.5, ForwardDiff 1.5.1, GeometricSolvers 0.1.10).
+  - `vftt_stepper` and `vftt_step!` initialize and reuse one concrete `GeometricSolvers.init` /
+    `solve!` solver across steps with preallocated ForwardDiff configs and dual scratch buffers
+    (preserving all 12 existing `vftt_stepper` NamedTuple keys; `vftt_stepper` union-splits
+    compile-time chunk sizes `10` and `min(1 + 2d, 10)`, while `vftt_step!`, `vftt_step`, and
+    `integrate` pass `@inferred` and `JET.@test_opt` for both `VariationalFTTAnsatz` and
+    `ZoomComposedAnsatz`), and `vftt_run` reuses preallocated step vectors and `_VFTTScratch` for
+    primal `_vftt_lagrangian` evaluations.
+  - `integrate(::SeparableLagrangianPDEProblem, ::VariationalFTTAnsatz; diagnostics_every = 1)`
+    (and `vftt_run`) and `integrate(::VlasovMaxwell1D2VProblem, ::VlasovMaxwellSplitting;
+    diagnostics_every = 1)` accept `diagnostics_every::Integer = 1` (refusing `Bool`, `< 0`, and
+    `> typemax(Int)` with `ArgumentError`). `diagnostics_every == k` (`k ≥ 1`) records step `0`,
+    multiples of `k`, and the final step; `diagnostics_every == 0` skips all per-step diagnostic
+    evaluations, returning empty `Vector{T}()` for `cond_M` (in `VariationalFTTAnsatz`, while
+    keeping the initial mass-matrix solve and `legendre_nondegeneracy` guard) and for all eight
+    history vectors (in `VlasovMaxwellSplitting`) with bit-identical trajectories and final states.
+
 - **`MethodOfLines` uses chunked `ForwardDiff` differentiation, cached spatial embeddings, and
   preallocated per-step scratch buffers (updates K147).**
   - `action_gradient!`, `velocity_gradient!`, and `tangent_map!(J, ::ForwardDiffAnsatz, ...)`
@@ -1832,7 +1731,7 @@ keeping.
     coordinates and skip `ψt` and `ψŝ` (which multiply `b(1) = 0`) while keeping `-bump * ψ` in
     `ut`. `side_derivative` uses a one-partial `ForwardDiff.Dual` and allocates 0 B, replacing the
     allocating `gradient(x -> f(x[1]), [t])[1]` call.
-  - `slab_weak_form!` for `FixedBoundarySlab`, `NetworkSlab`, and `SymbolicSlab` iterates the
+  - `slab_weak_form!` for `FixedBoundarySlab` and `SymbolicSlab` iterates the
     unknown index outermost and the contiguous time-quadrature index innermost, and `slab_field!`
     and `top_values!` hoist `inv(hh)`. In `SymbolicAnsatz`, `edge!` invokes only `(a.u, a.Ju)` and
     `top_values!` invokes only `(a.u, a.ut, a.ux)` instead of all six symbolic kernels.
@@ -1842,18 +1741,7 @@ keeping.
     `reset!`) and the eight predictor scratch arrays across steps; `predictor_force!` dispatches
     statically on `D ∈ (1, 2, 3)` with a `Val(D)` barrier for `D > 3` and evaluates coupled
     `derivatives` once per grid point; `side_row!` iterates `axes(data.ga, 2)` without slicing.
-  - `OrthogonalGreedy` stores `f.table` column-major (`N × m`), caches `sqrt_weights`, computes
-    `f.correlations` once before selection, skips recomputation on rejected atoms, and updates
-    `f.correlations` after each atom taken. With one component (`D = 1`), `fit_network!`
-    recomputes it as one product `transpose(f.table) * f.residual`, which costs the same `m × N`
-    work as the projection of a rank-1 update. With several components (`D ≥ 2`), it keeps rank-1
-    updates using the orthonormalised unit vector and refreshes a component when its untaken peak
-    falls below a quarter of the peak at its last refresh, which bounds the rounding of the
-    updates, relative to the peak that picks the next atom, at 4 times its size relative to that
-    earlier peak. `TrainedHiddenLayer` caches `sqrt_measure` and preallocated column-pivoted QR
-    scratch buffers in `TrainedFit`, fixes column-major stride in `hidden_features!`, fuses `misfit`
-    into `misfit_gradient!`, and computes post-fit `f.misfit` and unweighted `f.values` from
-    `f.features * f.weights` without a trailing `misfit_gradient!` pass. `PreviousSlab` evaluates
+  - `PreviousSlab` evaluates
     the B-spline top-cell Taylor extrapolation in nested Horner form with hoisted spatial
     contractions and `0 B` allocation, and `apply_guess!` reuses `cache.u` as the sample buffer.
   - Timings, from an A/B of the shipped functions against the base commit `c915a28`: two cold
@@ -1864,12 +1752,7 @@ keeping.
     with `ncells = 3` (28 unknowns) takes 31.8–32.0 µs (`:abg`) and 47.8 µs (`:tsr`) on the base
     and 15.3–15.4 µs and 15.5 µs on the branch (one branch run of `:tsr` read 45.2 µs during a
     load spike); with 64 unknowns it takes 501–503 µs (`:abg`) and 768 µs (`:tsr`) on the base and
-    232–235 µs and 233–243 µs on the branch. `fit_network!` of `OrthogonalGreedy` with `D = 1`
-    takes 23.8 µs on the base (one base run read 73.2 µs during a load spike) and 25.5–26.1 µs on
-    the branch for `m = 121` atoms and `S = 8`, and 444–453 µs and 440–441 µs for `m = 961` and
-    `S = 20`; at both sizes the two trees agree within the 10 % that load moves a figure. With
-    `D = 2` it takes 50.3–50.8 µs on the base and 46.4–48.4 µs on the branch for `m = 121` atoms
-    and `S = 8`, and 963–973 µs and 753–755 µs for `m = 961` and `S = 20`.
+    232–235 µs and 233–243 µs on the branch.
 
 - **Preallocated in-place Jacobians in Levenberg–Marquardt, zero-allocation `BoxScheme`
   `residual!`, concrete `SpaceTimeGalerkinCache.linear_solver`, and core trace/roundoff cleanups
@@ -1982,8 +1865,7 @@ keeping.
   `searchsortedlast` off them, and `lifting_end_value` leaves the spatial loop. Its warm
   `residual!` on `TensorBSplineAnsatz` allocates `0 B`, from `5440 B` at `ncells = (2, 5)` and
   `7168 B` at `(2, 40)` in `Float64` (`5312 B` and `6208 B` in `Float32`), and takes less time at
-  both sizes; on `NetworkAnsatz(mode = :all)` it allocates `0 B`, from `6048 B` in both element
-  types, with no measurable change in time. `SpatialELMAnsatz` tabulates the same `SideTable` in
+  both sizes. `SpatialELMAnsatz` tabulates the same `SideTable` in
   `slab_bottom!`, copies it in `copy_ansatz_data!`, runs `_lift!` in
   column-major order and reuses `a.Φ`/`a.Φx` (and `a.Φ2`/`a.Φx2`) for the trace; its warm `residual!`
   allocates `0 B` under `Dirichlet()`, from `672 B`, and under `InflowOutflow()`, from `768 B` in
@@ -1993,16 +1875,15 @@ keeping.
   no measurable change in the time of `residual!`. The weak couplings split `end_coefficients!`
   so that `coupling_term!` computes edge values without the unused edge slopes (`end_slopes!` runs in
   `coupling_guess!` alone), compute `lambda_bottom` once per step in `slab_bottom!` and not once per
-  residual for `SymbolicAnsatz` and `NetworkAnsatz`, drop the unused `bottom_load` work for
-  `NetworkAnsatz`, and loop in column-major order; the weak-multiplier `slab_bottom!` of
+  residual for `SymbolicAnsatz`, and loop in column-major order; the weak-multiplier `slab_bottom!` of
   `SymbolicAnsatz` is the method of `TensorBSplineAnsatz`, and `HardConstraintLifting` sizes its
   reduction buffers by dispatch. `CoMovingSplineAnsatz` loops in column-major order
   with hoisted time factors in `slab_weak_form!`, and `top_values!` hoists the top time derivatives
   out of the output-point loop and evaluates only the active periodic basis functions through
   `evaluate_all!` and `basis_index`; `top_values!` takes an order of magnitude or more less time, at
-  8 and 64 cells and 23 output points. The residuals agree with `main` to round-off: the largest
-  difference is about `20 eps` relative to the largest residual entry (`HardConstraintLifting` on
-  `NetworkAnsatz`), and most configurations agree to `0`–`9 eps`.
+  8 and 64 cells and 23 output points. The residuals agree with `main` to round-off: most
+  configurations agree to `0`–`9 eps` relative to the largest residual entry; the one measured at
+  about `20 eps`, `HardConstraintLifting` on a network, no longer exists.
   `LagrangianDensity` carries the parameter names in its `Names` type parameter, so
   `parameter_values` infers a concrete tuple with no runtime fallback on heterogeneous, reordered or
   struct parameter containers. `field_exact` evaluates its closed form once per spatial point and not
@@ -2036,13 +1917,12 @@ keeping.
   most 36 ulp of each field's maximum, in `Float32` and `Float64`. All public constructors,
   `integrate` signatures and returned history fields are unchanged.
 
-- **The network ansatz runs on AbstractNeuralNetworks 0.11 and SymbolicNeuralNetworks 0.11.** The
+- **The chain-based ansätze run on AbstractNeuralNetworks 0.11 and SymbolicNeuralNetworks 0.11.** The
   bounds rise from `AbstractNeuralNetworks = "0.10"` and `SymbolicNeuralNetworks = "0.10"` to
   `"0.11"` each. The two move together, because SymbolicNeuralNetworks 0.10 requires
   AbstractNeuralNetworks 0.10 and 0.11.0 requires 0.11. `NeuralNetworkParameters = "0.5"` stays,
   and the resolve takes 0.5.4. The full suite passes on AbstractNeuralNetworks 0.11.0 and
-  SymbolicNeuralNetworks 0.11.0, `test/ansatz/network.jl` and `test/ansatz/network_cases.jl`
-  included, with no change to `src/`.
+  SymbolicNeuralNetworks 0.11.0, with no change to `src/`.
 - **The direct linear solve builds no nonlinear solver.** With `linear_solver = true` and a
   SimpleSolvers method (`Newton()`, the default at 6a1252f, or `LevenbergMarquardt()`),
   `initsolver` no longer constructs the method's nonlinear solver, whose buffers the direct step
@@ -2075,47 +1955,34 @@ keeping.
   GeometricSolvers method.** With `linear_solver = true` the step's Jacobian at zero comes from the
   package's own `jacobian_of`, and a `GeometricSolvers.LinearSolver` that the cache of the problem's
   element type holds factorises it, in the method that `direct_method(ansatz, T)` gives:
-  `LUFactorization()` for a `TensorBSplineAnsatz`, and `SVDFactorization()`, at GeometricSolvers'
-  default cut, for a `:last_layer` `NetworkAnsatz`. The first factorisation of a cache builds the
+  `LUFactorization()` for a `TensorBSplineAnsatz` and for a `SpatialELMAnsatz`. The first
+  factorisation of a cache builds the
   solver with `GeometricSolvers.init`, each later one writes into it with
   `GeometricSolvers.refactorize!!`, and `reset!` keeps it. The direct mode no longer reads the
   solver's `linear_solver_method`, nor the `linsolve` of a GeometricSolvers method; it reads only
   the tolerances of the solver's options. So `linear_solver = true` runs with
   `solver = GeometricSolvers.Newton()`, where the integrator was refused with an `ArgumentError`.
   This supersedes the factorisation in the solver's own `linear_solver_method` and
-  `linearsolver(s)` that the entry on the `:last_layer` network's option below names. What a
+  `linearsolver(s)` that the entry on the admission of the direct solve below names. What a
   caller sees:
   - A singular or non-finite factorisation, or a non-finite right-hand side, gives a solution of
     `NaN`s: the step returns `MAXITERS`, and the run stops with GeometricIntegratorsBase's warning
     "Solver encountered NaNs in solution at timestep n=…"; a singular LU of a B-spline Jacobian
     raised `SingularException`.
-  - A network's step is the truncated minimum-norm step of the SVD, which drops a singular value
-    `σᵢ ≤ √m · eps(T) · σ₁` for a Jacobian of `m` rows, where the pivoted QR dropped
-    `|Rᵢᵢ| ≤ √eps(T) · |R₁₁|`. Over three steps of `LinearTransport` at `S = 20` and `D = 2` its
-    residual is at most `1.3e-14` of the initial one in `Float64`, where it was `1.5e-14`, and at
-    most `8.6e-4` in `Float32`, where it was `2.4e-2`; at the integrator's default options every
-    one of these steps converges, in both types.
   - The B-spline direct runs of the R2 testset differ from Newton by at most `12.4 eps(T)` in
     `Float32` and `13.5 eps(T)` in `Float64` over five slabs (`scripts/linear_solver_accuracy.jl`),
     and a B-spline direct run at `BigFloat` factorises with GeometricSolvers' generic LU.
-  - A network's direct step at `BigFloat` raises a `MethodError` at its factorisation, because
-    GeometricSolvers' dense SVD takes only LAPACK element types (K100); SimpleSolvers' `Newton()`
-    refuses `BigFloat` when the integrator is built, as it did.
   - Each direct step reads the held solver through a field whose type is known only at run time,
     behind a function barrier on the two linear solves alone, so a step allocates no more than at
     `b6369c2`: over 16 B-spline configurations, the bytes of a step (the difference of a 20-step and
     a 10-step run) are equal to those at `b6369c2` in every one (K101). A B-spline direct run
     allocates a fixed 11.7 kB to 439.5 kB more than at `b6369c2`, growing with the slab's unknowns
     (12 to 152); all but 7.6 kB to 12.0 kB of it is the Jacobian of the run's first factorisation,
-    which `jacobian_of` builds anew (K101). A network direct step allocated less than at `b6369c2`
-    on E3b, E3c and the run of `docs/src/elm.md`, measured before the barrier moved to the two
-    solves and not measured since (K101).
+    which `jacobian_of` builds anew (K101).
 
   `jacobian!`, `jacobianmatrix` and `linearsolver` are no longer imported from SimpleSolvers. The
   R2 testset of `test/ansatz/tensor_bspline.jl` asserts the LU method, a non-finite datum's stop and
-  a direct run at `BigFloat` and at one unknown; E3b of `test/initial_guess/trained_hidden_layer.jl`
-  asserts the SVD, its default cut and the `Float64` run's convergence at the default options;
-  `test/integration/geometric_solvers.jl` runs the direct mode on
+  a direct run at `BigFloat` and at one unknown; `test/integration/geometric_solvers.jl` runs the direct mode on
   `GeometricSolvers.Newton()` and tests `factorise_held`.
 - **Compat only: the bounds admit the latest releases of the dependencies.** `Project.toml` and
   `scripts/Project.toml` admit `SimpleSplines` 0.5 and 0.6 (`"0.4, 0.5, 0.6"`), and
@@ -2147,30 +2014,16 @@ keeping.
   `energy_errors` there too. Every test of the two files stays. **`xstep` has a docstring**, and
   `test/quality/sources.jl` asserts that every exported name has a docstring of the package or of
   one of its submodules.
-- **The direct linear solve is a `:last_layer` network's option, and its factorisation is the
-  solver's own.** `check_method` admits `linear_solver = true` for a `NetworkAnsatz` in
-  `:last_layer` mode on a linear density beside the ansatz it already admitted — one whose step is
-  linear in its coefficients. The admission is one seam, `has_affine_step(ansatz)`:
-  `is_linear_in_coefficients` by default, and `mode === :last_layer` for a `NetworkAnsatz`. The
-  refusal names the ansatz type where the step is not affine ("needs an ansatz whose step is affine
-  in its unknowns; NetworkAnsatz is not", for a network in `:all` mode) and the density where the
-  density is not linear. The step's factorisation is the solver's own
-  `linear_solver_method` rather than a hard-coded `lu`: for a network that is
-  `SimpleSolvers.LapackPivotedQR`, whose minimum-norm step solves the rank-deficient saddle point
-  that a `:last_layer` Jacobian is. The factorisation stays in the solver's own linear solver,
-  `linearsolver(s)`, and the cache keeps none: a step factorises when `factorisations` is zero,
-  which is a run's first step and the first after `reset!`, or when the parameters the step holds
-  fixed differ from the cache's copy. Those parameters are one seam, `held_parameters(block)`: the
-  empty range `1:0` by default, and the hidden parameters before `first_free` for a network, which
-  is its hidden layer. The observable of the option is the step's residual — in `Float64` at most
-  `1.5e-14` of its initial residual over three slabs of `LinearTransport` at `S = 20` and `D = 2`,
-  which is `69 eps(Float64)`, and in `Float32` at most `2.4e-2` over the same three slabs, which is
-  not converged under the solver's default tolerances: two iterations per step, and each step warns
-  that the nonlinear solve did not converge — with two recorded solves per step; the vector's
-  distance from a Newton solve's is not an observable, because the Jacobian's near-null space
-  leaves it undetermined. The option is available to an ELM, a `:last_layer` network fitted by
-  `TrainedHiddenLayer`; the registered ELM family, `scripts/elm_model.jl`, solves each slab with
-  Newton and leaves `linear_solver` at its default `false`.
+- **The admission of the direct linear solve and its refactorisation test are two seams.**
+  `check_method` admits `linear_solver = true` on a linear density for an ansatz whose step is
+  affine in its unknowns. The admission is one seam, `has_affine_step(ansatz)`, which is
+  `is_linear_in_coefficients` for every ansatz of the package. The refusal names the ansatz type
+  where the step is not affine and the density where the density is not linear. The step's
+  factorisation is the one of the entry above, `direct_method`, and the cache keeps its
+  solver: a step factorises when `factorisations` is zero, which is a run's first step and the
+  first after `reset!`, or when the parameters the step holds fixed differ from the cache's copy.
+  Those parameters are one seam, `held_parameters(block)`, the empty range `1:0`, which no ansatz
+  overrides, so the second test never fires and the seam has no user (K184).
 - **`LinearTransport`'s density is the doubled field's.** `L = ψ (v₁ + c w₁)` on `D = 2`, with
   component 1 the transported field `u` and component 2 the adjoint field `ψ` of zero data: `ψ`'s
   rows carry the transport equation for `u` and `u`'s rows the adjoint equation for `ψ`, where
@@ -2205,8 +2058,8 @@ keeping.
   iterations, and both ranks and floors on every slab of the test.
 - **CI coverage and cache.** CI uploads coverage from the `Julia 1 - ubuntu-latest` job instead of
   `Julia min`, and a test job saves the Julia cache only when it succeeds.
-- **The tests run in CI as eight groups, in one test job per matrix entry:** `core`, `quality`,
-  `slow`, `ansatz`, `couplings`, `initialguess`, `verification` and `fixedboundary`.
+- **The tests run in CI as seven groups, in one test job per matrix entry:** `core`, `quality`,
+  `slow`, `ansatz`, `couplings`, `verification` and `fixedboundary`.
   `test/ci-groups.toml` lists them, and empty `ARGS` runs every group. `slow` keeps the benchmark
   matrix, and the other long files are in the groups by topic. `split = false` runs all groups of
   a CI matrix entry in one job, and `once = ["quality", "verification"]` makes a pull request and
@@ -2243,22 +2096,6 @@ keeping.
   `201.16 KiB` with it, above the threshold, before the KvH and the variational functional tensor
   train ansätze added their methods of `energy_error`; a local build with both renders *Library* at
   `165.48 KiB` and *Example problems and diagnostics* at `167.92 KiB`.
-- **Every `NetworkAnsatz` of one architecture shares one pair of kernels.** The constructor built
-  the `field` and `gradient` functions afresh through `Symbolics.build_function` each time, and two
-  builds of one network could generate pre-activation sums whose terms stand in a different order,
-  so two ansätze of one shape rounded differently. The trained fit amplifies that difference to
-  about `1e-3` relative in `Float32`, and E4a of `trained_hidden_layer.jl`, which compares two runs
-  bit for bit, failed intermittently, most often under `--check-bounds=yes`. `network_kernels` now
-  builds the pair once per process for each `(S, D, activation)` and returns it to every later
-  build, from a cache that is one `Base.Lockable`; the mode and the element type do not enter the
-  symbolic build and share it. The constructor and `network_kernels` build the chain through one
-  function, `network_chain`, so the stored chain and the cached kernels describe one network. The
-  sharing holds within one process: another process builds the pair afresh, and its bodies need
-  not be the same (K59). In 40 repetitions of E4a in one process under `--check-bounds=yes`, 4 of
-  1200 checks failed before the change and none after it. N7 of `test/ansatz/network.jl` asserts
-  on the cache itself, that the cached entry is the pair the constructor returned and that a
-  second build of one architecture adds no entry; with `network_kernels` bypassed, N7 reports 2
-  errors in 20 assertions.
 - **The fixed-boundary Jacobian test reads the Jacobian along directions.** The testset "FB2 the
   Jacobian is the derivative of the residual", in `test/couplings/fixed_boundary_jacobian.jl`,
   took a central difference per unknown, two residuals per column, and that was the costly part
@@ -2313,18 +2150,11 @@ keeping.
   `test/integration/benchmark_failures.jl`, labelled `Benchmark matrix: failures` in the group
   `slow`, which also holds the two testsets on the backtraces that the renderer and the driver
   write, and the helpers the two files share move unchanged to
-  `test/helpers/benchmark_setup.jl`. `test/ansatz/network.jl` (182 s) runs
-  N1's `:all` run once per element type for N1 and N5, which ran the same run twice. Its N3, N4
-  and A1 move unchanged to `test/ansatz/network_cases.jl`, labelled `Network ansatz: cases` in the
-  group `ansatz`, and the helpers the two files share move unchanged to
-  `test/helpers/network_setup.jl`. `test/initial_guess/trained_hidden_layer.jl` (190 s) no longer
-  trains E1a's fit for 60 epochs or runs E5a's soundings at 100 epochs: E1a checks that one epoch
-  at `learning_rate = 1e-2` lowers the misfit and that `misfit_gradient!` agrees with central
-  differences of the misfit, at output weights that give each component a field of its own, and
-  the 60-epoch misfit fraction (`TRAINED_MISFIT_FRACTION`, `TRAINED_MISFITS`) and E5a move to the
-  new `scripts/trained_hidden_layer_records.jl`. E3c, E4a, E4b, E7a and E7b train their guesses
-  for one epoch, where E3c trained for 60 and the others for 20. The times are the census of
-  2026-11-15 on this machine at Julia 1.13.4; no tolerance changes.
+  `test/helpers/benchmark_setup.jl`. The times are the census of
+  2026-11-15 on this machine at Julia 1.13.4; no tolerance changes. The census also split
+  `test/ansatz/network.jl` and `test/initial_guess/trained_hidden_layer.jl`; the multiplier
+  network's tests go with the retirement (the entry *The multiplier network and its families are
+  removed*), and `test/ansatz/network.jl` keeps the fixed-boundary ansatz's testsets.
 - **A reference comparison matches the nodes as it matches the times.** `reference_error` in
   `scripts/benchmark.jl` finds a coarse run's node on the finer grid with `shared_index`, the
   lookup that already found its times: the nearer of the two sorted neighbours, accepted within a
@@ -2349,12 +2179,6 @@ keeping.
   nextfloat(0.0))` threw `InexactError: Int64(Inf)`. A zero or a negative step keeps its own
   message, "xstep must be positive", which `test/problems/lagrangian_problem.jl` now asserts. This
   closes the known issues K36 and K37.
-- **`OrthogonalGreedy` and `TrainedHiddenLayer` keep the float type of their parameters.**
-  `OrthogonalGreedy{T}` stores `bias_interval` as `Tuple{T, T}` and `TrainedHiddenLayer{T, R}`
-  stores `learning_rate` as `T`, in place of `Float64`; an integer value becomes `Float64` through
-  `float`, and two ends of different float types promote. The defaults stay `(-π, π)` and `1e-5`
-  in `Float64`. The greedy fit's workspace keys on the method converted to its element type, so
-  its field stays concretely typed.
 - **The bubble fit of a `FixedBoundaryNetwork` keys its workspace on the method converted to the
   slab's element type.** `FixedBoundaryFit{ST}` holds a `BubbleGreedy{NTuple{2, ST}}`, in place of
   the abstract `BubbleGreedy`, and compares it by value, so a `BigFloat` slab keeps its dictionary
@@ -2375,8 +2199,7 @@ keeping.
   slab reads the forcing. The docstring of `HardConstraintLifting` and the couplings page say that
   the side data are met exactly, that the bottom datum is the linear blend of its values at the
   ansatz's space nodes and the side value beyond the outer nodes, and that the projection vanishes
-  on the whole bottom of the slab on a network ansatz and at the nodes alone on a tensor B-spline
-  ansatz; the lifting's other docstrings no longer say the data are imposed "by construction".
+  at the nodes alone on a tensor B-spline ansatz; the lifting's other docstrings no longer say the data are imposed "by construction".
   `docs/make.jl` passes `repo` as `Remotes.GitHub("JuliaGNI", "MultisymplecticIntegrators.jl")`,
   so the docs build no longer warns that it cannot determine the repository root URL, and
   `docs/Project.toml` requires Documenter 1, which defines `Remotes`. The entries above name the
@@ -2385,17 +2208,6 @@ keeping.
   that this file holds no entries. This closes the known issues K49, K67, K73, K74, K75, K80 and
   K82. Two findings of the audit of 2026-10-31 are recorded as the known issues K83, the size of
   `src/couplings/weak_multipliers.jl`, and K84, the dense slab Jacobian.
-- **`PINNTraining` keeps the float type of its step.** `PINNTraining{T, R}` stores `step` as `T`,
-  in place of `Float64`; an integer step becomes `Float64` through `float`, and the default stays
-  `1e-2` in `Float64`. The descent converts the step to the slab's element type first and forms
-  the rate per batch in that type, as `TrainedHiddenLayer` does with its learning rate, so a
-  `BigFloat` step allocates nothing per batch and a `Float32` step on a `Float64` slab enters the
-  rate as its own `Float64` value. A `Float64` step on a `Float64` slab gives the rate it gave
-  before.
-- **A network's point evaluation no longer copies the parameters into the kernels' layout.** The
-  arrays of the parameter set that the network's kernels read are views into the block's flat
-  parameter vector, so every write into `params` — the solver's vector, a fit, a guess — is what
-  the next evaluation reads, and `evaluate_at!` calls no `unflatten!`.
 - **The extrapolation of the previous slab on a `TensorBSplineAnsatz` allocates nothing after the
   first step.** The block holds the time functions' derivatives at the top of the slab,
   `top_derivatives`, built once with the cache as a matrix of the ansatz's float type, whose
@@ -2404,17 +2216,6 @@ keeping.
   `nx × D × (degree + 1)` array at every call. The known issue K83 also records the
   scalar loops of `src/couplings/weak_multipliers.jl` that a `mul!` on its trace tables would
   replace.
-- **Four network families are declined by the method and kept for comparison.** `NetworkAnsatz`
-  in `:all` mode (K38), `NetworkAnsatz` in `:last_layer` mode (K39), the ELM family of
-  `TrainedHiddenLayer` (K44) and the TrialNN family, `HardConstraintLifting` on a `NetworkAnsatz`
-  (K47), do not converge because of the method and not because of a defect of the code: the slab
-  of the two `:last_layer` families has no root, no solver variant converges the `:all` mode, and
-  the lifting converges on `Wave` only under variable projection, with the error of the
-  unconverged run. The docstrings of `NetworkAnsatz`, `TrainedHiddenLayer` and
-  `HardConstraintLifting` and the manual's pages `network.md`, `elm.md` and `trialnn.md` say so.
-  The code, its examples and its test assertions are unchanged, and no warning is raised. The
-  known issues K40 and K42 merge into K38, K46 into K39, K45 into K44 and K48 into K47, each
-  merged entry with the measurement behind the decision.
 - **`GeometricSolutions = "0.7.2"` is the bound of `Project.toml` and of `scripts/Project.toml`,
   and GeometricSolutions 0.6 is no longer supported.** GeometricSolutions 0.7.1 counts the steps of
   a time series with `ntimesteps`, which `ntime` of a `LagrangianPDEProblem` now calls (see the
