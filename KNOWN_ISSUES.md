@@ -1526,3 +1526,18 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `GeometricSolvers.Anderson(Val(M))`.
 - kind: defect
 - found: 2026-12-17, the critic; a limit of the `JET.report_opt` concreteness requirement on `_integrate_low*`
+
+### K183 · No 1D1V Anderson test verifies that `max_iterations` tracks the maximum across steps when a later step takes fewer iterations.
+
+- location: `test/problems/low_vlasov_1d1v.jl` `@testset "Anderson acceleration in 1D1V, $T" for T in (Float32, Float64)`
+- evidence: replacing `max_it_used = max(max_it_used, iters)` with `max_it_used = iters` in the
+  1D midpoint Anderson loop (`src/couplings/low_variational.jl`
+  `function _integrate_low_run!(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T},`) survives
+  the 1D1V Anderson and `diagnostics_every` testsets (`0` failures), because the testset asserts
+  only `@test res_a.max_iterations < res_p.max_iterations` (`test/problems/low_vlasov_1d1v.jl`
+  `@test res_a.max_iterations < res_p.max_iterations`, where both single-step and two-step runs
+  report `10` against Picard's `18`) and the tight-cap check uses `max_iterations = 1` per step. A
+  multi-step Anderson test whose final step takes strictly fewer iterations than an earlier step,
+  asserting the exact `res_a.max_iterations`, closes it.
+- kind: missing test
+- found: 2026-12-18, the critic (non-blocking)
