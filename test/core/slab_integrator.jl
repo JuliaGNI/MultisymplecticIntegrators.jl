@@ -1,14 +1,17 @@
+using ForwardDiff: ForwardDiff
 using GeometricBase
 using GeometricIntegratorsBase
 using GeometricSolutions
 using GeometricSolvers: BlockEliminated
+import GeometricSolvers as GS
 using MultisymplecticIntegrators
 using Random
 using SimpleSplines
+using Symbolics: @variables
 using Test
 
 import GeometricEquations: problem
-import GeometricIntegratorsBase: GeometricIntegrator, cache, solutionstep
+import GeometricIntegratorsBase: GeometricIntegrator, cache, method, solutionstep, solver
 
 const M = MultisymplecticIntegrators
 
@@ -591,5 +594,395 @@ _cache_at(int, ::Val{T}) where {T} = cache(int, T)
         # `linear_solver::Union{Nothing, LS}` argument leaves `LS` unbound at `nothing`; Aqua's
         # `unbound_args` check in test/quality/aqua.jl covers the whole package.
         @test isempty(methods(SpaceTimeGalerkinCache))
+    end
+end
+
+@testset "Sparse Jacobian patterns and sparse direct solvers" begin
+    function check_pattern_covers_dense(int, solstep, x, p)
+        T = eltype(x)
+        P = M.slab_sparsity_pattern(method(int), int.caches)
+        n = length(x)
+        @test P isa M.SparseMatrixCSC{Bool, Int}
+        @test size(P) == (n, n)
+        y = similar(x)
+        cfg = ForwardDiff.JacobianConfig(nothing, y, x, ForwardDiff.Chunk{1}())
+        J_dense = ForwardDiff.jacobian(
+            (b, z) -> M.residual!(b, z, solstep, p, int), y, x, cfg, Val(false))
+        @test eltype(J_dense) === T
+        @test any(!iszero, J_dense)
+        missing_nz = 0
+        for j in 1:n, i in 1:n
+
+            if !iszero(J_dense[i, j]) && !P[i, j]
+                missing_nz += 1
+            end
+        end
+        @test missing_nz == 0
+        return P, J_dense
+    end
+
+    function coupled_vector_wave(::Type{T}; timespan = (zero(T), T(0.1)),
+            timestep = T(0.05), xstep = T(0.1), β = T(0.6)) where {T}
+        base = VectorWave.problem(T = T, timespan = timespan, timestep = timestep, xstep = xstep)
+        dens = VectorWave.vector_density(; params = parameters(base), D = 2, β = β)
+        return LagrangianPDEProblem(dens; D = 2, ics_function = base.ics_function,
+            bcs_function = base.bcs_function, timespan = timespan, timestep = timestep,
+            xspan = xspan(base), xstep = xstep, params = parameters(base))
+    end
+
+    @testset "Structural sparsity completeness vs dense ForwardDiff, $T" for T in (
+        Float64, Float32)
+        p_wave = Wave.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xstep = T(0.1))
+        p_sg = SineGordon.problem(T = T, timespan = (zero(T), T(0.2)), timestep = T(0.05),
+            xstep = T(0.2))
+        p_vw_coupled = coupled_vector_wave(T)
+        p_vw_scalar = VectorWave.problem(T = T, timespan = (zero(T), T(0.1)),
+            timestep = T(0.05), xstep = T(0.1))
+        p_lt = LinearTransport.problem(T = T, timespan = (zero(T), T(0.1)),
+            timestep = T(0.05), xstep = T(0.1))
+
+        # 1. TensorBSplineAnsatz + CoefficientRestriction: Dirichlet, Free, Periodic; scalar & coupled
+        for (prob, xb, nc) in (
+            (p_wave, Dirichlet(), (2, 8)),
+            (p_wave, Dirichlet(), (4, 4)),
+            (p_sg, Free(), (2, 8)),
+            (p_wave, Periodic(), (2, 8)),
+            (p_vw_scalar, Dirichlet(), (2, 6)),
+            (p_vw_coupled, Dirichlet(), (2, 6)),
+            (p_lt, Periodic(), (2, 6)))
+            a = TensorBSplineAnsatz(degree = 2, ncells = nc, xspan = xspan(prob),
+                x_boundary = xb)
+            int = GeometricIntegrator(prob, SpaceTimeGalerkin(a, CoefficientRestriction());
+                solver = GS.Picard())
+            solstep = solutionstep(int, GeometricSolution(prob)[0])
+            c = cache(int)
+            M.slab_bottom!(c, c.coupling, prob, a, solstep)
+            x = T.(2 .* rand(Xoshiro(101), length(c.x)) .- 1)
+            P, _ = check_pattern_covers_dense(int, solstep, x, parameters(prob))
+            @test count(identity, P) < length(P)
+            # Scalar D=2 LagrangianDensity must have zero cross-component entries in P
+            if prob === p_vw_scalar
+                half = length(x) ÷ 2
+                @test all(!, P[1:half, (half + 1):end])
+                @test all(!, P[(half + 1):end, 1:half])
+            elseif prob === p_vw_coupled || prob === p_lt
+                half = length(x) ÷ 2
+                @test any(P[1:half, (half + 1):end])
+            end
+        end
+
+        # D = 3 and D = 4 uncoupled and coupled VectorWave structural sparsity completeness
+        for D_dim in (3, 4)
+            ics_d = (xs, pr) -> begin
+                s = p_wave.ics_function(xs, pr)
+                (u = repeat(s.u, 1, D_dim), v = repeat(s.v, 1, D_dim),
+                    w = repeat(s.w, 1, D_dim))
+            end
+            bcs_d = (t, pr) -> begin
+                s = p_wave.bcs_function(t, pr)
+                (left = (u = fill(s.left.u[1], D_dim), v = fill(s.left.v[1], D_dim)),
+                    right = (u = fill(s.right.u[1], D_dim), v = fill(s.right.v[1], D_dim)))
+            end
+            p_unc = LagrangianPDEProblem(p_wave.density; D = D_dim, ics_function = ics_d,
+                bcs_function = bcs_d, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+                xspan = xspan(p_wave), xstep = T(0.2), params = parameters(p_wave))
+            p_cpl = LagrangianPDEProblem(
+                VectorWave.vector_density(; params = parameters(p_wave), D = D_dim,
+                    β = T(0.4));
+                D = D_dim, ics_function = ics_d, bcs_function = bcs_d,
+                timespan = (zero(T), T(0.1)), timestep = T(0.05), xspan = xspan(p_wave),
+                xstep = T(0.2), params = parameters(p_wave))
+            for prob in (p_unc, p_cpl)
+                a = TensorBSplineAnsatz(degree = 2, ncells = (2, 4), xspan = xspan(prob),
+                    x_boundary = Dirichlet())
+                int = GeometricIntegrator(prob,
+                    SpaceTimeGalerkin(a, CoefficientRestriction()); solver = GS.Picard())
+                solstep = solutionstep(int, GeometricSolution(prob)[0])
+                c = cache(int)
+                M.slab_bottom!(c, c.coupling, prob, a, solstep)
+                x = T.(2 .* rand(Xoshiro(106 + D_dim), length(c.x)) .- 1)
+                P, _ = check_pattern_covers_dense(int, solstep, x, parameters(prob))
+                blk = length(x) ÷ D_dim
+                if prob === p_unc
+                    @test all(!, P[1:blk, (blk + 1):end])
+                else
+                    @test any(P[1:blk, (blk + 1):end])
+                end
+            end
+        end
+
+        # 2. TensorBSplineAnsatz + WeakInitialCondition (:bspline & :lagrange), scalar & coupled
+        for mb in (:bspline, :lagrange), prob in (p_wave, p_vw_coupled)
+
+            a = TensorBSplineAnsatz(degree = 2, ncells = (2, 6), xspan = xspan(prob),
+                x_boundary = Dirichlet())
+            int = GeometricIntegrator(prob,
+                SpaceTimeGalerkin(a, WeakInitialCondition(; multiplier_basis = mb));
+                solver = GS.Picard())
+            solstep = solutionstep(int, GeometricSolution(prob)[0])
+            c = cache(int)
+            M.slab_bottom!(c, c.coupling, prob, a, solstep)
+            x = T.(2 .* rand(Xoshiro(102), length(c.x)) .- 1)
+            P, _ = check_pattern_covers_dense(int, solstep, x, parameters(prob))
+            nt = M.ntime_functions(a)
+            nx = M.nspace_functions(a)
+            D = components(prob)
+            nfree = nt * nx * D
+            # Multiplier-multiplier block is structurally zero
+            @test all(!, P[(nfree + 1):end, (nfree + 1):end])
+            # Asymmetric :top multiplier coupling: coeff row k = nt, coeff col a = 1
+            @test any(P[M.free_index(nt, j, 1, nt, nx), nfree + 1] for j in 1:nx)
+            @test any(P[nfree + 1, M.free_index(1, j, 1, nt, nx)] for j in 1:nx)
+            @test !any(P[M.free_index(1, j, 1, nt, nx), nfree + 1] for j in 1:nx)
+            @test !any(P[nfree + 1, M.free_index(nt, j, 1, nt, nx)] for j in 1:nx)
+        end
+
+        # 3. TensorBSplineAnsatz + WeakInitialAndBoundaryConditions (:bspline & :lagrange)
+        for mb in (:bspline, :lagrange), prob in (p_wave, p_vw_coupled)
+
+            a = TensorBSplineAnsatz(degree = 2, ncells = (2, 6), xspan = xspan(prob),
+                x_boundary = Free())
+            int = GeometricIntegrator(prob,
+                SpaceTimeGalerkin(a,
+                    WeakInitialAndBoundaryConditions(; multiplier_basis = mb));
+                solver = GS.Picard())
+            solstep = solutionstep(int, GeometricSolution(prob)[0])
+            c = cache(int)
+            M.slab_bottom!(c, c.coupling, prob, a, solstep)
+            x = T.(2 .* rand(Xoshiro(103), length(c.x)) .- 1)
+            P, _ = check_pattern_covers_dense(int, solstep, x, parameters(prob))
+            nfree = M.ntime_functions(a) * M.nspace_functions(a) * components(prob)
+            @test all(!, P[(nfree + 1):end, (nfree + 1):end])
+        end
+
+        # 4. TensorBSplineAnsatz + HardConstraintLifting (bottom row a = 1 couples to all test rows k = 1:Nt)
+        for prob in (p_wave, p_vw_coupled)
+            a = TensorBSplineAnsatz(degree = 2, ncells = (2, 6), xspan = xspan(prob),
+                x_boundary = Dirichlet())
+            int = GeometricIntegrator(prob, SpaceTimeGalerkin(a, HardConstraintLifting());
+                solver = GS.Picard())
+            solstep = solutionstep(int, GeometricSolution(prob)[0])
+            c = cache(int)
+            M.slab_bottom!(c, c.coupling, prob, a, solstep)
+            x = T.(2 .* rand(Xoshiro(104), length(c.x)) .- 1)
+            P, J_dense = check_pattern_covers_dense(int, solstep, x, parameters(prob))
+            nt = M.ntime_functions(a)
+            nx = M.nspace_functions(a)
+            # Confirm dense Jacobian actually has nonzero (k = nt, a = 1) entries
+            @test any(!iszero(J_dense[M.free_index(nt, j, 1, nt, nx),
+                          M.free_index(1, j, 1, nt, nx)]) for j in 1:nx)
+            @test count(identity, P) < length(P)
+        end
+
+        # 5. CoMovingSplineAnsatz + CoefficientRestriction ((c, s) and (s, c) border blocks)
+        p_per_vw = PeriodicVectorWave.problem(T = T, timespan = (zero(T), T(0.1)),
+            timestep = T(0.05), xstep = T(0.25))
+        for prob in (p_wave, p_per_vw)
+            a = CoMovingSplineAnsatz(degree = 2, ncells = (2, 8), xspan = xspan(prob))
+            int = GeometricIntegrator(prob, SpaceTimeGalerkin(a, CoefficientRestriction());
+                solver = GS.Picard())
+            solstep = solutionstep(int, GeometricSolution(prob)[0])
+            c = cache(int)
+            M.slab_bottom!(c, c.coupling, prob, a, solstep)
+            x = T.(2 .* rand(Xoshiro(105), length(c.x)) .- 1)
+            P, J_dense = check_pattern_covers_dense(int, solstep, x, parameters(prob))
+            nf = M.ntime_functions(a) - 1
+            s_off = length(x) - nf
+            @test any(!iszero, J_dense[1:s_off, (s_off + 1):end])
+            @test any(!iszero, J_dense[(s_off + 1):end, 1:s_off])
+            @test count(identity, P) < length(P)
+        end
+
+        # Dense ansätze return nothing from slab_sparsity_pattern
+        elm_a = SpatialELMAnsatz(xspan = (zero(T), one(T)), nfeatures = 6, features = :tanh)
+        m_elm = SpaceTimeGalerkin(elm_a, CoefficientRestriction())
+        int_elm = GeometricIntegrator(p_wave, m_elm; solver = GS.Picard())
+        @test M.slab_sparsity_pattern(m_elm, int_elm.caches) === nothing
+        if T === Float64
+            @variables sp_τ sp_ξ sp_q[1:2]
+            sym_a = SymbolicAnsatz(sp_q[1] * sin(sp_q[2] * sp_ξ - sp_τ), sp_τ, sp_ξ,
+                collect(sp_q); xspan = (zero(T), one(T)), start = T[1, 1], degree = 2,
+                ncells = (2, 4))
+            m_sym = SpaceTimeGalerkin(sym_a, WeakInitialAndBoundaryConditions())
+            int_sym = GeometricIntegrator(p_wave, m_sym; solver = GS.Picard())
+            @test M.slab_sparsity_pattern(m_sym, int_sym.caches) === nothing
+        end
+    end
+
+    @testset "Sparse vs dense agreement, chord Newton, overrides, and flat co-moving, $T" for T in (
+        Float64, Float32)
+        dense_newton = GS.Newton(; linsolve = GS.LUFactorization(),
+            globalization = GS.DogLeg(), jacobian = M.AutoForwardDiff())
+        p_wave = Wave.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xstep = T(0.1))
+        p_sg = SineGordon.problem(T = T, timespan = (zero(T), T(0.2)), timestep = T(0.05),
+            xstep = T(0.2))
+        p_vw = coupled_vector_wave(T)
+        p_lt = LinearTransport.problem(T = T, timespan = (zero(T), T(0.1)),
+            timestep = T(0.05), xstep = T(0.1))
+
+        for (label, prob, m) in (
+            ("CR Wave", p_wave,
+            SpaceTimeGalerkin(
+                TensorBSplineAnsatz(degree = 2, ncells = (2, 10), xspan = xspan(p_wave)),
+                CoefficientRestriction())),
+            ("CR SineGordon Free", p_sg,
+            SpaceTimeGalerkin(
+                TensorBSplineAnsatz(degree = 2, ncells = (2, 8), xspan = xspan(p_sg),
+                    x_boundary = Free()),
+                CoefficientRestriction())),
+            ("CR LinearTransport Periodic", p_lt,
+            SpaceTimeGalerkin(
+                TensorBSplineAnsatz(degree = 2, ncells = (2, 8), xspan = xspan(p_lt),
+                    x_boundary = Periodic()),
+                CoefficientRestriction())),
+            ("WIC bspline Wave", p_wave,
+            SpaceTimeGalerkin(
+                TensorBSplineAnsatz(degree = 2, ncells = (2, 8), xspan = xspan(p_wave)),
+                WeakInitialCondition(; multiplier_basis = :bspline))),
+            ("WIC lagrange Wave", p_wave,
+            SpaceTimeGalerkin(
+                TensorBSplineAnsatz(degree = 2, ncells = (2, 8), xspan = xspan(p_wave)),
+                WeakInitialCondition(; multiplier_basis = :lagrange))),
+            ("WIBC bspline coupled VectorWave", p_vw,
+            SpaceTimeGalerkin(
+                TensorBSplineAnsatz(degree = 2, ncells = (2, 6), xspan = xspan(p_vw),
+                    x_boundary = Free()),
+                WeakInitialAndBoundaryConditions(; multiplier_basis = :bspline))))
+            int_sp = GeometricIntegrator(prob, m)
+            expected_ls = T === Float64 ? GS.UMFPACKFactorization : GS.LUFactorization
+            @test solver(int_sp).method.jacobian isa M.AutoSparse
+            @test solver(int_sp).method.linsolve isa expected_ls
+            res_sp = integrate(int_sp)
+            res_dn = integrate(prob, m; solver = dense_newton)
+            @test all(res_sp.stats.converged)
+            @test all(res_dn.stats.converged)
+            @test eltype(res_sp.solution.u[end]) === T
+            @test res_sp.solution.u[end] != res_sp.solution.u[0]
+            @test isapprox(res_sp.solution.u[end], res_dn.solution.u[end];
+                rtol = 8 * eps(T))
+        end
+
+        # CoMovingSplineAnsatz keeps SVDFactorization and handles flat fields (∂ₓu ≡ 0)
+        p_cm = PeriodicVectorWave.problem(T = T, timespan = (zero(T), T(0.1)),
+            timestep = T(0.05), xstep = T(0.25))
+        a_cm = CoMovingSplineAnsatz(degree = 2, ncells = (2, 8), xspan = xspan(p_cm))
+        m_cm = SpaceTimeGalerkin(a_cm, CoefficientRestriction())
+        int_cm = GeometricIntegrator(p_cm, m_cm)
+        @test solver(int_cm).method.linsolve isa GS.SVDFactorization
+        res_cm_sp = integrate(int_cm)
+        res_cm_dn = integrate(p_cm, m_cm;
+            solver = GS.Newton(; linsolve = GS.SVDFactorization(),
+                globalization = GS.DogLeg(), jacobian = M.AutoForwardDiff()))
+        @test all(res_cm_sp.stats.converged)
+        @test eltype(res_cm_sp.solution.u[end]) === T
+        @test isapprox(res_cm_sp.solution.u[end], res_cm_dn.solution.u[end];
+            rtol = 8 * eps(T))
+
+        # Flat field (∂ₓu ≡ 0) on CoMovingSplineAnsatz remains solvable via SVDFactorization
+        p_flat = LagrangianPDEProblem(p_wave.density; D = 1,
+            ics_function = (xs, _) -> (u = fill(T(0.5), length(xs), 1),
+                v = zeros(T, length(xs), 1), w = zeros(T, length(xs), 1)),
+            bcs_function = (t, _) -> (left = (u = T[0.5], v = T[0.0]),
+                right = (u = T[0.5], v = T[0.0])),
+            timespan = (zero(T), T(0.1)), timestep = T(0.05),
+            xspan = (zero(T), one(T)), xstep = T(0.1), params = parameters(p_wave))
+        m_flat = SpaceTimeGalerkin(
+            CoMovingSplineAnsatz(degree = 2, ncells = (2, 8), xspan = (zero(T), one(T))),
+            CoefficientRestriction())
+        res_flat = integrate(p_flat, m_flat)
+        @test all(res_flat.stats.converged)
+        @test all(isfinite, res_flat.solution.u[end])
+
+        # Chord Newton (Backtracking + reuse = 3 + keep_factor = true) across 4 steps
+        m_chord = SpaceTimeGalerkin(
+            TensorBSplineAnsatz(degree = 2, ncells = (2, 8), xspan = xspan(p_sg),
+                x_boundary = Free()),
+            CoefficientRestriction())
+        chord_solver = GS.Newton(; globalization = GS.Backtracking(), reuse = 3,
+            keep_factor = true)
+        dense_chord = GS.Newton(; linsolve = GS.LUFactorization(),
+            globalization = GS.Backtracking(), jacobian = M.AutoForwardDiff(),
+            reuse = 3, keep_factor = true)
+        int_chord = GeometricIntegrator(p_sg, m_chord; solver = chord_solver)
+        expected_ls = T === Float64 ? GS.UMFPACKFactorization : GS.LUFactorization
+        @test solver(int_chord).method.jacobian isa M.AutoSparse
+        @test solver(int_chord).method.linsolve isa expected_ls
+        res_chord = integrate(int_chord)
+        res_ref = integrate(p_sg, m_chord; solver = dense_chord)
+        @test all(res_chord.stats.converged)
+        @test all(res_ref.stats.converged)
+        @test eltype(res_chord.solution.u[end]) === T
+        @test isapprox(res_chord.solution.u[end], res_ref.solution.u[end];
+            rtol = 8 * eps(T))
+
+        # Caller overrides that must not trigger UMFPACKFactorization refusal:
+        # regularization > 0 on saddle-point WeakInitialCondition, LevenbergMarquardt,
+        # explicit linear_solver_method = LUFactorization(), and mixed-precision LUFactorization
+        m_wic = SpaceTimeGalerkin(
+            TensorBSplineAnsatz(degree = 2, ncells = (2, 6), xspan = xspan(p_wave)),
+            WeakInitialCondition())
+        int_reg = GeometricIntegrator(p_wave, m_wic;
+            solver = GS.Newton(; regularization = T(1e-12)))
+        @test solver(int_reg).method.linsolve isa GS.LUFactorization
+        @test all(integrate(int_reg).stats.converged)
+        m_cr6 = SpaceTimeGalerkin(
+            TensorBSplineAnsatz(degree = 2, ncells = (2, 6), xspan = xspan(p_wave)),
+            CoefficientRestriction())
+        int_lm = GeometricIntegrator(p_wave, m_cr6;
+            solver = GS.Newton(; globalization = GS.LevenbergMarquardt(T)))
+        @test solver(int_lm).method.linsolve isa GS.LUFactorization
+        @test all(integrate(int_lm).stats.converged)
+        int_explicit_lu = GeometricIntegrator(p_wave, m_cr6;
+            linear_solver_method = GS.LUFactorization())
+        @test solver(int_explicit_lu).method.linsolve isa GS.LUFactorization
+        @test solver(int_explicit_lu).method.jacobian isa M.AutoSparse
+        @test all(integrate(int_explicit_lu).stats.converged)
+        other_T = T === Float64 ? Float32 : Float64
+        int_mixed_lu = GeometricIntegrator(p_wave, m_cr6;
+            solver = GS.Newton(; linsolve = GS.LUFactorization(other_T)))
+        @test solver(int_mixed_lu).method.linsolve isa GS.LUFactorization{other_T}
+        @test all(integrate(int_mixed_lu).stats.converged)
+    end
+
+    @testset "BigFloat TensorBSplineAnsatz uses AutoSparse + LUFactorization" begin
+        T = BigFloat
+        p_bf = Wave.problem(T = T, timespan = (zero(T), T(0.05)), timestep = T(0.05),
+            xstep = T(0.25))
+        m_bf = SpaceTimeGalerkin(
+            TensorBSplineAnsatz(
+                degree = 2, ncells = (2, 4), xspan = (zero(T), one(T)), n = 3,
+                x_boundary = Dirichlet()),
+            CoefficientRestriction())
+        int_bf = GeometricIntegrator(p_bf, m_bf)
+        @test solver(int_bf).method.jacobian isa M.AutoSparse
+        @test solver(int_bf).method.linsolve isa GS.LUFactorization
+        res_bf = integrate(int_bf)
+        @test res_bf.stats.converged == [true]
+        @test eltype(res_bf.solution.u[end]) === BigFloat
+    end
+
+    @testset "O(n) sparse scaling for TensorBSplineAnsatz from nx = 40 to nx = 160" begin
+        nnzs = Int[]
+        for nx in (40, 160)
+            p = Wave.problem(T = Float64, timespan = (0.0, 0.1), timestep = 0.05,
+                xstep = 1.0 / nx)
+            a = TensorBSplineAnsatz(degree = 2, ncells = (2, nx), xspan = (0.0, 1.0))
+            m = SpaceTimeGalerkin(a, CoefficientRestriction())
+            int = GeometricIntegrator(p, m)
+            P = M.slab_sparsity_pattern(m, int.caches)
+            @test P isa M.SparseMatrixCSC{Bool, Int}
+            @test solver(int).state.J isa M.SparseMatrixCSC{Float64, Int}
+            push!(nnzs, count(identity, P))
+            if nx == 160
+                n = size(P, 1)
+                @test count(identity, P) / (n * n) < 0.05
+                res = integrate(int)
+                @test all(res.stats.converged)
+            end
+        end
+        # Linear growth (~4x), far below dense quadratic (16x)
+        @test nnzs[2] / nnzs[1] < 5.0
     end
 end

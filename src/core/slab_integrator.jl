@@ -159,10 +159,33 @@ function with_linsolve(::GeometricSolvers.Newton, linsolve)
                         "GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization())"))
 end
 
-"""The `Newton` with its linear solve replaced by `linsolve`, and every other field kept."""
-function rebuild_newton(m::GeometricSolvers.Newton, linsolve)
-    return GeometricSolvers.Newton(linsolve, m.globalization, m.jacobian, m.refinement,
+"""The `Newton` with its linear solve and optional Jacobian replaced, and every other field kept."""
+function rebuild_newton(m::GeometricSolvers.Newton, linsolve, jacobian = m.jacobian)
+    return GeometricSolvers.Newton(linsolve, m.globalization, jacobian, m.refinement,
         m.regularization, m.reuse, m.best, m.keep_factor, m.update)
+end
+
+# Attach colored sparse AD for methods with a structural sparsity pattern when the caller leaves
+# `newton.jacobian === nothing`, and upgrade a `Float64` `LUFactorization()`, the default's or the
+# caller's, to `UMFPACKFactorization()` where `GeometricSolvers` accepts a sparse factor without
+# dense fallback.
+function with_sparse_solver(newton::GeometricSolvers.Newton, method::SpaceTimeMethod,
+        caches::CacheDict, linear_solver_method, ::Type{T}) where {T}
+    newton.jacobian === nothing || return newton
+    P = slab_sparsity_pattern(method, caches)
+    P === nothing && return newton
+    jac = AutoSparse(AutoForwardDiff();
+        sparsity_detector = KnownJacobianSparsityDetector(P),
+        coloring_algorithm = GreedyColoringAlgorithm())
+    linsolve = if T === Float64 && linear_solver_method === nothing &&
+                  newton.linsolve isa GeometricSolvers.LUFactorization{Nothing} &&
+                  iszero(newton.regularization) &&
+                  !(newton.globalization isa GeometricSolvers.LevenbergMarquardt)
+        GeometricSolvers.UMFPACKFactorization()
+    else
+        newton.linsolve
+    end
+    return rebuild_newton(newton, linsolve, jac)
 end
 
 """
@@ -172,11 +195,18 @@ end
 The solver of a slab or of the box scheme for a GeometricSolvers `Newton`: the caller's
 `linear_solver_method`, a `GeometricSolvers.LinearMethod`, replaces the method's `linsolve` first,
 and an `SVDFactorization` with no cut of its own then takes the method's [`newton_cut`](@ref) at
-the element type of the unknowns. The other options reach the solver as they are: the family's
-own `initsolver` for a GeometricSolvers method where it has one, GeometricIntegratorsBase's
-otherwise. A problem for which the method has no cache reaches that `initsolver` with the
-caller's method, which raises the ecosystem's `ArgumentError`. `p` is the prototype of the
-parameters of a step, which the solver is typed by.
+the element type of the unknowns. When `jacobian === nothing` and [`slab_sparsity_pattern`](@ref)
+supplies a structural `SparseMatrixCSC{Bool, Int}`, colored forward-mode AD (`AutoSparse`) is
+attached, and a `Float64` `LUFactorization()` is upgraded to `UMFPACKFactorization()`, whether it
+is the default's or the caller's (`LUFactorization()` on `Float32` and `BigFloat` keeps pivoted
+dense LU with colored sparse AD). A `linear_solver_method`, an `SVDFactorization()`, a nonzero
+`regularization` and a `LevenbergMarquardt` globalization are kept. A caller who sets the
+`jacobian` of the `Newton`, such as `AutoForwardDiff()`, keeps the dense Jacobian and the dense LU.
+The other options reach the solver as they are: the family's own `initsolver` for a
+GeometricSolvers method where it has one, GeometricIntegratorsBase's otherwise. A problem for which
+the method has no cache reaches that `initsolver` with the caller's method, which raises the
+ecosystem's `ArgumentError`. `p` is the prototype of the parameters of a step, which the solver is
+typed by.
 
 The direct linear solve of `linear_solver = true` keeps this solver too, and reads only the
 tolerances of its options.
@@ -184,9 +214,14 @@ tolerances of its options.
 function initsolver(solvermethod::GeometricSolvers.Newton, method::SpaceTimeMethod,
         caches::CacheDict, p; linear_solver_method = nothing, kwargs...)
     x = nlsolution(caches)
-    newton = ismissing(x) ? solvermethod :
-             with_cut(with_linsolve(solvermethod, linear_solver_method),
-        newton_cut(method, real(eltype(x))))
+    newton = if ismissing(x)
+        solvermethod
+    else
+        T = eltype(x)
+        cut_newton = with_cut(with_linsolve(solvermethod, linear_solver_method),
+            newton_cut(method, real(T)))
+        with_sparse_solver(cut_newton, method, caches, linear_solver_method, T)
+    end
     return invoke(initsolver,
         Tuple{GeometricSolvers.NonlinearMethod, typeof(method), CacheDict, Any},
         newton, method, caches, p; kwargs...)
@@ -820,6 +855,19 @@ function step_bound(x::AbstractVector{T}, sol, params, int) where {T}
 end
 
 """
+    step_residual_and_bound(x, sol, params, int) -> (r₀, β)
+
+The initial residual norm `r₀ = ‖F(x)‖₂` and round-off bound `β` at the step's guess `x`. When
+[`roundoff_bounded`](@ref) holds, both come from one `RunningError{T}` residual evaluation via
+[`roundoff_residual_and_bound`](@ref); otherwise `r₀` comes from [`guess_residual`](@ref) and `β`
+is `zero(T)`.
+"""
+function step_residual_and_bound(x::AbstractVector{T}, sol, params, int) where {T}
+    roundoff_bounded(int) && return roundoff_residual_and_bound(x, sol, params, int)
+    return (guess_residual(x, sol, params, int), zero(T))
+end
+
+"""
     roundoff_bounded(int)
 
 Whether the steps of `int` converge at their round-off bound: its method
@@ -1006,12 +1054,10 @@ function integrate_step!(sol, history, params,
     m = method(int)
     slab_bottom!(c, c.coupling, problem(int), ansatz(m), sol)
     initial_guess!(sol, history, params, int)
-    β = step_bound(nlsolution(int), sol, params, int)
+    x = nlsolution(int)
+    r₀, β = step_residual_and_bound(x, sol, params, int)
     if m.linear_solver
-        x = nlsolution(int)
         options = solver(int).options
-        residual!(c.linear_rhs, x, sol, params, int)
-        r₀ = norm(c.linear_rhs)
         held = held_parameters(c.ansatz)
         if c.factorisations == 0 || held != c.linear_held
             J = jacobian_of((b, z) -> residual!(b, z, sol, params, int), c.linear_zero,
@@ -1039,8 +1085,6 @@ function integrate_step!(sol, history, params,
         _finish_update!(sol, c, x, ansatz(m), problem(int))
         return direct_status(last(c.converged), rfₐ, eltype(c.residuals))
     end
-    x = nlsolution(int)
-    r₀ = guess_residual(x, sol, params, int)
     status = solve_bounded!(int, sol, params, β)
     ends_run(status) && return status
     rf = step_residual(solver(int).prob, status, x, sol, params, int)

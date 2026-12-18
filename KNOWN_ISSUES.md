@@ -261,23 +261,18 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-10-31
 
-### K84 · The slab Jacobian is dense and built by ForwardDiff over the whole residual.
+### K84 · The direct linear-solve slab Jacobian (`linear_solver = true`) is dense and built by ForwardDiff over the whole residual.
 
-- location: `src/core/slab_integrator.jl` `function default_solver(::SpaceTimeGalerkin)`
-- evidence: `default_solver(::SpaceTimeGalerkin)` gives GeometricSolvers' `Newton`, and the
-  package gives the solver no Jacobian of its own, so the `Newton` builds it by GeometricSolvers'
-  chunked forward-mode differentiation over the whole slab residual into a dense matrix. Under
-  `linear_solver = true` the step takes the same dense Jacobian from `jacobian_of`
-  and factorises it in a dense `GeometricSolvers.LinearSolver` (`src/core/slab_integrator.jl`
-  `J = jacobian_of((b, z) -> residual!(b, z, sol, params, int)`). The fixed-boundary network's
-  `LevenbergMarquardt` builds the same dense `ForwardDiff` Jacobian in place with a preallocated
-  `JacobianConfig` (`src/core/levenberg_marquardt.jl` `function _lm_residual_jacobian(`). Under
-  a B-spline ansatz with a coupling that adds no lifting, a coefficient reaches only the residual
-  rows of its own support, so the matrix is sparse there and is stored and factorised dense.
-  Under `HardConstraintLifting`, `transform_field!` subtracts `(1 - t̂)` times the
-  coefficient-dependent bottom correction from every time row, so a coefficient with a nonzero
-  bottom trace also reaches the rows outside its temporal support; a sparse pattern for that
-  coupling holds these entries too. A sparse Jacobian is deferred to a follow-up task.
+- location: `src/core/slab_integrator.jl`
+  `J = jacobian_of((b, z) -> residual!(b, z, sol, params, int)`
+- evidence: nonlinear `Newton` solves on `TensorBSplineAnsatz`, `CoMovingSplineAnsatz`, and
+  `BoxScheme` assemble colored sparse Jacobians (`AutoSparse` + `KnownJacobianSparsityDetector` in
+  `src/core/sparsity.jl`), whereas `linear_solver = true` still builds a dense Jacobian via
+  `jacobian_of` and factorises it in a dense `GeometricSolvers.LinearSolver`. The fixed-boundary
+  network's `LevenbergMarquardt` builds a dense `ForwardDiff` Jacobian in place with a preallocated
+  `JacobianConfig` (`src/core/levenberg_marquardt.jl` `function _lm_residual_jacobian(`), which
+  matches its dense ansatz. Sparse assembly and factorisation for `linear_solver = true` on
+  B-spline slabs remain deferred.
 - kind: defect
 - found: 2026-10-31
 
@@ -1213,6 +1208,17 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: missing test
 - found: 2026-12-18, the critic (non-blocking)
 
+### K188 · The step of a `MethodOfLines` evaluates the residual at its guess twice, once for `r₀` and once for the round-off bound `β`.
+
+- location: `src/core/method_of_lines.jl` `β = step_bound(x, sol, params, int)`
+- evidence: `integrate_step!` for a `MethodOfLines` calls `guess_residual(x, sol, params, int)`
+  and then `step_bound(x, sol, params, int)` on the same `x`. The slab and box steps take both
+  values from one `RunningError{T}` evaluation through `step_residual_and_bound`
+  (`src/core/slab_integrator.jl` `function step_residual_and_bound(`), which accepts the same
+  arguments.
+- kind: defect
+- found: #148
+
 ### K190 · `fit_bubble!` accepts a non-finite sample without throwing `ArgumentError`: it returns zero bubble weights on `NaN` and a non-finite weight on `Inf`.
 
 - location: `src/couplings/fixed_boundary.jl` `function fit_bubble!(`
@@ -1232,3 +1238,42 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `main` too; only the value of the weight on `Inf` differs.
 - kind: defect
 - found: #150
+
+### K195 · `Sparspak 0.3.15` returns `NaN` on unsymmetric and saddle-point `Float32` and `BigFloat` sparse linear systems.
+
+- location: `src/core/slab_integrator.jl` `function with_sparse_solver(`,
+  `src/baselines/box_scheme.jl` `function _box_tangent_interleaved_perms(`
+- evidence: `GeometricSolvers 0.1.10` routes `LUFactorization()` on sparse `Float32` and `BigFloat`
+  Jacobians to `Sparspak.sparspaklu` when `Sparspak` is loaded, while Julia 1.13's
+  `LinearAlgebra.lu(::SparseMatrixCSC{Float32})` silently upcasts `Float32` to `Float64` via
+  UMFPACK. On unsymmetric and saddle-point slab Jacobians (`WeakInitialCondition`,
+  `WeakInitialAndBoundaryConditions`, and `BoxScheme` tangent systems), `Sparspak 0.3.15`'s
+  supernode LU encounters zero pivots without pivoting them out and returns `NaN` vectors.
+  `MultisymplecticIntegrators` therefore omits `Sparspak` from `Project.toml`, pairs colored sparse
+  AD (`AutoSparse`) with `UMFPACKFactorization()` on `Float64` and pivoted dense LU
+  (`LUFactorization()`) on `Float32` and `BigFloat`, and solves `Float32` `box_tangent_steps` via
+  native-`Float32` banded pivoted LU (`LinearAlgebra.LAPACK.gbtrf!` and `LAPACK.gbtrs!`).
+- kind: upstream
+- found: 2026-12-17
+
+### K196 · `_solve_box_tangent!` accepts `ComplexF64`, but `test/baselines/box_scheme.jl` tests only `Float64`, `Float32`, and `BigFloat`.
+
+- location: `src/baselines/box_scheme.jl` `T <: Union{Float64, ComplexF64}}`
+- evidence: `_solve_box_tangent!(::SparseMatrixCSC{T, Int}, B::Matrix{T}, ::Int, ::Int)` dispatches
+  on `T <: Union{Float64, ComplexF64}` and solves via `ldiv!(lu(A), B)`, while
+  `test/baselines/box_scheme.jl` exercises `box_tangent_steps` and `_solve_box_tangent!` only in
+  `Float64`, `Float32`, and `BigFloat`. A warm probe verified `ComplexF64` agreement with
+  `Matrix(A) \ B` within `8 * eps(Float64)`; a kept `ComplexF64` unit test in
+  `test/baselines/box_scheme.jl` is missing.
+- kind: missing test
+- found: 2026-12-18, the critic; `box_tangent_steps` `Float64`/`ComplexF64` sparse LU requirement
+
+### K197 · `TensorBSplineAnsatz` with `HardConstraintLifting()` in `BigFloat` hits `MAXITERS` under default `LUFactorization()` without `FitTo` or `n = 3`.
+
+- location: `src/couplings/hard_constraint_lifting.jl` `struct HardConstraintLifting <: SlabCoupling end`
+- evidence: integrating `TensorBSplineAnsatz` with `HardConstraintLifting()` in `BigFloat` using
+  the default `LUFactorization()` without `FitTo` or `n = 3` reaches `MAXITERS` (100 iterations,
+  residual `0.02423` from `0.02554`) identically under both colored sparse AD (`AutoSparse`) and
+  dense `AutoForwardDiff()`.
+- kind: found late
+- found: 2026-12-18, the critic

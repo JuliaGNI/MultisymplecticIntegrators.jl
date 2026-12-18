@@ -203,3 +203,36 @@ function running_bound(residual!::F, b::AbstractVector{RunningError{T}},
     residual!(b, z)
     return eps(T) * norm((e.bound for e in b), p)
 end
+
+"""
+    running_residual_and_bound(residual!, b, z, x, p = 2) -> (r₀, β)
+
+The Euclidean norm `r₀ = ‖F(x)‖₂` and the round-off bound `β = eps(T) ‖m‖ₚ` of a residual at `x`,
+computed together from one evaluation of `residual!(b, z)` in [`RunningError`](@ref) arithmetic.
+An empty residual vector returns `(zero(T), zero(T))`.
+"""
+function running_residual_and_bound(residual!::F, b::AbstractVector{RunningError{T}},
+        z::AbstractVector{RunningError{T}}, x::AbstractVector{T}, p::Real = 2) where {F, T}
+    z .= RunningError{T}.(x)
+    residual!(b, z)
+    isempty(b) && return (zero(T), zero(T))
+    r₀ = norm((e.value for e in b), 2)
+    β = eps(T) * norm((e.bound for e in b), p)
+    return (r₀, β)
+end
+
+"""
+    roundoff_residual_and_bound(x, sol, params, int) -> (r₀, β)
+
+The initial residual norm `r₀ = ‖F(x)‖₂` and the [`roundoff_bound`](@ref) `β` of one step at the
+iterate `x`, computed in a single `RunningError{T}` evaluation using the cache's `roundoff_x` and
+`roundoff_b` buffers.
+"""
+function roundoff_residual_and_bound(x::AbstractVector{T}, sol, params, int) where {T}
+    c = cache(int, RunningError{T})
+    z = resize!(c.roundoff_x, length(x))
+    b = resize!(c.roundoff_b, length(x))
+    p = solver(int).options.norm isa GeometricSolvers.MaxNorm ? Inf : 2
+    return running_residual_and_bound(
+        (b, z) -> residual!(b, z, sol, params, int), b, z, x, p)
+end
