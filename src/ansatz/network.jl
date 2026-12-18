@@ -1,6 +1,7 @@
 # =====================================================================================
 # The fixed-boundary network: the parameters of a time level, a bubble on the slab, no
-# multipliers. The coupling side of the method is in `couplings/fixed_boundary.jl`.
+# multipliers. The coupling side of the method is in `couplings/fixed_boundary_types.jl`
+# and `couplings/fixed_boundary.jl`.
 # =====================================================================================
 
 """The two coordinate systems of the bubble's hidden layer."""
