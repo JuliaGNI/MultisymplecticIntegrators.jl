@@ -523,20 +523,13 @@ GeometricBase.ntime(s::FakeDiagSolution) = s.nt
         end
     end
 
-    @testset "the network ansatze's space weights" begin
-        # A network stores its trace at the nodes of its trace basis' space rule, and a
-        # fixed-boundary network at those of its own; each rule's weights sum to the span, and the
-        # fixed-boundary rule, Gauss on each cell, integrates `x²` exactly.
+    @testset "the fixed-boundary network's space weights" begin
+        # A fixed-boundary network stores its trace at the nodes of its own space rule; the rule's
+        # weights sum to the span, and the rule, Gauss on each cell, integrates `x²` exactly.
         for T in (Float64, Float32), D in (1, 2)
 
             xspan = (T(-1) / 2, one(T))
             length_of_span = xspan[2] - xspan[1]
-            network = NetworkAnsatz(
-                S = 4, xspan = xspan, ncells = (2, 5), degree = 3, D = D)
-            weights = space_quadrature_weights(network)
-            @test eltype(weights) === T
-            @test weights == space_quadrature_weights(trace_basis(network))
-            @test isapprox(sum(weights), length_of_span; rtol = 8 * eps(T))
             for fixed in (FixedBoundaryNetwork(xspan = xspan, D = D),
                 FixedBoundaryNetwork(
                 Sx = 4, St = 4, xspan = xspan, ncells = 7, nq = (3, 4),
@@ -553,7 +546,7 @@ GeometricBase.ntime(s::FakeDiagSolution) = s.nt
         end
     end
 
-    @testset "the network ansatze's energy error" begin
+    @testset "the fixed-boundary network's energy error" begin
         # `Wave`'s density at `u = w = 0` is `½ v²` per component, so a trace of constant velocity
         # `c` on `[0, 1]` has the energy `½ D c²`, and two traces at `c₀` and `c₁` deviate by
         # `|c₁² − c₀²| / c₀²`; a first trace at rest has no scale, and the second's deviation is its
@@ -566,9 +559,7 @@ GeometricBase.ntime(s::FakeDiagSolution) = s.nt
             @test problem.D == D
             c₀, c₁ = one(T), T(3) / 2
             unit = (zero(T), one(T))
-            for ansatz in (NetworkAnsatz(
-                S = 4, xspan = unit, ncells = (2, 5), degree = 3, D = D),
-                FixedBoundaryNetwork(xspan = unit, D = D),
+            for ansatz in (FixedBoundaryNetwork(xspan = unit, D = D),
                 FixedBoundaryNetwork(Sx = 4, St = 4, xspan = unit, ncells = 7, nq = (3, 4),
                 D = D))
                 n = D * length(space_quadrature_weights(ansatz))
@@ -583,27 +574,22 @@ GeometricBase.ntime(s::FakeDiagSolution) = s.nt
                 @test_throws ArgumentError energy_error(problem, ansatz, typeof(trace(c₀))[])
                 @test_throws ArgumentError energy_error(problem, ansatz, [trace(c₀, n + D)])
                 # the method's energy is its ansatz's
-                method = SpaceTimeGalerkin(ansatz,
-                    ansatz isa NetworkAnsatz ? WeakInitialAndBoundaryConditions() :
-                    FixedBoundary())
+                method = SpaceTimeGalerkin(ansatz, FixedBoundary())
                 @test energy_error(problem, method, [trace(c₀), trace(c₁)]) == drift
             end
         end
     end
 
-    @testset "the rotation charge of a network's two-component trace" begin
+    @testset "the rotation charge of a fixed-boundary network's two-component trace" begin
         # `u₁ = a`, `v₂ = b` and every other entry zero give `∫ (u₁ v₂ − u₂ v₁) dx = a b` on
-        # `[0, 1]`, under each network's own space rule.
+        # `[0, 1]`, under the network's own space rule.
         for T in (Float64, Float32)
             problem = VectorWave.problem(T = T, timespan = (zero(T), T(1) / 5),
                 timestep = T(1) / 10, xspan = (zero(T), one(T)), xstep = T(1) / 20)
             unit = (zero(T), one(T))
             a, b = T(3) / 4, T(-2)
             for method in (
-                SpaceTimeGalerkin(
-                NetworkAnsatz(S = 4, xspan = unit, ncells = (2, 5), degree = 3, D = 2),
-                WeakInitialAndBoundaryConditions()),
-                SpaceTimeGalerkin(FixedBoundaryNetwork(xspan = unit, D = 2), FixedBoundary()))
+                SpaceTimeGalerkin(FixedBoundaryNetwork(xspan = unit, D = 2), FixedBoundary()),)
                 nq = length(space_quadrature_weights(ansatz(method)))
                 trace = (u = vcat(fill(a, nq), zeros(T, nq)),
                     v = vcat(zeros(T, nq), fill(b, nq)),

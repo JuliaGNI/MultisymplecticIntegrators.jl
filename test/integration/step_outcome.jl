@@ -30,6 +30,41 @@ function fixed_boundary_slab(::Type{T}; steps = 2) where {T}
     return problem, SpaceTimeGalerkin(ansatz, FixedBoundary())
 end
 
+# A co-moving spline slab, a method outside the round-off family.
+function comoving_slab(::Type{T}) where {T}
+    return SpaceTimeGalerkin(
+        CoMovingSplineAnsatz(degree = 2, ncells = (1, 8), xspan = (zero(T), one(T))),
+        CoefficientRestriction())
+end
+
+# The travelling wave `sin(x − ct)` of K99 in `KNOWN_ISSUES.md`, of `test/ansatz/symbolic.jl`, on
+# `x ∈ (0, 2π)` over five slabs of `4π`.
+function travelling_problem(::Type{T}) where {T}
+    c = T(1) / 2
+    span = (zero(T), T(2) * T(π))
+    field(t, x, params) = sin(x - c * t)
+    velocity(t, x, params) = -c * cos(x - c * t)
+    slope(t, x, params) = cos(x - c * t)
+    timespan = (zero(T), T(20) * T(π))
+    params = (c = c,)
+    solutions = (u = field_exact(field, 1), v = field_exact(velocity, 1),
+        w = field_exact(slope, 1))
+    return LagrangianPDEProblem(Wave.density(; params = params);
+        D = 1,
+        ics_function = (x, p) -> field_initial_data(solutions, x, p, 1, timespan[1]),
+        bcs_function = (t, p) -> field_side_data(solutions, t, p, 1, span),
+        solutions = solutions,
+        timespan = timespan, timestep = T(4) * T(π), xspan = span, xstep = T(π) / 10,
+        params = params)
+end
+
+# The ansatz `p₁ sin(p₂x − p₃t̂)` of the same case, whose exact parameters are `[1, 1, 2π]`.
+function travelling_ansatz(::Type{T}; start = T[1, 1, 2π]) where {T}
+    @variables t x p[1:3]
+    return SymbolicAnsatz(p[1] * sin(p[2] * x - p[3] * t), t, x, p;
+        xspan = (zero(T), T(2) * T(π)), start = start)
+end
+
 @testset "A step returns its status to the run, $T" for T in (Float64, Float32)
     problem, method = sine_gordon_slab(T)
 
@@ -108,9 +143,6 @@ end
     tbs = ansatz(slab)
     symbolic = SymbolicAnsatz(p[1] * sin(p[2] * x - p[3] * t), t, x, p;
         xspan = (zero(T), one(T)), start = T[1, 1, 2π])
-    network = NetworkAnsatz(
-        S = 10, D = 1, mode = :all, xspan = (zero(T), one(T)), degree = 3,
-        ncells = (2, 5))
     # the direct solve takes a linear density
     wave = Wave.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
         xstep = T(0.05))
@@ -152,7 +184,7 @@ end
         @test M.measured_f_reltol(BigFloat) === nothing
     end
     @testset "a method outside the families" begin
-        method = SpaceTimeGalerkin(network, WeakInitialAndBoundaryConditions())
+        method = comoving_slab(T)
         @test !M.has_roundoff_bound(method)
         o = options(method)
         @test o isa GeometricSolvers.Options{T}
@@ -203,11 +235,8 @@ end
         @test isapprox(bounds[(family, 130)], 130 .* bounds[(family, 1)]; rtol = 1e-2)
     end
     @testset "a family without a bound" begin
-        network = NetworkAnsatz(S = 10, D = 1, mode = :all, xspan = (zero(T), one(T)),
-            degree = 3, ncells = (2, 5))
         problem = wave(1; span = 0.05, xstep = 0.05)
-        int = GeometricIntegrator(problem,
-            SpaceTimeGalerkin(network, WeakInitialAndBoundaryConditions()))
+        int = GeometricIntegrator(problem, comoving_slab(T))
         x = copy(M.nlsolution(int))
         @test M.step_bound(x, nothing, nothing, int) === zero(T)
     end
@@ -353,18 +382,15 @@ end
     @test length(cache(int).converged) == 1
 end
 
-@testset "a step at SINGULAR ends the run before its record" begin
-    # The `:all` network of K99 in `KNOWN_ISSUES.md` with a caller's `GeometricSolvers.Newton()`,
-    # whose LU factorisation fails at the first step: the run ends there under `:warn`, and
-    # GeometricIntegratorsBase throws under `:error`; neither stores a trace or a record.
-    T = Float64
-    problem = Wave.problem(T = T, timespan = (zero(T), T(0.25)), timestep = T(0.05),
-        xstep = T(0.05))
-    ansatz = NetworkAnsatz(
-        S = 10, D = 1, mode = :all, xspan = (zero(T), one(T)), degree = 3,
-        ncells = (2, 5))
-    method = SpaceTimeGalerkin(ansatz, WeakInitialAndBoundaryConditions();
-        initial_guess = FitTo(InitialCondition(); method = OrthogonalGreedy()))
+@testset "a step at SINGULAR ends the run before its record" for T in (Float64, Float32)
+    # The travelling wave of K99 in `KNOWN_ISSUES.md` from the zero-amplitude start `[0, 1, 2π]`,
+    # at which the Jacobian columns of `p₂` and `p₃` are exactly zero, with a caller's
+    # `GeometricSolvers.Newton()`, whose LU factorisation fails at the first step: the run ends
+    # there under `:warn`, and GeometricIntegratorsBase throws under `:error`; neither stores a
+    # trace or a record.
+    problem = travelling_problem(T)
+    method = SpaceTimeGalerkin(travelling_ansatz(T; start = T[0, 1, 2π]),
+        WeakInitialAndBoundaryConditions())
     int = GeometricIntegrator(problem, method; solver = GeometricSolvers.Newton())
     stopped = @test_logs (:warn,
         r"^Nonlinear solver failed at timestep n=1: GeometricSolvers returned SINGULAR") match_mode=:any integrate(
