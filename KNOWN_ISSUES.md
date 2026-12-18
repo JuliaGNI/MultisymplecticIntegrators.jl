@@ -1208,17 +1208,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: missing test
 - found: 2026-12-18, the critic (non-blocking)
 
-### K188 · The step of a `MethodOfLines` evaluates the residual at its guess twice, once for `r₀` and once for the round-off bound `β`.
-
-- location: `src/core/method_of_lines.jl` `β = step_bound(x, sol, params, int)`
-- evidence: `integrate_step!` for a `MethodOfLines` calls `guess_residual(x, sol, params, int)`
-  and then `step_bound(x, sol, params, int)` on the same `x`. The slab and box steps take both
-  values from one `RunningError{T}` evaluation through `step_residual_and_bound`
-  (`src/core/slab_integrator.jl` `function step_residual_and_bound(`), which accepts the same
-  arguments.
-- kind: defect
-- found: #148
-
 ### K190 · `fit_bubble!` accepts a non-finite sample without throwing `ArgumentError`: it returns zero bubble weights on `NaN` and a non-finite weight on `Inf`.
 
 - location: `src/couplings/fixed_boundary.jl` `function fit_bubble!(`

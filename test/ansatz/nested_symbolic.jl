@@ -367,6 +367,68 @@ end
     s > 1 && @test minimum(result.stats.bounds) > 64eps(T)
 end
 
+# A density that logs the element type under every dual of the values at which it is evaluated.
+struct LoggedDensity{L}
+    inner::L
+    log::Vector{Type}
+end
+function (d::LoggedDensity)(u, v, w, params)
+    push!(d.log, innermost(eltype(u)))
+    return MSI.node_lagrangian(d.inner, u, v, w, params)
+end
+innermost(::Type{<:ForwardDiff.Dual{<:Any, V}}) where {V} = innermost(V)
+innermost(::Type{T}) where {T} = T
+
+@testset "A step evaluates its residual at the guess once, $(nameof(M)), $T" for M in (
+        MethodOfLines, TangentBubbleMethod),
+    T in (Float64, Float32)
+
+    base = LinearLayer.problem(T = T, timespan = (zero(T), T(0.05)), timestep = T(0.05))
+    log = Type[]
+    problem = LagrangianPDEProblem(LoggedDensity(base.density, log);
+        ics_function = base.ics_function, bcs_function = base.bcs_function,
+        timespan = base.timespan, timestep = base.timestep, xspan = base.xspan,
+        xstep = base.xstep, params = base.params)
+    θ⁰ = fit_parameters(airy_ansatz(), base, T[-1.2, 2.2, 0, 0, 0])
+    RE = MSI.RunningError{T}
+    # at the default tolerances the step takes r₀ and β from one evaluation in RunningError{T},
+    # its first; a caller's f_abstol turns the bound off, and r₀ comes from an evaluation in T
+    @testset "bounded = $bounded" for bounded in (true, false)
+        kwargs = bounded ? (;) : (; f_abstol = 16eps(T))
+        int = GeometricIntegrator(problem, M(airy_ansatz(), θ⁰; μ = 5e-2); kwargs...)
+        # the cache in RunningError{T} evaluates the density at its start, when it is first read
+        cache(int, RE)
+        empty!(log)
+        result = integrate(int)
+        n = count(==(RE), log)
+        first_type = first(log)
+        # the residual of the first step at its guess, from the start of the run
+        c = cache(int)
+        MSI.reset!(c)
+        x = c.θ0 .+ base.timestep .* c.θ̇0
+        M === TangentBubbleMethod && (x = [x; zeros(T, length(x))])
+        sol = current(solutionstep(int, GeometricSolution(problem)[0]))
+        ps = parameters(gproblem(int))
+        empty!(log)
+        β = MSI.step_bound(x, sol, ps, int)
+        if bounded
+            # no evaluation in T precedes the one in RunningError{T}, whose count is one bound's
+            @test first_type === RE
+            @test n == count(==(RE), log) > 0
+            @test only(result.stats.bounds) > 0
+        else
+            @test first_type === T
+            @test n == 0
+        end
+        @test only(result.stats.bounds) == β
+        # each norm lies within √n β of the other, as each residual lies within β/2 of the exact
+        # one in every entry, beside the rounding of the norms
+        r = MSI.guess_residual(x, sol, ps, int)
+        @test abs(only(result.stats.initial_residuals) - r) ≤
+              sqrt(T(length(x))) * β + 8eps(T) * r
+    end
+end
+
 @testset "The round-off bound of a method of lines, T = $T" for T in (Float64, Float32)
     # a method of lines solves at f_abstol = 8 eps(T) and f_reltol = 0 in the max norm, and its
     # steps converge at their round-off bound; a tolerance that the caller names other than the
