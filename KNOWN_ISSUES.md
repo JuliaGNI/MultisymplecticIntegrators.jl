@@ -1136,6 +1136,43 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: dead code
 - found: #146
 
+### K185 · `_kvh_residual!` corrupts its output when `r` and `z1` are overlapping views.
+
+- location: `src/ansatz/rational_chebyshev_kvh.jl`
+  `r[k] = convert(S, z1[k]) - convert(S, zn[k]) - c * grad[n + k]`
+- evidence: `_kvh_residual!` reads `z1[k]` and `z1[n + k]` in the same loop that writes `r[k]` and
+  `r[n + k]`. Probed with `r = view(buf, 1:2n)` and `z1 = view(buf, 2:(2n + 1))` in `Float64`
+  (`vanhove = true`, `Nx = 5`, `Nv = 2`, Julia 1.13.5), the result differs from a non-overlapping
+  output buffer by `0.40353935180494077`. Guarding `Base.mightalias(r, z1)` and
+  `Base.mightalias(r, zn)` or reconstructing `z1` from `work.zm` after checking `zn` closes it.
+- kind: found late
+- found: 2026-12-18, the critic (pre-existing on `origin/main` at `5890184`)
+
+### K186 · `kvh_gradient!` and `_kvh_residual!` silently narrow values written to a lower-precision output buffer.
+
+- location: `src/ansatz/rational_chebyshev_kvh.jl` `g[k] = 2 * real(gk)`
+- evidence: `kvh_gradient!` and `_kvh_residual!` (`src/ansatz/rational_chebyshev_kvh.jl`
+  `function _kvh_residual!(r::AbstractVector, z1::AbstractVector, p)`) check that the workspace
+  element type `S` does not narrow inputs, but write into `g` and `r` without checking that
+  `real(eltype(g))` or `real(eltype(r))` does not narrow `S`. Calling
+  `kvh_gradient!(zeros(Float32, 32), basis64, z64, 0.3, work64)` silently narrows `Float64`
+  gradient values (`maxdiff = 2.8613438174396322e-8`, Julia 1.13.5). Adding a
+  `promote_type(real(eltype(g)), S) === real(eltype(g))` guard refuses narrow output buffers.
+- kind: found late
+- found: 2026-12-18, the critic (pre-existing on `origin/main` at `5890184`)
+
+### K187 · `vftt_step!` silently narrows `Float64` inputs into a `Float32` stepper.
+
+- location: `src/ansatz/variational_ftt.jl`
+  `function vftt_step!(stepper, q_n::AbstractVector{T}, p_n::AbstractVector{T},`
+- evidence: `vftt_step!` binds `T` to `q_n` rather than `eltype(stepper.x)`, so copying into
+  `stepper.x` and `stepper.solver_u` silently narrows higher-precision inputs. Calling
+  `vftt_step!(stepper32, q64, p64, g64)` with a `Float32` stepper and `Vector{Float64}` inputs
+  returns `Tuple{Vector{Float32}, Vector{Float32}, Float64, Bool, Float32}` (Julia 1.13.5).
+  Checking `promote_type(eltype(stepper.x), T) === eltype(stepper.x)` refuses narrowing calls.
+- kind: found late
+- found: 2026-12-18, the critic (pre-existing on `origin/main` at `5890184`)
+
 ### K181 · `LowVariationalCoupling(; tol = true)` accepts `Bool` for `tol` and converts it to `1.0`.
 
 - location: `src/couplings/low_variational.jl` `function LowVariationalCoupling(; scheme::Symbol = :midpoint,`

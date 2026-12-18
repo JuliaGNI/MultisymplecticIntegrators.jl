@@ -1623,6 +1623,41 @@ keeping.
 
 ### Changed
 
+- **Persistent workspaces and reused solvers for `RationalChebyshevKvHAnsatz` and
+  `VariationalFTTAnsatz`, analytical `VFTTModel` mass matrix, and `diagnostics_every` for
+  `VariationalFTTAnsatz` and `VlasovMaxwellSplitting`.**
+  - `KvHBasis` precomputes transposed and scaled auxiliary arrays (`s2`, `s2y`, `DxT`, `DvT`,
+    `DyT`, `FH`, `inv_k2_scale`) while preserving all 17 existing fields. Concrete typed
+    `_KvHWorkspace` buffers eliminate per-call matrix allocations in `kvh_gradient!`,
+    `_kvh_residual!`, and `_kvh_record`: warm primal `kvh_gradient!` and `_kvh_residual!` calls,
+    warm `RunningError` `_kvh_residual!` calls, and 1-partial `ForwardDiff.Dual` GMRES JVPs
+    (backed by a flat `Vector{T}` buffer) allocate `0 B` in `Float32` and `Float64` for both
+    `vanhove = true` and `vanhove = false`. `_integrate_kvh` initializes one `GeometricSolvers.init`
+    solver and reuses it across steps via `GeometricSolvers.solve!` when `step === kvh_step`
+    (preserving the custom `step` seam), updating `p.zn` and `p.E` in place.
+  - `_vftt_mass_matrix(::VFTTModel, q)` now computes the mass matrix analytically from one 1D node
+    pass per axis and six `R × R × d` Gram matrices (generic in `promote_type(T, eltype(q))`,
+    supporting nested `ForwardDiff.Dual`, while keeping the `SeparableModel` ForwardDiff Hessian
+    fallback for `ZoomModel`). Warm `_vftt_mass_matrix` allocations at `d = 2, R = 4, nq = 16`
+    in `Float64` are `7,216 B` for the analytical method and `1,156,848 B` for the generic
+    `SeparableModel` method reached by `invoke` (minimum of 5 warm calls in each of two cold
+    processes, `--check-bounds=auto`, Julia 1.13.5, ForwardDiff 1.5.1, GeometricSolvers 0.1.10).
+  - `vftt_stepper` and `vftt_step!` initialize and reuse one concrete `GeometricSolvers.init` /
+    `solve!` solver across steps with preallocated ForwardDiff configs and dual scratch buffers
+    (preserving all 12 existing `vftt_stepper` NamedTuple keys; `vftt_stepper` union-splits
+    compile-time chunk sizes `10` and `min(1 + 2d, 10)`, while `vftt_step!`, `vftt_step`, and
+    `integrate` pass `@inferred` and `JET.@test_opt` for both `VariationalFTTAnsatz` and
+    `ZoomComposedAnsatz`), and `vftt_run` reuses preallocated step vectors and `_VFTTScratch` for
+    primal `_vftt_lagrangian` evaluations.
+  - `integrate(::SeparableLagrangianPDEProblem, ::VariationalFTTAnsatz; diagnostics_every = 1)`
+    (and `vftt_run`) and `integrate(::VlasovMaxwell1D2VProblem, ::VlasovMaxwellSplitting;
+    diagnostics_every = 1)` accept `diagnostics_every::Integer = 1` (refusing `Bool`, `< 0`, and
+    `> typemax(Int)` with `ArgumentError`). `diagnostics_every == k` (`k ≥ 1`) records step `0`,
+    multiples of `k`, and the final step; `diagnostics_every == 0` skips all per-step diagnostic
+    evaluations, returning empty `Vector{T}()` for `cond_M` (in `VariationalFTTAnsatz`, while
+    keeping the initial mass-matrix solve and `legendre_nondegeneracy` guard) and for all eight
+    history vectors (in `VlasovMaxwellSplitting`) with bit-identical trajectories and final states.
+
 - **`MethodOfLines` uses chunked `ForwardDiff` differentiation, cached spatial embeddings, and
   preallocated per-step scratch buffers (updates K147).**
   - `action_gradient!`, `velocity_gradient!`, and `tangent_map!(J, ::ForwardDiffAnsatz, ...)`

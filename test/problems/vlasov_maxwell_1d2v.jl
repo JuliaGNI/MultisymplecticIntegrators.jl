@@ -824,4 +824,94 @@ residual_agrees(a, b, T, scale) = all(abs.(a .- b) .<= 8 * eps(T) * scale)
             @test alloc_step(M._vm_step!, s_a, T(0.1)) == 0
         end
     end
+
+    @testset "diagnostics_every for VlasovMaxwellSplitting: $T" for T in (Float32, Float64)
+        hist_fields = (:times, :kinetic_energy, :Ex_energy, :Ey_energy, :Bz_energy,
+            :total_energy, :gauss_residual, :py_residual)
+        method = VlasovMaxwellSplitting(; nmodes = 3, nx = 4, nv = 4)
+        for nsteps in (1, 4, 5)
+            h = T(0.1)
+            prob = VlasovMaxwell1D2VProblem(; timespan = (zero(T), nsteps * h),
+                timestep = h, k = T(0.7), beta0 = T(0.05))
+            r_def = integrate(prob, method)
+            r1 = @inferred integrate(prob, method; diagnostics_every = 1)
+            assert_no_upcast(r1, T)
+            for f in hist_fields
+                @test getfield(r1, f) == getfield(r_def, f)
+                @test length(getfield(r1, f)) == nsteps + 1
+            end
+
+            r0 = @inferred integrate(prob, method; diagnostics_every = 0)
+            assert_no_upcast(r0, T)
+            for f in hist_fields
+                v = getfield(r0, f)
+                @test v isa Vector{T}
+                @test isempty(v)
+            end
+            @test r0.positions == r1.positions
+            @test r0.velocities == r1.velocities
+            @test r0.weights == r1.weights
+
+            for k in (2, Int32(2), 100)
+                rk = @inferred integrate(prob, method; diagnostics_every = k)
+                assert_no_upcast(rk, T)
+                ki = Int(k)
+                expected_idx = [1; [n + 1 for n in 1:nsteps if n % ki == 0 || n == nsteps]]
+                for f in hist_fields
+                    v = getfield(rk, f)
+                    @test v isa Vector{T}
+                    @test length(v) == length(expected_idx)
+                    @test v == getfield(r1, f)[expected_idx]
+                end
+                @test rk.positions == r1.positions
+                @test rk.velocities == r1.velocities
+                @test rk.weights == r1.weights
+            end
+        end
+
+        prob_g = VlasovMaxwell1D2VProblem(; timespan = (zero(T), T(0.5)),
+            timestep = T(0.1), k = T(0.7))
+        @test_throws r"^ArgumentError: diagnostics_every must be ≥ 0, got -1$" integrate(
+            prob_g, method; diagnostics_every = -1)
+        @test_throws r"^ArgumentError: diagnostics_every must be ≥ 0, got " integrate(
+            prob_g, method; diagnostics_every = typemin(Int))
+        @test_throws r"^ArgumentError: diagnostics_every must be an integer, not a Bool, got true$" integrate(
+            prob_g, method; diagnostics_every = true)
+        @test_throws r"^ArgumentError: diagnostics_every must be an integer, not a Bool, got false$" integrate(
+            prob_g, method; diagnostics_every = false)
+        @test_throws Regex(
+            "^ArgumentError: diagnostics_every must be ≤ typemax\\(Int\\), got $(typemax(UInt64))\$") integrate(
+            prob_g, method; diagnostics_every = typemax(UInt64))
+        @test_throws r"^ArgumentError: diagnostics_every must be ≤ typemax\(Int\)," integrate(
+            prob_g, method; diagnostics_every = Int128(typemax(Int)) + 1)
+        @test_throws r"^ArgumentError: diagnostics_every must be ≤ typemax\(Int\)," integrate(
+            prob_g, method; diagnostics_every = BigInt(typemax(Int)) + 1)
+        r_big = @inferred integrate(prob_g, method; diagnostics_every = BigInt(typemax(Int)))
+        r_ref_g = integrate(prob_g, method; diagnostics_every = 1)
+        @test r_big.times isa Vector{T}
+        @test r_big.times == [r_ref_g.times[1], r_ref_g.times[end]]
+        @test r_big.positions == r_ref_g.positions
+        @test r_big.velocities == r_ref_g.velocities
+        @test r_big.weights == r_ref_g.weights
+
+        # Verify `_vm_diagnostics` is skipped on non-diagnostic steps via the internal diagnostics seam.
+        for (k, expected_calls) in ((0, 0), (1, 6), (2, 4), (100, 2))
+            calls = Ref(0)
+            rc = M._vm_integrate(prob_g, method; diagnostics_every = k,
+                diagnostics = s -> (calls[] += 1; M._vm_diagnostics(s)))
+            @test calls[] == expected_calls
+            @test length(rc.times) == expected_calls
+            @test rc.positions == r_ref_g.positions
+            @test rc.velocities == r_ref_g.velocities
+            @test rc.weights == r_ref_g.weights
+        end
+
+        if JET.JET_AVAILABLE
+            rep = JET.report_opt(
+                (p, m) -> integrate(p, m; diagnostics_every = 2),
+                (typeof(prob_g), typeof(method));
+                target_modules = (M,))
+            @test isempty(JET.get_reports(rep))
+        end
+    end
 end
