@@ -61,13 +61,93 @@ function SlabTabulation(q::TensorProductQuadrature{T, 2}) where {T}
     return SlabTabulation{T}(AxisTabulation(rules[1]), AxisTabulation(rules[2]))
 end
 
-function _matrices_alias(A::AbstractMatrix, B::AbstractMatrix)
+@inline _unwrap_alias(A::SubArray) = A
+@inline function _unwrap_alias(A::AbstractArray)
+    p = parent(A)
+    return p === A ? A : _unwrap_alias(p)
+end
+
+@inline function _root_array(A::AbstractArray)
+    p = parent(A)
+    return p === A ? A : _root_array(p)
+end
+
+@inline _is_int_index(::Integer) = true
+@inline _is_int_index(::AbstractArray{<:Integer}) = true
+@inline _is_int_index(::Any) = false
+
+@inline _indices_overlap(::Tuple{}, ::Tuple{}) = true
+@inline function _indices_overlap(idxA::Tuple, idxB::Tuple)
+    a, b = first(idxA), first(idxB)
+    (_is_int_index(a) && _is_int_index(b) && isdisjoint(a, b)) && return false
+    return _indices_overlap(Base.tail(idxA), Base.tail(idxB))
+end
+
+@inline function _same_storage_layout(A::AbstractArray, B::AbstractArray)
     A === B && return true
-    pA, pB = parent(A), parent(B)
-    pA === pB || return false
-    idxA, idxB = parentindices(A), parentindices(B)
-    length(idxA) == length(idxB) || return true
-    return !any(k -> isdisjoint(idxA[k], idxB[k]), eachindex(idxA))
+    if A isa StridedArray && B isa StridedArray
+        axes(A) == axes(B) || return false
+        strides(A) == strides(B) || return false
+        Base.elsize(A) == Base.elsize(B) || return false
+        (isempty(A) || isempty(B)) && return false
+        return Base.GC.@preserve A B UInt(pointer(A)) == UInt(pointer(B))
+    end
+    return false
+end
+
+@inline function _byte_span(A::DenseArray)
+    lo = UInt(pointer(A))
+    hi = lo + UInt(length(A)) * UInt(Base.elsize(A))
+    return (lo, hi)
+end
+
+@inline function _byte_span(A::StridedArray)
+    base = UInt(pointer(A))
+    es = UInt(Base.elsize(A))
+    sz = size(A)
+    st = strides(A)
+    min_off = 0
+    max_off = 0
+    for d in 1:ndims(A)
+        δ = (sz[d] - 1) * st[d]
+        if δ < 0
+            min_off += δ
+        else
+            max_off += δ
+        end
+    end
+    lo = base - UInt(-min_off) * es
+    hi = base + UInt(max_off + 1) * es
+    return (lo, hi)
+end
+
+@inline function _spans_overlap(A::StridedArray, B::StridedArray)
+    return Base.GC.@preserve A B begin
+        loA, hiA = _byte_span(A)
+        loB, hiB = _byte_span(B)
+        loA < hiB && loB < hiA
+    end
+end
+
+function _matrices_alias(A::AbstractMatrix, B::AbstractMatrix)
+    (isempty(A) || isempty(B)) && return false
+    A === B && return true
+    uA, uB = _unwrap_alias(A), _unwrap_alias(B)
+    if uA isa SubArray && uB isa SubArray && _same_storage_layout(parent(uA), parent(uB))
+        idxA, idxB = parentindices(uA), parentindices(uB)
+        if length(idxA) == length(idxB) == ndims(parent(uA))
+            return _indices_overlap(idxA, idxB)
+        end
+    end
+    if uA isa StridedArray && uB isa StridedArray
+        return _spans_overlap(uA, uB)
+    end
+    rA, rB = _root_array(uA), _root_array(uB)
+    rA === rB && return true
+    if rA isa StridedArray && rB isa StridedArray
+        return _spans_overlap(rA, rB)
+    end
+    return false
 end
 
 """

@@ -498,8 +498,8 @@ end
 
     @testset "A6a a travelling wave with non-zero boundary values" for T in (Float64, Float32)
         errors = T[]
-        for cells in (5, 10, 20)
-            problem = travelling_wave(T; timestep = T(0.25 / (2 * cells / 5)),
+        for cells in (4, 8, 16)
+            problem = travelling_wave(T; timestep = T(0.25 / (2 * cells ÷ 4)),
                 xstep = one(T) / cells)
             result = integrate(problem,
                 SpaceTimeGalerkin(wave_ansatz(T; ncells = (2, cells), x_boundary = Free()),

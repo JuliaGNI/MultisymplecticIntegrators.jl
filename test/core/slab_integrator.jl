@@ -995,6 +995,13 @@ Base.size(A::_ZeroBasedScratch) = size(A.data)
 Base.getindex(A::_ZeroBasedScratch, i::Int, j::Int) = A.data[i + 1, j + 1]
 Base.setindex!(A::_ZeroBasedScratch, v, i::Int, j::Int) = (A.data[i + 1, j + 1] = v)
 
+struct _OneBasedAliasScratch{E} <: AbstractMatrix{E}
+    data::Matrix{E}
+end
+Base.size(A::_OneBasedAliasScratch) = size(A.data)
+Base.getindex(A::_OneBasedAliasScratch, i::Int, j::Int) = A.data[i, j]
+Base.setindex!(A::_OneBasedAliasScratch, v, i::Int, j::Int) = (A.data[i, j] = v)
+
 @testset "Sum-factorized weak_form and TensorBSplineSlab" begin
     @testset "8-arg sum-factorized kernels against direct 4-nested oracle, $T" for T in (
         Float64, Float32, BigFloat)
@@ -1144,6 +1151,153 @@ Base.setindex!(A::_ZeroBasedScratch, v, i::Int, j::Int) = (A.data[i + 1, j + 1] 
             r_ob, u_ob, v_ob, w_ob, tab_ob, h, sf_zb, sf_good)
         @test_throws r"^ArgumentError: offset arrays are not supported" M.interior_weak_form!(
             r_ob, u_ob, v_ob, w_ob, tab_ob, h, sf_good, sf_zb)
+    end
+
+    @testset "_matrices_alias covers reshapes, wrappers, interleaved, negative-stride, empty, and root fallback, $T" for T in (
+        Float64, Float32, BigFloat)
+        h = T(0.1)
+        a = TensorBSplineAnsatz(degree = 1, ncells = (1, 1),
+            xspan = (zero(T), one(T)), x_boundary = Free())
+        tab = M.SlabTabulation(quadrature(a))
+        qt, qx = M.nquadrature(tab.time), M.nquadrature(tab.space)
+        nt, nx = tab.time.nbasis, tab.space.nbasis
+        @assert qt == nx == 2
+
+        rng = Xoshiro(719)
+        coeffs = T[2 * rand(rng) - 1 for _ in 1:nt, _ in 1:nx, _ in 1:1]
+        du = T[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:1]
+        dv = T[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:1]
+        dw = T[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:1]
+        u_ref, v_ref, w_ref = zeros(T, qt, qx, 1), zeros(T, qt, qx, 1), zeros(T, qt, qx, 1)
+        r_ref = zeros(T, nt, nx, 1)
+        M.slab_values!(u_ref, v_ref, w_ref, coeffs, tab, h)
+        M.interior_weak_form!(r_ref, du, dv, dw, tab, h)
+        u_out, v_out, w_out = similar(u_ref), similar(v_ref), similar(w_ref)
+        r_out = similar(r_ref)
+
+        # 1. Identity check on a non-pointer 1-based custom AbstractMatrix wrapper
+        custom_a = _OneBasedAliasScratch(zeros(T, qt, nx))
+        custom_b = _OneBasedAliasScratch(zeros(T, qt, nx))
+        @test_throws r"^ArgumentError: slab_values!: sf_val and sf_slp must not alias$" M.slab_values!(
+            u_out, v_out, w_out, coeffs, tab, h, custom_a, custom_a)
+        @test_throws r"^ArgumentError: interior_weak_form!: sf_val and sf_slp must not alias$" M.interior_weak_form!(
+            r_out, du, dv, dw, tab, h, custom_a, custom_a)
+        M.slab_values!(u_out, v_out, w_out, coeffs, tab, h, custom_a, custom_b)
+        @test u_out == u_ref && v_out == v_ref && w_out == w_ref
+        M.interior_weak_form!(r_out, du, dv, dw, tab, h, custom_a, custom_b)
+        @test r_out == r_ref
+
+        # 2. Empty matrices never alias (same backing or disjoint 0x0)
+        mat_buf = zeros(T, qt, 2 * nx)
+        @test !M._matrices_alias(view(mat_buf, 1:0, 1:2),
+            view(reshape(vec(mat_buf), length(mat_buf), 1), 1:0, 1:1))
+        @test !M._matrices_alias(zeros(T, 0, 0), zeros(T, 0, 0))
+        e_same = view(mat_buf, 1:0, 1:2)
+        @test !M._matrices_alias(e_same, e_same)
+
+        # 3. Reshaped vectors, overlapping/disjoint reshaped views, and transpose/adjoint/PermutedDimsArray
+        vec_buf = zeros(T, qt * nx)
+        r1 = reshape(vec_buf, qt, nx)
+        r2 = reshape(vec_buf, qt, nx)
+        @test_throws r"^ArgumentError: slab_values!: sf_val and sf_slp must not alias$" M.slab_values!(
+            u_out, v_out, w_out, coeffs, tab, h, r1, r2)
+        @test_throws r"^ArgumentError: interior_weak_form!: sf_val and sf_slp must not alias$" M.interior_weak_form!(
+            r_out, du, dv, dw, tab, h, r1, r2)
+
+        big_vec = zeros(T, 2 * qt * nx)
+        rv1 = reshape(view(big_vec, 1:(qt * nx)), qt, nx)
+        rv2 = reshape(view(big_vec, 2:(qt * nx + 1)), qt, nx)
+        rv_disj = reshape(view(big_vec, (qt * nx + 1):(2 * qt * nx)), qt, nx)
+        @test_throws r"^ArgumentError: slab_values!: sf_val and sf_slp must not alias$" M.slab_values!(
+            u_out, v_out, w_out, coeffs, tab, h, rv1, rv2)
+        @test_throws r"^ArgumentError: interior_weak_form!: sf_val and sf_slp must not alias$" M.interior_weak_form!(
+            r_out, du, dv, dw, tab, h, rv1, rv2)
+        M.slab_values!(u_out, v_out, w_out, coeffs, tab, h, rv1, rv_disj)
+        @test u_out == u_ref && v_out == v_ref && w_out == w_ref
+        M.interior_weak_form!(r_out, du, dv, dw, tab, h, rv1, rv_disj)
+        @test r_out == r_ref
+
+        v1 = view(mat_buf, :, 1:nx)
+        for wrap in (transpose, adjoint, v -> PermutedDimsArray(v, (2, 1)))
+            v_alias = wrap(view(mat_buf, :, 1:nx))
+            v_disj = wrap(view(mat_buf, :, (nx + 1):(2 * nx)))
+            @test_throws r"^ArgumentError: slab_values!: sf_val and sf_slp must not alias$" M.slab_values!(
+                u_out, v_out, w_out, coeffs, tab, h, v1, v_alias)
+            @test_throws r"^ArgumentError: interior_weak_form!: sf_val and sf_slp must not alias$" M.interior_weak_form!(
+                r_out, du, dv, dw, tab, h, v1, v_alias)
+            M.slab_values!(u_out, v_out, w_out, coeffs, tab, h, v1, v_disj)
+            @test u_out == u_ref && v_out == v_ref && w_out == w_ref
+            M.interior_weak_form!(r_out, du, dv, dw, tab, h, v1, v_disj)
+            @test r_out == r_ref
+        end
+
+        # 4. Interleaved strided views on same parent and distinct-parent reshaped views
+        big_sf = zeros(T, 2 * qt, 2 * nx)
+        iv1 = @view big_sf[1:2:end, 1:2:end]
+        iv2 = @view big_sf[2:2:end, 1:2:end]
+        M.slab_values!(u_out, v_out, w_out, coeffs, tab, h, iv1, iv2)
+        @test u_out == u_ref && v_out == v_ref && w_out == w_ref
+        M.interior_weak_form!(r_out, du, dv, dw, tab, h, iv1, iv2)
+        @test r_out == r_ref
+
+        iv_vec = zeros(T, 2 * qt * nx)
+        dp1 = view(reshape(iv_vec, 2 * qt, nx), 1:2:(2 * qt), 1:nx)
+        dp2 = view(reshape(iv_vec, 2 * qt, nx), 2:2:(2 * qt), 1:nx)
+        M.slab_values!(u_out, v_out, w_out, coeffs, tab, h, dp1, dp2)
+        @test u_out == u_ref && v_out == v_ref && w_out == w_ref
+        M.interior_weak_form!(r_out, du, dv, dw, tab, h, dp1, dp2)
+        @test r_out == r_ref
+        @test !M._matrices_alias(view(reshape(iv_vec, qt, 2 * nx), 1:2:qt, 1:nx),
+            view(reshape(iv_vec, qt, 2 * nx), 2:2:qt, 1:nx))
+        if T !== BigFloat && Base.JLOptions().check_bounds != 1
+            # skipped where a run forces --check-bounds=yes
+            @test _core_allocations(
+                M.slab_values!, u_out, v_out, w_out, coeffs, tab, h, iv1, iv2) == 0
+            @test _core_allocations(
+                M.interior_weak_form!, r_out, du, dv, dw, tab, h, iv1, iv2) == 0
+            @test _core_allocations(
+                M.slab_values!, u_out, v_out, w_out, coeffs, tab, h, dp1, dp2) == 0
+            @test _core_allocations(
+                M.interior_weak_form!, r_out, du, dv, dw, tab, h, dp1, dp2) == 0
+        end
+
+        # 5. Negative-stride views (disjoint and overlapping, including across different parent shapes)
+        neg1 = view(reshape(big_vec, qt, 2 * nx), qt:-1:1, 1:nx)
+        neg_disj = view(reshape(big_vec, qt, 2 * nx), qt:-1:1, (nx + 1):(2 * nx))
+        M.slab_values!(u_out, v_out, w_out, coeffs, tab, h, neg1, neg_disj)
+        @test u_out == u_ref && v_out == v_ref && w_out == w_ref
+        M.interior_weak_form!(r_out, du, dv, dw, tab, h, neg1, neg_disj)
+        @test r_out == r_ref
+        M.slab_values!(u_out, v_out, w_out, coeffs, tab, h, neg_disj, rv1)
+        @test u_out == u_ref && v_out == v_ref && w_out == w_ref
+        M.interior_weak_form!(r_out, du, dv, dw, tab, h, neg_disj, rv1)
+        @test r_out == r_ref
+        @test_throws r"^ArgumentError: slab_values!: sf_val and sf_slp must not alias$" M.slab_values!(
+            u_out, v_out, w_out, coeffs, tab, h, neg1, rv1)
+        @test_throws r"^ArgumentError: interior_weak_form!: sf_val and sf_slp must not alias$" M.interior_weak_form!(
+            r_out, du, dv, dw, tab, h, neg1, rv1)
+        # Single reversed column overlaps element 1 strictly below pointer(neg_col)
+        neg_col = view(reshape(big_vec, qt, 2 * nx), qt:-1:1, 1:1)
+        first_elem = reshape(view(big_vec, 1:1), 1, 1)
+        @test M._matrices_alias(neg_col, first_elem)
+
+        # 6. Root fallback for non-strided SubArrays and custom array wrappers
+        mat_small = zeros(T, qt, nx)
+        ns_view = view(mat_small, collect(1:qt), 1:nx)
+        rs_same = reshape(vec(mat_small), qt, nx)
+        indep = zeros(T, qt, nx)
+        @test_throws r"^ArgumentError: slab_values!: sf_val and sf_slp must not alias$" M.slab_values!(
+            u_out, v_out, w_out, coeffs, tab, h, ns_view, rs_same)
+        @test_throws r"^ArgumentError: interior_weak_form!: sf_val and sf_slp must not alias$" M.interior_weak_form!(
+            r_out, du, dv, dw, tab, h, ns_view, rs_same)
+        M.slab_values!(u_out, v_out, w_out, coeffs, tab, h, ns_view, indep)
+        @test u_out == u_ref && v_out == v_ref && w_out == w_ref
+        M.interior_weak_form!(r_out, du, dv, dw, tab, h, ns_view, indep)
+        @test r_out == r_ref
+        @test_throws r"^ArgumentError: slab_values!: sf_val and sf_slp must not alias$" M.slab_values!(
+            u_out, v_out, w_out, coeffs, tab, h, custom_a, view(custom_a, collect(1:qt), 1:nx))
+        @test_throws r"^ArgumentError: interior_weak_form!: sf_val and sf_slp must not alias$" M.interior_weak_form!(
+            r_out, du, dv, dw, tab, h, custom_a, view(custom_a, collect(1:qt), 1:nx))
     end
 
     @testset "mixed-precision ST = BigFloat on Float64 tabulation preserves ST precision" begin
