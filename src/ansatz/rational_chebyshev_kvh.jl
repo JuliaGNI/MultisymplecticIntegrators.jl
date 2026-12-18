@@ -272,6 +272,7 @@ end
         throw(DimensionMismatch(
             "the KvH workspace has size $(size(work.χ)), not ($Nx, $Nv)"))
     Base.require_one_based_indexing(work.χ)
+    Base.require_one_based_indexing(work.g)
     Base.require_one_based_indexing(work.E)
     Base.require_one_based_indexing(work.ρ)
     Base.require_one_based_indexing(work.zm)

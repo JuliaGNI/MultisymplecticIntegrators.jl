@@ -860,6 +860,8 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
         @test r_big.q == r_ref_g.q && r_big.p == r_ref_g.p
 
         # Skipping per-step mass-matrix / condition-number diagnostics saves > 10 kB over 6 steps.
+        # `diagnostics_every = 2` evaluates 3 of the 6 per-step mass matrices that `1` evaluates,
+        # so it saves about half of what `0` saves; one third leaves room for allocation drift.
         if Base.JLOptions().check_bounds != 1
             h6 = T(0.015)
             prob6 = SeparableLagrangianPDEProblem(; xspan = unit_box(T, 2),
@@ -870,7 +872,9 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
                 @allocated integrate(p, a; diagnostics_every = k))
             b1 = alloc_diag(prob6, ans_g, 1)
             b0 = alloc_diag(prob6, ans_g, 0)
+            b2 = alloc_diag(prob6, ans_g, 2)
             @test b1 - b0 > 10_000
+            @test b1 - b2 > (b1 - b0) / 3
         end
     end
 

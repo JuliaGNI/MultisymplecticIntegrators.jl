@@ -1502,7 +1502,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-17, the critic; a limit of the `qr!(buf, ColumnNorm())` form in the `TrainedHiddenLayer` preallocated QR scratch requirement
 
-### K181 · `_kvh_residual!` corrupts its output when `r` and `z1` are overlapping views.
+### K185 · `_kvh_residual!` corrupts its output when `r` and `z1` are overlapping views.
 
 - location: `src/ansatz/rational_chebyshev_kvh.jl`
   `r[k] = convert(S, z1[k]) - convert(S, zn[k]) - c * grad[n + k]`
@@ -1514,7 +1514,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: 2026-12-18, the critic (pre-existing on `origin/main` at `5890184`)
 
-### K182 · `kvh_gradient!` and `_kvh_residual!` silently narrow values written to a lower-precision output buffer.
+### K186 · `kvh_gradient!` and `_kvh_residual!` silently narrow values written to a lower-precision output buffer.
 
 - location: `src/ansatz/rational_chebyshev_kvh.jl` `g[k] = 2 * real(gk)`
 - evidence: `kvh_gradient!` and `_kvh_residual!` (`src/ansatz/rational_chebyshev_kvh.jl`
@@ -1527,7 +1527,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: 2026-12-18, the critic (pre-existing on `origin/main` at `5890184`)
 
-### K183 · `vftt_step!` silently narrows `Float64` inputs into a `Float32` stepper.
+### K187 · `vftt_step!` silently narrows `Float64` inputs into a `Float32` stepper.
 
 - location: `src/ansatz/variational_ftt.jl`
   `function vftt_step!(stepper, q_n::AbstractVector{T}, p_n::AbstractVector{T},`
@@ -1538,27 +1538,3 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   Checking `promote_type(eltype(stepper.x), T) === eltype(stepper.x)` refuses narrowing calls.
 - kind: found late
 - found: 2026-12-18, the critic (pre-existing on `origin/main` at `5890184`)
-
-### K184 · The VFTT `diagnostics_every` allocation test compares `diagnostics_every = 1` against `0` only.
-
-- location: `test/ansatz/variational_ftt.jl` `@test b1 - b0 > 10_000`
-- evidence: the allocation-saving assertion compares `diagnostics_every = 1` against `0`
-  (`b1 - b0 > 10_000`) and does not compare `diagnostics_every = 2` against `1` (measured
-  `b1 - b2 = 32,032 B` in `Float64` and `18,256 B` in `Float32`, Julia 1.13.5). Adding
-  `@test b1 - b2 > 5_000` would also guard against computing `_vftt_mass_matrix` on every step
-  whenever `diag_every > 0`.
-- kind: missing test
-- found: 2026-12-18, the critic
-
-### K185 · `_check_kvh_workspace` omits `work.g` from its 1-based indexing checks.
-
-- location: `src/ansatz/rational_chebyshev_kvh.jl`
-  `@inline function _check_kvh_workspace(work::_KvHWorkspace, basis::KvHBasis)`
-- evidence: `_check_kvh_workspace` calls `Base.require_one_based_indexing` on `work.χ`, `work.E`,
-  `work.ρ`, `work.zm` and `work.grad`, covering `MC`, `VC` and `VR`, but omits `work.g` (parameter
-  `MR`, shared with `dg`, `f`, `Φ`, `adj_dg` and `tmp_r`). All internal constructors build 1-based
-  `MR` arrays, so normal callers cannot reach it, but a manually constructed `_KvHWorkspace` with a
-  0-based `MR` matrix and 1-based `MC` passes `_check_kvh_workspace` and fails later in `mul!`
-  (Julia 1.13.5). Adding `Base.require_one_based_indexing(work.g)` closes the gap.
-- kind: defect
-- found: 2026-12-18, the critic (non-blocking finding on an internal struct after PASS)

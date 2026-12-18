@@ -796,6 +796,15 @@ Base.setindex!(m::ZeroBasedKvHMat, x, i::Int, j::Int) = (m.data[i + 1, j + 1] = 
             ZeroBasedKvHVec(similar(z0)), basis, z0, E, work)
         @test_throws offset_err M._kvh_residual!(similar(z0), z_off, p_full)
         @test_throws offset_err M._kvh_residual!(ZeroBasedKvHVec(similar(z0)), z1, p_full)
+        # A workspace whose real matrices (`g`, `dg`, `f`, `Φ`, `adj_dg`, `tmp_r`) are 0-based is
+        # refused before the wavefunction buffer it shares is written.
+        zr() = ZeroBasedKvHMat(zeros(T, basis.Nx, basis.Nv))
+        work_off = M._KvHWorkspace(work.χ, zr(), work.χξ, work.χv, zr(), zr(), work.fhat,
+            work.Φhat, zr(), zr(), work.G, work.tmp_c, zr(), work.E, work.ρ, work.zm,
+            work.grad)
+        fill!(work.χ, Complex{T}(3, 4))
+        @test_throws offset_err M.kvh_gradient!(similar(z0), basis, z0, E, work_off)
+        @test all(==(Complex{T}(3, 4)), work.χ)
     end
 
     @testset "KvH precision non-narrowing and mixed-type residual" begin
