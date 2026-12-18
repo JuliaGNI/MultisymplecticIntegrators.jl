@@ -1513,3 +1513,25 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   native-`Float32` banded pivoted LU (`LinearAlgebra.LAPACK.gbtrf!` and `LAPACK.gbtrs!`).
 - kind: upstream
 - found: 2026-12-17
+
+### K182 · `_solve_box_tangent!` accepts `ComplexF64`, but `test/baselines/box_scheme.jl` tests only `Float64`, `Float32`, and `BigFloat`.
+
+- location: `src/baselines/box_scheme.jl` `T <: Union{Float64, ComplexF64}}`
+- evidence: `_solve_box_tangent!(::SparseMatrixCSC{T, Int}, B::Matrix{T}, ::Int, ::Int)` dispatches
+  on `T <: Union{Float64, ComplexF64}` and solves via `lu(A) \ B`, while
+  `test/baselines/box_scheme.jl` exercises `box_tangent_steps` and `_solve_box_tangent!` only in
+  `Float64`, `Float32`, and `BigFloat`. A warm probe verified `ComplexF64` agreement with
+  `Matrix(A) \ B` within `8 * eps(Float64)`; a kept `ComplexF64` unit test in
+  `test/baselines/box_scheme.jl` is missing.
+- kind: missing test
+- found: 2026-12-18, the critic; `box_tangent_steps` `Float64`/`ComplexF64` sparse LU requirement
+
+### K183 · `TensorBSplineAnsatz` with `HardConstraintLifting()` in `BigFloat` hits `MAXITERS` under default `LUFactorization()` without `FitTo` or `n = 3`.
+
+- location: `src/couplings/hard_constraint_lifting.jl` `struct HardConstraintLifting <: SlabCoupling end`
+- evidence: integrating `TensorBSplineAnsatz` with `HardConstraintLifting()` in `BigFloat` using
+  the default `LUFactorization()` without `FitTo` or `n = 3` reaches `MAXITERS` (100 iterations,
+  residual `0.02423` from `0.02554`) identically under both colored sparse AD (`AutoSparse`) and
+  dense `AutoForwardDiff()`.
+- kind: found late
+- found: 2026-12-18, the critic
