@@ -1219,6 +1219,26 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: #148
 
+### K190 · `fit_bubble!` accepts a non-finite sample without throwing `ArgumentError`: it returns zero bubble weights on `NaN` and a non-finite weight on `Inf`.
+
+- location: `src/couplings/fixed_boundary.jl` `function fit_bubble!(`
+- evidence: when `sample` contains `NaN`, every correlation `c_id = abs(f.correlations[i, d])` is
+  `NaN`, so `c_id > best` is `false`, the greedy loop breaks on `iszero(best)` with `taken = 0`,
+  and `fit_bubble!` zeroes the bubble weights instead of throwing `ArgumentError`. When `sample`
+  is filled with `T(Inf)`, the loop takes one atom and writes a non-finite weight. On
+  `Wave.problem` (`xspan = (0, 1)`, `ncells = 4`, `Sx = St = 4`) with
+  `BubbleGreedy(nα = 3, nβ = 3, nγ = 3)`, in `Float64` and `Float32`, Julia 1.13.5:
+
+  | sample | this branch | `main` at `fcf71c7` |
+  |:--|:--|:--|
+  | `fill(T(NaN), qt, qx, 1)` | `n_taken = 0`, bubble weights `[0, 0, 0, 0]` | the same |
+  | `fill(T(Inf), qt, qx, 1)` | `n_taken = 1`, bubble weights `[-Inf, 0, 0, 0]` | `n_taken = 1`, bubble weights `[NaN, 0, 0, 0]` |
+
+  The residual is non-finite in all four runs. The refusal of a non-finite sample is missing on
+  `main` too; only the value of the weight on `Inf` differs.
+- kind: defect
+- found: #150
+
 ### K195 · `Sparspak 0.3.15` returns `NaN` on unsymmetric and saddle-point `Float32` and `BigFloat` sparse linear systems.
 
 - location: `src/core/slab_integrator.jl` `function with_sparse_solver(`,
