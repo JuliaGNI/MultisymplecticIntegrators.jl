@@ -481,9 +481,14 @@ keeping.
   with the modes 1 and 3, whose cubic term couples the two modes, runs to `t = 2` at
   `h = 0.1`, `0.05` and `0.025` against RK4 on the Euler–Lagrange equations of the same averaged
   density in `θ`, from the method's own start, at an eighth of the smallest step. The testset
-  asserts the reference's Richardson difference below `1e-2` of the smallest error and the
-  observed orders within `4 ± 0.3`; in `Float64` the errors in `θ` are `3.43e-7`, `2.15e-8` and
-  `1.34e-9`, of observed orders `3.998` and `3.9996`. It runs in the `ansatz` group.
+  asserts the reference's Richardson difference `r` below `1e-2` of the smallest error and the
+  shrinking of the order deviation that the h² term of a symmetric fourth-order error predicts:
+  `|p₂ − 4 − (p₁ − 4)/4| ≤ 2r/ln 2 + |x̂| |p₁ − 4|/4`, with `x̂ = κh₁²` from the first error ratio
+  and `|x̂| ≤ 1/2`, where the expansion holds; `scripts/order_deviation_model.jl` checks the
+  expansion. In `Float64` the errors in `θ` are `3.43e-7`, `2.15e-8` and `1.34e-9`, of observed
+  orders `3.998` and `3.9996`, and the check reads `1.3e-4 ≤ 3.9e-3`. The synthetic error
+  `h⁴ + 2e-4 h²`, which a window `4 ± 0.3` on each order passes, fails it. It runs in the `ansatz`
+  group.
 
 - **`LowVariationalCoupling` gains `SpectralOperator` FFT Poisson solves, optional `Anderson`
   acceleration, and strided `diagnostics_every` in 1D1V, 2D2V, and 3D3V; `[compat]` `SimpleSplines`
