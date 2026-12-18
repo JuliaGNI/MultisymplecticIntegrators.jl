@@ -3,7 +3,8 @@
 # anchor and its forcing; the rotating wave with its fourth order and its angular momentum; the
 # prototype's vector wave data; the Airy layer through the amplitude's zero; the kink, recorded;
 # the Pareto record with the slab Hessian; the round-off bound of a step; the two selections of
-# the derivatives; the guards, the velocity at the end of a step, the bubble's start and `reset!`;
+# the derivatives; the guards, the velocity at the end of a step, the nesting of the bubble's tag,
+# the bubble's start and `reset!`;
 # the record of a step against its status; the step equations of a forced run at its own times;
 # and the quality entry on the forced problem.
 
@@ -254,7 +255,7 @@ end
             end
         end
     end
-    # the observed orders of the Float64 runs; the user's Q5 exempts Float32 from the order
+    # the observed orders of the Float64 runs; the Float32 run has no order assertion
     orders = [log2(errors[0.05] / errors[0.025]), log2(errors[0.025] / errors[0.0125])]
     @test all(o -> 3.8 ≤ o ≤ 4.2, orders)
 end
@@ -482,6 +483,25 @@ end
     assert_no_upcast(v, T)
 end
 
+# ForwardDiff puts the dual of the later tag outside the dual of the earlier one, whichever operand
+# comes first: the bubble's tag is later than the gradient's and every tag of ForwardDiff's own, and
+# earlier than the state's.
+@testset "The bubble's tag nests between the gradient's and the state's" begin
+    g = ForwardDiff.Dual{MSI.GradientTag}(2.0, 1.0)
+    b = ForwardDiff.Dual{MSI.TangentBubbleTag}(3.0, 1.0)
+    s = ForwardDiff.Dual{MSI.StateTag}(5.0, 1.0)
+    f = ForwardDiff.Dual{typeof(ForwardDiff.Tag(sin, Float64))}(7.0, 1.0)
+    @testset "$name" for (name, inner, outer) in (("gradient in bubble", g, b),
+        ("bubble in state", b, s), ("ForwardDiff's in bubble", f, b))
+        O = typeof(outer)
+        for product in (inner * outer, outer * inner)
+            @test product isa ForwardDiff.Dual{ForwardDiff.tagtype(O)}
+            @test ForwardDiff.value(product) == ForwardDiff.value(outer) * inner
+            @test ForwardDiff.partials(product, 1) == inner
+        end
+    end
+end
+
 @testset "The bubble's start, its guess and reset!, T = $T" for T in (Float64, Float32)
     problem = LinearLayer.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05))
     θ0 = fit_parameters(airy_ansatz(), problem, T[-1.2, 2.2, 0, 0, 0])
@@ -496,6 +516,19 @@ end
     MSI.initial_guess!(sol, nothing, ps, int)
     @test nlsolution(c)[1:P] == c.θ0 .+ h .* c.θ̇0
     @test all(iszero, nlsolution(c)[(P + 1):end])
+    # a start that moves, θ̇⁰ ≠ 0, where the first guess θ⁰ + h θ̇⁰ is not 2θ⁰ − θ⁰
+    wave = PeriodicVectorWave.problem(T = T, timestep = T(0.05))
+    a0 = PeriodicVectorWave.default_parameters().a
+    moving = GeometricIntegrator(wave,
+        TangentBubbleMethod(periodic_ansatz(), [a0, 0, 0, a0, 0, 0, 0, 0]))
+    mc = cache(moving)
+    Pm = length(mc.θ0)
+    @test any(!iszero, mc.θ̇0)
+    MSI.initial_guess!(current(solutionstep(moving, GeometricSolution(wave)[0])), nothing,
+        parameters(gproblem(moving)), moving)
+    @test nlsolution(mc)[1:Pm] == mc.θ0 .+ wave.timestep .* mc.θ̇0
+    @test nlsolution(mc)[1:Pm] != mc.θ0
+    @test all(iszero, nlsolution(mc)[(Pm + 1):end])
     solve!(init(GeometricSolution(problem), int, 1, 1))
     @test c.steps == 1
     @test any(!iszero, c.a)
