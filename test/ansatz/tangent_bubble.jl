@@ -509,11 +509,11 @@ end
 # ForwardDiff puts the dual of the later tag outside the dual of the earlier one, whichever operand
 # comes first: the bubble's tag is later than the gradient's and every tag of ForwardDiff's own, and
 # earlier than the state's.
-@testset "The bubble's tag nests between the gradient's and the state's" begin
-    g = ForwardDiff.Dual{MSI.GradientTag}(2.0, 1.0)
-    b = ForwardDiff.Dual{MSI.TangentBubbleTag}(3.0, 1.0)
-    s = ForwardDiff.Dual{MSI.StateTag}(5.0, 1.0)
-    f = ForwardDiff.Dual{typeof(ForwardDiff.Tag(sin, Float64))}(7.0, 1.0)
+@testset "The bubble's tag nests between the gradient's and the state's, T = $T" for T in (Float64, Float32)
+    g = ForwardDiff.Dual{MSI.GradientTag}(T(2), one(T))
+    b = ForwardDiff.Dual{MSI.TangentBubbleTag}(T(3), one(T))
+    s = ForwardDiff.Dual{MSI.StateTag}(T(5), one(T))
+    f = ForwardDiff.Dual{typeof(ForwardDiff.Tag(sin, T))}(T(7), one(T))
     @testset "$name" for (name, inner, outer) in (("gradient in bubble", g, b),
         ("bubble in state", b, s), ("ForwardDiff's in bubble", f, b))
         O = typeof(outer)

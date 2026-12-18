@@ -259,7 +259,7 @@ end
 
 # The state of the slab at `points` from `state`, `slab_state` at one `τ` or `end_state`, into
 # `u`, `v` and `w`, component-major.
-function slab_field!(state::F, u::AbstractVector, v::AbstractVector, w::AbstractVector,
+function bubble_field!(state::F, u::AbstractVector, v::AbstractVector, w::AbstractVector,
         method::TangentBubbleMethod, problem::LagrangianPDEProblem{T}, points, θa, θb,
         a) where {F, T}
     E = Dual{TangentBubbleTag, T, 1}
@@ -494,12 +494,12 @@ function update!(sol, params, x::AbstractVector,
     slab_gradient!(momentum, m, p, c.nodes, c.weights, c.θ, θb, a, step_start(p, sol),
         Val(2))
     half = T(1) / 2
-    slab_field!((parts...) -> slab_state(parts..., half, h), c.trace_u, c.trace_v,
+    bubble_field!((parts...) -> slab_state(parts..., half, h), c.trace_u, c.trace_v,
         c.trace_w, m, p, c.nodes, c.θ, θb, a)
     c.trace_θ .= (c.θ .+ θb) ./ 2
     copyto!(c.trace_a, a)
     c.anchor = slab_anchor(m, T(m.lines.μ), c.θ, θb, a, half, h)
-    slab_field!((parts...) -> end_state(parts..., h), sol.u, sol.v, sol.w, m, p, c.grid,
+    bubble_field!((parts...) -> end_state(parts..., h), sol.u, sol.v, sol.w, m, p, c.grid,
         c.θ, θb, a)
     copyto!(c.previous, c.θ)
     copyto!(c.θ, θb)
