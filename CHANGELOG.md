@@ -1644,17 +1644,17 @@ keeping.
   - `KvHBasis` precomputes transposed and scaled auxiliary arrays (`s2`, `s2y`, `DxT`, `DvT`,
     `DyT`, `FH`, `inv_k2_scale`) while preserving all 17 existing fields. Concrete typed
     `_KvHWorkspace` buffers eliminate per-call matrix allocations in `kvh_gradient!`,
-    `_kvh_residual!`, and `_kvh_record` (`0 B` on warm primal and `RunningError` calls in
-    `Float32` and `Float64` for both `vanhove = true` and `vanhove = false`, plus a flat
-    `Vector{T}` backing buffer for zero-allocation 1-partial `ForwardDiff.Dual` GMRES JVPs).
-    `_integrate_kvh` initializes one `GeometricSolvers.init` solver and reuses it across steps via
-    `GeometricSolvers.solve!` when `step === kvh_step` (preserving the custom `step` seam),
-    updating `p.zn` and `p.E` in place.
+    `_kvh_residual!`, and `_kvh_record`: warm primal `kvh_gradient!` and `_kvh_residual!` calls,
+    warm `RunningError` `_kvh_residual!` calls, and 1-partial `ForwardDiff.Dual` GMRES JVPs
+    (backed by a flat `Vector{T}` buffer) allocate `0 B` in `Float32` and `Float64` for both
+    `vanhove = true` and `vanhove = false`. `_integrate_kvh` initializes one `GeometricSolvers.init`
+    solver and reuses it across steps via `GeometricSolvers.solve!` when `step === kvh_step`
+    (preserving the custom `step` seam), updating `p.zn` and `p.E` in place.
   - `_vftt_mass_matrix(::VFTTModel, q)` now computes the mass matrix analytically from one 1D node
     pass per axis and six `R × R × d` Gram matrices (generic in `promote_type(T, eltype(q))`,
     supporting nested `ForwardDiff.Dual`, while keeping the `SeparableModel` ForwardDiff Hessian
     fallback for `ZoomModel`), reducing warm `vftt_mass_matrix` allocations at `d = 2, R = 4,
-    nq = 16` in `Float64` from `1,156,848 B` (generic `SeparableModel` fallback) to `7,216 B`
+    nq = 16` in `Float64` from `1,157,728 B` (generic `SeparableModel` fallback) to `7,376 B`
     (warm Julia 1.13.5, `--check-bounds=auto`).
   - `vftt_stepper` and `vftt_step!` initialize and reuse one concrete `GeometricSolvers.init` /
     `solve!` solver across steps with preallocated ForwardDiff configs and dual scratch buffers

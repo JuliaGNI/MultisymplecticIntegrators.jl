@@ -739,7 +739,7 @@ Base.setindex!(m::ZeroBasedKvHMat, x, i::Int, j::Int) = (m.data[i + 1, j + 1] = 
             @test alloc_r3(M._kvh_residual!, r_jvp, z_jvp, p_full) == 0
         end
 
-        # Buffer size, 1-based indexing, and non-mutation (D1/D20) guards.
+        # Buffer size, 1-based indexing, and non-mutation guards.
         χ_before = copy(work.χ)
         E_before = copy(work.E)
         @test_throws r"^DimensionMismatch: the gradient buffer has length" M.kvh_gradient!(
