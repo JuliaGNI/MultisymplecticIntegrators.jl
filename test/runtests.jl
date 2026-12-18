@@ -42,7 +42,9 @@ const TESTS = [
     "slow" => [
         "Benchmark matrix" => "integration/benchmark.jl",
         "Benchmark matrix: failures" => "integration/benchmark_failures.jl",
-        "Generating-function Vlasov 1D1V" => "problems/vlasov_genfun_1d1v.jl"
+        "Generating-function Vlasov 1D1V" => "problems/vlasov_genfun_1d1v.jl",
+        "Generating-function Vlasov 2D2V" => "problems/vlasov_genfun_2d2v.jl",
+        "Generating-function Vlasov 3D3V" => "problems/vlasov_genfun_3d3v.jl"
     ],
     "ansatz" => [
         "Co-moving spline ansatz" => "ansatz/comoving_spline.jl",

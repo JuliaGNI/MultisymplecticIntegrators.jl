@@ -457,6 +457,17 @@ end
                   "bubble has no measured anchor of another kind\$"))
     end
     @test TangentBubbleMethod(airy_ansatz(), θ; anchor = :kinetic) isa TangentBubbleMethod
+    @test refuses(
+        () -> TangentBubbleMethod(MethodOfLines(airy_ansatz(), θ; anchor = :positional)),
+        ArgumentError, r"^the method of lines must have anchor :kinetic, got :positional$")
+    @test TangentBubbleMethod(MethodOfLines(airy_ansatz(), θ)) isa TangentBubbleMethod
+    @testset "amplitudes of length $n" for n in (4, 6)
+        method = TangentBubbleMethod(airy_ansatz(), θ)
+        layer = LinearLayer.problem(timespan = (0.0, 1.0), timestep = 0.05)
+        @test refuses(() -> MSI.slab_action(method, layer, θ, θ, ones(n), 0.0),
+            ArgumentError, Regex("^the amplitudes must have one entry per parameter, 5, " *
+                                 "got $n\$"))
+    end
     raw = NestedSymbolicAnsatz(raw_chain(); x_boundary = Free(), ncells = 16, nq = 4)
     θraw = collect(range(0.3, 1.1; length = 8))
     @testset "the raw PR chain at T = $T" for T in (Float64, Float32)

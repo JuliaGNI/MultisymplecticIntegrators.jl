@@ -880,3 +880,182 @@ end
         end
     end
 end
+
+@testset "Chunked MovingAtomAnsatz across chunk boundary (nθ = 9), T = $T" for T in (
+    Float64, Float32)
+    # 3 Gaussian atoms => 9 parameters (> chunk cap 8, exercising chunk 8 + remainder 1)
+    problem = pulse_problem(T; timespan = (0, 0.04), timestep = 0.02)
+    ansatz = MovingAtomAnsatz(:gaussian; atoms = 3, nq = 48)
+    θ0 = T[0.4, 0.35, 0.3, 0.2, 0.5, 0.8, 0.12, 0.14, 0.13]
+    θa = θ0 .+ T[0.01, -0.01, 0.02, -0.01, 0.01, -0.01, 0.005, -0.005, 0.003]
+    θb = θa .+ T[-0.01, 0.015, -0.01, 0.015, -0.01, 0.01, -0.004, 0.004, 0.002]
+    θ̇ = (θb .- θa) ./ problem.timestep
+    m = MethodOfLines(ansatz, θ0; anchor = :kinetic, μ = T(0.1))
+    nodes, weights = MSI.nested_quadrature(ansatz, problem)
+    tm = T(0.01)
+
+    g1, g2, gv = similar(θa), similar(θb), similar(θ̇)
+    MSI.action_gradient!(g1, m, problem, nodes, weights, θ0, θa, θb, tm, Val(1))
+    MSI.action_gradient!(g2, m, problem, nodes, weights, θ0, θa, θb, tm, Val(2))
+    MSI.velocity_gradient!(gv, m, problem, nodes, weights, θ0, θa, θ̇, tm)
+    ref1 = ForwardDiff.gradient(
+        ϑ -> step_action(m, problem, nodes, weights, θ0, ϑ, θb, tm), θa)
+    ref2 = ForwardDiff.gradient(
+        ϑ -> step_action(m, problem, nodes, weights, θ0, θa, ϑ, tm), θb)
+    refv = ForwardDiff.gradient(
+        ϑ̇ -> MSI.averaged_lagrangian(m, problem, nodes, weights, θ0, θa, ϑ̇, tm), θ̇)
+    @test maximum(abs, g1 .- ref1) ≤ 8 * eps(T) * maximum(abs, ref1)
+    @test maximum(abs, g2 .- ref2) ≤ 8 * eps(T) * maximum(abs, ref2)
+    @test maximum(abs, gv .- refv) ≤ 8 * eps(T) * maximum(abs, refv)
+    assert_no_upcast(g1, T)
+    assert_no_upcast(g2, T)
+    assert_no_upcast(gv, T)
+
+    J = MSI.tangent_map(m, problem, nodes, θa)
+    Jref = gaussian_tangent(θa, nodes, problem.xspan[2] - problem.xspan[1])
+    @test maximum(abs, J .- Jref) ≤ 8 * eps(T) * maximum(abs, Jref)
+    assert_no_upcast(J, T)
+
+    # Multi-chunk (nθ = 9) aliasing safety for MovingAtomAnsatz
+    θa_al = copy(θa)
+    MSI.action_gradient!(θa_al, m, problem, nodes, weights, θ0, θa_al, θb, tm, Val(1))
+    @test maximum(abs, θa_al .- ref1) ≤ 8 * eps(T) * maximum(abs, ref1)
+    θb_al = copy(θb)
+    MSI.action_gradient!(θb_al, m, problem, nodes, weights, θ0, θa, θb_al, tm, Val(2))
+    @test maximum(abs, θb_al .- ref2) ≤ 8 * eps(T) * maximum(abs, ref2)
+    θ̇_al = copy(θ̇)
+    MSI.velocity_gradient!(θ̇_al, m, problem, nodes, weights, θ0, θa, θ̇_al, tm)
+    @test maximum(abs, θ̇_al .- refv) ≤ 8 * eps(T) * maximum(abs, refv)
+
+    int9 = GeometricIntegrator(problem, m)
+    c9 = cache(int9)
+    sol9 = current(solutionstep(int9, GeometricSolution(problem)[0]))
+    ps9 = parameters(gproblem(int9))
+    b9_ref = similar(θb)
+    residual!(b9_ref, θb, sol9, ps9, int9)
+    x9_al = copy(θb)
+    residual!(x9_al, x9_al, sol9, ps9, int9)
+    @test maximum(abs, x9_al .- b9_ref) ≤ 8 * eps(T) * maximum(abs, b9_ref)
+
+    # Inference and JET on multi-chunk (nθ = 9) MovingAtomAnsatz
+    args9 = (similar(θb), copy(θb), sol9, ps9, int9)
+    @test (@inferred residual!(args9...)) === nothing
+    @test (@inferred cache(int9, T)) === c9
+    @test (@inferred MSI.top_trace(c9)) isa NamedTuple
+    if JET.JET_AVAILABLE
+        reports = JET.get_reports(JET.report_opt(residual!, typeof.(args9);
+            target_modules = (MultisymplecticIntegrators,)))
+        @test isempty(reports)
+    end
+
+    # Extreme values (floatmax/1.5, Inf, NaN) preserve element type T on nθ = 9 MovingAtomAnsatz
+    for bad in (floatmax(T) / T(1.5), T(Inf), T(NaN))
+        xbad = copy(θb)
+        xbad[1] = bad
+        b_ext = similar(xbad)
+        residual!(b_ext, xbad, sol9, ps9, int9)
+        assert_no_upcast(b_ext, T)
+        gv_ext = similar(xbad)
+        MSI.velocity_gradient!(gv_ext, m, problem, nodes, weights, θ0, θa, xbad, tm)
+        assert_no_upcast(gv_ext, T)
+        J_ext = MSI.tangent_map(m, problem, nodes, xbad)
+        assert_no_upcast(J_ext, T)
+    end
+
+    res = integrate(problem, m)
+    @test length(res.stats.converged) == 2
+    @test all(res.stats.converged)
+    assert_no_upcast(res.solution.u[end], T)
+end
+
+@testset "MovingAtomAnsatz residual! allocations are O(1) in node count, T = $T" for T in (
+    Float64, Float32)
+    # skipped where a run forces --check-bounds=yes
+    if Base.JLOptions().check_bounds != 1
+        alloc_collect(v::Vector{S}) where {S} = (collect(v); @allocated collect(v))
+        @test alloc_collect(T[1, 2, 3]) > 0
+
+        function res_alloc(b::B, x::X, sol::S, ps::P, int::I) where {B, X, S, P, I}
+            residual!(b, x, sol, ps, int)
+            return @allocated residual!(b, x, sol, ps, int)
+        end
+
+        function guess_alloc(x::X, sol::S, ps::P, int::I) where {X, S, P, I}
+            MSI.guess_residual(x, sol, ps, int)
+            return @allocated MSI.guess_residual(x, sol, ps, int)
+        end
+
+        function update_alloc(sol::S, ps::P, x::X, int::I) where {S, P, X, I}
+            MSI.update!(sol, ps, x, int)
+            return @allocated MSI.update!(sol, ps, x, int)
+        end
+
+        function field_state_alloc(u::U, v::V, w::W, m::M, p::P, pts::PT, θ::A,
+                θ̇::B) where {U, V, W, M, P, PT, A, B}
+            MSI.field_state!(u, v, w, m, p, pts, θ, θ̇)
+            return @allocated MSI.field_state!(u, v, w, m, p, pts, θ, θ̇)
+        end
+
+        function atom_residual_bytes(kind, nq)
+            if kind === :gaussian
+                p = pulse_problem(T; timespan = (0, 0.04), timestep = 0.02)
+                a = MovingAtomAnsatz(:gaussian; atoms = 2, nq)
+                m = MethodOfLines(a, T.(PULSE_θ))
+            else
+                p = breather_problem(T)
+                a = MovingAtomAnsatz(:breather; nq)
+                m = MethodOfLines(a, breather_start(T))
+            end
+            int = GeometricIntegrator(p, m)
+            x = copy(nlsolution(cache(int)))
+            b = similar(x)
+            return res_alloc(b, x, nothing, parameters(gproblem(int)), int)
+        end
+
+        # MovingAtomAnsatz residual! allocations are O(1) in node count and stay within 256 B
+        # (0 B measured on both :gaussian and :breather in Float64 and Float32).
+        for kind in (:gaussian, :breather)
+            a96 = atom_residual_bytes(kind, 96)
+            a384 = atom_residual_bytes(kind, 384)
+            @test abs(a384 - a96) ≤ 128
+            @test a96 ≤ 256
+            @test a384 ≤ 256
+        end
+
+        # guess_residual and update! allocate no per-step parameter vectors on nθ = 9:
+        # removing residual_scratch adds ≥ 80 B (Float32) / 112 B (Float64); removing any of
+        # momentum_scratch, θm_scratch, or θ̇_scratch adds ≥ 80 B (Float32) / 112 B (Float64).
+        p9 = pulse_problem(T; timespan = (0, 0.04), timestep = 0.02)
+        a9 = MovingAtomAnsatz(:gaussian; atoms = 3, nq = 48)
+        θ9 = T[0.4, 0.35, 0.3, 0.2, 0.5, 0.8, 0.12, 0.14, 0.13]
+        m9 = MethodOfLines(a9, θ9; anchor = :kinetic, μ = T(0.1))
+        int9 = GeometricIntegrator(p9, m9)
+        c9 = cache(int9)
+        x9 = copy(nlsolution(c9))
+        ps9 = parameters(gproblem(int9))
+        sol9 = current(solutionstep(int9, GeometricSolution(p9)[0]))
+        @test guess_alloc(x9, nothing, ps9, int9) ≤ 32
+        u_bytes = update_alloc(sol9, ps9, x9, int9)
+        fs_nodes = field_state_alloc(c9.trace_u, c9.trace_v, c9.trace_w, m9, p9,
+            c9.nodes, c9.θm_scratch, c9.θ̇_scratch)
+        fs_grid = field_state_alloc(sol9.u, sol9.v, sol9.w, m9, p9,
+            c9.grid, x9, c9.θ̇_scratch)
+        @test abs(u_bytes - (fs_nodes + fs_grid)) ≤ 32
+    end
+end
+
+@testset "The parameter count of the chunked derivatives, T = $T" for T in (Float64, Float32)
+    # the indexed parameter views read θ unchecked, so a θ shorter than the ansatz's count of
+    # parameters is refused before any chunk
+    problem = pulse_problem(T)
+    ansatz = MovingAtomAnsatz(:gaussian; atoms = 1, nq = 32)
+    m = MethodOfLines(ansatz, T[0.5, 0.5, 0.14])
+    nodes, weights = MSI.nested_quadrature(ansatz, problem)
+    θ = T[0.5, 0.5]
+    @test_throws r"^DimensionMismatch: action_gradient!: θ has 2 entries and the moving-atom ansatz 3 parameters$" MSI.action_gradient!(
+        zeros(T, 2), m, problem, nodes, weights, θ, θ, θ, T(0.01), Val(1))
+    @test_throws r"^DimensionMismatch: velocity_gradient!: θ has 2 entries and the moving-atom ansatz 3 parameters$" MSI.velocity_gradient!(
+        zeros(T, 2), m, problem, nodes, weights, θ, θ, θ, zero(T))
+    @test_throws r"^DimensionMismatch: tangent_map!: θ has 2 entries and the moving-atom ansatz 3 parameters$" MSI.tangent_map!(
+        zeros(T, length(nodes), 2), ansatz, m.layout, nodes, θ, problem.xspan)
+end

@@ -68,12 +68,20 @@ it.
 # The checks
 
 The constructor above throws an `ArgumentError` for an `anchor` other than `:kinetic`, and the
-`ArgumentError`s of the constructor of [`MethodOfLines`](@ref) for the parameters and `μ`. The
-cache throws what the cache of the method of lines throws, the refusal of a tangent map of nullity
-above zero at `θ⁰` with `gauge_check = true` included.
+`ArgumentError`s of the constructor of [`MethodOfLines`](@ref) for the parameters and `μ`.
+`TangentBubbleMethod(lines::MethodOfLines)` throws an `ArgumentError` for a method of lines whose
+anchor is not `:kinetic`. The cache throws what the cache of the method of lines throws, the
+refusal of a tangent map of nullity above zero at `θ⁰` with `gauge_check = true` included.
 """
 struct TangentBubbleMethod{M <: MethodOfLines{<:NestedSymbolicAnsatz}} <: SpaceTimeMethod
     lines::M
+    function TangentBubbleMethod(lines::M) where {M <:
+                                                  MethodOfLines{<:NestedSymbolicAnsatz}}
+        lines.anchor === :kinetic ||
+            throw(ArgumentError("the method of lines must have anchor :kinetic, got " *
+                                "$(repr(lines.anchor))"))
+        return new{M}(lines)
+    end
 end
 
 function TangentBubbleMethod(ansatz::NestedSymbolicAnsatz, parameters::AbstractVector;
@@ -127,19 +135,21 @@ end
 ≺(::Type{TangentBubbleTag}, ::Type{TangentBubbleTag}) = false
 
 # The parameters `θ` seeded with `direction` under `TangentBubbleTag`, in the form that
-# `node_state` reads, with a zero velocity.
+# `_node_state!` reads, with a zero velocity.
 function bubble_seeded_parameters(method::TangentBubbleMethod, θ, direction, ::Type{S}) where {S}
     E = Dual{TangentBubbleTag, S, 1}
     θε = E[Dual{TangentBubbleTag}(S(θ[i]), S(direction[i])) for i in eachindex(θ)]
     return seeded_parameters(ansatz(method), method.lines.layout, θε, zero(θε), E, StateTag)
 end
 
-# The chain at the point `x` on both ends of the step: `(Φₙ, ∂ₓΦₙ, b, ∂ₓb)` from `psa`, θₙ seeded
-# with the amplitudes, and `(Φₙ₊₁, ∂ₓΦₙ₊₁)` from `psb`, θₙ₊₁ with a zero seed.
-@inline function slab_node(a::NestedSymbolicAnsatz, psa, psb, x, span)
+# The chain of `D` components at the point `x` on both ends of the step: `(Φₙ, ∂ₓΦₙ, b, ∂ₓb)` from
+# `psa`, θₙ seeded with the amplitudes, and `(Φₙ₊₁, ∂ₓΦₙ₊₁)` from `psb`, θₙ₊₁ with a zero seed.
+@inline function slab_node(a::NestedSymbolicAnsatz, psa, psb, x::S, span, D) where {S}
     E = TangentBubbleTag
-    ua, _, wa = node_state(a, psa, x, span, StateTag)
-    ub, _, wb = node_state(a, psb, x, span, StateTag)
+    ua, va, wa = Vector{S}(undef, D), Vector{S}(undef, D), Vector{S}(undef, D)
+    ub, vb, wb = Vector{S}(undef, D), Vector{S}(undef, D), Vector{S}(undef, D)
+    _node_state!(ua, va, wa, a, psa, x, span, nothing, nothing, 0, StateTag)
+    _node_state!(ub, vb, wb, a, psb, x, span, nothing, nothing, 0, StateTag)
     return ([value(E, o) for o in ua], [value(E, o) for o in wa],
         [dual_partials(E, o, 1) for o in ua], [dual_partials(E, o, 1) for o in wa],
         [value(E, o) for o in ub], [value(E, o) for o in wb])
@@ -178,7 +188,8 @@ end
 The slab action `S(θₙ, θₙ₊₁, a)` of a [`TangentBubbleMethod`](@ref) for the step that starts at
 `tₙ`, on the rule of the method's ansatz or on the given `nodes` and `weights`: the density of the
 chord plus the bubble on the two Gauss nodes in `τ`, with the forcing at their times, and the
-kinetic anchor on `θ̇(τ)`.
+kinetic anchor on `θ̇(τ)`. It throws an `ArgumentError` for amplitudes `a` of another length than
+`θₙ`.
 """
 function slab_action(method::TangentBubbleMethod, problem::LagrangianPDEProblem, θa, θb, a,
         tn)
@@ -188,17 +199,21 @@ end
 
 function slab_action(method::TangentBubbleMethod, problem::LagrangianPDEProblem{T}, nodes,
         weights, θa, θb, a, tn) where {T}
+    length(a) == length(θa) ||
+        throw(ArgumentError("the amplitudes must have one entry per parameter, " *
+                            "$(length(θa)), got $(length(a))"))
     S = promote_type(eltype(θa), eltype(θb), eltype(a), T)
     E = Dual{TangentBubbleTag, S, 1}
     an = ansatz(method)
     span = xspan(problem)
+    D = components(problem)
     h = timestep(problem)
     τs, Ws = gauss_legendre(2, T)
     psa = bubble_seeded_parameters(method, θa, a, S)
     psb = bubble_seeded_parameters(method, θb, zeros(S, length(θb)), S)
     field = zero(S)
     for r in eachindex(nodes)
-        parts = slab_node(an, psa, psb, E(S(nodes[r])), span)
+        parts = slab_node(an, psa, psb, E(S(nodes[r])), span, D)
         params = point_parameters(problem.params, nodes[r])
         for q in eachindex(τs)
             u, v, w = slab_state(parts..., τs[q], h)
@@ -252,9 +267,10 @@ function slab_field!(state::F, u::AbstractVector, v::AbstractVector, w::Abstract
     psb = bubble_seeded_parameters(method, θb, zeros(T, length(θb)), T)
     an = ansatz(method)
     span = xspan(problem)
+    D = components(problem)
     n = length(points)
     for i in 1:n
-        ui, vi, wi = state(slab_node(an, psa, psb, E(T(points[i])), span)...)
+        ui, vi, wi = state(slab_node(an, psa, psb, E(T(points[i])), span, D)...)
         for d in eachindex(ui)
             k = (d - 1) * n + i
             u[k] = ui[d]
