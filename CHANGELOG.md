@@ -408,20 +408,21 @@ keeping.
   derivative selection of the ansatz, the solver, its options, the round-off bound
   (`has_roundoff_bound` answers `true`) and the step status are those of the `MethodOfLines` of
   the same arguments, which the method holds; in this constructor, `anchor = :positional` and
-  every other anchor throw an `ArgumentError`. The solution's `v` is the slab's velocity at the end of the step,
-  `[Φ(θₙ₊₁) − Φ(θₙ) − b]/h`, and the trace is the slab's state at `τ = ½` with the amplitudes as
-  `a`, which `energy_error(problem, method::TangentBubbleMethod, traces)` and `noether_charge`
-  read. On a chain linear in its parameters the method is the two-point Gauss continuous Galerkin
-  scheme of degree 2 in time, of order 4. In `Float64`, the rotating wave of `PeriodicVectorWave`
-  on `Linear(4, 2)` has the relative `L²` errors `1.573e-8`, `9.834e-10` and `6.149e-11` at
-  `t = 2` for `h = 0.05`, `0.025` and `0.0125`, of observed orders `3.9998` and `3.9995`, the
-  energy deviation `4.0e-13` and the drift `5.9e-15 |J₀|` of the discrete angular momentum `pₙ · G θₙ`; the prototype's vector
-  wave data the energy deviation `4.13e-5` and the symplecticity defect `6.8e-12` of the first
-  step; the Airy layer of `LinearLayer` (`μ = 5e-2`, 20 steps through `cos 4t = 0`) the error
-  `9.12e-4`, the energy deviation `3.28e-3`, the defect `1.19e-9` and the condition number
-  `1.84e4` of the slab Hessian `∂²S/∂(θₙ₊₁, a)²` of the first step; and the sine-Gordon kink,
-  whose chord leaves the kink's manifold, the error `1.51e-7`. The docs page *The method of
-  lines* holds `src/core/tangent_bubble.jl`.
+  every other anchor throw an `ArgumentError`. The solution's `v` is the slab's velocity at the
+  end of the step, `[Φ(θₙ₊₁) − Φ(θₙ) − b]/h`, and the trace is the slab's state at `τ = ½` with
+  the amplitudes as `a`, which `energy_error(problem, method::TangentBubbleMethod, traces)` and
+  `noether_charge` read. On a chain linear in its parameters the method is the two-point Gauss
+  continuous Galerkin scheme of degree 2 in time, of order 4. In `Float64`, the rotating wave of
+  `PeriodicVectorWave` on `Linear(4, 2)` has the relative `L²` errors `1.573e-8`, `9.834e-10`
+  and `6.149e-11` at `t = 2` for `h = 0.05`, `0.025` and `0.0125`, of observed orders `3.9998`
+  and `3.9995`, the energy deviation `4.0e-13` and the drift `5.9e-15 |J₀|` of the discrete
+  angular momentum `pₙ · G θₙ`; the prototype's vector wave data the energy deviation `4.13e-5`
+  and the symplecticity defect `6.8e-12` of the first step; the Airy layer of `LinearLayer`
+  (`μ = 5e-2`, 20 steps through `cos 4t = 0`) the error `9.12e-4`, the energy deviation
+  `3.28e-3`, the defect `1.19e-9` and the condition number `1.84e4` of the slab Hessian
+  `∂²S/∂(θₙ₊₁, a)²` of the first step; and the sine-Gordon kink, whose chord leaves the kink's
+  manifold, the error `1.51e-7`. The docs page *The method of lines* holds
+  `src/core/tangent_bubble.jl`.
 
 - **`WarpedSplineAnsatz`, `MovingAtomAnsatz`, `ZoomComposedAnsatz`, `:symbolic` kernel parity,
   and VFTT overlap-inertia scaling in the Wave, Klein–Gordon, Transport & Separable PDE physics

@@ -67,7 +67,7 @@ run: `integrate` returns the initial solution, with `ReturnCode.Default` and emp
 to nothing else.
 
 Each step returns the `GeometricSolvers.SolverStatus` of its solve, a step of a method of lines
-as [`step_status`](@ref) returns it, and the run acts on it.
+or a tangent bubble method as [`step_status`](@ref) returns it, and the run acts on it.
 `solution.retcode` and `solution.stats` are the run's: `ReturnCode.Success` where no step failed,
 and the `IntegrationStats` of the run, whose `naccept` counts the steps copied into the solution.
 They are a record of their own beside the package's `stats` above. `on_failure` goes to the run
@@ -92,14 +92,15 @@ as well as to the rule above:
 
 The default solver of every method is GeometricSolvers' `Newton`: with the LU of
 `GeometricSolvers.LUFactorization` as its linear solve for a tensor B-spline ansatz, the box
-scheme and a method of lines, and with the truncated SVD of `GeometricSolvers.SVDFactorization`
-for a symbolic, a network and a fixed-boundary network ansatz, cut at `√eps(T)` for the first two
-and at [`fixed_boundary_qr_cut`](@ref) for the third. It globalises the Newton step by the dogleg
-trust region of `GeometricSolvers.DogLeg`, and for a method of lines by the line search of
-`GeometricSolvers.Backtracking`. A step records the solve's `iterations`, its `fnorm` as the
-residual (the whole system's norm at the returned iterate for a block-eliminating solve, which
-[`step_residual`](@ref) computes), and the norm of the residual at the step's guess as `r₀`. For a
-slab and the box scheme the residual rule above decides convergence, whatever GeometricSolvers'
+scheme, a method of lines and a tangent bubble method, and with the truncated SVD of
+`GeometricSolvers.SVDFactorization` for a symbolic, a network and a fixed-boundary network
+ansatz, cut at `√eps(T)` for the first two and at [`fixed_boundary_qr_cut`](@ref) for the third.
+It globalises the Newton step by the dogleg trust region of `GeometricSolvers.DogLeg`, and for a
+method of lines and a tangent bubble method by the line search of `GeometricSolvers.Backtracking`.
+A step records the solve's `iterations`, its `fnorm` as the residual (the whole system's norm at
+the returned iterate for a block-eliminating solve, which [`step_residual`](@ref) computes), and
+the norm of the residual at the step's guess as `r₀`. For a slab and the box scheme the residual
+rule above decides convergence, whatever GeometricSolvers'
 return code; for a method of lines and a tangent bubble method the returned code does. The solve
 of a step of a slab, the box scheme, a method of lines and a tangent bubble method raises its
 `f_abstol` by `β` (see [`solve_bounded!`](@ref)). Every method but a fixed-boundary network, a
