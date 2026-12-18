@@ -1,5 +1,6 @@
 """
-    LowVariationalCoupling(; scheme = :midpoint, tol = nothing, max_iterations = 40)
+    LowVariationalCoupling(; scheme = :midpoint, tol = nothing, max_iterations = 40,
+        anderson = 0, diagnostics_every = 1)
 
 Implicit variational slab coupling for a 1D1V (`t + x + v`) [`LowFlowMapAnsatz`](@ref)
 on a [`LowVlasovProblem`](@ref), for a 2D2V [`LowFlowMap2DAnsatz`](@ref) on a
@@ -38,27 +39,93 @@ weights `w_p ≥ 0`:
 displacements from `X_{p,n}`: of `X̄_p` for `:midpoint`, of `X_{p,n+1}` for `:energy_conserving`,
 and of both stage positions for `:gauss4` (default `100 * eps(T)` for problem element type `T`).
 `max_iterations` caps the iterations per step.
+`anderson` sets the history depth of Type-II Anderson acceleration (`GeometricSolvers.Anderson`);
+`anderson = 0` (default) runs plain Picard iteration.
+`diagnostics_every` sets the recording stride for energy, momentum, and Gauss-residual histories:
+`1` (default) records every step, `k ≥ 1` records step `0`, every multiple of `k`, and the final
+step `nsteps`, and `0` disables per-step diagnostic histories (returning empty `Vector{T}()`
+histories while preserving the final particle state and `phi_coeffs`).
 """
-struct LowVariationalCoupling{TT <: Union{Nothing, AbstractFloat}} <: SlabCoupling
+struct LowVariationalCoupling{TT <: Union{Nothing, AbstractFloat}, M} <: SlabCoupling
     scheme::Symbol
     tol::TT
     max_iterations::Int
+    anderson::Int
+    diagnostics_every::Int
+
+    function LowVariationalCoupling{TT, M}(
+            scheme::Symbol, tol::TT, max_iterations::Int,
+            anderson::Int, diagnostics_every::Int) where {
+            TT <: Union{Nothing, AbstractFloat}, M}
+        (scheme === :midpoint || scheme === :energy_conserving || scheme === :gauss4) ||
+            throw(ArgumentError(
+                "scheme must be :midpoint, :energy_conserving, or :gauss4, got :$scheme"))
+        max_iterations ≥ 1 ||
+            throw(ArgumentError("max_iterations must be ≥ 1, got $max_iterations"))
+        if tol !== nothing
+            (isfinite(tol) && tol > zero(tol)) ||
+                throw(ArgumentError("tol must be finite and positive, got $tol"))
+        end
+        (M isa Int && M == anderson && anderson ≥ 0) ||
+            throw(ArgumentError(
+                "anderson must satisfy 0 ≤ anderson ≤ $(typemax(Int)), got $anderson"))
+        diagnostics_every ≥ 0 ||
+            throw(ArgumentError(
+                "diagnostics_every must satisfy 0 ≤ diagnostics_every ≤ $(typemax(Int)), got $diagnostics_every"))
+        return new{TT, M}(scheme, tol, max_iterations, anderson, diagnostics_every)
+    end
 end
 
-function LowVariationalCoupling(; scheme::Symbol = :midpoint,
-        tol::Union{Nothing, Real} = nothing, max_iterations::Integer = 40)
+function LowVariationalCoupling{TT}(
+        scheme::Symbol, tol::TT, max_iterations::Integer) where {
+        TT <: Union{Nothing, AbstractFloat}}
+    return LowVariationalCoupling(; scheme, tol, max_iterations)
+end
+
+function LowVariationalCoupling(
+        scheme::Symbol, tol::Union{Nothing, Real}, max_iterations::Integer)
+    return LowVariationalCoupling(; scheme, tol, max_iterations)
+end
+
+Base.@constprop :aggressive function LowVariationalCoupling(
+        scheme::Symbol, tol::Union{Nothing, Real}, max_iterations::Integer,
+        anderson::Integer, diagnostics_every::Integer)
+    return LowVariationalCoupling(;
+        scheme, tol, max_iterations, anderson, diagnostics_every)
+end
+
+Base.@constprop :aggressive function LowVariationalCoupling(; scheme::Symbol = :midpoint,
+        tol::Union{Nothing, Real} = nothing, max_iterations::Integer = 40,
+        anderson::Integer = 0, diagnostics_every::Integer = 1)
     (scheme === :midpoint || scheme === :energy_conserving || scheme === :gauss4) ||
         throw(ArgumentError(
             "scheme must be :midpoint, :energy_conserving, or :gauss4, got :$scheme"))
+    max_iterations isa Bool &&
+        throw(ArgumentError("max_iterations must be a positive integer, not Bool"))
+    (1 ≤ max_iterations ≤ typemax(Int)) ||
+        throw(ArgumentError("max_iterations must be ≥ 1, got $max_iterations"))
     mi = Int(max_iterations)
-    mi ≥ 1 || throw(ArgumentError("max_iterations must be ≥ 1, got $max_iterations"))
+    anderson isa Bool &&
+        throw(ArgumentError("anderson must be a non-negative integer, not Bool"))
+    (0 ≤ anderson ≤ typemax(Int)) ||
+        throw(ArgumentError(
+            "anderson must satisfy 0 ≤ anderson ≤ $(typemax(Int)), got $anderson"))
+    and_m = Int(anderson)
+    diagnostics_every isa Bool &&
+        throw(ArgumentError("diagnostics_every must be a non-negative integer, not Bool"))
+    (0 ≤ diagnostics_every ≤ typemax(Int)) ||
+        throw(ArgumentError(
+            "diagnostics_every must satisfy 0 ≤ diagnostics_every ≤ $(typemax(Int)), got $diagnostics_every"))
+    diag_ev = Int(diagnostics_every)
     if tol === nothing
-        return LowVariationalCoupling{Nothing}(scheme, nothing, mi)
+        return LowVariationalCoupling{Nothing, and_m}(
+            scheme, nothing, mi, and_m, diag_ev)
     end
     tval = float(tol)
     (isfinite(tval) && tval > zero(tval)) ||
         throw(ArgumentError("tol must be finite and positive, got $tol"))
-    return LowVariationalCoupling{typeof(tval)}(scheme, tval, mi)
+    return LowVariationalCoupling{typeof(tval), and_m}(
+        scheme, tval, mi, and_m, diag_ev)
 end
 
 function SpaceTimeGalerkin(ansatz::LowFlowMapAnsatz,
@@ -194,6 +261,160 @@ function _seed_low_particles(problem::LowVlasovProblem{T},
     return X, V, w
 end
 
+# Exact real DFT eigenvalues of a symmetric circulant matrix from its full periodic first column:
+# `λ[k+1] = ∑_{j=0}^{n-1} c[j+1] cos(2π k j / n)`, accumulated in at least Float64 and rounded to
+# `T`, exact for all `n` and degrees (including 2d ≥ n).
+function _circulant_real_eigenvalues(c::AbstractVector{T}) where {T <: AbstractFloat}
+    n = length(c)
+    λ = Vector{T}(undef, n)
+    R = promote_type(Float64, T)
+    two_over_n = R(2) / convert(R, n)
+    @inbounds for k in 0:(n - 1)
+        s = zero(R)
+        for j in 0:(n - 1)
+            s += convert(R, c[j + 1]) * cospi(convert(R, mod(k * j, n)) * two_over_n)
+        end
+        λ[k + 1] = convert(T, s)
+    end
+    return λ
+end
+
+# 1D symmetric circulant mass/stiffness eigenvalues and basis integrals on a uniform periodic grid.
+function _periodic_1d_circulant_eigen(xq::SplineQuadrature{T}) where {T <: AbstractFloat}
+    Φ0 = basis_values(xq, 0)
+    Φ1 = basis_values(xq, 1)
+    w = quadrature_weights(xq)
+    cM = Vector{T}(Φ0 * (w .* Vector{T}(Φ0[1, :])))
+    cK = Vector{T}(Φ1 * (w .* Vector{T}(Φ1[1, :])))
+    b1 = Vector{T}(basis_integrals(xq))
+    Mhat = _circulant_real_eigenvalues(cM)
+    Khat = _circulant_real_eigenvalues(cK)
+    Khat[1] = zero(T)
+    return Mhat, Khat, b1
+end
+
+@inline function _can_use_spectral_poisson(
+        ::Type{T}, bases::Tuple) where {T <: AbstractFloat}
+    return (T === Float32 || T === Float64) && all(b -> mesh(b) isa UniformMesh, bases)
+end
+
+# No-op Jacobian for `GeometricSolvers.NonlinearProblem` under `Anderson` wrapping static `Picard`:
+# skips ForwardDiff preparation and keeps `PicardState` concrete without a runtime chunk size.
+_low_anderson_noop_jacobian!(J, x, p) = J
+
+function _low_anderson_options(::Type{T}, tol::T, max_iters::Int) where {T <: AbstractFloat}
+    # GeometricSolvers.Options stores `max_iterations::Int32`; clamp larger Int caps cleanly.
+    mi32 = min(max_iters, Int(typemax(Int32)))
+    return GeometricSolvers.Options(T;
+        f_abstol = tol, f_reltol = zero(T), x_abstol = zero(T), x_reltol = zero(T),
+        max_iterations = mi32, norm = GeometricSolvers.MaxNorm())
+end
+
+# Post-deposition 2D/3D spectral Poisson solve and optional Gauss-residual reduction.
+@inline function _low_nd_spectral_poisson_solve!(
+        Phi::AbstractArray{T}, R::AbstractArray{T}, b1::AbstractArray{T},
+        G::AbstractArray{T}, Hat::AbstractArray{T}, op_inv, op_fwd,
+        compute_residual::Bool) where {T <: AbstractFloat}
+    @inbounds for idx in eachindex(G, b1, R)
+        G[idx] = b1[idx] - R[idx]
+    end
+    mul!(Phi, op_inv, G)
+    if !compute_residual
+        ep = zero(T)
+        @inbounds for idx in eachindex(Phi, G)
+            ep += Phi[idx] * G[idx]
+        end
+        return T(0.5) * ep, zero(T)
+    end
+    mul!(Hat, op_fwd, Phi)
+    ep = zero(T)
+    g_res = zero(T)
+    @inbounds for idx in eachindex(Phi, Hat, G)
+        hval = Hat[idx]
+        r = abs(hval - G[idx])
+        if r > g_res
+            g_res = r
+        end
+        ep += Phi[idx] * hval
+    end
+    return T(0.5) * ep, g_res
+end
+
+# 2-stage Gauss–Legendre RKN coefficients for electrostatic 1D and 3D steps.
+@inline function _low_gauss4_rkn_coeffs(::Type{T}, h::T) where {T <: AbstractFloat}
+    s3 = sqrt(T(3))
+    c1h = (T(0.5) - s3 / T(6)) * h
+    c2h = (T(0.5) + s3 / T(6)) * h
+    a2_11 = one(T) / T(24)
+    a2_12 = one(T) / T(8) - s3 / T(12)
+    a2_21 = one(T) / T(8) + s3 / T(12)
+    a2_22 = a2_11
+    ba1 = T(0.25) + s3 / T(12)
+    ba2 = T(0.25) - s3 / T(12)
+    return c1h, c2h, a2_11, a2_12, a2_21, a2_22, ba1, ba2, h * h, T(0.5) * h
+end
+
+@inline function _low_record_diag!(
+        times::Vector{T}, electric_energy::Vector{T}, kinetic_energy::Vector{T},
+        total_energy::Vector{T}, momentum::Vector{T}, gauss_residual::Vector{T},
+        rec_idx::Int, t::T, ep::T, ek::T, mom::T, step_g::T) where {T <: AbstractFloat}
+    idx = rec_idx + 1
+    @inbounds begin
+        times[idx] = t
+        electric_energy[idx] = ep
+        kinetic_energy[idx] = ek
+        total_energy[idx] = ek + ep
+        momentum[idx] = mom
+        gauss_residual[idx] = step_g
+    end
+    return idx
+end
+
+struct _Low1DSpectralPoisson{T <: AbstractFloat, OPINV, OPFWD}
+    op_inv::OPINV
+    op_fwd::OPFWD
+    bx_one::Vector{T}
+    rhs_buf::Vector{T}
+    kphi_buf::Vector{T}
+end
+
+struct _Low1DDensePoisson{T <: AbstractFloat, BK}
+    Kx::Matrix{T}
+    bx_one::Vector{T}
+    F_poisson::BK
+    rhs_aug::Vector{T}
+    kphi_buf::Vector{T}
+end
+
+function _build_low1d_poisson(a::LowFlowMapAnsatz{T}) where {T <: AbstractFloat}
+    xq = a.xquadrature
+    xbasis = a.xbasis
+    nx = nbasis(xbasis)
+    if _can_use_spectral_poisson(T, (xbasis,))
+        _, Khat, bx_one = _periodic_1d_circulant_eigen(xq)
+        nh = nx ÷ 2 + 1
+        σ_fwd = Vector{T}(undef, nh)
+        σ_inv = zeros(T, nh)
+        @inbounds for i in 1:nh
+            lam = Khat[i]
+            σ_fwd[i] = lam
+            if i > 1
+                σ_inv[i] = inv(lam)
+            end
+        end
+        op_inv = SpectralOperator(σ_inv, (nx,))
+        op_fwd = SpectralOperator(σ_fwd, (nx,))
+        return _Low1DSpectralPoisson(op_inv, op_fwd, bx_one, zeros(T, nx), zeros(T, nx))
+    end
+    Φx1 = Matrix{T}(basis_values(xq, 1))
+    wx = quadrature_weights(xq)
+    Kx = Matrix{T}(Symmetric(Φx1 * Diagonal(wx) * Φx1'))
+    bx_one = Vector{T}(basis_integrals(xq))
+    K_aug = [Kx bx_one; bx_one' zero(T)]
+    F_poisson = bunchkaufman(Symmetric(K_aug))
+    return _Low1DDensePoisson(Kx, bx_one, F_poisson, zeros(T, nx + 1), zeros(T, nx))
+end
+
 # Deposit particle weights onto periodic B-splines and solve the zero-mean Poisson system
 # `K_x phi = bx_one - rho` in place, returning `(electric_energy, max_gauss_residual)`.
 # When `compute_residual` is false, skips the `K_x * phi` product and returns `(zero(T), zero(T))`.
@@ -229,6 +450,53 @@ function _low_deposit_and_poisson!(
     ep = zero(T)
     @inbounds for i in 1:nx
         r = abs(kphi_buf[i] - (bx_one[i] - rho_buf[i]))
+        if r > g_res
+            g_res = r
+        end
+        ep += phi[i] * kphi_buf[i]
+    end
+    return T(0.5) * ep, g_res
+end
+
+function _low_deposit_and_poisson!(
+        phi::Vector{T}, rho_buf::Vector{T}, b_vals::Vector{T}, xbasis,
+        poisson::_Low1DDensePoisson{T}, X::Vector{T}, w::Vector{T};
+        compute_residual::Bool = true) where {T <: AbstractFloat}
+    return _low_deposit_and_poisson!(
+        phi, rho_buf, poisson.rhs_aug, poisson.kphi_buf, b_vals, xbasis,
+        poisson.Kx, poisson.bx_one, poisson.F_poisson, X, w; compute_residual)
+end
+
+function _low_deposit_and_poisson!(
+        phi::Vector{T}, rho_buf::Vector{T}, b_vals::Vector{T}, xbasis,
+        poisson::_Low1DSpectralPoisson{T}, X::Vector{T}, w::Vector{T};
+        compute_residual::Bool = true) where {T <: AbstractFloat}
+    nx = length(phi)
+    d = degree(xbasis)
+    fill!(rho_buf, zero(T))
+    @inbounds for p in eachindex(X, w)
+        j0 = evaluate_all!(b_vals, xbasis, X[p])
+        wp = w[p]
+        for k in 0:d
+            idx = basis_index(xbasis, j0 + k)
+            rho_buf[idx] += wp * b_vals[k + 1]
+        end
+    end
+    rhs_buf = poisson.rhs_buf
+    bx_one = poisson.bx_one
+    @inbounds for i in 1:nx
+        rhs_buf[i] = bx_one[i] - rho_buf[i]
+    end
+    mul!(phi, poisson.op_inv, rhs_buf)
+    if !compute_residual
+        return zero(T), zero(T)
+    end
+    kphi_buf = poisson.kphi_buf
+    mul!(kphi_buf, poisson.op_fwd, phi)
+    g_res = zero(T)
+    ep = zero(T)
+    @inbounds for i in 1:nx
+        r = abs(kphi_buf[i] - rhs_buf[i])
         if r > g_res
             g_res = r
         end
@@ -308,10 +576,10 @@ end
 
 # Single-step implicit-midpoint fixed-point solve and symplectic update.
 function _low_step!(X::Vector{T}, V::Vector{T}, X_bar::Vector{T}, dphi_bar::Vector{T},
-        phi::Vector{T}, rho_buf::Vector{T}, rhs_aug::Vector{T}, kphi_buf::Vector{T},
-        b_vals::Vector{T}, d_vals::Vector{T}, xbasis, Kx::Matrix{T}, bx_one::Vector{T},
-        F_poisson::BK, w::Vector{T}, x_a::T, L::T, h::T, tol::T,
-        max_iters::Int) where {T <: AbstractFloat, BK}
+        phi::Vector{T}, rho_buf::Vector{T}, b_vals::Vector{T}, d_vals::Vector{T},
+        xbasis, poisson::PO, w::Vector{T}, x_a::T, L::T, h::T, tol::T,
+        max_iters::Int, record_step::Bool = true,
+        need_final_phi::Bool = false) where {T <: AbstractFloat, PO}
     half_h = T(0.5) * h
     quarter_h2 = T(0.25) * h * h
     @inbounds for p in eachindex(X, V, X_bar, dphi_bar)
@@ -323,8 +591,7 @@ function _low_step!(X::Vector{T}, V::Vector{T}, X_bar::Vector{T}, dphi_bar::Vect
     for k in 1:max_iters
         iters = k
         _low_deposit_and_poisson!(
-            phi, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X_bar,
-            w; compute_residual = false)
+            phi, rho_buf, b_vals, xbasis, poisson, X_bar, w; compute_residual = false)
         # The change of the displacement X̄ - X is `h²/4` times the change of ϕ̄', which carries
         # no rounding of `|X|`, so the test stays meaningful far from the origin.
         max_diff = zero(T)
@@ -342,9 +609,19 @@ function _low_step!(X::Vector{T}, V::Vector{T}, X_bar::Vector{T}, dphi_bar::Vect
             break
         end
     end
+    return _low_midpoint_finish!(X, V, X_bar, dphi_bar, phi, rho_buf, b_vals, d_vals,
+        xbasis, poisson, w, x_a, L, h, half_h, iters, step_conv,
+        record_step, need_final_phi)
+end
+
+function _low_midpoint_finish!(X::Vector{T}, V::Vector{T}, X_bar::Vector{T},
+        dphi_bar::Vector{T}, phi::Vector{T}, rho_buf::Vector{T},
+        b_vals::Vector{T}, d_vals::Vector{T}, xbasis, poisson::PO,
+        w::Vector{T}, x_a::T, L::T, h::T, half_h::T, iters::Int, step_conv::Bool,
+        record_step::Bool, need_final_phi::Bool) where {T <: AbstractFloat, PO}
     # Re-evaluate final ϕ̄ and ϕ̄' at the converged midpoint X̄ for the exact variational update
     _, step_g = _low_deposit_and_poisson!(
-        phi, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X_bar, w)
+        phi, rho_buf, b_vals, xbasis, poisson, X_bar, w; compute_residual = record_step)
     _low_eval_dphi!(dphi_bar, d_vals, xbasis, phi, X_bar)
     @inbounds for p in eachindex(X, V, dphi_bar)
         dp = dphi_bar[p]
@@ -352,21 +629,36 @@ function _low_step!(X::Vector{T}, V::Vector{T}, X_bar::Vector{T}, dphi_bar::Vect
         X[p] = x_a + mod(X[p] + h * v_bar - x_a, L)
         V[p] = V[p] + h * dp
     end
-    ep, g_post = _low_deposit_and_poisson!(
-        phi, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X, w)
-    step_g = max(step_g, g_post)
-    ek, mom = _low_kinetic_and_momentum(w, V)
-    return ep, ek, mom, step_g, iters, step_conv
+    if record_step
+        ep, g_post = _low_deposit_and_poisson!(
+            phi, rho_buf, b_vals, xbasis, poisson, X, w; compute_residual = true)
+        step_g = max(step_g, g_post)
+        ek, mom = _low_kinetic_and_momentum(w, V)
+        return ep, ek, mom, step_g, iters, step_conv
+    elseif need_final_phi
+        _low_deposit_and_poisson!(
+            phi, rho_buf, b_vals, xbasis, poisson, X, w; compute_residual = false)
+    end
+    return zero(T), zero(T), zero(T), zero(T), iters, step_conv
+end
+
+function _low_step!(X::Vector{T}, V::Vector{T}, X_bar::Vector{T}, dphi_bar::Vector{T},
+        phi::Vector{T}, rho_buf::Vector{T}, rhs_aug::Vector{T}, kphi_buf::Vector{T},
+        b_vals::Vector{T}, d_vals::Vector{T}, xbasis, Kx::Matrix{T}, bx_one::Vector{T},
+        F_poisson::BK, w::Vector{T}, x_a::T, L::T, h::T, tol::T,
+        max_iters::Int) where {T <: AbstractFloat, BK}
+    poisson = _Low1DDensePoisson(Kx, bx_one, F_poisson, rhs_aug, kphi_buf)
+    return _low_step!(X, V, X_bar, dphi_bar, phi, rho_buf, b_vals, d_vals,
+        xbasis, poisson, w, x_a, L, h, tol, max_iters, true, false)
 end
 
 # Single-step exact energy-conserving discrete-gradient update using cell-split Gauss–Legendre.
 function _low_step_energy_conserving!(X::Vector{T}, V::Vector{T}, X1::Vector{T},
         F_avg::Vector{T}, phi0::Vector{T}, phi1::Vector{T}, phi_avg::Vector{T},
-        rho_buf::Vector{T}, rhs_aug::Vector{T}, kphi_buf::Vector{T},
-        b_vals::Vector{T}, d_vals::Vector{T}, xbasis, breaks::Vector{T},
-        gl_xi::Vector{T}, gl_w::Vector{T}, Kx::Matrix{T}, bx_one::Vector{T},
-        F_poisson::BK, w::Vector{T}, x_a::T, x_b::T, L::T, h::T, tol::T,
-        max_iters::Int) where {T <: AbstractFloat, BK}
+        rho_buf::Vector{T}, b_vals::Vector{T}, d_vals::Vector{T},
+        xbasis, breaks::Vector{T}, gl_xi::Vector{T}, gl_w::Vector{T},
+        poisson::PO, w::Vector{T}, x_a::T, x_b::T, L::T, h::T, tol::T,
+        max_iters::Int, record_step::Bool = true) where {T <: AbstractFloat, PO}
     half_h2 = T(0.5) * h * h
     @inbounds for p in eachindex(X, V, X1, F_avg)
         fp0 = spline_evaluate!(d_vals, xbasis, phi0, X[p], 1)
@@ -378,8 +670,7 @@ function _low_step_energy_conserving!(X::Vector{T}, V::Vector{T}, X1::Vector{T},
     for k in 1:max_iters
         iters = k
         _low_deposit_and_poisson!(
-            phi1, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X1, w;
-            compute_residual = false)
+            phi1, rho_buf, b_vals, xbasis, poisson, X1, w; compute_residual = false)
         @inbounds for i in eachindex(phi0, phi1, phi_avg)
             phi_avg[i] = T(0.5) * (phi0[i] + phi1[i])
         end
@@ -401,8 +692,19 @@ function _low_step_energy_conserving!(X::Vector{T}, V::Vector{T}, X1::Vector{T},
             break
         end
     end
+    return _low_energy_conserving_finish!(X, V, X1, phi0, phi1, phi_avg, rho_buf,
+        b_vals, d_vals, xbasis, breaks, gl_xi, gl_w, poisson, w, x_a, x_b, L, h,
+        iters, step_conv, record_step)
+end
+
+function _low_energy_conserving_finish!(X::Vector{T}, V::Vector{T}, X1::Vector{T},
+        phi0::Vector{T}, phi1::Vector{T}, phi_avg::Vector{T}, rho_buf::Vector{T},
+        b_vals::Vector{T}, d_vals::Vector{T}, xbasis, breaks::Vector{T},
+        gl_xi::Vector{T}, gl_w::Vector{T}, poisson::PO, w::Vector{T},
+        x_a::T, x_b::T, L::T, h::T, iters::Int, step_conv::Bool,
+        record_step::Bool) where {T <: AbstractFloat, PO}
     ep, step_g = _low_deposit_and_poisson!(
-        phi1, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X1, w)
+        phi1, rho_buf, b_vals, xbasis, poisson, X1, w; compute_residual = record_step)
     @inbounds for i in eachindex(phi0, phi1, phi_avg)
         phi_avg[i] = T(0.5) * (phi0[i] + phi1[i])
     end
@@ -413,17 +715,33 @@ function _low_step_energy_conserving!(X::Vector{T}, V::Vector{T}, X1::Vector{T},
         V[p] = V[p] + h * fp
     end
     copyto!(phi0, phi1)
-    ek, mom = _low_kinetic_and_momentum(w, V)
-    return ep, ek, mom, step_g, iters, step_conv
+    if record_step
+        ek, mom = _low_kinetic_and_momentum(w, V)
+        return ep, ek, mom, step_g, iters, step_conv
+    end
+    return zero(T), zero(T), zero(T), zero(T), iters, step_conv
+end
+
+function _low_step_energy_conserving!(X::Vector{T}, V::Vector{T}, X1::Vector{T},
+        F_avg::Vector{T}, phi0::Vector{T}, phi1::Vector{T}, phi_avg::Vector{T},
+        rho_buf::Vector{T}, rhs_aug::Vector{T}, kphi_buf::Vector{T},
+        b_vals::Vector{T}, d_vals::Vector{T}, xbasis, breaks::Vector{T},
+        gl_xi::Vector{T}, gl_w::Vector{T}, Kx::Matrix{T}, bx_one::Vector{T},
+        F_poisson::BK, w::Vector{T}, x_a::T, x_b::T, L::T, h::T, tol::T,
+        max_iters::Int) where {T <: AbstractFloat, BK}
+    poisson = _Low1DDensePoisson(Kx, bx_one, F_poisson, rhs_aug, kphi_buf)
+    return _low_step_energy_conserving!(X, V, X1, F_avg, phi0, phi1, phi_avg, rho_buf,
+        b_vals, d_vals, xbasis, breaks, gl_xi, gl_w, poisson, w, x_a, x_b, L, h, tol,
+        max_iters, true)
 end
 
 # Single-step 2-stage 4th-order symplectic Gauss–Legendre variational update.
 function _low_step_gauss4!(X::Vector{T}, V::Vector{T}, X1::Vector{T}, X2::Vector{T},
         F1::Vector{T}, F2::Vector{T}, phi::Vector{T}, phi1::Vector{T}, phi2::Vector{T},
-        rho_buf::Vector{T}, rhs_aug::Vector{T}, kphi_buf::Vector{T},
-        b_vals::Vector{T}, d_vals::Vector{T}, xbasis, Kx::Matrix{T}, bx_one::Vector{T},
-        F_poisson::BK, w::Vector{T}, x_a::T, L::T, h::T, tol::T,
-        max_iters::Int) where {T <: AbstractFloat, BK}
+        rho_buf::Vector{T}, b_vals::Vector{T}, d_vals::Vector{T},
+        xbasis, poisson::PO, w::Vector{T}, x_a::T, L::T, h::T, tol::T,
+        max_iters::Int, record_step::Bool = true,
+        need_final_phi::Bool = false) where {T <: AbstractFloat, PO}
     s3 = sqrt(T(3))
     c1 = T(0.5) - s3 / T(6)
     c2 = T(0.5) + s3 / T(6)
@@ -449,11 +767,9 @@ function _low_step_gauss4!(X::Vector{T}, V::Vector{T}, X1::Vector{T}, X2::Vector
     for k in 1:max_iters
         iters = k
         _low_deposit_and_poisson!(
-            phi1, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X1, w;
-            compute_residual = false)
+            phi1, rho_buf, b_vals, xbasis, poisson, X1, w; compute_residual = false)
         _low_deposit_and_poisson!(
-            phi2, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X2, w;
-            compute_residual = false)
+            phi2, rho_buf, b_vals, xbasis, poisson, X2, w; compute_residual = false)
         # The change of each stage displacement Xᵢ - X is `h²` times the change of `A² F`,
         # which carries no rounding of `|X|`, so the test stays meaningful far from the origin.
         max_diff = zero(T)
@@ -476,10 +792,21 @@ function _low_step_gauss4!(X::Vector{T}, V::Vector{T}, X1::Vector{T}, X2::Vector
             break
         end
     end
+    return _low_gauss4_finish!(X, V, X1, X2, F1, F2, phi, phi1, phi2, rho_buf,
+        b_vals, d_vals, xbasis, poisson, w, x_a, L, h, h2, half_h, ba1, ba2,
+        iters, step_conv, record_step, need_final_phi)
+end
+
+function _low_gauss4_finish!(X::Vector{T}, V::Vector{T}, X1::Vector{T}, X2::Vector{T},
+        F1::Vector{T}, F2::Vector{T}, phi::Vector{T}, phi1::Vector{T}, phi2::Vector{T},
+        rho_buf::Vector{T}, b_vals::Vector{T}, d_vals::Vector{T}, xbasis, poisson::PO,
+        w::Vector{T}, x_a::T, L::T, h::T, h2::T, half_h::T, ba1::T, ba2::T,
+        iters::Int, step_conv::Bool, record_step::Bool,
+        need_final_phi::Bool) where {T <: AbstractFloat, PO}
     _, g1 = _low_deposit_and_poisson!(
-        phi1, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X1, w)
+        phi1, rho_buf, b_vals, xbasis, poisson, X1, w; compute_residual = record_step)
     _, g2 = _low_deposit_and_poisson!(
-        phi2, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X2, w)
+        phi2, rho_buf, b_vals, xbasis, poisson, X2, w; compute_residual = record_step)
     step_g = max(g1, g2)
     _low_eval_dphi!(F1, d_vals, xbasis, phi1, X1)
     _low_eval_dphi!(F2, d_vals, xbasis, phi2, X2)
@@ -489,11 +816,99 @@ function _low_step_gauss4!(X::Vector{T}, V::Vector{T}, X1::Vector{T}, X2::Vector
         X[p] = x_a + mod(X[p] + h * V[p] + h2 * (ba1 * f1 + ba2 * f2) - x_a, L)
         V[p] = V[p] + half_h * (f1 + f2)
     end
-    ep, g_post = _low_deposit_and_poisson!(
-        phi, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X, w)
-    step_g = max(step_g, g_post)
-    ek, mom = _low_kinetic_and_momentum(w, V)
-    return ep, ek, mom, step_g, iters, step_conv
+    if record_step
+        ep, g_post = _low_deposit_and_poisson!(
+            phi, rho_buf, b_vals, xbasis, poisson, X, w; compute_residual = true)
+        step_g = max(step_g, g_post)
+        ek, mom = _low_kinetic_and_momentum(w, V)
+        return ep, ek, mom, step_g, iters, step_conv
+    elseif need_final_phi
+        _low_deposit_and_poisson!(
+            phi, rho_buf, b_vals, xbasis, poisson, X, w; compute_residual = false)
+    end
+    return zero(T), zero(T), zero(T), zero(T), iters, step_conv
+end
+
+function _low_step_gauss4!(X::Vector{T}, V::Vector{T}, X1::Vector{T}, X2::Vector{T},
+        F1::Vector{T}, F2::Vector{T}, phi::Vector{T}, phi1::Vector{T}, phi2::Vector{T},
+        rho_buf::Vector{T}, rhs_aug::Vector{T}, kphi_buf::Vector{T},
+        b_vals::Vector{T}, d_vals::Vector{T}, xbasis, Kx::Matrix{T}, bx_one::Vector{T},
+        F_poisson::BK, w::Vector{T}, x_a::T, L::T, h::T, tol::T,
+        max_iters::Int) where {T <: AbstractFloat, BK}
+    poisson = _Low1DDensePoisson(Kx, bx_one, F_poisson, rhs_aug, kphi_buf)
+    return _low_step_gauss4!(X, V, X1, X2, F1, F2, phi, phi1, phi2, rho_buf,
+        b_vals, d_vals, xbasis, poisson, w, x_a, L, h, tol, max_iters, true, false)
+end
+
+function _make_low1d_midpoint_residual!(
+        X::Vector{T}, V::Vector{T}, X_bar::Vector{T}, phi::Vector{T},
+        rho_buf::Vector{T}, b_vals::Vector{T}, d_vals::Vector{T},
+        xbasis, poisson::PO, w::Vector{T},
+        half_h::T, quarter_h2::T) where {T <: AbstractFloat, PO}
+    return function (res::Vector{T}, δ::Vector{T}, ::Any)
+        @inbounds for p in eachindex(X, δ, X_bar)
+            X_bar[p] = X[p] + δ[p]
+        end
+        _low_deposit_and_poisson!(
+            phi, rho_buf, b_vals, xbasis, poisson, X_bar, w; compute_residual = false)
+        @inbounds for p in eachindex(X, V, X_bar, δ, res)
+            dp = spline_evaluate!(d_vals, xbasis, phi, X_bar[p], 1)
+            res[p] = δ[p] - (half_h * V[p] + quarter_h2 * dp)
+        end
+        return res
+    end
+end
+
+function _make_low1d_ec_residual!(
+        X::Vector{T}, V::Vector{T}, X1::Vector{T},
+        phi0::Vector{T}, phi1::Vector{T}, phi_avg::Vector{T},
+        rho_buf::Vector{T}, b_vals::Vector{T}, d_vals::Vector{T},
+        xbasis, breaks::Vector{T}, gl_xi::Vector{T}, gl_w::Vector{T},
+        poisson::PO, w::Vector{T},
+        x_a::T, x_b::T, L::T, h::T, half_h2::T) where {T <: AbstractFloat, PO}
+    return function (res::Vector{T}, δ::Vector{T}, ::Any)
+        @inbounds for p in eachindex(X, δ, X1)
+            X1[p] = X[p] + δ[p]
+        end
+        _low_deposit_and_poisson!(
+            phi1, rho_buf, b_vals, xbasis, poisson, X1, w; compute_residual = false)
+        @inbounds for i in eachindex(phi0, phi1, phi_avg)
+            phi_avg[i] = T(0.5) * (phi0[i] + phi1[i])
+        end
+        @inbounds for p in eachindex(X, V, X1, δ, res)
+            fp = _low_eval_cellsplit_avg!(
+                d_vals, xbasis, breaks, gl_xi, gl_w, phi_avg, X[p], X1[p], x_a, x_b, L)
+            res[p] = δ[p] - (h * V[p] + half_h2 * fp)
+        end
+        return res
+    end
+end
+
+function _make_low1d_gauss4_residual!(
+        X::Vector{T}, V::Vector{T}, X1::Vector{T}, X2::Vector{T},
+        phi1::Vector{T}, phi2::Vector{T}, rho_buf::Vector{T},
+        b_vals::Vector{T}, d_vals::Vector{T}, xbasis, poisson::PO, w::Vector{T},
+        c1h::T, c2h::T, h2::T, a2_11::T, a2_12::T, a2_21::T,
+        a2_22::T) where {T <: AbstractFloat, PO}
+    np = length(X)
+    return function (res::Vector{T}, δ::Vector{T}, ::Any)
+        @inbounds for p in 1:np
+            X1[p] = X[p] + δ[p]
+            X2[p] = X[p] + δ[np + p]
+        end
+        _low_deposit_and_poisson!(
+            phi1, rho_buf, b_vals, xbasis, poisson, X1, w; compute_residual = false)
+        _low_deposit_and_poisson!(
+            phi2, rho_buf, b_vals, xbasis, poisson, X2, w; compute_residual = false)
+        @inbounds for p in 1:np
+            f1 = spline_evaluate!(d_vals, xbasis, phi1, X1[p], 1)
+            f2 = spline_evaluate!(d_vals, xbasis, phi2, X2[p], 1)
+            vp = V[p]
+            res[p] = δ[p] - (c1h * vp + h2 * (a2_11 * f1 + a2_12 * f2))
+            res[np + p] = δ[np + p] - (c2h * vp + h2 * (a2_21 * f1 + a2_22 * f2))
+        end
+        return res
+    end
 end
 
 """
@@ -501,18 +916,21 @@ end
               method::SpaceTimeGalerkin{<:LowFlowMapAnsatz, <:LowVariationalCoupling})
 
 Integrate a 1D1V (`t + x + v`) [`LowVlasovProblem`](@ref) with a [`LowFlowMapAnsatz`](@ref) and
-[`LowVariationalCoupling`](@ref) using the selected Low variational slab scheme (`:midpoint`,
-`:energy_conserving`, or `:gauss4`).
+[`LowVariationalCoupling`](@ref) using the exact 1D periodic Poisson solver
+(`SimpleSplines.SpectralOperator` on uniform `Float32`/`Float64` meshes, dense Bunch–Kaufman
+otherwise) and the selected Low variational slab scheme (`:midpoint`, `:energy_conserving`, or
+`:gauss4`).
 
 Returns a named tuple `(; times, electric_energy, kinetic_energy, total_energy, momentum,
 gauss_residual, positions, velocities, weights, phi_coeffs, max_iterations, converged)`:
 
-- `times`: step timestamps from `timespan(problem)[1]` to `timespan(problem)[2]`.
-- `electric_energy`: electrostatic field energy `½ ∫ (∂ₓϕ)² dx` at each step.
-- `kinetic_energy`: characteristic kinetic energy `½ ∑ w_p V_p²` at each step.
-- `total_energy`: `kinetic_energy .+ electric_energy` at each step.
-- `momentum`: total characteristic momentum `∑ w_p V_p` at each step.
-- `gauss_residual`: maximum discrete Gauss law residual `‖K_x ϕ - (b_1 - ρ)‖_∞` at each step.
+- `times`: timestamps of the recorded steps (controlled by `diagnostics_every`; empty when `0`).
+- `electric_energy`: electrostatic field energy `½ ∫ (∂ₓϕ)² dx` at each recorded step.
+- `kinetic_energy`: characteristic kinetic energy `½ ∑ w_p V_p²` at each recorded step.
+- `total_energy`: `kinetic_energy .+ electric_energy` at each recorded step.
+- `momentum`: total characteristic momentum `∑ w_p V_p` at each recorded step.
+- `gauss_residual`: maximum discrete Gauss law residual `‖K_x ϕ - (b_1 - ρ)‖_∞` at each recorded
+  step.
 - `positions`, `velocities`, `weights`: final characteristic positions (wrapped into `xspan`),
   velocities, and non-negative normalised Liouville weights.
 - `phi_coeffs`: final periodic B-spline coefficients of the zero-mean base potential `ϕ`.
@@ -527,7 +945,7 @@ function integrate(problem::LowVlasovProblem,
 end
 
 function _integrate_low(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T},
-        c::LowVariationalCoupling) where {T <: AbstractFloat}
+        c::LowVariationalCoupling{TT, M}) where {T <: AbstractFloat, TT, M}
     t0, t1 = timespan(problem)
     h = timestep(problem)
     nsteps = ntimesteps(t0, t1, h)
@@ -537,46 +955,51 @@ function _integrate_low(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T},
     tol = c.tol === nothing ? T(100) * eps(T) : convert(T, c.tol)
     max_iters = c.max_iterations
     scheme = c.scheme
+    diag_ev = c.diagnostics_every
 
-    # Spatial periodic B-spline stiffness matrix and zero-mean augmented Poisson factorisation
-    xq = a.xquadrature
+    poisson = _build_low1d_poisson(a)
+    return _integrate_low_run!(
+        problem, a, poisson, t0, h, nsteps, tol, max_iters, scheme, diag_ev, Val(M))
+end
+
+function _integrate_low_run!(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T},
+        poisson::PO, t0::T, h::T, nsteps::Int, tol::T, max_iters::Int,
+        scheme::Symbol, diag_ev::Int, ::Val{M}) where {T <: AbstractFloat, PO, M}
     xbasis = a.xbasis
-    Φx1 = Matrix{T}(basis_values(xq, 1))
-    wx = quadrature_weights(xq)
-    Kx = Matrix{T}(Symmetric(Φx1 * Diagonal(wx) * Φx1'))
-    bx_one = Vector{T}(basis_integrals(xq))
     nx = nbasis(xbasis)
-    K_aug = [Kx bx_one; bx_one' zero(T)]
-    F_poisson = bunchkaufman(Symmetric(K_aug))
-
     x_a, x_b = xspan(problem)
     L = x_b - x_a
     X, V, w = _seed_low_particles(problem, a)
 
-    # Preallocate output histories and shared workspaces
-    times = Vector{T}(undef, nsteps + 1)
-    electric_energy = Vector{T}(undef, nsteps + 1)
-    kinetic_energy = Vector{T}(undef, nsteps + 1)
-    total_energy = Vector{T}(undef, nsteps + 1)
-    momentum = Vector{T}(undef, nsteps + 1)
-    gauss_residual = Vector{T}(undef, nsteps + 1)
+    nrec = diag_ev == 0 ? 0 : 1 + (nsteps ÷ diag_ev) + (nsteps % diag_ev == 0 ? 0 : 1)
+    times = Vector{T}(undef, nrec)
+    electric_energy = Vector{T}(undef, nrec)
+    kinetic_energy = Vector{T}(undef, nrec)
+    total_energy = Vector{T}(undef, nrec)
+    momentum = Vector{T}(undef, nrec)
+    gauss_residual = Vector{T}(undef, nrec)
 
     phi = zeros(T, nx)
     rho_buf = zeros(T, nx)
-    rhs_aug = zeros(T, nx + 1)
-    kphi_buf = zeros(T, nx)
     b_vals = zeros(T, degree(xbasis) + 1)
     d_vals = zeros(T, degree(xbasis) + 1)
 
-    times[1] = t0
-    ep0, g0 = _low_deposit_and_poisson!(
-        phi, rho_buf, rhs_aug, kphi_buf, b_vals, xbasis, Kx, bx_one, F_poisson, X, w)
-    ek0, mom0 = _low_kinetic_and_momentum(w, V)
-    electric_energy[1] = ep0
-    kinetic_energy[1] = ek0
-    total_energy[1] = ek0 + ep0
-    momentum[1] = mom0
-    gauss_residual[1] = g0
+    rec_idx = 0
+    if diag_ev > 0
+        rec_idx = 1
+        times[1] = t0
+        ep0, g0 = _low_deposit_and_poisson!(
+            phi, rho_buf, b_vals, xbasis, poisson, X, w; compute_residual = true)
+        ek0, mom0 = _low_kinetic_and_momentum(w, V)
+        electric_energy[1] = ep0
+        kinetic_energy[1] = ek0
+        total_energy[1] = ek0 + ep0
+        momentum[1] = mom0
+        gauss_residual[1] = g0
+    elseif scheme === :energy_conserving
+        _low_deposit_and_poisson!(
+            phi, rho_buf, b_vals, xbasis, poisson, X, w; compute_residual = false)
+    end
 
     max_it_used = 0
     all_converged = true
@@ -584,20 +1007,57 @@ function _integrate_low(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T},
     if scheme === :midpoint
         X_bar = similar(X)
         dphi_bar = similar(X)
-        @inbounds for step in 1:nsteps
-            ep, ek, mom, step_g, iters, step_conv = _low_step!(
-                X, V, X_bar, dphi_bar, phi, rho_buf, rhs_aug, kphi_buf, b_vals, d_vals,
-                xbasis, Kx, bx_one, F_poisson, w, x_a, L, h, tol, max_iters)
-            if iters > max_it_used
-                max_it_used = iters
+        if M == 0
+            @inbounds for step in 1:nsteps
+                record_step = diag_ev > 0 && (step % diag_ev == 0 || step == nsteps)
+                need_final_phi = (step == nsteps) && (diag_ev == 0)
+                ep, ek, mom, step_g, iters, step_conv = _low_step!(
+                    X, V, X_bar, dphi_bar, phi, rho_buf, b_vals, d_vals,
+                    xbasis, poisson, w, x_a, L, h, tol, max_iters,
+                    record_step, need_final_phi)
+                max_it_used = max(max_it_used, iters)
+                all_converged &= step_conv
+                if record_step
+                    rec_idx = _low_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, mom, step_g)
+                end
             end
-            all_converged &= step_conv
-            times[step + 1] = t0 + convert(T, step) * h
-            electric_energy[step + 1] = ep
-            kinetic_energy[step + 1] = ek
-            total_energy[step + 1] = ek + ep
-            momentum[step + 1] = mom
-            gauss_residual[step + 1] = step_g
+        else
+            half_h = T(0.5) * h
+            quarter_h2 = T(0.25) * h * h
+            δ = similar(X)
+            F! = _make_low1d_midpoint_residual!(
+                X, V, X_bar, phi, rho_buf, b_vals, d_vals,
+                xbasis, poisson, w, half_h, quarter_h2)
+            nlprob = GeometricSolvers.NonlinearProblem(F!, _low_anderson_noop_jacobian!)
+            opts = _low_anderson_options(T, tol, max_iters)
+            solver = GeometricSolvers.init(
+                nlprob, δ, GeometricSolvers.Anderson(Val(M)); options = opts)
+            @inbounds for step in 1:nsteps
+                record_step = diag_ev > 0 && (step % diag_ev == 0 || step == nsteps)
+                need_final_phi = (step == nsteps) && (diag_ev == 0)
+                for p in eachindex(V, δ)
+                    δ[p] = half_h * V[p]
+                end
+                δ_sol, st = GeometricSolvers.solve!(solver, δ)
+                iters = Int(st.iterations)
+                step_conv = st.code == GeometricSolvers.SUCCESS
+                for p in eachindex(X, δ_sol, X_bar)
+                    X_bar[p] = X[p] + δ_sol[p]
+                end
+                ep, ek, mom, step_g, iters, step_conv = _low_midpoint_finish!(
+                    X, V, X_bar, dphi_bar, phi, rho_buf, b_vals, d_vals,
+                    xbasis, poisson, w, x_a, L, h, half_h, iters, step_conv,
+                    record_step, need_final_phi)
+                max_it_used = max(max_it_used, iters)
+                all_converged &= step_conv
+                if record_step
+                    rec_idx = _low_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, mom, step_g)
+                end
+            end
         end
     elseif scheme === :energy_conserving
         X1 = similar(X)
@@ -610,22 +1070,55 @@ function _integrate_low(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T},
             BSplineBasis(UniformMesh(1, -one(T) .. one(T)), 1, Free()); nq = nq_seg)
         gl_xi = Vector{T}(quadrature_nodes(ref_quad))
         gl_w = Vector{T}(quadrature_weights(ref_quad))
-        @inbounds for step in 1:nsteps
-            ep, ek, mom, step_g, iters, step_conv = _low_step_energy_conserving!(
-                X, V, X1, F_avg, phi, phi1, phi_avg, rho_buf,
-                rhs_aug, kphi_buf, b_vals, d_vals,
-                xbasis, breaks, gl_xi, gl_w, Kx, bx_one, F_poisson, w, x_a, x_b, L, h, tol,
-                max_iters)
-            if iters > max_it_used
-                max_it_used = iters
+        if M == 0
+            @inbounds for step in 1:nsteps
+                record_step = diag_ev > 0 && (step % diag_ev == 0 || step == nsteps)
+                ep, ek, mom, step_g, iters, step_conv = _low_step_energy_conserving!(
+                    X, V, X1, F_avg, phi, phi1, phi_avg, rho_buf,
+                    b_vals, d_vals, xbasis, breaks, gl_xi, gl_w, poisson, w,
+                    x_a, x_b, L, h, tol, max_iters, record_step)
+                max_it_used = max(max_it_used, iters)
+                all_converged &= step_conv
+                if record_step
+                    rec_idx = _low_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, mom, step_g)
+                end
             end
-            all_converged &= step_conv
-            times[step + 1] = t0 + convert(T, step) * h
-            electric_energy[step + 1] = ep
-            kinetic_energy[step + 1] = ek
-            total_energy[step + 1] = ek + ep
-            momentum[step + 1] = mom
-            gauss_residual[step + 1] = step_g
+        else
+            half_h2 = T(0.5) * h * h
+            δ = similar(X)
+            F! = _make_low1d_ec_residual!(
+                X, V, X1, phi, phi1, phi_avg, rho_buf, b_vals, d_vals,
+                xbasis, breaks, gl_xi, gl_w, poisson, w, x_a, x_b, L, h, half_h2)
+            nlprob = GeometricSolvers.NonlinearProblem(F!, _low_anderson_noop_jacobian!)
+            opts = _low_anderson_options(T, tol, max_iters)
+            solver = GeometricSolvers.init(
+                nlprob, δ, GeometricSolvers.Anderson(Val(M)); options = opts)
+            @inbounds for step in 1:nsteps
+                record_step = diag_ev > 0 && (step % diag_ev == 0 || step == nsteps)
+                for p in eachindex(X, V, δ)
+                    fp0 = spline_evaluate!(d_vals, xbasis, phi, X[p], 1)
+                    δ[p] = h * V[p] + half_h2 * fp0
+                end
+                δ_sol, st = GeometricSolvers.solve!(solver, δ)
+                iters = Int(st.iterations)
+                step_conv = st.code == GeometricSolvers.SUCCESS
+                for p in eachindex(X, δ_sol, X1)
+                    X1[p] = X[p] + δ_sol[p]
+                end
+                ep, ek, mom, step_g, iters, step_conv = _low_energy_conserving_finish!(
+                    X, V, X1, phi, phi1, phi_avg, rho_buf, b_vals, d_vals,
+                    xbasis, breaks, gl_xi, gl_w, poisson, w, x_a, x_b, L, h,
+                    iters, step_conv, record_step)
+                max_it_used = max(max_it_used, iters)
+                all_converged &= step_conv
+                if record_step
+                    rec_idx = _low_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, mom, step_g)
+                end
+            end
         end
     else
         X1 = similar(X)
@@ -634,20 +1127,61 @@ function _integrate_low(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T},
         F2 = similar(X)
         phi1 = zeros(T, nx)
         phi2 = zeros(T, nx)
-        @inbounds for step in 1:nsteps
-            ep, ek, mom, step_g, iters, step_conv = _low_step_gauss4!(
-                X, V, X1, X2, F1, F2, phi, phi1, phi2, rho_buf, rhs_aug, kphi_buf,
-                b_vals, d_vals, xbasis, Kx, bx_one, F_poisson, w, x_a, L, h, tol, max_iters)
-            if iters > max_it_used
-                max_it_used = iters
+        if M == 0
+            @inbounds for step in 1:nsteps
+                record_step = diag_ev > 0 && (step % diag_ev == 0 || step == nsteps)
+                need_final_phi = (step == nsteps) && (diag_ev == 0)
+                ep, ek, mom, step_g, iters, step_conv = _low_step_gauss4!(
+                    X, V, X1, X2, F1, F2, phi, phi1, phi2, rho_buf,
+                    b_vals, d_vals, xbasis, poisson, w, x_a, L, h, tol, max_iters,
+                    record_step, need_final_phi)
+                max_it_used = max(max_it_used, iters)
+                all_converged &= step_conv
+                if record_step
+                    rec_idx = _low_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, mom, step_g)
+                end
             end
-            all_converged &= step_conv
-            times[step + 1] = t0 + convert(T, step) * h
-            electric_energy[step + 1] = ep
-            kinetic_energy[step + 1] = ek
-            total_energy[step + 1] = ek + ep
-            momentum[step + 1] = mom
-            gauss_residual[step + 1] = step_g
+        else
+            c1h, c2h, a2_11, a2_12, a2_21, a2_22, ba1, ba2, h2,
+            half_h = _low_gauss4_rkn_coeffs(T, h)
+            np = length(X)
+            δ = Vector{T}(undef, 2 * np)
+            F! = _make_low1d_gauss4_residual!(
+                X, V, X1, X2, phi1, phi2, rho_buf, b_vals, d_vals,
+                xbasis, poisson, w, c1h, c2h, h2, a2_11, a2_12, a2_21, a2_22)
+            nlprob = GeometricSolvers.NonlinearProblem(F!, _low_anderson_noop_jacobian!)
+            opts = _low_anderson_options(T, tol, max_iters)
+            solver = GeometricSolvers.init(
+                nlprob, δ, GeometricSolvers.Anderson(Val(M)); options = opts)
+            @inbounds for step in 1:nsteps
+                record_step = diag_ev > 0 && (step % diag_ev == 0 || step == nsteps)
+                need_final_phi = (step == nsteps) && (diag_ev == 0)
+                for p in 1:np
+                    vp = V[p]
+                    δ[p] = c1h * vp
+                    δ[np + p] = c2h * vp
+                end
+                δ_sol, st = GeometricSolvers.solve!(solver, δ)
+                iters = Int(st.iterations)
+                step_conv = st.code == GeometricSolvers.SUCCESS
+                for p in 1:np
+                    X1[p] = X[p] + δ_sol[p]
+                    X2[p] = X[p] + δ_sol[np + p]
+                end
+                ep, ek, mom, step_g, iters, step_conv = _low_gauss4_finish!(
+                    X, V, X1, X2, F1, F2, phi, phi1, phi2, rho_buf,
+                    b_vals, d_vals, xbasis, poisson, w, x_a, L, h, h2, half_h,
+                    ba1, ba2, iters, step_conv, record_step, need_final_phi)
+                max_it_used = max(max_it_used, iters)
+                all_converged &= step_conv
+                if record_step
+                    rec_idx = _low_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, mom, step_g)
+                end
+            end
         end
     end
 

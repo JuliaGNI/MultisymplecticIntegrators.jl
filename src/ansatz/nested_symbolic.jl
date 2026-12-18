@@ -242,9 +242,54 @@ function nested_input(::Periodic, ansatz::NestedSymbolicAnsatz, x, span)
     a, b = span
     φ = 2 * oftype(x, π) * (x - a) / (b - a)
     K = length(ansatz.modes)
-    return [isodd(i) ? cos(ansatz.modes[(i + 1) ÷ 2] * φ) :
-            sin(ansatz.modes[i ÷ 2] * φ)
-            for i in 1:(2K)]
+    features = Vector{typeof(φ)}(undef, 2K)
+    @inbounds for m in 1:K
+        s, c = sincos(ansatz.modes[m] * φ)
+        features[2m - 1] = c
+        features[2m] = s
+    end
+    return features
+end
+
+"""
+    SpatialEmbeddings{ST}
+
+Precomputed spatial embeddings at a fixed set of spatial points for a [`NestedSymbolicAnsatz`](@ref):
+column `r` of `input` and `slope` holds the embedded chain input and its spatial derivative at point
+`r`, and `B[r]`, `B′[r]` hold the boundary bubble factor and its spatial derivative. Empty for ansätze
+without a static spatial embedding.
+"""
+struct SpatialEmbeddings{ST}
+    input::Matrix{ST}
+    slope::Matrix{ST}
+    B::Vector{ST}
+    B′::Vector{ST}
+end
+
+"""
+    spatial_embeddings(::Type{ST}, ansatz, points, span) -> SpatialEmbeddings{ST}
+
+Precompute `(input, slope, B, B′)` in element type `ST` at each point of `points` on `span = (a, b)`.
+"""
+function spatial_embeddings(::Type{ST}, ansatz::NestedSymbolicAnsatz,
+        points::AbstractVector, span) where {ST}
+    nin = embedding_dimension(ansatz)
+    n = length(points)
+    input = Matrix{ST}(undef, nin, n)
+    slope = Matrix{ST}(undef, nin, n)
+    B = Vector{ST}(undef, n)
+    B′ = Vector{ST}(undef, n)
+    s = (ST(span[1]), ST(span[2]))
+    for (r, pt) in enumerate(points)
+        inp, slp, b, bp = nested_embedding(ansatz, ST(pt), s)
+        @inbounds for m in 1:nin
+            input[m, r] = inp[m]
+            slope[m, r] = slp[m]
+        end
+        @inbounds B[r] = b
+        @inbounds B′[r] = bp
+    end
+    return SpatialEmbeddings{ST}(input, slope, B, B′)
 end
 
 """
