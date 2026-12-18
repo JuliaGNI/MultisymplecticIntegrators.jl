@@ -1,4 +1,5 @@
 using ForwardDiff
+using JET
 using LinearAlgebra: I, Diagonal, opnorm, svdvals
 using MultisymplecticIntegrators
 using Random: AbstractRNG, Xoshiro
@@ -667,5 +668,263 @@ end
         @test isapprox(tr_neg.w[1:nn_neg], w_ref[:, 1]; rtol = 8 * eps(T))
         u_ex_neg = neg_prob.solutions.u(T(0.1), a_neg.nodes, neg_prob.params)[1:nn_neg]
         @test maximum(abs, tr_neg.u[1:nn_neg] .- u_ex_neg) < T(1e-3)
+    end
+
+    @testset "sum-factorized BLAS and generic SpatialELMSlab kernels" begin
+        allocations(f::F, a...) where {F} = (f(a...); @allocated f(a...))
+        for T in (Float64, Float32)
+            h = T(0.37)
+            cases = (
+                ("Dirichlet midpoint",
+                    Wave.problem(T = T, timespan = (zero(T), 2 * h), timestep = h,
+                        xstep = T(0.1)),
+                    SpatialELMAnsatz(xspan = (zero(T), one(T)), nfeatures = 8,
+                        features = :tanh, x_boundary = Dirichlet(), time_scheme = :midpoint)),
+                ("Free gauss2",
+                    Wave.problem(T = T, timespan = (zero(T), 2 * h), timestep = h,
+                        xstep = T(0.1)),
+                    SpatialELMAnsatz(xspan = (zero(T), one(T)), nfeatures = 8,
+                        features = :tanh, x_boundary = Free(), time_scheme = :gauss2)),
+                ("Periodic newmark_beta16",
+                    PeriodicVectorWave.problem(T = T, timespan = (zero(T), 2 * h),
+                        timestep = h, xstep = T(2π) / 12),
+                    SpatialELMAnsatz(xspan = (zero(T), T(2π)), nfeatures = 8,
+                        features = :fourier, x_boundary = Periodic(),
+                        time_scheme = :newmark_beta16)),
+                ("InflowOutflow c>0",
+                    LinearTransport.problem(T = T, params = (c = T(0.5),),
+                        timespan = (zero(T), 2 * h), timestep = h),
+                    SpatialELMAnsatz(xspan = (-T(0.5), zero(T)), nfeatures = 8,
+                        features = :tanh, x_boundary = InflowOutflow(), time_scheme = :gauss2)),
+                ("InflowOutflow c<0",
+                    LinearTransport.problem(T = T, params = (c = -T(0.5),),
+                        timespan = (zero(T), 2 * h), timestep = h),
+                    SpatialELMAnsatz(xspan = (-T(0.5), zero(T)), nfeatures = 8,
+                        features = :tanh, x_boundary = InflowOutflow(), time_scheme = :gauss2)))
+            for (label, prob, a) in cases
+                int = GeometricIntegrator(
+                    prob, SpaceTimeGalerkin(a, CoefficientRestriction()))
+                c = cache(int)
+                s = c.ansatz
+                D = components(prob)
+                t0 = s.tabulations[1].time
+                x0 = s.tabulations[1].space
+                qt, qx = M.nquadrature(t0), M.nquadrature(x0)
+                nt, r = t0.nbasis, x0.nbasis
+                nf = M.free_rows(CoefficientRestriction(), a)
+
+                @test s.sf_val isa Matrix{T} && size(s.sf_val) == (qt, r)
+                @test s.sf_slp isa Matrix{T} && size(s.sf_slp) == (qt, r)
+                @test s.wf_buf isa Matrix{T} && size(s.wf_buf) == (qt, qx)
+
+                rng = Xoshiro(901 + D)
+                x_vec = T[2 * rand(rng) - 1 for _ in 1:length(nlsolution(c))]
+                bot = T[2 * rand(rng) - 1 for _ in 1:r, _ in 1:D]
+                fill!(s.sf_val, T(NaN))
+                fill!(s.sf_slp, T(Inf))
+                fill!(s.wf_buf, -T(Inf))
+                u_got = fill(T(NaN), qt, qx, D)
+                v_got = fill(T(Inf), qt, qx, D)
+                w_got = fill(-T(Inf), qt, qx, D)
+                M.slab_field!(u_got, v_got, w_got, s, x_vec, bot, nf, h)
+                @test eltype(u_got) === T && eltype(v_got) === T && eltype(w_got) === T
+
+                # Independent direct 4-nested reference reading s.tabulations[d]
+                u_ref = zeros(T, qt, qx, D)
+                v_ref = zeros(T, qt, qx, D)
+                w_ref = zeros(T, qt, qx, D)
+                for d in 1:D
+                    td, xd = s.tabulations[d].time, s.tabulations[d].space
+                    for q in 1:qt, i in 1:qx
+
+                        val, vel, grad = zero(T), zero(T), zero(T)
+                        for k in 1:nt, j in 1:r
+
+                            cv = s.coeffs[k, j, d]
+                            val += cv * td.value[q, k] * xd.value[i, j]
+                            vel += cv * td.slope[q, k] * xd.value[i, j]
+                            grad += cv * td.value[q, k] * xd.slope[i, j]
+                        end
+                        u_ref[q, i, d] = val
+                        v_ref[q, i, d] = vel / h
+                        w_ref[q, i, d] = grad
+                    end
+                end
+                # BLAS gemm sums r products in a different order from the scalar loop
+                tol = 32 * eps(T)
+                @test maximum(abs, u_got .- u_ref) ≤ tol * max(one(T), maximum(abs, u_ref))
+                @test maximum(abs, v_got .- v_ref) ≤ tol * max(one(T), maximum(abs, v_ref))
+                @test maximum(abs, w_got .- w_ref) ≤ tol * max(one(T), maximum(abs, w_ref))
+
+                # Direct 4-nested reference for slab_weak_form! (with nonzero dw so Φx is exercised)
+                du = T[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:D]
+                dv = T[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:D]
+                dw = T[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:D]
+                fill!(s.residual, T(NaN))
+                M.slab_weak_form!(s, du, dv, dw, h)
+                res_ref = zeros(T, nt, r, D)
+                res_no_dw = zeros(T, nt, r, D)
+                for d in 1:D
+                    td, xd = s.tabulations[d].time, s.tabulations[d].space
+                    for q in 1:qt, i in 1:qx
+
+                        ω = td.weight[q] * xd.weight[i]
+                        zu = h * ω * du[q, i, d]
+                        zv = ω * dv[q, i, d]
+                        zw = h * ω * dw[q, i, d]
+                        for k in 1:nt, j in 1:r
+
+                            res_ref[k, j, d] += zu * td.value[q, k] * xd.value[i, j] +
+                                                zv * td.slope[q, k] * xd.value[i, j] +
+                                                zw * td.value[q, k] * xd.slope[i, j]
+                            res_no_dw[k, j, d] += zu * td.value[q, k] * xd.value[i, j] +
+                                                  zv * td.slope[q, k] * xd.value[i, j]
+                        end
+                    end
+                end
+                @test maximum(abs, res_ref .- res_no_dw) > T(1e-2)
+                @test maximum(abs, s.residual .- res_ref) ≤
+                      tol * max(one(T), maximum(abs, res_ref))
+
+                # Warm residual! allocates 0 B, infers, and has 0 JET reports
+                sol = GeometricSolution(prob)
+                ss = solutionstep(int, sol[0])
+                reset!(ss, timesteps(sol)[1])
+                M.slab_bottom!(c, c.coupling, prob, a, current(ss))
+                b_tmp = similar(x_vec)
+                @test (@inferred residual!(
+                    b_tmp, x_vec, nothing, parameters(prob), int)) ===
+                      nothing
+                if Base.JLOptions().check_bounds != 1
+                    # skipped where a run forces --check-bounds=yes
+                    @test allocations(collect, x_vec) > 0
+                    @test allocations(
+                        residual!, b_tmp, x_vec, nothing, parameters(prob), int) == 0
+                end
+                if JET.JET_AVAILABLE && label == "Dirichlet midpoint"
+                    args = (b_tmp, x_vec, nothing, parameters(prob), int)
+                    @test isempty(JET.get_reports(JET.report_opt(residual!, typeof.(args);
+                        target_modules = (MultisymplecticIntegrators,))))
+                elseif JET.JET_AVAILABLE && label == "InflowOutflow c<0"
+                    @test isempty(JET.get_reports(JET.report_opt(M.slab_field!,
+                        typeof.((u_got, v_got, w_got, s, x_vec, bot, nf, h));
+                        target_modules = (MultisymplecticIntegrators,))))
+                    @test isempty(JET.get_reports(JET.report_opt(M.slab_weak_form!,
+                        typeof.((s, du, dv, dw, h));
+                        target_modules = (MultisymplecticIntegrators,))))
+                end
+
+                # ForwardDiff.jacobian and RunningError{T} exercise the generic non-BLAS path
+                if label in ("Dirichlet midpoint", "InflowOutflow c<0")
+                    J_ad = ForwardDiff.jacobian(
+                        z -> begin
+                            out = similar(z)
+                            residual!(out, z, nothing, parameters(prob), int)
+                            out
+                        end, x_vec)
+                    δ = cbrt(eps(T))
+                    J_fd = zeros(T, length(x_vec), length(x_vec))
+                    fp, fm, zt = similar(x_vec), similar(x_vec), copy(x_vec)
+                    for k in eachindex(x_vec)
+                        zt[k] = x_vec[k] + δ
+                        residual!(fp, zt, nothing, parameters(prob), int)
+                        zt[k] = x_vec[k] - δ
+                        residual!(fm, zt, nothing, parameters(prob), int)
+                        J_fd[:, k] .= (fp .- fm) ./ (2 * δ)
+                        zt[k] = x_vec[k]
+                    end
+                    @test maximum(abs, J_ad .- J_fd) ≤
+                          10 * (δ^2 + eps(T) / δ) * max(one(T), maximum(abs, J_ad))
+
+                    # Zero primal Dual preserves nonzero derivatives on the generic path
+                    z_zero_d = fill(
+                        ForwardDiff.Dual{Nothing}(zero(T), one(T)), length(x_vec))
+                    b_zero_d = similar(z_zero_d)
+                    residual!(b_zero_d, z_zero_d, nothing, parameters(prob), int)
+                    @test any(e -> !iszero(ForwardDiff.partials(e, 1)), b_zero_d)
+
+                    # RunningError{T} generic path matches primal residual and carries positive bounds
+                    RE = M.RunningError{T}
+                    z_re = RE.(x_vec)
+                    b_re = similar(z_re)
+                    residual!(b_re, z_re, nothing, parameters(prob), int)
+                    @test maximum(abs, getfield.(b_re, :value) .- b_tmp) ≤
+                          tol * max(one(T), maximum(abs, b_tmp))
+                    @test any(e -> e.bound > zero(T), b_re)
+
+                    # Extreme scales 3e±8 and NaN/±Inf propagation
+                    for sc in (T(3e8), T(3e-8))
+                        b_sc = similar(x_vec)
+                        residual!(b_sc, sc .* x_vec, nothing, parameters(prob), int)
+                        @test eltype(b_sc) === T && all(isfinite, b_sc)
+                    end
+                    for bad in (T(NaN), T(Inf), -T(Inf))
+                        x_bad = copy(x_vec)
+                        x_bad[1] = bad
+                        b_bad = similar(x_vec)
+                        residual!(b_bad, x_bad, nothing, parameters(prob), int)
+                        @test any(!isfinite, b_bad)
+                    end
+                end
+            end
+        end
+
+        # Generic non-BLAS path at ST = BigFloat (including negative-speed InflowOutflow)
+        for (prob_f, a_f) in (
+            (
+            Wave.problem(T = Float64, timespan = (0.0, 0.74), timestep = 0.37,
+                xstep = 0.1),
+            SpatialELMAnsatz(xspan = (0.0, 1.0), nfeatures = 8, features = :tanh,
+                x_boundary = Dirichlet(), time_scheme = :gauss2)),
+            (
+            LinearTransport.problem(T = Float64, params = (c = -0.5,),
+                timespan = (0.0, 0.74), timestep = 0.37),
+            SpatialELMAnsatz(xspan = (-0.5, 0.0), nfeatures = 8, features = :tanh,
+                x_boundary = InflowOutflow(), time_scheme = :gauss2)))
+            s_bf = M.ansatz_data(a_f, prob_f, BigFloat)
+            @test s_bf.sf_val isa Matrix{BigFloat} && s_bf.sf_slp isa Matrix{BigFloat}
+            @test s_bf.wf_buf isa Matrix{BigFloat}
+            D = components(prob_f)
+            t0, x0 = s_bf.tabulations[1].time, s_bf.tabulations[1].space
+            qt, qx = M.nquadrature(t0), M.nquadrature(x0)
+            nt, r = t0.nbasis, x0.nbasis
+            nf = M.free_rows(CoefficientRestriction(), a_f)
+            rng = Xoshiro(927 + D)
+            x_bf = BigFloat[2 * rand(rng) - 1 for _ in 1:(nf * r * D)]
+            bot_bf = BigFloat[2 * rand(rng) - 1 for _ in 1:r, _ in 1:D]
+            h_bf = big"0.37"
+            u_bf = zeros(BigFloat, qt, qx, D)
+            v_bf = zeros(BigFloat, qt, qx, D)
+            w_bf = zeros(BigFloat, qt, qx, D)
+            M.slab_field!(u_bf, v_bf, w_bf, s_bf, x_bf, bot_bf, nf, h_bf)
+            du_bf = BigFloat[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:D]
+            dv_bf = BigFloat[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:D]
+            dw_bf = BigFloat[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:D]
+            M.slab_weak_form!(s_bf, du_bf, dv_bf, dw_bf, h_bf)
+
+            res_bf = zeros(BigFloat, nt, r, D)
+            for d in 1:D
+                td, xd = s_bf.tabulations[d].time, s_bf.tabulations[d].space
+                for q in 1:qt, i in 1:qx
+
+                    ω = BigFloat(td.weight[q]) * BigFloat(xd.weight[i])
+                    zu = h_bf * ω * du_bf[q, i, d]
+                    zv = ω * dv_bf[q, i, d]
+                    zw = h_bf * ω * dw_bf[q, i, d]
+                    for k in 1:nt, j in 1:r
+
+                        res_bf[k, j, d] += zu * BigFloat(td.value[q, k]) *
+                                           BigFloat(xd.value[i, j]) +
+                                           zv * BigFloat(td.slope[q, k]) *
+                                           BigFloat(xd.value[i, j]) +
+                                           zw * BigFloat(td.value[q, k]) *
+                                           BigFloat(xd.slope[i, j])
+                    end
+                end
+            end
+            @test eltype(u_bf) === BigFloat && eltype(s_bf.residual) === BigFloat
+            @test maximum(abs, s_bf.residual .- res_bf) ≤
+                  32 * eps(BigFloat) * max(one(BigFloat), maximum(abs, res_bf))
+        end
     end
 end

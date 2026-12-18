@@ -1623,6 +1623,39 @@ keeping.
 
 ### Changed
 
+- **Sum-factorized slab assembly across `weak_form.jl`, `TensorBSplineSlab`, `CoMovingSplineSlab`,
+  and `SpatialELMSlab`, and precomputed sparse coupling operators in `weak_multipliers.jl`
+  (updates K83).**
+  - `slab_values!` and `interior_weak_form!` in `src/core/weak_form.jl` gain 8-argument
+    sum-factorized methods taking preallocated `(qt × Nx)` `ST`-typed scratch matrices `sf_val`
+    and `sf_slp`, contracting time and space in two `O(qt nx wt + qt qx wx)` stages with stride-1
+    inner loops in `q` instead of one `O(qt qx wt wx)` 4-nested loop. The existing 6-argument
+    methods stay intact and delegate to the 8-argument methods. `TensorBSplineSlab{ST, T}` stores
+    `sf_val` and `sf_slp` (keeping an 8-argument compatibility constructor) and wires `slab_field!`
+    and `slab_weak_form!` to them.
+  - `CoMovingSplineSlab{ST, T, XB}` stores `sf_val` and `sf_slp` and evaluates `slab_field!` and
+    `slab_weak_form!` (including the collective shift residual `residual_s`) via two-stage
+    sum-factorization.
+  - `SpatialELMSlab{ST, T, BC}` stores `sf_val`, `sf_slp`, and `wf_buf`, dispatching dense spatial
+    and time contractions in `slab_field!` and `slab_weak_form!` to allocation-free BLAS `mul!`
+    when `ST <: Union{Float32, Float64} && T === ST` and to allocation-free generic sum-factorized
+    loops for `ForwardDiff.Dual`, `RunningError{T}`, and `BigFloat`, preserving per-component
+    `InflowOutflow` basis selection (`s.tabulations[d]`).
+  - `MultiplierWork{ST}` in `src/couplings/weak_multipliers.jl` precomputes sparse coupling
+    matrices `space_coupling::SparseMatrixCSC{ST, Int}` (`O(p nx)` nonzeros for
+    `BSplineMultiplier`) and `time_coupling::SparseMatrixCSC{ST, Int}`, static boundary support
+    index lists (`left_space_idx`, `right_space_idx`) built from raw `T`-typed basis values before
+    conversion to `ST`, and per-slab projected targets `target_proj` and `boundary_target_proj`
+    (refreshed in `slab_bottom!` and copied in `copy_coupling_data!`) while keeping
+    `fieldcount(MultiplierData) == 12`, `w.target`, `w.boundary_target`, and `SymbolicAnsatz`
+    intact. `coupling_term!`, `bottom_multiplier!`, and `end_coefficients!` for
+    `TensorBSplineAnsatz` replace dense per-residual quadrature loops (`basis_load!` and
+    `trace_constraint!`) with allocation-free CSC matvecs and static boundary index loops.
+  - Warm `residual!` allocates `0 B` in `Float32` and `Float64` across `TensorBSplineAnsatz`
+    (`CoefficientRestriction`, `WeakInitialCondition`, `WeakInitialAndBoundaryConditions`),
+    `CoMovingSplineAnsatz`, and `SpatialELMAnsatz` (cold process, `--check-bounds=auto`,
+    Julia 1.13.5), with `JET = 0` and `@inferred`.
+
 - **Incremental MGS2 QR in `FixedBoundary` `fit_bubble!`.**
   - `fit_bubble!` stores `FixedBoundaryFit.table` column-major (`N × m`) and preallocates
     orthonormal basis (`chosen`), upper-triangular factor (`gram`), and rank-1 correlation update
