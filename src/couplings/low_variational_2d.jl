@@ -132,6 +132,72 @@ function _seed_low_2d_particles(problem::LowVlasov2DProblem{T},
     return X, Y, Vx, Vy, w
 end
 
+struct _Low2DSpectralPoisson{T <: AbstractFloat, OPINV, OPFWD}
+    op_inv::OPINV
+    op_fwd::OPFWD
+    b1_2d::Matrix{T}
+    G::Matrix{T}
+    Hat::Matrix{T}
+end
+
+struct _Low2DDensePoisson{T <: AbstractFloat}
+    Mx::Matrix{T}
+    Kx::Matrix{T}
+    My::Matrix{T}
+    Ky::Matrix{T}
+    Ux::Matrix{T}
+    Uy::Matrix{T}
+    lam_x::Vector{T}
+    lam_y::Vector{T}
+    b1_2d::Matrix{T}
+    inv_lam::Matrix{T}
+    G::Matrix{T}
+    Tmp::Matrix{T}
+    Hat::Matrix{T}
+end
+
+function _build_low2d_poisson(a::LowFlowMap2DAnsatz{T}) where {T <: AbstractFloat}
+    xbasis = a.xbasis
+    ybasis = a.ybasis
+    nx = nbasis(xbasis)
+    ny = nbasis(ybasis)
+    if _can_use_spectral_poisson(T, (xbasis, ybasis))
+        Mhx, Khx, b1_x = _periodic_1d_circulant_eigen(a.xquadrature)
+        Mhy, Khy, b1_y = _periodic_1d_circulant_eigen(a.yquadrature)
+        b1_2d = b1_x * transpose(b1_y)
+        nxh = nx ÷ 2 + 1
+        σ_fwd = Matrix{T}(undef, nxh, ny)
+        σ_inv = zeros(T, nxh, ny)
+        @inbounds for j in 1:ny, i in 1:nxh
+
+            lam = Khx[i] * Mhy[j] + Mhx[i] * Khy[j]
+            σ_fwd[i, j] = lam
+            if !(i == 1 && j == 1)
+                σ_inv[i, j] = inv(lam)
+            end
+        end
+        op_inv = SpectralOperator(σ_inv, (nx, ny))
+        op_fwd = SpectralOperator(σ_fwd, (nx, ny))
+        return _Low2DSpectralPoisson(op_inv, op_fwd, b1_2d, zeros(T, nx, ny),
+            zeros(T, nx, ny))
+    end
+    Mx, Kx, b1_x, lam_x, Ux = _periodic_1d_poisson_eigen(a.xquadrature)
+    My, Ky, b1_y, lam_y, Uy = _periodic_1d_poisson_eigen(a.yquadrature)
+    b1_2d = b1_x * transpose(b1_y)
+    lmax = max(maximum(lam_x), maximum(lam_y), one(T))
+    ltol = T(100) * eps(T) * lmax
+    inv_lam = zeros(T, nx, ny)
+    @inbounds for j in 1:ny, i in 1:nx
+
+        s = lam_x[i] + lam_y[j]
+        if s > ltol
+            inv_lam[i, j] = inv(s)
+        end
+    end
+    return _Low2DDensePoisson(Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam,
+        zeros(T, nx, ny), zeros(T, nx, ny), zeros(T, nx, ny))
+end
+
 # Deposit 2D particle weights onto tensor periodic B-splines and solve the zero-mean 2D Poisson
 # equation `Kx * Phi * My + Mx * Phi * Ky = b1_2d - R` in place via Kronecker eigendecomposition.
 # When `compute_residual` is false, skips the Gauss-residual products and returns `(T(0.5) * ep, zero(T))`.
@@ -196,6 +262,44 @@ function _low2d_deposit_and_poisson!(
         end
     end
     return T(0.5) * ep, g_res
+end
+
+function _low2d_deposit_and_poisson!(
+        Phi::Matrix{T}, R::Matrix{T}, bx_vals::Vector{T}, by_vals::Vector{T},
+        xbasis, ybasis, poisson::_Low2DDensePoisson{T},
+        X::Vector{T}, Y::Vector{T}, w::Vector{T};
+        compute_residual::Bool = true) where {T <: AbstractFloat}
+    return _low2d_deposit_and_poisson!(
+        Phi, R, poisson.G, poisson.Tmp, poisson.Hat, bx_vals, by_vals, xbasis, ybasis,
+        poisson.Mx, poisson.Kx, poisson.My, poisson.Ky, poisson.Ux, poisson.Uy,
+        poisson.lam_x, poisson.lam_y, poisson.b1_2d, poisson.inv_lam, X, Y, w;
+        compute_residual)
+end
+
+function _low2d_deposit_and_poisson!(
+        Phi::Matrix{T}, R::Matrix{T}, bx_vals::Vector{T}, by_vals::Vector{T},
+        xbasis, ybasis, poisson::_Low2DSpectralPoisson{T},
+        X::Vector{T}, Y::Vector{T}, w::Vector{T};
+        compute_residual::Bool = true) where {T <: AbstractFloat}
+    dx = degree(xbasis)
+    dy = degree(ybasis)
+    fill!(R, zero(T))
+    @inbounds for p in eachindex(X, Y, w)
+        jx0 = evaluate_all!(bx_vals, xbasis, X[p])
+        jy0 = evaluate_all!(by_vals, ybasis, Y[p])
+        wp = w[p]
+        for ky in 0:dy
+            iy = basis_index(ybasis, jy0 + ky)
+            wvy = wp * by_vals[ky + 1]
+            for kx in 0:dx
+                ix = basis_index(xbasis, jx0 + kx)
+                R[ix, iy] += wvy * bx_vals[kx + 1]
+            end
+        end
+    end
+    return _low_nd_spectral_poisson_solve!(
+        Phi, R, poisson.b1_2d, poisson.G, poisson.Hat,
+        poisson.op_inv, poisson.op_fwd, compute_residual)
 end
 
 # Evaluate `∇ϕ(x, y) = (∂ₓϕ, ∂_yϕ)` at a single point with zero heap allocations.
@@ -374,13 +478,12 @@ end
 function _low2d_step_midpoint!(
         X::Vector{T}, Y::Vector{T}, Vx::Vector{T}, Vy::Vector{T},
         Xb::Vector{T}, Yb::Vector{T}, Fx::Vector{T}, Fy::Vector{T},
-        Phi::Matrix{T}, R::Matrix{T}, G::Matrix{T}, Tmp::Matrix{T}, Hat::Matrix{T},
+        Phi::Matrix{T}, R::Matrix{T},
         bx_vals::Vector{T}, dbx_vals::Vector{T}, by_vals::Vector{T}, dby_vals::Vector{T},
-        xbasis, ybasis, Mx::Matrix{T}, Kx::Matrix{T}, My::Matrix{T}, Ky::Matrix{T},
-        Ux::Matrix{T}, Uy::Matrix{T}, lam_x::Vector{T}, lam_y::Vector{T},
-        b1_2d::Matrix{T}, inv_lam::Matrix{T}, w::Vector{T},
-        xa::T, Lx::T, ya::T, Ly::T, h::T, tol::T, max_iters::Int,
-        B0::T) where {T <: AbstractFloat}
+        xbasis, ybasis, poisson::PO, w::Vector{T},
+        xa::T, Lx::T, ya::T, Ly::T, h::T, tol::T, max_iters::Int, B0::T,
+        record_step::Bool = true,
+        need_final_phi::Bool = false) where {T <: AbstractFloat, PO}
     half_h = T(0.5) * h
     quarter_h2 = T(0.25) * h * h
     # Electron charge q = -1: v̇_x = ∂_x ϕ - B0 v_y, v̇_y = ∂_y ϕ + B0 v_x.
@@ -400,8 +503,7 @@ function _low2d_step_midpoint!(
     for k in 1:max_iters
         iters = k
         _low2d_deposit_and_poisson!(
-            Phi, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
-            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, Xb, Yb, w;
+            Phi, R, bx_vals, by_vals, xbasis, ybasis, poisson, Xb, Yb, w;
             compute_residual = false)
         # The change of the displacement X̄ - X is `h²/4` times the change of ∇ϕ̄ passed through
         # the Lorentz solve, which carries no rounding of `|X|`, so the test stays meaningful far
@@ -428,9 +530,23 @@ function _low2d_step_midpoint!(
             break
         end
     end
+    return _low2d_midpoint_finish!(
+        X, Y, Vx, Vy, Xb, Yb, Phi, R, bx_vals, dbx_vals, by_vals, dby_vals,
+        xbasis, ybasis, poisson, w, xa, Lx, ya, Ly, h, half_h, α, c_rot,
+        iters, step_conv, record_step, need_final_phi)
+end
+
+function _low2d_midpoint_finish!(
+        X::Vector{T}, Y::Vector{T}, Vx::Vector{T}, Vy::Vector{T},
+        Xb::Vector{T}, Yb::Vector{T}, Phi::Matrix{T}, R::Matrix{T},
+        bx_vals::Vector{T}, dbx_vals::Vector{T}, by_vals::Vector{T}, dby_vals::Vector{T},
+        xbasis, ybasis, poisson::PO, w::Vector{T},
+        xa::T, Lx::T, ya::T, Ly::T, h::T, half_h::T, α::T, c_rot::T,
+        iters::Int, step_conv::Bool, record_step::Bool,
+        need_final_phi::Bool) where {T <: AbstractFloat, PO}
     _, step_g = _low2d_deposit_and_poisson!(
-        Phi, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
-        Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, Xb, Yb, w)
+        Phi, R, bx_vals, by_vals, xbasis, ybasis, poisson, Xb, Yb, w;
+        compute_residual = record_step)
     @inbounds for p in eachindex(X, Y, Vx, Vy, Xb, Yb)
         fx, fy = _low2d_eval_grad_point!(
             bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi, Xb[p], Yb[p])
@@ -443,28 +559,49 @@ function _low2d_step_midpoint!(
         Vx[p] = T(2) * vbx - Vx[p]
         Vy[p] = T(2) * vby - Vy[p]
     end
-    ep, gp = _low2d_deposit_and_poisson!(
-        Phi, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
-        Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X, Y, w)
-    step_g = max(step_g, gp)
-    ek, px, py = _low2d_kinetic_and_momentum(w, Vx, Vy)
-    return ep, ek, px, py, step_g, iters, step_conv
+    if record_step
+        ep, gp = _low2d_deposit_and_poisson!(
+            Phi, R, bx_vals, by_vals, xbasis, ybasis, poisson, X, Y, w;
+            compute_residual = true)
+        step_g = max(step_g, gp)
+        ek, px, py = _low2d_kinetic_and_momentum(w, Vx, Vy)
+        return ep, ek, px, py, step_g, iters, step_conv
+    elseif need_final_phi
+        _low2d_deposit_and_poisson!(
+            Phi, R, bx_vals, by_vals, xbasis, ybasis, poisson, X, Y, w;
+            compute_residual = false)
+    end
+    return zero(T), zero(T), zero(T), zero(T), zero(T), iters, step_conv
+end
+
+function _low2d_step_midpoint!(
+        X::Vector{T}, Y::Vector{T}, Vx::Vector{T}, Vy::Vector{T},
+        Xb::Vector{T}, Yb::Vector{T}, Fx::Vector{T}, Fy::Vector{T},
+        Phi::Matrix{T}, R::Matrix{T}, G::Matrix{T}, Tmp::Matrix{T}, Hat::Matrix{T},
+        bx_vals::Vector{T}, dbx_vals::Vector{T}, by_vals::Vector{T}, dby_vals::Vector{T},
+        xbasis, ybasis, Mx::Matrix{T}, Kx::Matrix{T}, My::Matrix{T}, Ky::Matrix{T},
+        Ux::Matrix{T}, Uy::Matrix{T}, lam_x::Vector{T}, lam_y::Vector{T},
+        b1_2d::Matrix{T}, inv_lam::Matrix{T}, w::Vector{T},
+        xa::T, Lx::T, ya::T, Ly::T, h::T, tol::T, max_iters::Int,
+        B0::T) where {T <: AbstractFloat}
+    poisson = _Low2DDensePoisson(
+        Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, G, Tmp, Hat)
+    return _low2d_step_midpoint!(
+        X, Y, Vx, Vy, Xb, Yb, Fx, Fy, Phi, R,
+        bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, poisson, w,
+        xa, Lx, ya, Ly, h, tol, max_iters, B0, true, false)
 end
 
 function _low2d_step_energy_conserving!(
         X::Vector{T}, Y::Vector{T}, Vx::Vector{T}, Vy::Vector{T},
         X1::Vector{T}, Y1::Vector{T}, Fx::Vector{T}, Fy::Vector{T},
-        Phi0::Matrix{T}, Phi1::Matrix{T}, Phi_avg::Matrix{T},
-        R::Matrix{T}, G::Matrix{T}, Tmp::Matrix{T}, Hat::Matrix{T},
+        Phi0::Matrix{T}, Phi1::Matrix{T}, Phi_avg::Matrix{T}, R::Matrix{T},
         bx_vals::Vector{T}, dbx_vals::Vector{T}, by_vals::Vector{T}, dby_vals::Vector{T},
         xbasis, ybasis, breaks_x::Vector{T}, breaks_y::Vector{T},
-        gl_xi::Vector{T}, gl_w::Vector{T},
-        Mx::Matrix{T}, Kx::Matrix{T}, My::Matrix{T}, Ky::Matrix{T},
-        Ux::Matrix{T}, Uy::Matrix{T}, lam_x::Vector{T}, lam_y::Vector{T},
-        b1_2d::Matrix{T}, inv_lam::Matrix{T}, w::Vector{T},
+        gl_xi::Vector{T}, gl_w::Vector{T}, poisson::PO, w::Vector{T},
         xa::T, xb::T, Lx::T, ya::T, yb::T, Ly::T,
-        h::T, tol::T, max_iters::Int,
-        B0::T) where {T <: AbstractFloat}
+        h::T, tol::T, max_iters::Int, B0::T,
+        record_step::Bool = true) where {T <: AbstractFloat, PO}
     half_h = T(0.5) * h
     half_h2 = T(0.5) * h * h
     α = -half_h * B0
@@ -486,8 +623,7 @@ function _low2d_step_energy_conserving!(
     for k in 1:max_iters
         iters = k
         _low2d_deposit_and_poisson!(
-            Phi1, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
-            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X1, Y1, w;
+            Phi1, R, bx_vals, by_vals, xbasis, ybasis, poisson, X1, Y1, w;
             compute_residual = false)
         @inbounds for i in eachindex(Phi0, Phi1, Phi_avg)
             Phi_avg[i] = T(0.5) * (Phi0[i] + Phi1[i])
@@ -519,9 +655,26 @@ function _low2d_step_energy_conserving!(
             break
         end
     end
+    return _low2d_energy_conserving_finish!(
+        X, Y, Vx, Vy, X1, Y1, Phi0, Phi1, Phi_avg, R,
+        bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis,
+        breaks_x, breaks_y, gl_xi, gl_w, poisson, w,
+        xa, xb, Lx, ya, yb, Ly, half_h, α, c_rot, iters, step_conv, record_step)
+end
+
+function _low2d_energy_conserving_finish!(
+        X::Vector{T}, Y::Vector{T}, Vx::Vector{T}, Vy::Vector{T},
+        X1::Vector{T}, Y1::Vector{T},
+        Phi0::Matrix{T}, Phi1::Matrix{T}, Phi_avg::Matrix{T}, R::Matrix{T},
+        bx_vals::Vector{T}, dbx_vals::Vector{T}, by_vals::Vector{T}, dby_vals::Vector{T},
+        xbasis, ybasis, breaks_x::Vector{T}, breaks_y::Vector{T},
+        gl_xi::Vector{T}, gl_w::Vector{T}, poisson::PO, w::Vector{T},
+        xa::T, xb::T, Lx::T, ya::T, yb::T, Ly::T,
+        half_h::T, α::T, c_rot::T, iters::Int, step_conv::Bool,
+        record_step::Bool) where {T <: AbstractFloat, PO}
     ep, step_g = _low2d_deposit_and_poisson!(
-        Phi1, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
-        Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X1, Y1, w)
+        Phi1, R, bx_vals, by_vals, xbasis, ybasis, poisson, X1, Y1, w;
+        compute_residual = record_step)
     @inbounds for i in eachindex(Phi0, Phi1, Phi_avg)
         Phi_avg[i] = T(0.5) * (Phi0[i] + Phi1[i])
     end
@@ -540,22 +693,46 @@ function _low2d_step_energy_conserving!(
         Vy[p] = T(2) * vby - Vy[p]
     end
     copyto!(Phi0, Phi1)
-    ek, px, py = _low2d_kinetic_and_momentum(w, Vx, Vy)
-    return ep, ek, px, py, step_g, iters, step_conv
+    if record_step
+        ek, px, py = _low2d_kinetic_and_momentum(w, Vx, Vy)
+        return ep, ek, px, py, step_g, iters, step_conv
+    end
+    return zero(T), zero(T), zero(T), zero(T), zero(T), iters, step_conv
+end
+
+function _low2d_step_energy_conserving!(
+        X::Vector{T}, Y::Vector{T}, Vx::Vector{T}, Vy::Vector{T},
+        X1::Vector{T}, Y1::Vector{T}, Fx::Vector{T}, Fy::Vector{T},
+        Phi0::Matrix{T}, Phi1::Matrix{T}, Phi_avg::Matrix{T},
+        R::Matrix{T}, G::Matrix{T}, Tmp::Matrix{T}, Hat::Matrix{T},
+        bx_vals::Vector{T}, dbx_vals::Vector{T}, by_vals::Vector{T}, dby_vals::Vector{T},
+        xbasis, ybasis, breaks_x::Vector{T}, breaks_y::Vector{T},
+        gl_xi::Vector{T}, gl_w::Vector{T},
+        Mx::Matrix{T}, Kx::Matrix{T}, My::Matrix{T}, Ky::Matrix{T},
+        Ux::Matrix{T}, Uy::Matrix{T}, lam_x::Vector{T}, lam_y::Vector{T},
+        b1_2d::Matrix{T}, inv_lam::Matrix{T}, w::Vector{T},
+        xa::T, xb::T, Lx::T, ya::T, yb::T, Ly::T,
+        h::T, tol::T, max_iters::Int,
+        B0::T) where {T <: AbstractFloat}
+    poisson = _Low2DDensePoisson(
+        Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, G, Tmp, Hat)
+    return _low2d_step_energy_conserving!(
+        X, Y, Vx, Vy, X1, Y1, Fx, Fy, Phi0, Phi1, Phi_avg, R,
+        bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis,
+        breaks_x, breaks_y, gl_xi, gl_w, poisson, w,
+        xa, xb, Lx, ya, yb, Ly, h, tol, max_iters, B0, true)
 end
 
 function _low2d_step_gauss4!(
         X::Vector{T}, Y::Vector{T}, Vx::Vector{T}, Vy::Vector{T},
         X1::Vector{T}, Y1::Vector{T}, X2::Vector{T}, Y2::Vector{T},
         Fx1::Vector{T}, Fy1::Vector{T}, Fx2::Vector{T}, Fy2::Vector{T},
-        Phi::Matrix{T}, Phi1::Matrix{T}, Phi2::Matrix{T},
-        R::Matrix{T}, G::Matrix{T}, Tmp::Matrix{T}, Hat::Matrix{T},
+        Phi::Matrix{T}, Phi1::Matrix{T}, Phi2::Matrix{T}, R::Matrix{T},
         bx_vals::Vector{T}, dbx_vals::Vector{T}, by_vals::Vector{T}, dby_vals::Vector{T},
-        xbasis, ybasis, Mx::Matrix{T}, Kx::Matrix{T}, My::Matrix{T}, Ky::Matrix{T},
-        Ux::Matrix{T}, Uy::Matrix{T}, lam_x::Vector{T}, lam_y::Vector{T},
-        b1_2d::Matrix{T}, inv_lam::Matrix{T}, w::Vector{T},
-        xa::T, Lx::T, ya::T, Ly::T, h::T, tol::T, max_iters::Int,
-        B0::T) where {T <: AbstractFloat}
+        xbasis, ybasis, poisson::PO, w::Vector{T},
+        xa::T, Lx::T, ya::T, Ly::T, h::T, tol::T, max_iters::Int, B0::T,
+        record_step::Bool = true,
+        need_final_phi::Bool = false) where {T <: AbstractFloat, PO}
     s3 = sqrt(T(3))
     a11 = T(0.25)
     a12 = T(0.25) - s3 / T(6)
@@ -598,12 +775,10 @@ function _low2d_step_gauss4!(
     for k in 1:max_iters
         iters = k
         _low2d_deposit_and_poisson!(
-            Phi1, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
-            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X1, Y1, w;
+            Phi1, R, bx_vals, by_vals, xbasis, ybasis, poisson, X1, Y1, w;
             compute_residual = false)
         _low2d_deposit_and_poisson!(
-            Phi2, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
-            Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X2, Y2, w;
+            Phi2, R, bx_vals, by_vals, xbasis, ybasis, poisson, X2, Y2, w;
             compute_residual = false)
         # The change of each stage displacement Xᵢ - X is `h A` times the change of the stage
         # velocities, which the Lorentz solve takes from the change of `h A F` alone; it carries no
@@ -647,12 +822,30 @@ function _low2d_step_gauss4!(
             break
         end
     end
+    return _low2d_gauss4_finish!(
+        X, Y, Vx, Vy, X1, Y1, X2, Y2, Phi, Phi1, Phi2, R,
+        bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, poisson, w,
+        xa, Lx, ya, Ly, half_h, ω, ha11, ha12, ha21, ha22, m11, m12, m21, m22,
+        iters, step_conv, record_step, need_final_phi)
+end
+
+function _low2d_gauss4_finish!(
+        X::Vector{T}, Y::Vector{T}, Vx::Vector{T}, Vy::Vector{T},
+        X1::Vector{T}, Y1::Vector{T}, X2::Vector{T}, Y2::Vector{T},
+        Phi::Matrix{T}, Phi1::Matrix{T}, Phi2::Matrix{T}, R::Matrix{T},
+        bx_vals::Vector{T}, dbx_vals::Vector{T}, by_vals::Vector{T}, dby_vals::Vector{T},
+        xbasis, ybasis, poisson::PO, w::Vector{T},
+        xa::T, Lx::T, ya::T, Ly::T, half_h::T, ω::T,
+        ha11::T, ha12::T, ha21::T, ha22::T,
+        m11::Complex{T}, m12::Complex{T}, m21::Complex{T}, m22::Complex{T},
+        iters::Int, step_conv::Bool, record_step::Bool,
+        need_final_phi::Bool) where {T <: AbstractFloat, PO}
     _, g1 = _low2d_deposit_and_poisson!(
-        Phi1, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
-        Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X1, Y1, w)
+        Phi1, R, bx_vals, by_vals, xbasis, ybasis, poisson, X1, Y1, w;
+        compute_residual = record_step)
     _, g2 = _low2d_deposit_and_poisson!(
-        Phi2, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
-        Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X2, Y2, w)
+        Phi2, R, bx_vals, by_vals, xbasis, ybasis, poisson, X2, Y2, w;
+        compute_residual = record_step)
     step_g = max(g1, g2)
     @inbounds for p in eachindex(X, Y, Vx, Vy, X1, Y1, X2, Y2)
         fx1, fy1 = _low2d_eval_grad_point!(
@@ -673,12 +866,145 @@ function _low2d_step_gauss4!(
         Vx[p] = real(v_new)
         Vy[p] = imag(v_new)
     end
-    ep, gp = _low2d_deposit_and_poisson!(
-        Phi, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
-        Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X, Y, w)
-    step_g = max(step_g, gp)
-    ek, px, py = _low2d_kinetic_and_momentum(w, Vx, Vy)
-    return ep, ek, px, py, step_g, iters, step_conv
+    if record_step
+        ep, gp = _low2d_deposit_and_poisson!(
+            Phi, R, bx_vals, by_vals, xbasis, ybasis, poisson, X, Y, w;
+            compute_residual = true)
+        step_g = max(step_g, gp)
+        ek, px, py = _low2d_kinetic_and_momentum(w, Vx, Vy)
+        return ep, ek, px, py, step_g, iters, step_conv
+    elseif need_final_phi
+        _low2d_deposit_and_poisson!(
+            Phi, R, bx_vals, by_vals, xbasis, ybasis, poisson, X, Y, w;
+            compute_residual = false)
+    end
+    return zero(T), zero(T), zero(T), zero(T), zero(T), iters, step_conv
+end
+
+function _low2d_step_gauss4!(
+        X::Vector{T}, Y::Vector{T}, Vx::Vector{T}, Vy::Vector{T},
+        X1::Vector{T}, Y1::Vector{T}, X2::Vector{T}, Y2::Vector{T},
+        Fx1::Vector{T}, Fy1::Vector{T}, Fx2::Vector{T}, Fy2::Vector{T},
+        Phi::Matrix{T}, Phi1::Matrix{T}, Phi2::Matrix{T},
+        R::Matrix{T}, G::Matrix{T}, Tmp::Matrix{T}, Hat::Matrix{T},
+        bx_vals::Vector{T}, dbx_vals::Vector{T}, by_vals::Vector{T}, dby_vals::Vector{T},
+        xbasis, ybasis, Mx::Matrix{T}, Kx::Matrix{T}, My::Matrix{T}, Ky::Matrix{T},
+        Ux::Matrix{T}, Uy::Matrix{T}, lam_x::Vector{T}, lam_y::Vector{T},
+        b1_2d::Matrix{T}, inv_lam::Matrix{T}, w::Vector{T},
+        xa::T, Lx::T, ya::T, Ly::T, h::T, tol::T, max_iters::Int,
+        B0::T) where {T <: AbstractFloat}
+    poisson = _Low2DDensePoisson(
+        Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, G, Tmp, Hat)
+    return _low2d_step_gauss4!(
+        X, Y, Vx, Vy, X1, Y1, X2, Y2, Fx1, Fy1, Fx2, Fy2, Phi, Phi1, Phi2, R,
+        bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, poisson, w,
+        xa, Lx, ya, Ly, h, tol, max_iters, B0, true, false)
+end
+
+function _make_low2d_midpoint_residual!(
+        X::Vector{T}, Y::Vector{T}, Vx::Vector{T}, Vy::Vector{T},
+        Xb::Vector{T}, Yb::Vector{T}, Phi::Matrix{T}, R::Matrix{T},
+        bx_vals::Vector{T}, dbx_vals::Vector{T}, by_vals::Vector{T}, dby_vals::Vector{T},
+        xbasis, ybasis, poisson::PO, w::Vector{T},
+        half_h::T, α::T, c_rot::T) where {T <: AbstractFloat, PO}
+    np = length(X)
+    return function (res::Vector{T}, δ::Vector{T}, ::Any)
+        @inbounds for p in 1:np
+            Xb[p] = X[p] + δ[p]
+            Yb[p] = Y[p] + δ[np + p]
+        end
+        _low2d_deposit_and_poisson!(
+            Phi, R, bx_vals, by_vals, xbasis, ybasis, poisson, Xb, Yb, w;
+            compute_residual = false)
+        @inbounds for p in 1:np
+            fx, fy = _low2d_eval_grad_point!(
+                bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi, Xb[p], Yb[p])
+            rx = Vx[p] + half_h * fx
+            ry = Vy[p] + half_h * fy
+            res[p] = δ[p] - half_h * c_rot * (rx + α * ry)
+            res[np + p] = δ[np + p] - half_h * c_rot * (ry - α * rx)
+        end
+        return res
+    end
+end
+
+function _make_low2d_ec_residual!(
+        X::Vector{T}, Y::Vector{T}, Vx::Vector{T}, Vy::Vector{T},
+        X1::Vector{T}, Y1::Vector{T},
+        Phi0::Matrix{T}, Phi1::Matrix{T}, Phi_avg::Matrix{T}, R::Matrix{T},
+        bx_vals::Vector{T}, dbx_vals::Vector{T}, by_vals::Vector{T}, dby_vals::Vector{T},
+        xbasis, ybasis, breaks_x::Vector{T}, breaks_y::Vector{T},
+        gl_xi::Vector{T}, gl_w::Vector{T}, poisson::PO, w::Vector{T},
+        xa::T, xb::T, Lx::T, ya::T, yb::T, Ly::T,
+        h::T, half_h::T, α::T, c_rot::T) where {T <: AbstractFloat, PO}
+    np = length(X)
+    return function (res::Vector{T}, δ::Vector{T}, ::Any)
+        @inbounds for p in 1:np
+            X1[p] = X[p] + δ[p]
+            Y1[p] = Y[p] + δ[np + p]
+        end
+        _low2d_deposit_and_poisson!(
+            Phi1, R, bx_vals, by_vals, xbasis, ybasis, poisson, X1, Y1, w;
+            compute_residual = false)
+        @inbounds for i in eachindex(Phi0, Phi1, Phi_avg)
+            Phi_avg[i] = T(0.5) * (Phi0[i] + Phi1[i])
+        end
+        @inbounds for p in 1:np
+            fx, fy = _low2d_eval_grad_cellsplit!(
+                bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis,
+                breaks_x, breaks_y, gl_xi, gl_w, Phi_avg,
+                X[p], Y[p], X1[p], Y1[p], xa, xb, Lx, ya, yb, Ly)
+            rx = Vx[p] + half_h * fx
+            ry = Vy[p] + half_h * fy
+            res[p] = δ[p] - h * c_rot * (rx + α * ry)
+            res[np + p] = δ[np + p] - h * c_rot * (ry - α * rx)
+        end
+        return res
+    end
+end
+
+function _make_low2d_gauss4_residual!(
+        X::Vector{T}, Y::Vector{T}, Vx::Vector{T}, Vy::Vector{T},
+        X1::Vector{T}, Y1::Vector{T}, X2::Vector{T}, Y2::Vector{T},
+        Phi1::Matrix{T}, Phi2::Matrix{T}, R::Matrix{T},
+        bx_vals::Vector{T}, dbx_vals::Vector{T}, by_vals::Vector{T}, dby_vals::Vector{T},
+        xbasis, ybasis, poisson::PO, w::Vector{T},
+        ha11::T, ha12::T, ha21::T, ha22::T,
+        m11::Complex{T}, m12::Complex{T}, m21::Complex{T},
+        m22::Complex{T}) where {T <: AbstractFloat, PO}
+    np = length(X)
+    return function (res::Vector{T}, δ::Vector{T}, ::Any)
+        @inbounds for p in 1:np
+            X1[p] = X[p] + δ[p]
+            Y1[p] = Y[p] + δ[np + p]
+            X2[p] = X[p] + δ[2 * np + p]
+            Y2[p] = Y[p] + δ[3 * np + p]
+        end
+        _low2d_deposit_and_poisson!(
+            Phi1, R, bx_vals, by_vals, xbasis, ybasis, poisson, X1, Y1, w;
+            compute_residual = false)
+        _low2d_deposit_and_poisson!(
+            Phi2, R, bx_vals, by_vals, xbasis, ybasis, poisson, X2, Y2, w;
+            compute_residual = false)
+        @inbounds for p in 1:np
+            fx1, fy1 = _low2d_eval_grad_point!(
+                bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi1, X1[p], Y1[p])
+            fx2, fy2 = _low2d_eval_grad_point!(
+                bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi2, X2[p], Y2[p])
+            f1 = Complex{T}(fx1, fy1)
+            f2 = Complex{T}(fx2, fy2)
+            v0 = Complex{T}(Vx[p], Vy[p])
+            r1 = v0 + ha11 * f1 + ha12 * f2
+            r2 = v0 + ha21 * f1 + ha22 * f2
+            V1 = m11 * r1 + m12 * r2
+            V2 = m21 * r1 + m22 * r2
+            res[p] = δ[p] - (ha11 * real(V1) + ha12 * real(V2))
+            res[np + p] = δ[np + p] - (ha11 * imag(V1) + ha12 * imag(V2))
+            res[2 * np + p] = δ[2 * np + p] - (ha21 * real(V1) + ha22 * real(V2))
+            res[3 * np + p] = δ[3 * np + p] - (ha21 * imag(V1) + ha22 * imag(V2))
+        end
+        return res
+    end
 end
 
 function _periodic_1d_poisson_eigen(xq::SplineQuadrature{T}) where {T <: AbstractFloat}
@@ -699,22 +1025,23 @@ end
               method::SpaceTimeGalerkin{<:LowFlowMap2DAnsatz, <:LowVariationalCoupling})
 
 Integrate a 2D2V (`t + x + y + vₓ + v_y`) [`LowVlasov2DProblem`](@ref) with a
-[`LowFlowMap2DAnsatz`](@ref) and [`LowVariationalCoupling`](@ref) using the exact Kronecker
-eigenbasis 2D periodic Poisson solver and the selected variational time scheme (`:midpoint`,
-`:energy_conserving`, or `:gauss4`).
+[`LowFlowMap2DAnsatz`](@ref) and [`LowVariationalCoupling`](@ref) using the exact 2D periodic
+Poisson solver (`SimpleSplines.SpectralOperator` on uniform `Float32`/`Float64` meshes, Kronecker
+eigenbasis otherwise) and the selected variational time scheme (`:midpoint`, `:energy_conserving`,
+or `:gauss4`).
 
 Returns a named tuple `(; times, electric_energy, kinetic_energy, total_energy, momentum_x,
 momentum_y, gauss_residual, positions_x, positions_y, velocities_x, velocities_y, weights,
 phi_coeffs, max_iterations, converged)`:
 
-- `times`: step timestamps from `timespan(problem)[1]` to `timespan(problem)[2]`.
-- `electric_energy`: electrostatic field energy `½ ∫ |∇ϕ|² dx dy` at each step.
-- `kinetic_energy`: characteristic kinetic energy `½ ∑ w_p (Vx_p² + Vy_p²)` at each step.
-- `total_energy`: `kinetic_energy .+ electric_energy` at each step.
+- `times`: timestamps of the recorded steps (controlled by `diagnostics_every`; empty when `0`).
+- `electric_energy`: electrostatic field energy `½ ∫ |∇ϕ|² dx dy` at each recorded step.
+- `kinetic_energy`: characteristic kinetic energy `½ ∑ w_p (Vx_p² + Vy_p²)` at each recorded step.
+- `total_energy`: `kinetic_energy .+ electric_energy` at each recorded step.
 - `momentum_x`, `momentum_y`: total characteristic momenta `∑ w_p Vx_p` and `∑ w_p Vy_p` at each
-  step.
+  recorded step.
 - `gauss_residual`: maximum discrete Gauss law residual `‖K_x Φ M_y + M_x Φ K_y - (b_1 - ρ)‖_∞`
-  at each step.
+  at each recorded step.
 - `positions_x`, `positions_y`, `velocities_x`, `velocities_y`, `weights`: final characteristic
   positions (wrapped into `xspan`), velocities, and non-negative normalised Liouville weights.
 - `phi_coeffs`: final tensor B-spline coefficient matrix `Φ` of the zero-mean doubly periodic
@@ -730,7 +1057,7 @@ function integrate(problem::LowVlasov2DProblem,
 end
 
 function _integrate_low_2d(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DAnsatz{T},
-        c::LowVariationalCoupling) where {T <: AbstractFloat}
+        c::LowVariationalCoupling{TT, M}) where {T <: AbstractFloat, TT, M}
     t0, t1 = timespan(problem)
     h = timestep(problem)
     nsteps = ntimesteps(t0, t1, h)
@@ -740,86 +1067,145 @@ function _integrate_low_2d(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DAnsatz
     tol = c.tol === nothing ? T(100) * eps(T) : convert(T, c.tol)
     max_iters = c.max_iterations
     scheme = c.scheme
+    diag_ev = c.diagnostics_every
 
+    poisson = _build_low2d_poisson(a)
+    return _integrate_low_2d_run!(
+        problem, a, poisson, t0, h, nsteps, tol, max_iters, scheme, diag_ev, Val(M))
+end
+
+@inline function _low2d_record_diag!(
+        times::Vector{T}, electric_energy::Vector{T}, kinetic_energy::Vector{T},
+        total_energy::Vector{T}, momentum_x::Vector{T}, momentum_y::Vector{T},
+        gauss_residual::Vector{T}, rec_idx::Int, t::T, ep::T, ek::T,
+        px::T, py::T, step_g::T) where {T <: AbstractFloat}
+    idx = rec_idx + 1
+    @inbounds begin
+        times[idx] = t
+        electric_energy[idx] = ep
+        kinetic_energy[idx] = ek
+        total_energy[idx] = ek + ep
+        momentum_x[idx] = px
+        momentum_y[idx] = py
+        gauss_residual[idx] = step_g
+    end
+    return idx
+end
+
+function _integrate_low_2d_run!(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DAnsatz{T},
+        poisson::PO, t0::T, h::T, nsteps::Int, tol::T, max_iters::Int,
+        scheme::Symbol, diag_ev::Int, ::Val{M}) where {T <: AbstractFloat, PO, M}
     xbasis = a.xbasis
     ybasis = a.ybasis
-    Mx, Kx, b1_x, lam_x, Ux = _periodic_1d_poisson_eigen(a.xquadrature)
-    My, Ky, b1_y, lam_y, Uy = _periodic_1d_poisson_eigen(a.yquadrature)
     nx = nbasis(xbasis)
     ny = nbasis(ybasis)
-    b1_2d = b1_x * transpose(b1_y)
-    lmax = max(maximum(lam_x), maximum(lam_y), one(T))
-    ltol = T(100) * eps(T) * lmax
-    inv_lam = zeros(T, nx, ny)
-    @inbounds for j in 1:ny, i in 1:nx
-
-        s = lam_x[i] + lam_y[j]
-        if s > ltol
-            inv_lam[i, j] = inv(s)
-        end
-    end
-
     (xa, xb), (ya, yb) = xspan(problem)
     Lx = xb - xa
     Ly = yb - ya
     X, Y, Vx, Vy, w = _seed_low_2d_particles(problem, a)
+    B0 = problem.B0
 
-    times = Vector{T}(undef, nsteps + 1)
-    electric_energy = Vector{T}(undef, nsteps + 1)
-    kinetic_energy = Vector{T}(undef, nsteps + 1)
-    total_energy = Vector{T}(undef, nsteps + 1)
-    momentum_x = Vector{T}(undef, nsteps + 1)
-    momentum_y = Vector{T}(undef, nsteps + 1)
-    gauss_residual = Vector{T}(undef, nsteps + 1)
+    nrec = diag_ev == 0 ? 0 : 1 + (nsteps ÷ diag_ev) + (nsteps % diag_ev == 0 ? 0 : 1)
+    times = Vector{T}(undef, nrec)
+    electric_energy = Vector{T}(undef, nrec)
+    kinetic_energy = Vector{T}(undef, nrec)
+    total_energy = Vector{T}(undef, nrec)
+    momentum_x = Vector{T}(undef, nrec)
+    momentum_y = Vector{T}(undef, nrec)
+    gauss_residual = Vector{T}(undef, nrec)
 
     Phi = zeros(T, nx, ny)
     R = zeros(T, nx, ny)
-    G = zeros(T, nx, ny)
-    Tmp = zeros(T, nx, ny)
-    Hat = zeros(T, nx, ny)
     bx_vals = zeros(T, degree(xbasis) + 1)
     dbx_vals = zeros(T, degree(xbasis) + 1)
     by_vals = zeros(T, degree(ybasis) + 1)
     dby_vals = zeros(T, degree(ybasis) + 1)
 
-    times[1] = t0
-    ep0, g0 = _low2d_deposit_and_poisson!(
-        Phi, R, G, Tmp, Hat, bx_vals, by_vals, xbasis, ybasis,
-        Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, X, Y, w)
-    ek0, px0, py0 = _low2d_kinetic_and_momentum(w, Vx, Vy)
-    electric_energy[1] = ep0
-    kinetic_energy[1] = ek0
-    total_energy[1] = ek0 + ep0
-    momentum_x[1] = px0
-    momentum_y[1] = py0
-    gauss_residual[1] = g0
+    rec_idx = 0
+    if diag_ev > 0
+        rec_idx = 1
+        times[1] = t0
+        ep0, g0 = _low2d_deposit_and_poisson!(
+            Phi, R, bx_vals, by_vals, xbasis, ybasis, poisson, X, Y, w;
+            compute_residual = true)
+        ek0, px0, py0 = _low2d_kinetic_and_momentum(w, Vx, Vy)
+        electric_energy[1] = ep0
+        kinetic_energy[1] = ek0
+        total_energy[1] = ek0 + ep0
+        momentum_x[1] = px0
+        momentum_y[1] = py0
+        gauss_residual[1] = g0
+    elseif scheme === :energy_conserving
+        _low2d_deposit_and_poisson!(
+            Phi, R, bx_vals, by_vals, xbasis, ybasis, poisson, X, Y, w;
+            compute_residual = false)
+    end
 
     max_it_used = 0
     all_converged = true
-    B0 = problem.B0
 
     if scheme === :midpoint
         Xb = similar(X)
         Yb = similar(Y)
         Fx = similar(X)
         Fy = similar(Y)
-        @inbounds for step in 1:nsteps
-            ep, ek, px, py, step_g, iters, step_conv = _low2d_step_midpoint!(
-                X, Y, Vx, Vy, Xb, Yb, Fx, Fy, Phi, R, G, Tmp, Hat,
-                bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis,
-                Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, w,
-                xa, Lx, ya, Ly, h, tol, max_iters, B0)
-            if iters > max_it_used
-                max_it_used = iters
+        if M == 0
+            @inbounds for step in 1:nsteps
+                record_step = diag_ev > 0 && (step % diag_ev == 0 || step == nsteps)
+                need_final_phi = (step == nsteps) && (diag_ev == 0)
+                ep, ek, px, py, step_g, iters, step_conv = _low2d_step_midpoint!(
+                    X, Y, Vx, Vy, Xb, Yb, Fx, Fy, Phi, R,
+                    bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, poisson, w,
+                    xa, Lx, ya, Ly, h, tol, max_iters, B0, record_step, need_final_phi)
+                max_it_used = max(max_it_used, iters)
+                all_converged &= step_conv
+                if record_step
+                    rec_idx = _low2d_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum_x, momentum_y, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, px, py, step_g)
+                end
             end
-            all_converged &= step_conv
-            times[step + 1] = t0 + convert(T, step) * h
-            electric_energy[step + 1] = ep
-            kinetic_energy[step + 1] = ek
-            total_energy[step + 1] = ek + ep
-            momentum_x[step + 1] = px
-            momentum_y[step + 1] = py
-            gauss_residual[step + 1] = step_g
+        else
+            half_h = T(0.5) * h
+            α = -half_h * B0
+            c_rot = inv(one(T) + α * α)
+            np = length(X)
+            δ = Vector{T}(undef, 2 * np)
+            F! = _make_low2d_midpoint_residual!(
+                X, Y, Vx, Vy, Xb, Yb, Phi, R, bx_vals, dbx_vals, by_vals, dby_vals,
+                xbasis, ybasis, poisson, w, half_h, α, c_rot)
+            nlprob = GeometricSolvers.NonlinearProblem(F!, _low_anderson_noop_jacobian!)
+            opts = _low_anderson_options(T, tol, max_iters)
+            solver = GeometricSolvers.init(
+                nlprob, δ, GeometricSolvers.Anderson(Val(M)); options = opts)
+            @inbounds for step in 1:nsteps
+                record_step = diag_ev > 0 && (step % diag_ev == 0 || step == nsteps)
+                need_final_phi = (step == nsteps) && (diag_ev == 0)
+                for p in 1:np
+                    vbx0 = c_rot * (Vx[p] + α * Vy[p])
+                    vby0 = c_rot * (Vy[p] - α * Vx[p])
+                    δ[p] = half_h * vbx0
+                    δ[np + p] = half_h * vby0
+                end
+                δ_sol, st = GeometricSolvers.solve!(solver, δ)
+                iters = Int(st.iterations)
+                step_conv = st.code == GeometricSolvers.SUCCESS
+                for p in 1:np
+                    Xb[p] = X[p] + δ_sol[p]
+                    Yb[p] = Y[p] + δ_sol[np + p]
+                end
+                ep, ek, px, py, step_g, iters, step_conv = _low2d_midpoint_finish!(
+                    X, Y, Vx, Vy, Xb, Yb, Phi, R, bx_vals, dbx_vals, by_vals, dby_vals,
+                    xbasis, ybasis, poisson, w, xa, Lx, ya, Ly, h, half_h, α, c_rot,
+                    iters, step_conv, record_step, need_final_phi)
+                max_it_used = max(max_it_used, iters)
+                all_converged &= step_conv
+                if record_step
+                    rec_idx = _low2d_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum_x, momentum_y, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, px, py, step_g)
+                end
+            end
         end
     elseif scheme === :energy_conserving
         X1 = similar(X)
@@ -835,24 +1221,69 @@ function _integrate_low_2d(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DAnsatz
             BSplineBasis(UniformMesh(1, -one(T) .. one(T)), 1, Free()); nq = nq_seg)
         gl_xi = Vector{T}(quadrature_nodes(ref_quad))
         gl_w = Vector{T}(quadrature_weights(ref_quad))
-        @inbounds for step in 1:nsteps
-            ep, ek, px, py, step_g, iters, step_conv = _low2d_step_energy_conserving!(
-                X, Y, Vx, Vy, X1, Y1, Fx, Fy, Phi, Phi1, Phi_avg, R, G, Tmp, Hat,
-                bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis,
-                breaks_x, breaks_y, gl_xi, gl_w,
-                Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, w,
-                xa, xb, Lx, ya, yb, Ly, h, tol, max_iters, B0)
-            if iters > max_it_used
-                max_it_used = iters
+        if M == 0
+            @inbounds for step in 1:nsteps
+                record_step = diag_ev > 0 && (step % diag_ev == 0 || step == nsteps)
+                ep, ek, px, py, step_g, iters, step_conv = _low2d_step_energy_conserving!(
+                    X, Y, Vx, Vy, X1, Y1, Fx, Fy, Phi, Phi1, Phi_avg, R,
+                    bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis,
+                    breaks_x, breaks_y, gl_xi, gl_w, poisson, w,
+                    xa, xb, Lx, ya, yb, Ly, h, tol, max_iters, B0, record_step)
+                max_it_used = max(max_it_used, iters)
+                all_converged &= step_conv
+                if record_step
+                    rec_idx = _low2d_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum_x, momentum_y, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, px, py, step_g)
+                end
             end
-            all_converged &= step_conv
-            times[step + 1] = t0 + convert(T, step) * h
-            electric_energy[step + 1] = ep
-            kinetic_energy[step + 1] = ek
-            total_energy[step + 1] = ek + ep
-            momentum_x[step + 1] = px
-            momentum_y[step + 1] = py
-            gauss_residual[step + 1] = step_g
+        else
+            half_h = T(0.5) * h
+            α = -half_h * B0
+            c_rot = inv(one(T) + α * α)
+            np = length(X)
+            δ = Vector{T}(undef, 2 * np)
+            F! = _make_low2d_ec_residual!(
+                X, Y, Vx, Vy, X1, Y1, Phi, Phi1, Phi_avg, R,
+                bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis,
+                breaks_x, breaks_y, gl_xi, gl_w, poisson, w,
+                xa, xb, Lx, ya, yb, Ly, h, half_h, α, c_rot)
+            nlprob = GeometricSolvers.NonlinearProblem(F!, _low_anderson_noop_jacobian!)
+            opts = _low_anderson_options(T, tol, max_iters)
+            solver = GeometricSolvers.init(
+                nlprob, δ, GeometricSolvers.Anderson(Val(M)); options = opts)
+            @inbounds for step in 1:nsteps
+                record_step = diag_ev > 0 && (step % diag_ev == 0 || step == nsteps)
+                for p in 1:np
+                    fx0, fy0 = _low2d_eval_grad_point!(
+                        bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi, X[p],
+                        Y[p])
+                    rx0 = Vx[p] + half_h * fx0
+                    ry0 = Vy[p] + half_h * fy0
+                    δ[p] = h * c_rot * (rx0 + α * ry0)
+                    δ[np + p] = h * c_rot * (ry0 - α * rx0)
+                end
+                δ_sol, st = GeometricSolvers.solve!(solver, δ)
+                iters = Int(st.iterations)
+                step_conv = st.code == GeometricSolvers.SUCCESS
+                for p in 1:np
+                    X1[p] = X[p] + δ_sol[p]
+                    Y1[p] = Y[p] + δ_sol[np + p]
+                end
+                ep, ek, px, py, step_g, iters, step_conv = _low2d_energy_conserving_finish!(
+                    X, Y, Vx, Vy, X1, Y1, Phi, Phi1, Phi_avg, R,
+                    bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis,
+                    breaks_x, breaks_y, gl_xi, gl_w, poisson, w,
+                    xa, xb, Lx, ya, yb, Ly, half_h, α, c_rot,
+                    iters, step_conv, record_step)
+                max_it_used = max(max_it_used, iters)
+                all_converged &= step_conv
+                if record_step
+                    rec_idx = _low2d_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum_x, momentum_y, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, px, py, step_g)
+                end
+            end
         end
     else
         X1 = similar(X)
@@ -865,24 +1296,89 @@ function _integrate_low_2d(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DAnsatz
         Fy2 = similar(Y)
         Phi1 = zeros(T, nx, ny)
         Phi2 = zeros(T, nx, ny)
-        @inbounds for step in 1:nsteps
-            ep, ek, px, py, step_g, iters, step_conv = _low2d_step_gauss4!(
-                X, Y, Vx, Vy, X1, Y1, X2, Y2, Fx1, Fy1, Fx2, Fy2,
-                Phi, Phi1, Phi2, R, G, Tmp, Hat,
-                bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis,
-                Mx, Kx, My, Ky, Ux, Uy, lam_x, lam_y, b1_2d, inv_lam, w,
-                xa, Lx, ya, Ly, h, tol, max_iters, B0)
-            if iters > max_it_used
-                max_it_used = iters
+        if M == 0
+            @inbounds for step in 1:nsteps
+                record_step = diag_ev > 0 && (step % diag_ev == 0 || step == nsteps)
+                need_final_phi = (step == nsteps) && (diag_ev == 0)
+                ep, ek, px, py, step_g, iters, step_conv = _low2d_step_gauss4!(
+                    X, Y, Vx, Vy, X1, Y1, X2, Y2, Fx1, Fy1, Fx2, Fy2,
+                    Phi, Phi1, Phi2, R, bx_vals, dbx_vals, by_vals, dby_vals,
+                    xbasis, ybasis, poisson, w, xa, Lx, ya, Ly, h, tol, max_iters, B0,
+                    record_step, need_final_phi)
+                max_it_used = max(max_it_used, iters)
+                all_converged &= step_conv
+                if record_step
+                    rec_idx = _low2d_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum_x, momentum_y, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, px, py, step_g)
+                end
             end
-            all_converged &= step_conv
-            times[step + 1] = t0 + convert(T, step) * h
-            electric_energy[step + 1] = ep
-            kinetic_energy[step + 1] = ek
-            total_energy[step + 1] = ek + ep
-            momentum_x[step + 1] = px
-            momentum_y[step + 1] = py
-            gauss_residual[step + 1] = step_g
+        else
+            s3 = sqrt(T(3))
+            a11 = T(0.25)
+            a12 = T(0.25) - s3 / T(6)
+            a21 = T(0.25) + s3 / T(6)
+            a22 = a11
+            half_h = T(0.5) * h
+            ω = -B0
+            i_hω = Complex{T}(zero(T), h * ω)
+            c11 = one(Complex{T}) + i_hω * a11
+            c12 = i_hω * a12
+            c21 = i_hω * a21
+            c22 = one(Complex{T}) + i_hω * a22
+            inv_det = inv(c11 * c22 - c12 * c21)
+            m11 = c22 * inv_det
+            m12 = -c12 * inv_det
+            m21 = -c21 * inv_det
+            m22 = c11 * inv_det
+            ha11 = h * a11
+            ha12 = h * a12
+            ha21 = h * a21
+            ha22 = h * a22
+            np = length(X)
+            δ = Vector{T}(undef, 4 * np)
+            F! = _make_low2d_gauss4_residual!(
+                X, Y, Vx, Vy, X1, Y1, X2, Y2, Phi1, Phi2, R,
+                bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, poisson, w,
+                ha11, ha12, ha21, ha22, m11, m12, m21, m22)
+            nlprob = GeometricSolvers.NonlinearProblem(F!, _low_anderson_noop_jacobian!)
+            opts = _low_anderson_options(T, tol, max_iters)
+            solver = GeometricSolvers.init(
+                nlprob, δ, GeometricSolvers.Anderson(Val(M)); options = opts)
+            @inbounds for step in 1:nsteps
+                record_step = diag_ev > 0 && (step % diag_ev == 0 || step == nsteps)
+                need_final_phi = (step == nsteps) && (diag_ev == 0)
+                for p in 1:np
+                    v0 = Complex{T}(Vx[p], Vy[p])
+                    V1 = (m11 + m12) * v0
+                    V2 = (m21 + m22) * v0
+                    δ[p] = ha11 * real(V1) + ha12 * real(V2)
+                    δ[np + p] = ha11 * imag(V1) + ha12 * imag(V2)
+                    δ[2 * np + p] = ha21 * real(V1) + ha22 * real(V2)
+                    δ[3 * np + p] = ha21 * imag(V1) + ha22 * imag(V2)
+                end
+                δ_sol, st = GeometricSolvers.solve!(solver, δ)
+                iters = Int(st.iterations)
+                step_conv = st.code == GeometricSolvers.SUCCESS
+                for p in 1:np
+                    X1[p] = X[p] + δ_sol[p]
+                    Y1[p] = Y[p] + δ_sol[np + p]
+                    X2[p] = X[p] + δ_sol[2 * np + p]
+                    Y2[p] = Y[p] + δ_sol[3 * np + p]
+                end
+                ep, ek, px, py, step_g, iters, step_conv = _low2d_gauss4_finish!(
+                    X, Y, Vx, Vy, X1, Y1, X2, Y2, Phi, Phi1, Phi2, R,
+                    bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, poisson, w,
+                    xa, Lx, ya, Ly, half_h, ω, ha11, ha12, ha21, ha22, m11, m12, m21, m22,
+                    iters, step_conv, record_step, need_final_phi)
+                max_it_used = max(max_it_used, iters)
+                all_converged &= step_conv
+                if record_step
+                    rec_idx = _low2d_record_diag!(times, electric_energy, kinetic_energy,
+                        total_energy, momentum_x, momentum_y, gauss_residual, rec_idx,
+                        t0 + convert(T, step) * h, ep, ek, px, py, step_g)
+                end
+            end
         end
     end
 

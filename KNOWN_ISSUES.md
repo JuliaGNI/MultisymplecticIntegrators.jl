@@ -1501,3 +1501,43 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   LAPACK `geqp3!`, `ormqr!` and `trsm!` calls on buffers that `TrainedFit` holds would remove both.
 - kind: defect
 - found: 2026-12-17, the critic; a limit of the `qr!(buf, ColumnNorm())` form in the `TrainedHiddenLayer` preallocated QR scratch requirement
+
+### K181 · `LowVariationalCoupling(; tol = true)` accepts `Bool` for `tol` and converts it to `1.0`.
+
+- location: `src/couplings/low_variational.jl` `function LowVariationalCoupling(; scheme::Symbol = :midpoint,`
+- evidence: `LowVariationalCoupling(; tol = true)` constructs
+  `LowVariationalCoupling{Float64, 0}(:midpoint, 1.0, 40, 0, 1)` instead of throwing an
+  `ArgumentError`, because the keyword constructor accepts `tol::Union{Nothing, Real}` and converts
+  it with `tval = float(tol)` (`src/couplings/low_variational.jl` `tval = float(tol)`) without a
+  `tol isa Bool` check (pre-existing on `origin/main` at `5890184`, Julia 1.13.5). Adding
+  `tol isa Bool && throw(ArgumentError(...))` closes it.
+- kind: defect
+- found: 2026-12-17, the critic (pre-existing)
+
+### K182 · `LowVariationalCoupling(; anderson = k)` with a runtime `Int` variable infers as `LowVariationalCoupling{Nothing}`.
+
+- location: `src/couplings/low_variational.jl` `struct LowVariationalCoupling{TT <: Union{Nothing, AbstractFloat}, M} <: SlabCoupling`
+- evidence: `Core.Compiler.return_type(k -> LowVariationalCoupling(; anderson = k), Tuple{Int})`
+  returns `LowVariationalCoupling{Nothing}` (a `UnionAll` over `M`), while constant-folded calls
+  such as `LowVariationalCoupling()` and `LowVariationalCoupling(; anderson = 4)` infer concretely
+  (`LowVariationalCoupling{Nothing, 0}` and `LowVariationalCoupling{Nothing, 4}`; Julia 1.13.5).
+  Parameterising `LowVariationalCoupling{TT, M}` on `M = Int(anderson)` is the form that keeps
+  `_integrate_low*` concrete with zero `JET.report_opt` reports when forwarding `Val(M)` to
+  `GeometricSolvers.Anderson(Val(M))`.
+- kind: defect
+- found: 2026-12-17, the critic; a limit of the `JET.report_opt` concreteness requirement on `_integrate_low*`
+
+### K183 · No 1D1V Anderson test verifies that `max_iterations` tracks the maximum across steps when a later step takes fewer iterations.
+
+- location: `test/problems/low_vlasov_1d1v.jl` `@testset "Anderson acceleration in 1D1V, $T" for T in (Float32, Float64)`
+- evidence: replacing `max_it_used = max(max_it_used, iters)` with `max_it_used = iters` in the
+  1D midpoint Anderson loop (`src/couplings/low_variational.jl`
+  `function _integrate_low_run!(problem::LowVlasovProblem{T}, a::LowFlowMapAnsatz{T},`) survives
+  the 1D1V Anderson and `diagnostics_every` testsets (`0` failures), because the testset asserts
+  only `@test res_a.max_iterations < res_p.max_iterations` (`test/problems/low_vlasov_1d1v.jl`
+  `@test res_a.max_iterations < res_p.max_iterations`, where both single-step and two-step runs
+  report `10` against Picard's `18`) and the tight-cap check uses `max_iterations = 1` per step. A
+  multi-step Anderson test whose final step takes strictly fewer iterations than an earlier step,
+  asserting the exact `res_a.max_iterations`, closes it.
+- kind: missing test
+- found: 2026-12-18, the critic (non-blocking)
