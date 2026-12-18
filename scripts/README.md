@@ -117,14 +117,14 @@ A family is one file beside `run_family.jl`, named `<family>_model.jl`, that bui
 the function which runs one of them, and registers both:
 
 ```julia
-const NETWORK = ((stem = "wave-network-h0.2", label = "network, h = 0.2", …),)
+const SPLINE = ((stem = "wave-spline-h0.2", label = "spline, h = 0.2", …),)
 
-function network_run(entry)
+function spline_run(entry)
     …
     return Dict{String, Any}("kind" => "solution", "label" => entry.label, …)
 end
 
-register_family!(:network, NETWORK; run = network_run)
+register_family!(:spline, SPLINE; run = spline_run)
 ```
 
 An entry is a named tuple with at least `stem`, which names its archive and its figure, and `label`,
