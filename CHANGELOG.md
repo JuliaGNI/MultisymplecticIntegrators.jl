@@ -1664,9 +1664,9 @@ keeping.
     `θ̇_scratch` so `update!` allocates no per-step parameter vectors. Warm `residual!`
     allocations on the 2-parameter kink (`--check-bounds=auto`, Julia 1.13.5, against `5890184`)
     drop from 154 880 B to 49 760 B at 96 nodes and from 615 680 B to 197 216 B at 384 nodes
-    (`:forwarddiff`), and from 261 984 B to 80 096 B at 96 nodes and 1 045 344 B to 319 712 B at
-    384 nodes (`:symbolic`); 2-step `integrate` on the 8-parameter periodic rotating wave allocates
-    3.99 MB (3 985 216 B; cold process, `--check-bounds=auto`, 1 BLAS thread, Julia 1.13.5). K147
+    (`:forwarddiff`), and reach 80 096 B at 96 nodes and 319 712 B at 384 nodes (`:symbolic`);
+    2-step `integrate(int)` on the 8-parameter periodic rotating wave allocates 3 609 552 B in
+    `Float64` and 1 356 256 B in `Float32` (down from 9.4 MB in `Float64` on base `5890184`). K147
     in `KNOWN_ISSUES.md` is updated to record the remaining upstream
     `AbstractNeuralNetworks.Chain` and `SymbolicNeuralNetworks` out-of-place per-node allocations.
 
