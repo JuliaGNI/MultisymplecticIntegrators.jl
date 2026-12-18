@@ -367,17 +367,25 @@ end
     s > 1 && @test minimum(result.stats.bounds) > 64eps(T)
 end
 
-# A density that logs the element type under every dual of the values at which it is evaluated.
+# A density that logs the element type of the values at which it is evaluated.
 struct LoggedDensity{L}
     inner::L
     log::Vector{Type}
 end
 function (d::LoggedDensity)(u, v, w, params)
-    push!(d.log, innermost(eltype(u)))
+    push!(d.log, eltype(u))
     return MSI.node_lagrangian(d.inner, u, v, w, params)
 end
+# the element type under every dual, and the number of duals around it
 innermost(::Type{<:ForwardDiff.Dual{<:Any, V}}) where {V} = innermost(V)
 innermost(::Type{T}) where {T} = T
+dual_depth(::Type{<:ForwardDiff.Dual{<:Any, V}}) where {V} = 1 + dual_depth(V)
+dual_depth(::Type) = 0
+# the evaluations in T of residuals, at one dual, before the first of a Jacobian, at two
+function residual_evaluations_before_jacobian(log, T)
+    jacobian = something(findfirst(t -> dual_depth(t) == 2, log), length(log) + 1)
+    return count(t -> innermost(t) === T && dual_depth(t) == 1, log[1:(jacobian - 1)])
+end
 
 @testset "A step evaluates its residual at the guess once, $(nameof(M)), $T" for M in (
         MethodOfLines, TangentBubbleMethod),
@@ -400,8 +408,9 @@ innermost(::Type{T}) where {T} = T
         cache(int, RE)
         empty!(log)
         result = integrate(int)
-        n = count(==(RE), log)
-        first_type = first(log)
+        n = count(t -> innermost(t) === RE, log)
+        first_type = innermost(first(log))
+        n_T = residual_evaluations_before_jacobian(log, T)
         # the residual of the first step at its guess, from the start of the run
         c = cache(int)
         MSI.reset!(c)
@@ -411,19 +420,28 @@ innermost(::Type{T}) where {T} = T
         ps = parameters(gproblem(int))
         empty!(log)
         β = MSI.step_bound(x, sol, ps, int)
+        n_bound = count(t -> innermost(t) === RE, log)
+        empty!(log)
+        r = MSI.guess_residual(x, sol, ps, int)
+        n_residual = residual_evaluations_before_jacobian(log, T)
+        @test n_residual > 0
+        # before its first Jacobian the solver evaluates the residual at the guess once, in T
         if bounded
-            # no evaluation in T precedes the one in RunningError{T}, whose count is one bound's
+            # the step's own evaluation at the guess is the one in RunningError{T}, first, and
+            # none in T
             @test first_type === RE
-            @test n == count(==(RE), log) > 0
+            @test n == n_bound > 0
+            @test n_T == n_residual
             @test only(result.stats.bounds) > 0
         else
+            # the step's own evaluation at the guess is one in T
             @test first_type === T
             @test n == 0
+            @test n_T == 2 * n_residual
         end
         @test only(result.stats.bounds) == β
         # each norm lies within √n β of the other, as each residual lies within β/2 of the exact
         # one in every entry, beside the rounding of the norms
-        r = MSI.guess_residual(x, sol, ps, int)
         @test abs(only(result.stats.initial_residuals) - r) ≤
               sqrt(T(length(x))) * β + 8eps(T) * r
     end
