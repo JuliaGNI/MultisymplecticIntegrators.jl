@@ -105,6 +105,19 @@ function quadrature_order_of(a::TensorBSplineAnsatz)
     return (rules[1].nq, rules[2].nq)
 end
 
+function _flat_kernel_pair(exprs, symbolic::SymbolicNeuralNetwork)
+    return (build_flat_function(exprs, symbolic),
+        build_flat_function(flat_parameter_gradient(exprs, symbolic), symbolic))
+end
+
+function _cached_kernels(cache, builder::F, S::Int, D::Int, activation) where {F}
+    return lock(cache) do kernels
+        get!(kernels, (S, D, activation)) do
+            builder(SymbolicNeuralNetwork(network_chain(S, D, activation)), D)
+        end
+    end
+end
+
 """
     network_functions(symbolic, D)
 
@@ -125,9 +138,7 @@ function network_functions(symbolic::SymbolicNeuralNetwork, D::Integer)
     equations = [components[d] for d in 1:D]
     times = [slopes[d, 1] for d in 1:D]
     spaces = [slopes[d, 2] for d in 1:D]
-    values = vcat(equations, times, spaces)
-    return (build_flat_function(values, symbolic),
-        build_flat_function(flat_parameter_gradient(values, symbolic), symbolic))
+    return _flat_kernel_pair(vcat(equations, times, spaces), symbolic)
 end
 
 # The chain of a network of `S` hidden units and `D` outputs.
@@ -153,11 +164,7 @@ evaluate the same code. Another process builds the pair afresh, and its bodies n
 same.
 """
 function network_kernels(S::Int, D::Int, activation)
-    return lock(NETWORK_KERNELS) do kernels
-        get!(kernels, (S, D, activation)) do
-            network_functions(SymbolicNeuralNetwork(network_chain(S, D, activation)), D)
-        end
-    end
+    return _cached_kernels(NETWORK_KERNELS, network_functions, S, D, activation)
 end
 
 """
@@ -170,8 +177,7 @@ from its symbolic expression: `value(input, parameters)` returns the `D` field c
 function network_value_functions(symbolic::SymbolicNeuralNetwork, D::Integer)
     components = symbolic.model(symbolic.input, params(symbolic))
     equations = [components[d] for d in 1:D]
-    return (build_flat_function(equations, symbolic),
-        build_flat_function(flat_parameter_gradient(equations, symbolic), symbolic))
+    return _flat_kernel_pair(equations, symbolic)
 end
 
 # Value-only kernels cached per architecture `(S, D, activation)`, separate from
@@ -187,11 +193,7 @@ hidden units and `D` outputs, built once per process for each architecture `(S, 
 and shared by every [`NetworkAnsatz`](@ref) of that architecture.
 """
 function network_value_kernels(S::Int, D::Int, activation)
-    return lock(NETWORK_VALUE_KERNELS) do kernels
-        get!(kernels, (S, D, activation)) do
-            network_value_functions(SymbolicNeuralNetwork(network_chain(S, D, activation)), D)
-        end
-    end
+    return _cached_kernels(NETWORK_VALUE_KERNELS, network_value_functions, S, D, activation)
 end
 
 # A function of `build_flat_function` lays its flat parameter vector out into a new parameter set and

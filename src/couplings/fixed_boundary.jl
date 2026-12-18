@@ -1080,6 +1080,23 @@ else
         return w
     end
 
+    # Power-of-two scaled Euclidean norm that avoids unscaled sum-of-squares overflow/underflow and
+    # `LinearAlgebra.norm`'s unscaled subnormal-square branch, allocating 0 B on bitstype floats
+    # while remaining generic over `BigFloat`.
+    function _scaled_norm(x::AbstractVector{T}) where {T <: AbstractFloat}
+        s = zero(T)
+        for xi in x
+            s = max(s, abs(xi))
+        end
+        (iszero(s) || !isfinite(s)) && return s
+        e = exponent(s)
+        acc = zero(T)
+        for xi in x
+            acc += abs2(ldexp(xi, -e))
+        end
+        return ldexp(sqrt(acc), e)
+    end
+
     # The bubble: the target's remainder beyond the two levels and the lift, and the greedy selection
     # of the atoms whose correlation with it is largest.
     function fit_bubble!(w::AbstractVector{ST}, method::BubbleGreedy,
@@ -1185,7 +1202,8 @@ else
             f.taken[pick] = true
             column = view(f.chosen, :, taken + 1)
             copyto!(column, view(f.table, :, pick))
-            norm2 = sum(abs2, column)
+            colnorm = _scaled_norm(column)
+            rdiv!(column, colnorm)
             # Two-pass Modified Gram–Schmidt (MGS2) keeps orthogonality O(eps(ST)) on
             # nearly collinear atoms across Float32, Float64 and BigFloat.
             for j in 1:taken
@@ -1200,12 +1218,14 @@ else
                 f.gram[j, taken + 1] += δ
                 axpy!(-δ, q_j, column)
             end
-            gain2 = sum(abs2, column)
-            gain2 > eps(ST) * norm2 || continue
-            gain = sqrt(gain2)
+            gain = _scaled_norm(column)
+            gain^2 > eps(ST) || continue
             taken += 1
             f.selected[taken] = pick
-            f.gram[taken, taken] = gain
+            for j in 1:(taken - 1)
+                f.gram[j, taken] *= colnorm
+            end
+            f.gram[taken, taken] = gain * colnorm
             rdiv!(column, gain)
             for d in 1:D
                 c_d = dot(column, view(f.residual, :, d))

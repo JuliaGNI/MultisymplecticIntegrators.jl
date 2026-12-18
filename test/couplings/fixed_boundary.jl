@@ -19,6 +19,7 @@ include("../helpers/fixed_boundary_setup.jl")
 include("../helpers/step_allocations.jl")
 
 alloc_ctrl(x) = (collect(x); @allocated collect(x))
+scaled_norm_alloc(x) = (M._scaled_norm(x); @allocated M._scaled_norm(x))
 function fit_alloc(w, m, a, data, sample, s)
     (M.fit_bubble!(w, m, a, data, sample, s);
         @allocated M.fit_bubble!(w, m, a, data, sample, s))
@@ -648,5 +649,119 @@ end
         direct1 = transpose(f1.table) * view(f1.residual, :, 1)
         C1 = norm(view(f1.residual, :, 1)) * maximum(norm, eachcol(f1.table))
         @test maximum(abs, view(f1.correlations, :, 1) - direct1) ≤ 16 * eps(T) * C1
+    end
+
+    # 6. Direct `_scaled_norm` edge inputs across Float32, Float64 and BigFloat.
+    @testset "_scaled_norm edge inputs" begin
+        for T in (Float32, Float64, BigFloat)
+            z_empty = M._scaled_norm(T[])
+            @test z_empty isa T && iszero(z_empty)
+            z_zeros = M._scaled_norm(zeros(T, 3))
+            @test z_zeros isa T && iszero(z_zeros)
+            z_neg = M._scaled_norm(T[-zero(T)])
+            @test z_neg isa T && iszero(z_neg) && !signbit(z_neg)
+            nf0 = nextfloat(zero(T))
+            y_nf0 = M._scaled_norm(T[nf0])
+            @test y_nf0 isa T && y_nf0 == nf0
+            fmin = floatmin(T)
+            y_fmin = M._scaled_norm(T[fmin])
+            @test y_fmin isa T && y_fmin == fmin
+            fmax2 = floatmax(T) / 2
+            y_fmax2 = M._scaled_norm(T[fmax2])
+            @test y_fmax2 isa T && y_fmax2 == fmax2
+            fmax = floatmax(T)
+            y_fmax = M._scaled_norm(T[fmax])
+            @test y_fmax isa T && y_fmax == fmax
+            v_inf = M._scaled_norm(T[T(Inf), one(T)])
+            @test v_inf isa T && isinf(v_inf)
+            v_nan1 = M._scaled_norm(T[T(NaN), one(T)])
+            @test v_nan1 isa T && isnan(v_nan1)
+            v_nan2 = M._scaled_norm(T[one(T), T(NaN)])
+            @test v_nan2 isa T && isnan(v_nan2)
+            # Negative largest magnitude exercises `abs(xi)` in the max scan.
+            @test M._scaled_norm(T[-one(T), zero(T)]) == one(T)
+            @test isapprox(M._scaled_norm(T[-T(3), T(2)]), hypot(T(3), T(2));
+                rtol = 2 * eps(T))
+            if T === Float32
+                @test M._scaled_norm(Float32[8.766597f-23]) === 8.766597f-23
+            elseif T === Float64
+                @test M._scaled_norm(Float64[1.0e-160]) === 1.0e-160
+            end
+            if T !== BigFloat && Base.JLOptions().check_bounds != 1
+                v_alloc = T[T(1.5), -T(2.25), T(0.75)]
+                @test alloc_ctrl(v_alloc) > 0
+                @test scaled_norm_alloc(v_alloc) == 0
+            end
+        end
+    end
+
+    # 7. Extreme `xspan` scales (normal and subnormal-table regimes) across Float32, Float64 and BigFloat.
+    @testset "extreme xspan scales" begin
+        scale_cases = [
+            (Float32, 1.0f-9, 4, (4, 4), 1.0f0, true),
+            (Float32, 1.0f-8, 4, (4, 4), 1.0f0, true),
+            (Float32, 1.3f-8, 4, (4, 4), 1.0f0, true),
+            (Float32, 1.0f9, 4, (4, 4), 1.0f0, true),
+            (Float32, 3.7f9, 4, (4, 4), 1.0f0, true),
+            (Float32, 1.0f-9, 2, (2, 2), 1.0f0, true),
+            (Float32, 1.0f-8, 2, (2, 2), 1.0f0, true),
+            (Float32, 1.3f-8, 2, (2, 2), 1.0f0, true),
+            (Float32, 1.0f9, 2, (2, 2), 1.0f0, true),
+            (Float32, 3.7f9, 2, (2, 2), 1.0f0, true),
+            (Float32, 5.0f-9, 1, (1, 1), 1.0f0, true),
+            (Float32, 1.3f-8, 1, (1, 1), 1.0f0, true),
+            (Float32, 1.0f-15, 2, (2, 2), 1.0f6, true),
+            (Float32, 1.0f-15, 4, (4, 4), 1.0f6, true),
+            (Float64, 1.0e-65, 4, (4, 4), 1.0, true),
+            (Float64, 3.7e-65, 4, (4, 4), 1.0, true),
+            (Float64, 1.0e-63, 4, (4, 4), 1.0, true),
+            (Float64, 1.0e65, 4, (4, 4), 1.0, true),
+            (Float64, 3.7e65, 4, (4, 4), 1.0, true),
+            (Float64, 1.0e-65, 2, (2, 2), 1.0, true),
+            (Float64, 3.7e-65, 2, (2, 2), 1.0, true),
+            (Float64, 1.0e-63, 2, (2, 2), 1.0, true),
+            (Float64, 1.0e65, 2, (2, 2), 1.0, true),
+            (Float64, 3.7e65, 2, (2, 2), 1.0, true),
+            (Float64, 1.0e-64, 1, (1, 1), 1.0, true),
+            (Float64, 1.0e-124, 2, (2, 2), 1.0e120, false),
+            (Float64, 1.0e-124, 4, (4, 4), 1.0e120, false),
+            (BigFloat, big"3.7e-65", 2, (2, 2), one(BigFloat), true),
+            (BigFloat, big"3.7e65", 2, (2, 2), one(BigFloat), true)
+        ]
+        method = BubbleGreedy(nα = 3, nβ = 3, nγ = 3)
+        for (T, L, ncells, nq, sc, finite_solution) in scale_cases
+            p = WF.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+                xstep = L / T(4), xspan = (zero(T), L))
+            St = min(4, ncells * nq[1] * nq[2])
+            a = FixedBoundaryNetwork(Sx = 4, St = St, xspan = (zero(T), L),
+                ncells = ncells, nq = nq, D = 1)
+            c = cache(GeometricIntegrator(p, SpaceTimeGalerkin(a, FixedBoundary());
+                solver = LevenbergMarquardt(),
+                f_reltol = T === BigFloat ? big"1e-30" : fixed_boundary_f_reltol(T)))
+            tb = a.tabulation
+            fill!(c.coupling.phi, zero(T))
+            fill!(c.coupling.ga, zero(T))
+            fill!(c.coupling.gb, zero(T))
+            sample = T[sc * sin(T(π) * x / L) * (one(T) + t)
+                       for t in tb.tnode, x in tb.xnode, _ in 1:1]
+            w = zeros(T, M.nparameters(a))
+            M.fit_bubble!(w, method, a, c.coupling, sample, c.ansatz)
+            f = c.ansatz.fit
+            n_taken = count(!iszero, f.selected)
+            @test eltype(w) === T
+            @test n_taken == St
+            Q = f.chosen[:, 1:n_taken]
+            @test maximum(abs, Q' * Q - I) ≤ 16 * eps(T)
+            if finite_solution
+                A = f.table[:, f.selected[1:n_taken]]
+                X_ref = A \ f.target
+                @test all(isfinite, X_ref)
+                @test all(isfinite, w)
+                cond_or_1 = T === BigFloat ? one(T) :
+                            cond(ldexp.(A, -exponent(maximum(abs, A))))
+                @test M._scaled_norm(vec(f.coefficients[1:n_taken, :] - X_ref)) ≤
+                      8 * eps(T) * max(one(T), cond_or_1) * M._scaled_norm(vec(X_ref))
+            end
+        end
     end
 end

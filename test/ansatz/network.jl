@@ -507,6 +507,43 @@ end
                 @test θ_pinn != θ_before
                 @test all(isnan, s.values)
                 @test all(isnan, s.gradient)
+                # Reference SGD update through evaluate_at! checks numerical agreement of θ_pinn.
+                θ_ref = copy(θ_before)
+                lo, nf = a.first_free, a.nfree
+                if all(k -> iszero(θ_ref[lo + k - 1]), 1:nf)
+                    for k in 1:nf
+                        θ_ref[lo + k - 1] = psample.start[k]
+                    end
+                end
+                for k in 1:nf
+                    s.params[lo + k - 1] = θ_ref[lo + k - 1]
+                end
+                grad_ref = zeros(T, nf)
+                npts = size(psample.points, 1)
+                for _ in 1:pinn.epochs
+                    first_i = 1
+                    while first_i <= npts
+                        last_i = min(first_i + pinn.batch - 1, npts)
+                        fill!(grad_ref, zero(T))
+                        for i in first_i:last_i
+                            M.evaluate_at!(s, psample.points[i, 1], psample.points[i, 2])
+                            for d in 1:D
+                                misfit = s.values[d] - psample.values[i, d]
+                                for k in 1:nf
+                                    grad_ref[k] += misfit * s.gradient[d, lo + k - 1]
+                                end
+                            end
+                        end
+                        rate = 2 * convert(T, pinn.step) / (last_i - first_i + 1)
+                        for k in 1:nf
+                            θ_ref[lo + k - 1] -= rate * grad_ref[k]
+                            s.params[lo + k - 1] = θ_ref[lo + k - 1]
+                        end
+                        first_i = last_i + 1
+                    end
+                end
+                @test norm(θ_pinn - θ_ref) ≤ 8 * eps(T) * max(one(T), norm(θ_ref))
+                copyto!(s.params, θ_pinn)
 
                 # 3. 0 B warm allocation assertions (skipped where --check-bounds=yes is forced).
                 if Base.JLOptions().check_bounds != 1

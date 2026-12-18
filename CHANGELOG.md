@@ -1644,11 +1644,13 @@ keeping.
     orthonormal basis (`chosen`), upper-triangular factor (`gram`), and rank-1 correlation update
     (`atom_proj`, `corr_scale`) buffers on `FixedBoundaryFit{ST}`. It replaces the per-iteration
     dense `A \ f.target` solve with allocation-free incremental two-pass Modified Gram–Schmidt
-    (MGS2) orthogonalization, a collinearity guard (`gain2 > eps(ST) * norm2 || continue`), direct
-    correlation products for `D == 1` and per-component `4×` correlation refreshes for `D ≥ 2`, and
-    one final `ldiv!(UpperTriangular(...), ...)` solve (guarded on `taken > 0`), allocating `0 B`
-    on warm repeat calls in `Float32` and `Float64` while keeping `BigFloat` workspace reuse and
-    generic arithmetic.
+    (MGS2) orthogonalization using a power-of-two scaled Euclidean norm (`_scaled_norm`), pre-MGS2
+    column normalization with `f.gram` rescaling, a dimensionless collinearity guard
+    (`gain^2 > eps(ST) || continue`), direct correlation products for `D == 1` and per-component
+    `4×` correlation refreshes for `D ≥ 2`, and one final `ldiv!(UpperTriangular(...), ...)` solve
+    (guarded on `taken > 0`), allocating `0 B` on warm repeat calls in `Float32` and `Float64`
+    while keeping `BigFloat` workspace reuse and generic arithmetic across normal and extreme
+    `xspan` scales.
   - `NetworkAnsatz` adds `evaluate_field_at!` (evaluating `a.field` alone) and
     `evaluate_value_gradient_at!` (evaluating cached `(value, value_gradient)` kernels stored in
     `NETWORK_VALUE_KERNELS`, keeping `NETWORK_KERNELS` and `evaluate_at!` intact), with concrete

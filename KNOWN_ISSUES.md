@@ -1501,3 +1501,16 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   LAPACK `geqp3!`, `ormqr!` and `trsm!` calls on buffers that `TrainedFit` holds would remove both.
 - kind: defect
 - found: 2026-12-17, the critic; a limit of the `qr!(buf, ColumnNorm())` form in the `TrainedHiddenLayer` preallocated QR scratch requirement
+
+### K181 · `fit_bubble!` silently writes zero bubble weights on a `NaN` sample instead of throwing `ArgumentError`.
+
+- location: `src/couplings/fixed_boundary.jl` `function fit_bubble!(`
+- evidence: when `sample` contains `NaN`, every correlation `c_id = abs(f.correlations[i, d])` is
+  `NaN`, so `c_id > best` is `false`, the greedy loop breaks on `iszero(best)` with `taken = 0`,
+  and `fit_bubble!` zeroes the bubble parameters and returns a finite vector instead of throwing
+  `ArgumentError`. On `Wave.problem` (`xspan = (0, 1)`, `ncells = 4`, `Sx = St = 4`) with
+  `sample = fill(T(NaN), qt, qx, 1)` and `BubbleGreedy(nα = 3, nβ = 3, nγ = 3)` in both `Float64`
+  and `Float32` (Julia 1.13.5), `fit_bubble!` finishes with `n_taken = 0`, all bubble weights equal
+  to zero, and `all(isfinite, w) == true` (pre-existing on `origin/main`).
+- kind: defect
+- found: 2026-12-18
