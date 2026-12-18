@@ -293,9 +293,10 @@ end
     method = TangentBubbleMethod(ansatz, θ0)
     steps = (0.1, 0.05, 0.025)
     finals = [first(last(momentum_history(problem(h), method))) for h in steps]
-    θ̇0 = cache(GeometricIntegrator(problem(steps[1]), method)).θ̇0
-    p = problem(steps[1]).params
-    nodes, weights = MSI.nested_quadrature(ansatz, problem(steps[1]))
+    coarse = problem(first(steps))
+    θ̇0 = cache(GeometricIntegrator(coarse, method)).θ̇0
+    p = coarse.params
+    nodes, weights = MSI.nested_quadrature(ansatz, coarse)
     layout = last(flatten(params(NeuralNetwork(periodic_chain(), Float64))))
     Φ(x, θ) = periodic_chain()([cos(x), sin(x), cos(3x), sin(3x)], unflatten(layout, θ))
     F = [ForwardDiff.jacobian(θ -> Φ(x, θ), θ0) for x in nodes]
