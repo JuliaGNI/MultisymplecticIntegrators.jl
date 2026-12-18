@@ -27,14 +27,22 @@ keeping.
   `test/problems/space_dependent_and_periodic.jl` keeps its bound `2e-3`.
 
 - **The package runs on SimpleSplines 0.9.** The bound is `SimpleSplines = "0.9"`, in
-  `Project.toml` and in `scripts/Project.toml`; 0.4, 0.5 and 0.6 are no longer accepted. The
-  `GeometricBase` floor rises from `"0.15.5"` to `"0.15.7"` in both, because SimpleSplines 0.9
-  requires 0.15.7, and the floors 0.15.5 and 0.9.0 do not resolve together. The breaking changes
-  of SimpleSplines 0.7, 0.8 and 0.9 touch nothing the package, its tests, its docs or its scripts
-  use: it builds no `CirculantMass` or `SpectralOperator`, takes no derivative basis or lazy `b'`,
+  `Project.toml` and in `scripts/Project.toml`; 0.4, 0.5 and 0.6 are no longer accepted. The bound
+  supersedes the `"0.4, 0.5, 0.6"` of the entries *Compat only: the bounds admit the latest
+  releases of the dependencies* and *`SimpleSplines` 0.4 is the floor, from 0.3.5, and the known
+  issue K114 is closed*, and of the scripts bound in the entry *The package runs on
+  GeometricIntegratorsBase 0.8, and SimpleSolvers is no longer a dependency*. The `GeometricBase`
+  floor rises from `"0.15.5"` to `"0.15.7"` in both, because SimpleSplines 0.9 requires 0.15.7,
+  and the floors 0.15.5 and 0.9.0 do not resolve together. The breaking changes of SimpleSplines
+  0.7, 0.8 and 0.9 change nothing the package, its tests, its docs or its scripts name or call:
+  it names neither `CirculantMass` nor `SpectralOperator`, takes no derivative basis or lazy `b'`,
   calls no `grid`, and asks a 1D basis for `nbasis` and never for its `length`, `size` or `axes`.
-  `nbasis` is now GeometricBase's generic function, which SimpleSplines 0.9 extends; the package
-  imports it and adds no method. No source changes, and results do not change.
+  The periodic mass solve changed inside SimpleSplines: the quadrature of a periodic
+  `TensorBSplineAnsatz` on a uniform mesh holds a `CirculantMass`, which 0.7 rebuilt on a
+  `SpectralOperator`, and every `FitTo` projection and every L² projection of such an ansatz solves
+  through it, and gives the same coefficients. `nbasis` is now GeometricBase's generic function,
+  which SimpleSplines 0.9 extends; the package imports it and adds no method. No source changes,
+  and results do not change.
 
 - **The package runs on GeometricIntegratorsBase 0.8, and SimpleSolvers is no longer a
   dependency.** The bounds are `GeometricIntegratorsBase = "0.8"`, `GeometricSolutions = "0.7.4"`,
@@ -160,7 +168,7 @@ keeping.
     family in `Float64` and `Float32`. A test that passes its own options keeps them.
   - `scripts/Project.toml` loses SimpleSolvers too, and bounds GeometricIntegratorsBase by `"0.8"`
     and GeometricSolutions by `"0.7.4"`. Its `ForwardDiff` bound is the package's, `"1.4"`, not
-    `"0.10, 1"`. Its `SimpleSplines` bound is the package's, `"0.9"`,
+    `"0.10, 1"`. Its `SimpleSplines` bound is the package's, `"0.4, 0.5, 0.6"`,
     not the `"0.3.5, 0.4, 0.5"` it repeated: 0.3.5 lacks `evaluate!`, which the package needs, and
     the scripts environment includes the package by path, so the package's bound already decided
     the resolution. It lists GeometricSolvers as a dependency, bounded by
