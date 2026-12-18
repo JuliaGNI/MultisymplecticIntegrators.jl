@@ -1210,16 +1210,19 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: 2026-12-14
 
-### K147 · The residual of a method of lines allocates at every quadrature node in every gradient pass.
+### K147 · `NestedSymbolicAnsatz` `residual!` still allocates per quadrature node inside upstream chain and symbolic-kernel evaluations.
 
-- location: `src/core/method_of_lines.jl` `@inline function node_state(`
-- evidence: each evaluation of a node allocates the chain's input (`[x]` or the periodic
-  features), the three `u`, `v` and `w` comprehensions of `node_state` and the chain's output, and
-  the gradient of the action runs one pass per parameter. The minimum of 5 warm calls of
-  `residual!` on the kink, 2 parameters, in a fresh process with `--check-bounds=auto` (Julia
-  1.13.5): 154 880 B at 96 nodes and 615 680 B at 384 nodes, linear in the node count. No
-  `@allocated` assertion covers this path.
-- kind: found late
+- location: `src/core/method_of_lines.jl` `@inline function _node_state(::Val{D}, a::ForwardDiffNestedAnsatz,`
+- evidence: chunked `ForwardDiff` differentiation, cached `SpatialEmbeddings`, and tuple-based
+  `_node_state` eliminate all package-side per-node allocations (`MovingAtomAnsatz` `residual!`
+  allocates 0 B at both 96 and 384 nodes). The remaining per-node allocations on
+  `NestedSymbolicAnsatz` come from out-of-place `AbstractNeuralNetworks.Chain` layer evaluations
+  (`a.chain(x_buf, ps)`) and `SymbolicNeuralNetworks` `build_flat_function` kernels
+  (`a.kernels.value`, `slope`, `gradient`), which allocate fresh output arrays on each node call.
+  Warm `residual!` on the 2-parameter kink (`--check-bounds=auto`, Julia 1.13.5): 49 760 B at 96
+  nodes and 197 216 B at 384 nodes (512 B/node) for `:forwarddiff`, and 80 096 B at 96 nodes and
+  319 712 B at 384 nodes (832 B/node) for `:symbolic`.
+- kind: upstream
 - found: 2026-12-14
 
 ### K150 · The accuracy tolerances of the method-of-lines tests are set from measured values, not derived from their error sources.
