@@ -284,19 +284,99 @@ function yoshida4_periodic_2d(u0::AbstractMatrix{<:Real}, v0::AbstractMatrix{<:R
     return (; t = ts, x, y, dx, dy, u = us, v = vs, ux = uxs, uy = uys)
 end
 
+"""
+    yoshida4_dirichlet_2d(u0_int, v0_int, xspan, yspan, timespan, dt;
+                          c = 1.0, m = 0.0, β = 0.0, trap = (0.0, 0.0), save_every = 1)
+
+Fourth-order symmetric symplectic Yoshida-4 2D DST-I spectral reference integrator for
+`u_tt = c² Δu - V(x, y) u - β u³` with homogeneous Dirichlet boundary conditions on
+`xspan × yspan` and optional separable harmonic trap
+`V(x, y) = m² + Σ_μ (ω_μ² (x_μ - x̄_μ)² - c ω_μ)` matching
+`SeparableLagrangianPDEProblem(; x_boundary = Dirichlet(), trap)`. Operates on the
+`Nx × Ny` interior sine grid and returns `(; t, x, y, dx, dy, u, v)`.
+"""
+function yoshida4_dirichlet_2d(u0_int::AbstractMatrix{<:Real},
+        v0_int::AbstractMatrix{<:Real}, xspan::Tuple{Real, Real},
+        yspan::Tuple{Real, Real}, timespan::Tuple{Real, Real}, dt::Real;
+        c::Real = 1.0, m::Real = 0.0, β::Real = 0.0,
+        trap::Tuple{Real, Real} = (0.0, 0.0), save_every::Integer = 1)
+    Nx, Ny = size(u0_int)
+    size(v0_int) == (Nx, Ny) ||
+        throw(DimensionMismatch("u0_int and v0_int must share size"))
+    x_int, dx, _ = dirichlet_sine_grid(Nx, xspan)
+    y_int, dy, _ = dirichlet_sine_grid(Ny, yspan)
+    _, D2x = dirichlet_sine_diff_matrices(Nx, xspan)
+    _, D2y = dirichlet_sine_diff_matrices(Ny, yspan)
+    D2yT = Matrix{Float64}(transpose(D2y))
+
+    cf = Float64(c)
+    c2 = cf^2
+    m2 = Float64(m)^2
+    βf = Float64(β)
+    cx = 0.5 * (Float64(xspan[1]) + Float64(xspan[2]))
+    cy = 0.5 * (Float64(yspan[1]) + Float64(yspan[2]))
+    ωx, ωy = Float64(trap[1]), Float64(trap[2])
+    V = [m2 + ωx^2 * (xi - cx)^2 - cf * ωx + ωy^2 * (yj - cy)^2 - cf * ωy
+         for xi in x_int, yj in y_int]
+
+    t0, t1 = Float64(timespan[1]), Float64(timespan[2])
+    h = Float64(dt)
+    nsteps = round(Int, (t1 - t0) / h)
+    nsteps ≥ 0 ||
+        throw(ArgumentError("dt = $dt points away from the end of timespan $timespan"))
+    isapprox(t0 + nsteps * h, t1; atol = 1e-12 * max(1.0, abs(t1 - t0))) ||
+        throw(ArgumentError("timespan $timespan is not an integer multiple of dt = $dt"))
+    save_every ≥ 1 || throw(ArgumentError("save_every must be ≥ 1"))
+
+    u = Matrix{Float64}(u0_int)
+    v = Matrix{Float64}(v0_int)
+    a = zeros(Float64, Nx, Ny)
+    tmp1 = zeros(Float64, Nx, Ny)
+    tmp2 = zeros(Float64, Nx, Ny)
+
+    function force!(out, state)
+        mul!(tmp1, D2x, state)
+        mul!(tmp2, state, D2yT)
+        @. out = c2 * (tmp1 + tmp2) - V * state - βf * state^3
+        return nothing
+    end
+    force!(a, u)
+
+    ts = Float64[t0]
+    us = Matrix{Float64}[copy(u)]
+    vs = Matrix{Float64}[copy(v)]
+
+    for step in 1:nsteps
+        for wj in _YOSHIDA4_WEIGHTS
+            τ = wj * h
+            @. v += 0.5 * τ * a
+            @. u += τ * v
+            force!(a, u)
+            @. v += 0.5 * τ * a
+        end
+        if step % save_every == 0 || step == nsteps
+            push!(ts, t0 + step * h)
+            push!(us, copy(u))
+            push!(vs, copy(v))
+        end
+    end
+    return (; t = ts, x = x_int, y = y_int, dx, dy, u = us, v = vs)
+end
+
 # ---- Self-check against exact solutions + failing negative control -----------
 
 """
     selfcheck_spectral_oracles()
 
-Verify the 1D periodic, 1D Dirichlet, and 2D periodic Yoshida-4 spectral oracles against
-closed-form solutions and a failing wrong-sign negative control.
+Verify the 1D periodic, 1D Dirichlet, 2D periodic, and 2D Dirichlet Yoshida-4 spectral
+oracles against closed-form solutions and failing negative controls.
 
 Each closed-form solution is a single mode that the grid resolves exactly, so the spatial
 error is at round-off and the error checked is the time-step error `C h⁴` of Yoshida-4. Its
-bound sits above the error measured at `h` (Julia 1.13.5): `5.6e-10` periodic, `1.0e-8`
-Dirichlet, `7.4e-8` 2D. Halving `h` divides a fourth-order error by `2⁴ = 16`; the band
-`16 ± 0.5` admits the higher-order terms, which moved the measured ratio by at most `1.1e-3`.
+bound sits above the error measured at `h` (Julia 1.13.5): `5.6e-10` 1D periodic, `1.0e-8`
+1D Dirichlet, `7.4e-8` 2D periodic, `3.3e-8` 2D Dirichlet. Halving `h` divides a
+fourth-order error by `2⁴ = 16`; the band `16 ± 0.5` admits the higher-order terms, which
+moved the measured ratio by at most `1.1e-3`.
 """
 function selfcheck_spectral_oracles()
     @testset "Spectral Yoshida-4 oracles" begin
@@ -367,6 +447,26 @@ function selfcheck_spectral_oracles()
         err_2f = maximum(abs, ref_2df.u[end] .- u_ex_2d)
         @test err_2c < 1e-7
         @test 15.5 < err_2c / err_2f < 16.5
+
+        # 4. 2D Dirichlet linear Klein–Gordon standing mode + trapped negative control
+        xd2, _, _ = dirichlet_sine_grid(15, (0.0, 1.0))
+        yd2, _, _ = dirichlet_sine_grid(15, (0.0, 1.0))
+        ωd2 = sqrt(c2^2 * (π^2 + π^2) + m2^2)
+        u0_d2 = [sin(π * xi) * sin(π * yj) for xi in xd2, yj in yd2]
+        v0_d2 = zeros(Float64, 15, 15)
+        ref_d2 = yoshida4_dirichlet_2d(u0_d2, v0_d2, (0.0, 1.0), (0.0, 1.0), (0.0, 1.0),
+            0.01; c = c2, m = m2, β = 0.0)
+        ref_d2f = yoshida4_dirichlet_2d(u0_d2, v0_d2, (0.0, 1.0), (0.0, 1.0), (0.0, 1.0),
+            0.005; c = c2, m = m2, β = 0.0)
+        u_ex_d2 = cos(ωd2 * 1.0) .* u0_d2
+        err_d2c = maximum(abs, ref_d2.u[end] .- u_ex_d2)
+        err_d2f = maximum(abs, ref_d2f.u[end] .- u_ex_d2)
+        @test err_d2c < 1e-7
+        @test 15.5 < err_d2c / err_d2f < 16.5
+        # Negative control: adding a harmonic trap must move the solution by O(1)
+        ref_d2_trap = yoshida4_dirichlet_2d(u0_d2, v0_d2, (0.0, 1.0), (0.0, 1.0),
+            (0.0, 1.0), 0.01; c = c2, m = m2, β = 0.0, trap = (0.0, 4.0))
+        @test maximum(abs, ref_d2_trap.u[end] .- u_ex_d2) > 0.1
     end
     return nothing
 end
