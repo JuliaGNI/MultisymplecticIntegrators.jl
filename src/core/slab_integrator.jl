@@ -10,9 +10,8 @@ a method in the place of the ansatz or a target in the place of the guess, is re
 method is built.
 
 One step of the integrator solves one slab. The unknown of a [`TensorBSplineAnsatz`](@ref) is its
-coefficient array, `(Nt, Nx)` per component, the unknown of a [`SymbolicAnsatz`](@ref) the
-parameter vector of its expression, and the unknown of a [`NetworkAnsatz`](@ref) the free part of
-its parameter vector. For the coefficient array, a coupling that fixes the bottom
+coefficient array, `(Nt, Nx)` per component, and the unknown of a [`SymbolicAnsatz`](@ref) the
+parameter vector of its expression. For the coefficient array, a coupling that fixes the bottom
 row of the time direction supplies it as a datum — the initial condition at the first step and the
 previous slab's top row after it — and the remaining `Nt - 1` rows are determined by the interior
 weak Euler–Lagrange form of the slab, tested against the basis functions that vanish at the top of
@@ -24,29 +23,21 @@ The unknown count is the coupling's: the free rows of each space function and ea
 the coupling's own unknowns behind them. A [`CoefficientRestriction`](@ref) fixes the bottom row, so
 it leaves `(Nt - 1) * Nx * D` free coefficients; a weak-multiplier coupling imposes the initial
 condition with multipliers of its own, so all `Nt` rows are free and the multipliers follow them.
-A symbolic ansatz has no rows, and neither has a network: their parameters are their free
-unknowns, and [`WeakInitialAndBoundaryConditions`](@ref), the one coupling either takes, puts its
-multipliers after them. A step is a nonlinear system of
+A symbolic ansatz has no rows: its parameters are its free unknowns, and
+[`WeakInitialAndBoundaryConditions`](@ref), the one coupling it takes, puts its multipliers after
+them. A step is a nonlinear system of
 [`total_free_coefficients`](@ref)`(method, problem)` equations, which the [`default_solver`](@ref),
 GeometricSolvers' `Newton` with the dogleg trust region of `GeometricSolvers.DogLeg`, solves: with
 an LU as its linear solve for a tensor B-spline ansatz, and with the truncated SVD, cut at
-`√eps(T)`, for a symbolic or a network ansatz. With
+`√eps(T)`, for a symbolic ansatz. With
 `linear_solver = true`, for an ansatz whose step is affine in its unknowns and a linear density, one
-linear solve replaces Newton's iterations: the step's equations are the slab's weak-form rows — a
-network's interior weak form beside the coupling's weak initial and boundary rows — with the
-Jacobian of the whole system, and a solution is read from zero and then refined once with the same
-factorisation, two solves in all and no iterate. The Jacobian is taken at zero by
+linear solve replaces Newton's iterations: the step's equations are the slab's weak-form rows, with
+the Jacobian of the whole system, and a solution is read from zero and then refined once with the
+same factorisation, two solves in all and no iterate. The Jacobian is taken at zero by
 [`jacobian_of`](@ref), and factorised in a `GeometricSolvers.LinearSolver` of the linear method
-that [`direct_method`](@ref) gives the ansatz — LU for a tensor B-spline ansatz, the SVD at
-GeometricSolvers' default cut for a network — whatever the nonlinear solver, at the run's first
-step and again at each step whose guess has moved the parameters the step holds fixed, because the
-Jacobian depends on them: for a `:last_layer` network those are the hidden parameters before its
-free output weights, of which the cache keeps a copy and compares it exactly. The Jacobian of such
-a step is a saddle point whose constraint rows reach only the free output weights of a
-`:last_layer` network, so it can be rank deficient, and the SVD of a network solves it by its
-truncated minimum-norm step. That step leaves a residual of at most `8.6e-4` of the initial one in
-`Float32` and `1.3e-14` in `Float64` over three steps of `LinearTransport` at `S = 20` and `D = 2`,
-and the solver's default tolerances record each of those steps as converged. A singular or
+that [`direct_method`](@ref) gives the ansatz — LU for a tensor B-spline ansatz — whatever the
+nonlinear solver, at the run's first step, and every later step of the run reuses that
+factorisation. A singular or
 non-finite factorisation gives a solution of `NaN`s, which ends the run with the warning of
 [`integrate`](@ref). The iterate
 count, the residual, the initial residual and the convergence of every step are recorded in the
@@ -108,8 +99,8 @@ initial_guess(method::SpaceTimeGalerkin) = method.initial_guess
 
 The nonlinear solver of a slab: GeometricSolvers' `Newton`, globalised by the dogleg trust region
 of `GeometricSolvers.DogLeg`, with the LU of `GeometricSolvers.LUFactorization` as its linear solve
-for a tensor B-spline ansatz. The symbolic, the network, the fixed-boundary and the co-moving
-spline families give it a truncated SVD instead.
+for a tensor B-spline ansatz. The symbolic, the fixed-boundary and the co-moving spline families
+give it a truncated SVD instead.
 """
 function default_solver(::SpaceTimeGalerkin)
     return GeometricSolvers.Newton(; linsolve = GeometricSolvers.LUFactorization(),
@@ -168,10 +159,33 @@ function with_linsolve(::GeometricSolvers.Newton, linsolve)
                         "GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization())"))
 end
 
-"""The `Newton` with its linear solve replaced by `linsolve`, and every other field kept."""
-function rebuild_newton(m::GeometricSolvers.Newton, linsolve)
-    return GeometricSolvers.Newton(linsolve, m.globalization, m.jacobian, m.refinement,
+"""The `Newton` with its linear solve and optional Jacobian replaced, and every other field kept."""
+function rebuild_newton(m::GeometricSolvers.Newton, linsolve, jacobian = m.jacobian)
+    return GeometricSolvers.Newton(linsolve, m.globalization, jacobian, m.refinement,
         m.regularization, m.reuse, m.best, m.keep_factor, m.update)
+end
+
+# Attach colored sparse AD for methods with a structural sparsity pattern when the caller leaves
+# `newton.jacobian === nothing`, and upgrade a `Float64` `LUFactorization()`, the default's or the
+# caller's, to `UMFPACKFactorization()` where `GeometricSolvers` accepts a sparse factor without
+# dense fallback.
+function with_sparse_solver(newton::GeometricSolvers.Newton, method::SpaceTimeMethod,
+        caches::CacheDict, linear_solver_method, ::Type{T}) where {T}
+    newton.jacobian === nothing || return newton
+    P = slab_sparsity_pattern(method, caches)
+    P === nothing && return newton
+    jac = AutoSparse(AutoForwardDiff();
+        sparsity_detector = KnownJacobianSparsityDetector(P),
+        coloring_algorithm = GreedyColoringAlgorithm())
+    linsolve = if T === Float64 && linear_solver_method === nothing &&
+                  newton.linsolve isa GeometricSolvers.LUFactorization{Nothing} &&
+                  iszero(newton.regularization) &&
+                  !(newton.globalization isa GeometricSolvers.LevenbergMarquardt)
+        GeometricSolvers.UMFPACKFactorization()
+    else
+        newton.linsolve
+    end
+    return rebuild_newton(newton, linsolve, jac)
 end
 
 """
@@ -181,11 +195,18 @@ end
 The solver of a slab or of the box scheme for a GeometricSolvers `Newton`: the caller's
 `linear_solver_method`, a `GeometricSolvers.LinearMethod`, replaces the method's `linsolve` first,
 and an `SVDFactorization` with no cut of its own then takes the method's [`newton_cut`](@ref) at
-the element type of the unknowns. The other options reach the solver as they are: the family's
-own `initsolver` for a GeometricSolvers method where it has one, GeometricIntegratorsBase's
-otherwise. A problem for which the method has no cache reaches that `initsolver` with the
-caller's method, which raises the ecosystem's `ArgumentError`. `p` is the prototype of the
-parameters of a step, which the solver is typed by.
+the element type of the unknowns. When `jacobian === nothing` and [`slab_sparsity_pattern`](@ref)
+supplies a structural `SparseMatrixCSC{Bool, Int}`, colored forward-mode AD (`AutoSparse`) is
+attached, and a `Float64` `LUFactorization()` is upgraded to `UMFPACKFactorization()`, whether it
+is the default's or the caller's (`LUFactorization()` on `Float32` and `BigFloat` keeps pivoted
+dense LU with colored sparse AD). A `linear_solver_method`, an `SVDFactorization()`, a nonzero
+`regularization` and a `LevenbergMarquardt` globalization are kept. A caller who sets the
+`jacobian` of the `Newton`, such as `AutoForwardDiff()`, keeps the dense Jacobian and the dense LU.
+The other options reach the solver as they are: the family's own `initsolver` for a
+GeometricSolvers method where it has one, GeometricIntegratorsBase's otherwise. A problem for which
+the method has no cache reaches that `initsolver` with the caller's method, which raises the
+ecosystem's `ArgumentError`. `p` is the prototype of the parameters of a step, which the solver is
+typed by.
 
 The direct linear solve of `linear_solver = true` keeps this solver too, and reads only the
 tolerances of its options.
@@ -193,9 +214,14 @@ tolerances of its options.
 function initsolver(solvermethod::GeometricSolvers.Newton, method::SpaceTimeMethod,
         caches::CacheDict, p; linear_solver_method = nothing, kwargs...)
     x = nlsolution(caches)
-    newton = ismissing(x) ? solvermethod :
-             with_cut(with_linsolve(solvermethod, linear_solver_method),
-        newton_cut(method, real(eltype(x))))
+    newton = if ismissing(x)
+        solvermethod
+    else
+        T = eltype(x)
+        cut_newton = with_cut(with_linsolve(solvermethod, linear_solver_method),
+            newton_cut(method, real(T)))
+        with_sparse_solver(cut_newton, method, caches, linear_solver_method, T)
+    end
     return invoke(initsolver,
         Tuple{GeometricSolvers.NonlinearMethod, typeof(method), CacheDict, Any},
         newton, method, caches, p; kwargs...)
@@ -370,8 +396,8 @@ the cache of the problem's element type into the cache the solver works in, wher
 evaluates at another element type.
 
 An ansatz whose every unknown is a row of the solver's vector keeps nothing here, and the default
-does nothing; a network in `:last_layer` mode frees its output weights alone and leaves its hidden
-layer in the block, which the block of another element type does not inherit.
+does nothing; a fixed-boundary network in `:last_layer` mode frees its output weights alone and
+leaves its hidden layers in the block, which the block of another element type does not inherit.
 """
 copy_ansatz_data!(cache_data, data) = nothing
 
@@ -379,10 +405,7 @@ copy_ansatz_data!(cache_data, data) = nothing
     has_affine_step(ansatz)
 
 Whether the ansatz's step is affine in its unknowns, which the direct linear solve
-(`linear_solver = true`) needs. An ansatz linear in its coefficients has one; a
-[`NetworkAnsatz`](@ref) has one in `:last_layer` mode alone, whose free output weights enter the
-step affinely while its hidden layer is data, and not in `:all` mode, where Newton determines every
-layer.
+(`linear_solver = true`) needs. An ansatz linear in its coefficients has one.
 """
 has_affine_step(a) = is_linear_in_coefficients(a)
 
@@ -588,9 +611,7 @@ The slab cache at element type `ST`, and at the problem's own element type.
 The ecosystem's accessor takes the element type as a value, which the compiler cannot specialise on,
 so the type assertion of the cache dictionary rebuilds the cache's type at every lookup. These two
 methods take it as a type parameter, which lets that assertion fold away. The lookup then adds no
-allocation to one slab's residual evaluation, except for a [`NetworkAnsatz`](@ref): the type of its
-block names the type of a parameter set, which `ansatz_data_type` builds to read that type, and the
-compiler keeps the build in every lookup. The transform of [`HardConstraintLifting`](@ref)
+allocation to one slab's residual evaluation. The transform of [`HardConstraintLifting`](@ref)
 allocates on its own: it calls the problem's boundary function at every time node of the slab, and
 it builds its scratch arrays for a coefficient ansatz at every call.
 """
@@ -637,8 +658,8 @@ end
     factorisations(int::GeometricIntegrator)
 
 The number of Jacobian factorisations computed by the direct linear solver since the last `reset!`
-of the cache, which is one per run whose guess leaves the parameters the step holds fixed unchanged,
-and one more at every step whose guess has moved them.
+of the cache, which is one per run: the factorisation of the run's first step serves every later
+step.
 """
 factorisations(c::SpaceTimeGalerkinCache) = c.factorisations
 function factorisations(int::GeometricIntegrator{
@@ -834,6 +855,19 @@ function step_bound(x::AbstractVector{T}, sol, params, int) where {T}
 end
 
 """
+    step_residual_and_bound(x, sol, params, int) -> (r₀, β)
+
+The initial residual norm `r₀ = ‖F(x)‖₂` and round-off bound `β` at the step's guess `x`. When
+[`roundoff_bounded`](@ref) holds, both come from one `RunningError{T}` residual evaluation via
+[`roundoff_residual_and_bound`](@ref); otherwise `r₀` comes from [`guess_residual`](@ref) and `β`
+is `zero(T)`.
+"""
+function step_residual_and_bound(x::AbstractVector{T}, sol, params, int) where {T}
+    roundoff_bounded(int) && return roundoff_residual_and_bound(x, sol, params, int)
+    return (guess_residual(x, sol, params, int), zero(T))
+end
+
+"""
     roundoff_bounded(int)
 
 Whether the steps of `int` converge at their round-off bound: its method
@@ -1020,12 +1054,10 @@ function integrate_step!(sol, history, params,
     m = method(int)
     slab_bottom!(c, c.coupling, problem(int), ansatz(m), sol)
     initial_guess!(sol, history, params, int)
-    β = step_bound(nlsolution(int), sol, params, int)
+    x = nlsolution(int)
+    r₀, β = step_residual_and_bound(x, sol, params, int)
     if m.linear_solver
-        x = nlsolution(int)
         options = solver(int).options
-        residual!(c.linear_rhs, x, sol, params, int)
-        r₀ = norm(c.linear_rhs)
         held = held_parameters(c.ansatz)
         if c.factorisations == 0 || held != c.linear_held
             J = jacobian_of((b, z) -> residual!(b, z, sol, params, int), c.linear_zero,
@@ -1053,8 +1085,6 @@ function integrate_step!(sol, history, params,
         _finish_update!(sol, c, x, ansatz(m), problem(int))
         return direct_status(last(c.converged), rfₐ, eltype(c.residuals))
     end
-    x = nlsolution(int)
-    r₀ = guess_residual(x, sol, params, int)
     status = solve_bounded!(int, sol, params, β)
     ends_run(status) && return status
     rf = step_residual(solver(int).prob, status, x, sol, params, int)
@@ -1079,7 +1109,7 @@ nunknowns(ansatz::TensorBSplineAnsatz, coupling, problem) =
 
 with the coupling that leaves the free rows and the problem that fixes the component count in scope.
 An ansatz that keeps its unknowns as a parameter vector declares its own count instead; a
-[`NetworkAnsatz`](@ref) has one per parameter its mode frees.
+[`FixedBoundaryNetwork`](@ref) has one per parameter its mode frees.
 """
 function nunknowns(ansatz::TensorBSplineAnsatz, coupling::SlabCoupling,
         problem::LagrangianPDEProblem)

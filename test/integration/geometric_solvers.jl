@@ -208,27 +208,24 @@ end
 @variables t x p[1:3]
 
 """
-The five families on `wave(T)`, each with its default solver: the B-spline slab, the box scheme,
-a symbolic slab, a `:last_layer` network slab and a fixed-boundary network slab.
+The four families on `wave(T)`, each with its default solver: the B-spline slab, the box scheme,
+a symbolic slab and a fixed-boundary network slab.
 """
 function families(::Type{T}) where {T}
     span = (zero(T), one(T))
     symbolic = SymbolicAnsatz(p[1] * sin(p[2] * x - p[3] * t), t, x, p;
         xspan = span, start = T[1, 1, 1])
-    network = NetworkAnsatz(S = 10, D = 1, mode = :last_layer, xspan = span, degree = 3,
-        ncells = (2, 5))
     fixed = FixedBoundaryNetwork(Sx = 8, St = 10, bubble_form = :abg, mode = :all,
         xspan = span, nq = (6, 4), ncells = 3, D = 1)
     return (bspline = bspline(T), box = BoxScheme(),
         symbolic = SpaceTimeGalerkin(symbolic, WeakInitialAndBoundaryConditions()),
-        network = SpaceTimeGalerkin(network, WeakInitialAndBoundaryConditions()),
         fixed = SpaceTimeGalerkin(fixed, FixedBoundary()))
 end
 
 # The linear solve of a family's step: LU where the Jacobian is square and of full rank, the SVD
 # where it is a saddle point that can be rank deficient.
 const LU_FAMILIES = (:bspline, :box)
-const SVD_FAMILIES = (:symbolic, :network, :fixed)
+const SVD_FAMILIES = (:symbolic, :fixed)
 
 @testset "the default solver of each family" begin
     methods = families(Float64)
@@ -249,14 +246,15 @@ end
 
 @testset "the solver each family builds, $T" for T in (Float32, Float64)
     cut = (bspline = nothing, box = nothing, symbolic = sqrt(eps(T)),
-        network = sqrt(eps(T)), fixed = MultisymplecticIntegrators.fixed_boundary_qr_cut(T))
-    cap = (bspline = 100, box = 100, symbolic = 100, network = 100, fixed = 300)
+        fixed = MultisymplecticIntegrators.fixed_boundary_qr_cut(T))
+    cap = (bspline = 100, box = 100, symbolic = 100, fixed = 300)
     for (family, method) in pairs(families(T))
         s = solver(GeometricIntegrator(wave(T), method))
         @test s.method isa GS.Newton
         @test s.method.globalization isa GS.DogLeg
         if family in LU_FAMILIES
-            @test s.method.linsolve isa GS.LUFactorization
+            expected_ls = T === Float64 ? GS.UMFPACKFactorization : GS.LUFactorization
+            @test s.method.linsolve isa expected_ls
         else
             @test s.method.linsolve isa GS.SVDFactorization
             @test s.method.linsolve.rtol == cut[family]
@@ -345,7 +343,7 @@ end
 end
 
 @testset "a problem that a family has no cache for, $family" for family in (
-    :bspline, :box, :symbolic, :network, :fixed)
+    :bspline, :box, :symbolic, :fixed)
     # the refusal of the ecosystem's solver, on the default and on a caller's Newton
     ode = GeometricEquations.ODEProblem((v, t, x, params) -> (v .= x),
         (0.0, 1.0), 0.1, [1.0])
@@ -365,6 +363,7 @@ end
             x_boundary = Dirichlet()),
         CoefficientRestriction())
     @test integrate(problem, method).stats.converged == [true]
+    @test integrate(problem, BoxScheme()).stats.converged == [true]
 end
 
 @testset "linear_solver_method with a GeometricSolvers method other than Newton" begin

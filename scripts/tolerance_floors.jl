@@ -12,9 +12,7 @@
 # keys of `CASES` below.
 #
 # The round-off families (`tbs-*`, `sym-*`, `box-*`, `direct-*` and `fb-*`) converge at their
-# round-off bound; the network ansatz (`net-*`) has none, and solves at `f_abstol = 8 eps(T)` and
-# `f_reltol = √eps(T)`, the default of every other space-time method; its steps do not converge
-# (K38, K39 in `KNOWN_ISSUES.md`). The measured ratios are in the docstring of `default_options`.
+# round-off bound. The measured ratios are in the docstring of `default_options`.
 using MultisymplecticIntegrators, GeometricIntegratorsBase, Symbolics, SimpleSplines
 using Logging, Printf
 
@@ -91,14 +89,6 @@ function travelling_vector(T)
     return problem, SpaceTimeGalerkin(ansatz, WeakInitialAndBoundaryConditions())
 end
 
-function network(T; S = 10, mode = :all)
-    SpaceTimeGalerkin(
-        NetworkAnsatz(S = S, D = 1, mode = mode, xspan = (zero(T), one(T)), degree = 3,
-            ncells = (2, 5)),
-        WeakInitialAndBoundaryConditions();
-        initial_guess = FitTo(InitialCondition(); method = OrthogonalGreedy()))
-end
-
 function fb(T, problem)
     SpaceTimeGalerkin(
         FixedBoundaryNetwork(
@@ -130,8 +120,6 @@ const CASES = Dict(
             SpaceTimeGalerkin(tbs(T), CoefficientRestriction())),
     "sym-travelling" => travelling,
     "sym-vector" => travelling_vector,
-    "net-all" => T -> (wave_p(T), network(T)),
-    "net-lastlayer" => T -> (wave_p(T), network(T; S = 20, mode = :last_layer)),
     "box-wave" => T -> box(T, Wave.problem),
     "box-vectorwave" => T -> box(T, VectorWave.problem),
     "box-sinegordon" => T -> box(T, SineGordon.problem),

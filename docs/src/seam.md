@@ -35,11 +35,7 @@ array, its weak form, the top row of the last slab, the tables of the slab's qua
 space basis at the output grid and at the trace nodes. For a [`SymbolicAnsatz`](@ref) the block is
 a [`SymbolicSlab`](@ref): the parameter vector, its weak form, the field and its parameter
 Jacobians at the nodes and on the four edges of the slab, the tables of the slab's quadrature, and
-the trace basis' space basis at the output grid and at the trace nodes. For a
-[`NetworkAnsatz`](@ref) the block is a [`NetworkSlab`](@ref): the parameter vector, its weak form,
-the field and its parameter derivative at the nodes of the ansatz's own rule and on the four edges
-of the slab, the tables of that rule and of the trace basis', and the scratch of one point
-evaluation.
+the trace basis' space basis at the output grid and at the trace nodes.
 
 The core calls these functions of the ansatz, each on its block:
 

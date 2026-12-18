@@ -76,8 +76,7 @@ if !@isdefined(FixedBoundaryData)
     no `(θ, s, ρ)` writes; both forms of the bubble therefore start from the same atoms, and the
     units are read in the form's own coordinates. The selection takes, at every step, the atom whose
     correlation with the target's remainder is largest in absolute value over the atoms and the
-    components, as the greedy fit of a network does, and its output weights are the least-squares
-    solution on the atoms taken so far.
+    components, and its output weights are the least-squares solution on the atoms taken so far.
     """
     struct BubbleGreedy{R <: Tuple{Vararg{Real, 2}}} <: SlabFitMethod
         nα::Int
@@ -1037,15 +1036,6 @@ else
 
     function fit!(w::AbstractVector, method::SlabFitMethod, ansatz::FixedBoundaryNetwork,
             sample, c::SpaceTimeGalerkinCache)
-        throw(ArgumentError(
-            "a FixedBoundaryNetwork is fitted by BubbleGreedy, got $(nameof(typeof(method)))"))
-    end
-
-    # A PINN fit and a fixed-boundary network belong to no pair: the network is fitted by
-    # BubbleGreedy. The refusal above takes the ansatz, `PINNTraining`'s takes the method, and this
-    # call gives both, so it needs the intersection.
-    function fit!(w::AbstractVector, method::PINNTraining, a::FixedBoundaryNetwork, sample,
-            c::SpaceTimeGalerkinCache)
         throw(ArgumentError(
             "a FixedBoundaryNetwork is fitted by BubbleGreedy, got $(nameof(typeof(method)))"))
     end

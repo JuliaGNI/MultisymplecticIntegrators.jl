@@ -4,17 +4,20 @@ using GeometricBase
 using GeometricEquations
 using GeometricIntegratorsBase
 using GeometricSolutions
-using LinearAlgebra: ColumnNorm, Diagonal, I, Symmetric, UpperTriangular, axpy!,
+using LinearAlgebra: Diagonal, I, Symmetric, UpperTriangular, axpy!,
                      bunchkaufman, cholesky, dot, eigen, eigvals, ldiv!, lu,
-                     mul!, norm, qr, qr!, rdiv!, svd!, svdvals!
+                     mul!, norm, qr, svd!, svdvals!
+using LinearAlgebra.LAPACK: gbtrf!, gbtrs!
 using SimpleSplines
 import GeometricSolvers
 import DiffRules: diffrule, diffrules
 import ForwardDiff: Chunk, Dual, GradientConfig, HessianConfig, JacobianConfig, Tag,
                     gradient, gradient!, hessian!, jacobian, partials as dual_partials,
                     value, ≺
-using SparseArrays
-using Random: AbstractRNG, Xoshiro
+using ADTypes: AutoForwardDiff, AutoSparse, KnownJacobianSparsityDetector
+using SparseArrays: SparseMatrixCSC, nonzeros, nzrange, rowvals, sparse
+using SparseMatrixColorings: GreedyColoringAlgorithm
+using Random: Xoshiro
 using SpecialFunctions: erfcinv
 using Symbolics
 
@@ -24,11 +27,11 @@ import SimpleSplines: SplineQuadrature, SpectralOperator, TensorProductBasis,
                       basis, bases, basis_index, basis_integrals, basis_values,
                       breakpoints, degree, mesh, nbasis, ncells, quadrature_nodes,
                       quadrature_weights, l2_projection!, nodes as spline_nodes
-import AbstractNeuralNetworks: Chain, Dense, NeuralNetwork, input_dimension, layers,
-                               output_dimension, parameter_partition, params
+import AbstractNeuralNetworks: Chain, NeuralNetwork, input_dimension, output_dimension,
+                               parameter_partition, params
 import AbstractNeuralNetworks: MishActivation, RationalActivation, SiLUActivation,
                                SinActivation, SnakeActivation, SwishActivation
-import NeuralNetworkParameters: flatten, mapparameters, unflatten
+import NeuralNetworkParameters: flatten, unflatten
 import SymbolicNeuralNetworks: SymbolicNeuralNetwork, Jacobian, derivative,
                                build_flat_function, flat_parameter_gradient
 import GeometricBase: datatype, timetype, arrtype, equtype, timespan, timestep, parameters,
@@ -109,12 +112,9 @@ export LevenbergMarquardt
 include("ansatz/symbolic.jl")
 export SymbolicAnsatz
 
-# the initial guess: the roles first, then the fits a network uses and the ansatz they seed
+# the initial guess: the roles and the fit methods
 include("initial_guess/fit_methods.jl")
 include("initial_guess/guess.jl")
-include("initial_guess/orthogonal_greedy.jl")
-include("initial_guess/trained_hidden_layer.jl")
-export TrainedHiddenLayer, PINNTraining
 
 # The fixed-boundary coupling and the network block refer to each other: the block holds the
 # coupling's fit workspace, and the coupling's methods dispatch on the block. This file is therefore
@@ -122,9 +122,8 @@ export TrainedHiddenLayer, PINNTraining
 # needs, and its second pass, after the network, declares the methods that dispatch on it.
 include("couplings/fixed_boundary.jl")
 
-# the network ansatz, which the coupling's carrier and the guess hooks extend
+# the fixed-boundary network, which the coupling's carrier and the guess hooks extend
 include("ansatz/network.jl")
-export NetworkAnsatz, trace_basis, OrthogonalGreedy
 
 include("couplings/fixed_boundary.jl")
 export FixedBoundaryNetwork, FixedBoundary, BubbleGreedy, Predictor, bubble_atoms,
@@ -216,6 +215,9 @@ export integrate, top_trace, solve_stats
 # the baselines, which the diagnostics report on like any other method
 include("baselines/box_scheme.jl")
 export BoxScheme, box_grid, box_quadrature_weights
+
+# exact structural Jacobian sparsity patterns for sparse AD and sparse direct LU
+include("core/sparsity.jl")
 
 # the method of lines of a nested symbolic chain
 include("ansatz/nested_symbolic.jl")

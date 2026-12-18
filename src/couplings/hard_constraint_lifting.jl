@@ -4,8 +4,7 @@
 The coupling of the hard-constraint formulation: the field of the slab is the ansatz's field
 projected onto the slab's data, plus the data.
 
-The projection is the transfinite one, which vanishes at the two ends of `xspan` and, on a network
-ansatz, on the whole bottom of the slab,
+The projection is the transfinite one, which vanishes at the two ends of `xspan`,
 
 ```math
 P[N] = N - T_1[N] + T_2[N],\\quad
@@ -25,10 +24,9 @@ at the physical time `t = t_0 + h \\hat t`, with `g_a` and `g_b` the problem's `
 two ends and `u_b` the bottom datum. The field of the slab is `P[N] + ℓ`. It meets the side data
 exactly. The bottom datum `u_b` is stored at the space nodes of the ansatz's rule
 (`lifting_datum`): between two nodes `u_b` is the linear blend of their two values, and beyond the
-outer nodes it is the side value. A network ansatz evaluates `N(0, x)` at each point, so its field
-equals that `u_b` on the whole bottom. A tensor B-spline ansatz replaces `N(0, x)` by the same
-linear blend of its bottom samples at the nodes, so its `P[N]` vanishes on the bottom at the nodes
-alone, and its field meets `u_b` there.
+outer nodes it is the side value. A tensor B-spline ansatz replaces `N(0, x)` by the same linear
+blend of its bottom samples at the nodes, so its `P[N]` vanishes on the bottom at the nodes alone,
+and its field meets `u_b` there.
 
 The corner correction is the term `ψ_L(x) * (1 - t̂)` at the left end and `ψ_R(x) * (1 - t̂)` at the
 right. With it `ℓ` interpolates the sides at the slab's start and the bottom along the whole slab;
@@ -45,26 +43,12 @@ first slab and the previous slab's top afterwards, so the coupling reads no exac
 boundary function that does not meet the initial condition at a corner is a warning, once per
 integrator, and never an error.
 
-A [`NetworkAnsatz`](@ref) and a [`TensorBSplineAnsatz`](@ref) are both accepted, and an ansatz of
-any other kind is refused when the integrator is built; the coefficient ansatz takes
-`x_boundary = Dirichlet()`. For a network the transform projects the field's derivative with respect
-to every free parameter together with the field, because the projection is linear in the parameters.
-A coefficient ansatz carries no parameter derivative, and its rows are its own basis functions
-rather than the projected ones: there the transform places the data in the field and the residual is
-a record of what the placement leaves.
-
-The lifting on a [`NetworkAnsatz`](@ref), the TrialNN family, is declined by the method and is kept
-for comparison: it converges on `Wave` only under a variable-projection solve, with the error of the
-unconverged run, and under no solve on a Klein–Gordon layer whose density depends on the position
-(K47 in `KNOWN_ISSUES.md`). The lifting on a [`TensorBSplineAnsatz`](@ref) is not part of that
-decision.
+A [`TensorBSplineAnsatz`](@ref) is accepted, with `x_boundary = Dirichlet()`, and an ansatz of
+any other kind is refused when the integrator is built. A coefficient ansatz carries no parameter
+derivative, and its rows are its own basis functions rather than the projected ones: the transform
+places the data in the field and the residual is a record of what the placement leaves.
 """
 struct HardConstraintLifting <: SlabCoupling end
-
-"""The free rows of a network slab are its free parameters."""
-function free_rows(::HardConstraintLifting, ansatz::NetworkAnsatz)
-    return nfree(ansatz)
-end
 
 """
     free_rows(::HardConstraintLifting, ansatz::SpaceTimeAnsatz)
@@ -92,18 +76,17 @@ end
 
 The block of the lifting: the coupling, the slab's start time `start`, the datum's `u` and its
 space derivative `w` at the nodes of the rule the residual reads, one scratch vector `work`, the
-coefficient-slab reduction buffers (`a`, `b`, `ca_u`, `cb_u`, `cu`, `cw`), empty for a network, and
+coefficient-slab reduction buffers (`a`, `b`, `ca_u`, `cb_u`, `cu`, `cw`), and
 `sides`, the [`SideTable`](@ref) of the slab's side values at `[0; tnodes; 1]` in the problem's
 element type `T`.
 
 `start` is the physical time of the slab's bottom, so that a side value is read at `start + h t̂`,
 and it moves with the slab; the datum's two arrays and the side table move with it too.
 
-`work` is laid out in four parts, the last empty where the ansatz carries no basis of its own:
+`work` is laid out in three parts:
 
-  - the field of the two corners, `(0, a)` and `(0, b)`, as `[u; ∂_t̂u; ∂ₓu]`, `6D` entries;
-  - their derivative with respect to the `nf` free parameters, `6D · nf` entries, entry `(i, k)` of
-    the `k`-th parameter at `6D + (k - 1) · 6D + i`;
+  - `6D + 6D · nf` entries, with `nf` the free rows, that no transform reads or writes (K184 in
+    `KNOWN_ISSUES.md`);
   - the space nodes of the datum, one per row of `bottom_u`;
   - the traces of the basis of a coefficient ansatz at the three boundary parts: the space
     functions at the two ends of `xspan`, `2 · Nx` entries, and the time functions at the slab's
@@ -125,8 +108,7 @@ mutable struct HardConstraintLiftingData{ST, T, C <: SlabCoupling} <: CouplingDa
 end
 
 # The space nodes of the rule the ansatz's field is evaluated on, which is where the bottom datum
-# lives: for a network they are the space nodes of the basis its coupling reads, and for a
-# coefficient ansatz those of its own quadrature.
+# lives: for a coefficient ansatz the space nodes of its own quadrature.
 function lifting_space_nodes(ansatz::SpaceTimeAnsatz)
     return quadrature_nodes(quadratures(quadrature(ansatz))[2])
 end
@@ -139,16 +121,15 @@ end
 # The coupling fixes no row of the coefficient array.
 bottom_datum(::HardConstraintLiftingData) = nothing
 
-# The number of entries the block's scratch holds behind the corners: the datum's nodes, and, for a
-# coefficient ansatz, the traces of its basis at the three boundary parts.
-lifting_tail_count(::NetworkAnsatz, nx::Integer) = nx
+# The number of entries the block's scratch holds behind its unused leading entries: the datum's
+# nodes, and, for a coefficient ansatz, the traces of its basis at the three boundary parts.
 function lifting_tail_count(ansatz::TensorBSplineAnsatz, nx::Integer)
     return nx + 2 * nspace_functions(ansatz) + ntime_functions(ansatz)
 end
 
 # The nodes of the datum, and, for a coefficient ansatz, the traces of its basis at the three
-# boundary parts — everything the transform reads behind the two corners. They lie in the block's
-# scratch from `offset`, the corners' own entries ending where they start.
+# boundary parts — everything the transform reads. They lie in the block's scratch from `offset`,
+# behind its unused leading entries.
 function lifting_nodes!(data, ansatz::SpaceTimeAnsatz, offset::Integer,
         ::Type{ST}) where {ST}
     for (i, node) in enumerate(lifting_space_nodes(ansatz))
@@ -238,7 +219,7 @@ function lifting_corner_check(problem::LagrangianPDEProblem{T}) where {T}
 end
 
 # The sizes of the coefficient-slab reduction buffers `a`, `b` (`Nt × D`), `ca_u`, `cb_u` (`D`) and
-# `cu`, `cw` (`Nx × D`): a coefficient ansatz reduces its coefficients, a network uses none.
+# `cu`, `cw` (`Nx × D`): a coefficient ansatz reduces its coefficients.
 function lifting_reduction_sizes(a::TensorBSplineAnsatz, nx::Integer, D::Integer)
     (ntime_functions(a), nx, D)
 end
@@ -359,8 +340,8 @@ end
 
 Refuse an ansatz the lifting cannot take, and a coefficient basis whose ends are not the data's.
 
-The lifting's transform places the data in the field of a network slab and of a coefficient slab; a
-[`SymbolicAnsatz`](@ref) carries neither, so it is refused. A coefficient slab needs
+The lifting's transform places the data in the field of a coefficient slab; an ansatz of any other
+kind, a [`SymbolicAnsatz`](@ref) for one, carries none, so it is refused. A coefficient slab needs
 `x_boundary = Dirichlet()`: the transform reads the field of the slab's two ends at the time nodes of
 the residual, so a `Free()` space basis — free at the ends, and lifted there — would be lifted at
 the wrong time.
@@ -368,8 +349,6 @@ the wrong time.
 The corner check of the slab's data is not a refusal and is not here: the block's
 [`coupling_data`](@ref) reports it as a warning, which one integrator gives once.
 """
-check_coupling(::LagrangianPDEProblem, ::HardConstraintLifting, ::NetworkAnsatz) = nothing
-
 function check_coupling(::LagrangianPDEProblem, c::HardConstraintLifting,
         ansatz::TensorBSplineAnsatz)
     b = x_boundary(ansatz)
@@ -382,7 +361,7 @@ end
 function check_coupling(::LagrangianPDEProblem, c::HardConstraintLifting,
         ansatz::SpaceTimeAnsatz)
     throw(ArgumentError("$(nameof(typeof(c))) cannot pair with a $(nameof(typeof(ansatz))); it " *
-                        "takes a NetworkAnsatz or a TensorBSplineAnsatz"))
+                        "takes a TensorBSplineAnsatz"))
 end
 
 # A fixed-boundary network takes the FixedBoundary coupling and nothing else; the partner is
@@ -391,174 +370,6 @@ function check_coupling(problem::LagrangianPDEProblem, c::HardConstraintLifting,
         a::FixedBoundaryNetwork)
     throw(ArgumentError(
         "a FixedBoundaryNetwork takes the FixedBoundary coupling, got $(nameof(typeof(c)))"))
-end
-
-# The field and its parameter derivative at the two corners of the slab, `(0, a)` and `(0, b)`, into
-# the block's scratch: the field of the left corner and then of the right one as `[u; ∂_t̂u; ∂ₓu]`,
-# and behind them the derivative with respect to every free parameter of the same two triples.
-function lifting_corners!(data::HardConstraintLiftingData{ST}, block::NetworkSlab{ST},
-        xa, xb) where {ST}
-    a = block.ansatz
-    D, nf = a.D, a.nfree
-    for (corner, point) in ((1, xa), (2, xb))
-        evaluate_at!(block, zero(ST), convert(ST, point))
-        o = (corner - 1) * 3D
-        for i in 1:(3D)
-            data.work[o + i] = block.values[i]
-        end
-        for k in 1:nf
-            p = a.first_free + k - 1
-            base = 6D + (k - 1) * 6D + o
-            for i in 1:(3D)
-                data.work[base + i] = block.gradient[i, p]
-            end
-        end
-    end
-    return nothing
-end
-
-# The side terms of a network slab at the time node `q`, `t̂ = tq`: the projection's value at each
-# end less the side value there, `sides` in the layout of a `bcs_function` result, blended linearly
-# across `xspan`, and the same for the parameter derivative where `project_J`.
-function lifting_network_ends!(
-        u::AbstractArray{ST, 3}, v::AbstractArray{ST, 3}, w::AbstractArray{ST, 3},
-        Ju, Jv, Jw, block::NetworkSlab{ST}, q::Integer, tq, x, xaST::ST, xbST::ST, span::ST,
-        hh::ST, project_J::Bool, sides) where {ST}
-    a = block.ansatz
-    D, nf = a.D, a.nfree
-    oneST = one(ST)
-    for (corner, point) in ((1, xaST), (2, xbST))
-        ψ′ = (corner == 1 ? -oneST : oneST) / span
-        values = corner == 1 ? sides.left : sides.right
-        evaluate_at!(block, tq, point)
-        for d in 1:D
-            δu = block.values[d] - convert(ST, values.u[d])
-            δv = block.values[D + d] / hh - convert(ST, values.v[d])
-            for r in axes(u, 2)
-                xr = convert(ST, x[r])
-                ψ = corner == 1 ? (xbST - xr) / span : (xr - xaST) / span
-                u[q, r, d] -= ψ * δu
-                v[q, r, d] -= ψ * δv
-                w[q, r, d] -= ψ′ * δu
-            end
-        end
-        project_J || continue
-        for k in 1:nf
-            p = a.first_free + k - 1
-            for d in 1:D
-                gu = block.gradient[d, p]
-                gv = block.gradient[D + d, p] / hh
-                for r in axes(u, 2)
-                    xr = convert(ST, x[r])
-                    ψ = corner == 1 ? (xbST - xr) / span : (xr - xaST) / span
-                    Ju[q, r, d, k] -= ψ * gu
-                    Jv[q, r, d, k] -= ψ * gv
-                    Jw[q, r, d, k] -= ψ′ * gu
-                end
-            end
-        end
-    end
-    return nothing
-end
-
-"""
-    transform_field!(u, v, w, data, block::NetworkSlab, t̂, x, h, problem, Ju, Jv, Jw)
-
-The lifting's transform of a network's field: the field, its two derivatives and — where `Ju`, `Jv`
-and `Jw` are this evaluation's — its derivative with respect to every free parameter become `P[N] +
-ℓ` at the nodes `(t̂[q], x[r])`.
-
-The three parameter-derivative arrays default to the block's own, which are the ones the residual's
-evaluation filled. The core also transforms the top of the slab, at one time node and at another set
-of space points; that evaluation writes no parameter derivative, and the block's arrays are left
-alone there because their sizes are the residual's and not the top's.
-
-The transform reads the ansatz's block and never the ansatz object, so it projects the parameters
-the step is solving for: `block.values`, `block.gradient` and the block's surfaces are one
-evaluation of `block.params`. It writes the field arrays alone, so the second call of a step — the
-one in `update!` — compounds nothing of the slab before it into the field.
-"""
-function transform_field!(
-        u::AbstractArray{ST, 3}, v::AbstractArray{ST, 3}, w::AbstractArray{ST, 3},
-        data::HardConstraintLiftingData{ST}, block::NetworkSlab{ST}, t̂, x, h,
-        problem::LagrangianPDEProblem,
-        Ju = block.Ju, Jv = block.Jv, Jw = block.Jw) where {ST}
-    a = block.ansatz
-    D, nf = a.D, a.nfree
-    xa, xb = xspan(a)
-    xaST, xbST = convert(ST, xa), convert(ST, xb)
-    span = convert(ST, xb - xa)
-    hh = convert(ST, h)
-    oneST = one(ST)
-    work = data.work
-    # the parameter derivative is projected where the arrays are this evaluation's own
-    project_J = size(Ju, 1) == size(u, 1) && size(Ju, 2) == size(u, 2)
-    lifting_corners!(data, block, xa, xb)
-    # the datum's nodes, which the block tabulated once and an evaluation off them blends
-    nn = size(data.bottom_u, 1)
-    nodes = view(work, (6D + 6D * nf + 1):(6D + 6D * nf + nn))
-    same_len = length(x) == nn
-    # ---- the bottom: the projection's corner-corrected value at t̂ = 0, and the datum it carries
-    for r in axes(u, 2)
-        xr = convert(ST, x[r])
-        direct = same_len && xr == nodes[r]
-        ψL = (xbST - xr) / span
-        ψR = (xr - xaST) / span
-        evaluate_at!(block, zero(ST), xr)
-        for d in 1:D
-            # the projection's bottom value and its space derivative, corner-corrected
-            bu = block.values[d] - ψL * work[d] - ψR * work[3D + d]
-            bw = block.values[2D + d] + work[d] / span - work[3D + d] / span
-            # and the datum, less the sides' values at the slab's start (row 1 of the side table)
-            ga₀ = convert(ST, data.sides.left_u[1, d])
-            gb₀ = convert(ST, data.sides.right_u[1, d])
-            datum_u = direct ? data.bottom_u[r, d] :
-                      lifting_datum(view(data.bottom_u, :, d), nodes, xr, ga₀, gb₀)
-            datum_w = direct ? data.bottom_w[r, d] :
-                      lifting_datum(
-                view(data.bottom_w, :, d), nodes, xr, zero(ST), zero(ST))
-            uc = bu - datum_u + ψL * ga₀ + ψR * gb₀
-            wc = bw - datum_w - ga₀ / span + gb₀ / span
-            for q in axes(u, 1)
-                φ = oneST - convert(ST, t̂[q])
-                u[q, r, d] -= φ * uc
-                v[q, r, d] += uc / hh
-                w[q, r, d] -= φ * wc
-            end
-            project_J || continue
-            for k in 1:nf
-                p = a.first_free + k - 1
-                o = 6D + (k - 1) * 6D
-                jbu = block.gradient[d, p] - ψL * work[o + d] - ψR * work[o + 3D + d]
-                jbw = block.gradient[2D + d, p] + work[o + d] / span -
-                      work[o + 3D + d] / span
-                for q in axes(u, 1)
-                    φ = oneST - convert(ST, t̂[q])
-                    Ju[q, r, d, k] -= φ * jbu
-                    Jv[q, r, d, k] += jbu / hh
-                    Jw[q, r, d, k] -= φ * jbw
-                end
-            end
-        end
-    end
-    # ---- the two ends: the projection's term there, and the side values the lift puts beside it
-    # off the tabulated times, as where a test evaluates the field at any `t̂`, the sides come from
-    # `bcs_function`
-    for q in axes(u, 1)
-        tq = t̂[q]
-        idx = side_index(data.sides, tq, q)
-        if idx == 0
-            sides = problem.bcs_function(data.start + hh * convert(ST, tq), parameters(problem))
-            lifting_network_ends!(
-                u, v, w, Ju, Jv, Jw, block, q, tq, x, xaST, xbST, span, hh,
-                project_J, sides)
-        else
-            lifting_network_ends!(
-                u, v, w, Ju, Jv, Jw, block, q, tq, x, xaST, xbST, span, hh,
-                project_J, side_row(data.sides, idx))
-        end
-    end
-    return nothing
 end
 
 # The coefficient array reduced at one end of `xspan`: `out[i, d]` is the value of the slab's field

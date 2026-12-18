@@ -1,8 +1,7 @@
-# The entry points of the inference and JET checks: fourteen methods — ten of the eleven pairs of
-# an ansatz and a coupling that the slab integrator accepts, with a network's two modes counted
-# apart, all but the `:last_layer` network under the hard-constraint lifting, the box scheme, the
-# method of lines of a nested symbolic chain with the derivatives of ForwardDiff and with those of
-# SymbolicNeuralNetworks, and the tangent bubble method of the same chain — each
+# The entry points of the inference and JET checks: eleven methods — seven pairs of an ansatz and a
+# coupling that the slab integrator accepts, the box scheme, the method of lines of a nested
+# symbolic chain with the derivatives of ForwardDiff and with those of SymbolicNeuralNetworks, and
+# the tangent bubble method of the same chain — each
 # built as a `GeometricIntegrator` at `T ∈ (Float64, Float32)` and `D ∈ (1, 2)`, unforced and
 # forced. The unforced problem is `Wave.problem` for `D = 1` and `VectorWave.problem` for `D = 2`;
 # the forced one is the manufactured problem of `manufactured.jl`, whose forcing returns a real
@@ -48,12 +47,6 @@ function quality_symbolic(T, D)
         ncells = (2, 4))
 end
 
-function quality_network(T, D, mode)
-    NetworkAnsatz(
-        S = 4, mode = mode, xspan = (zero(T), one(T)), degree = 2, ncells = (2, 4),
-        D = D)
-end
-
 function quality_fixed_boundary(T, D)
     FixedBoundaryNetwork(Sx = 4, St = 4, xspan = (zero(T), one(T)), ncells = 8, D = D)
 end
@@ -75,15 +68,6 @@ const QUALITY_METHODS = [
     "symbolic ansatz, weak initial and boundary conditions" =>
         (T, D) -> SpaceTimeGalerkin(
             quality_symbolic(T, D), WeakInitialAndBoundaryConditions()),
-    "network ansatz :all, weak initial and boundary conditions" =>
-        (T, D) -> SpaceTimeGalerkin(
-            quality_network(T, D, :all), WeakInitialAndBoundaryConditions()),
-    "network ansatz :last_layer, weak initial and boundary conditions" =>
-        (T, D) -> SpaceTimeGalerkin(
-            quality_network(T, D, :last_layer), WeakInitialAndBoundaryConditions()),
-    "network ansatz :all, hard constraint lifting" =>
-        (T, D) -> SpaceTimeGalerkin(
-            quality_network(T, D, :all), HardConstraintLifting()),
     "fixed-boundary network, fixed boundary" =>
         (T, D) -> SpaceTimeGalerkin(
             quality_fixed_boundary(T, D), FixedBoundary()),
