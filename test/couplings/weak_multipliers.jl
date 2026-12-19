@@ -2,10 +2,12 @@ using ForwardDiff
 using GeometricBase
 using GeometricIntegratorsBase
 using GeometricSolutions
+using JET
 using LinearAlgebra: rank, svdvals
 using MultisymplecticIntegrators
 using Random
 using SimpleSplines
+using SparseArrays: SparseMatrixCSC, nnz, nonzeros
 using Symbolics
 using Test
 
@@ -496,8 +498,8 @@ end
 
     @testset "A6a a travelling wave with non-zero boundary values" for T in (Float64, Float32)
         errors = T[]
-        for cells in (5, 10, 20)
-            problem = travelling_wave(T; timestep = T(0.25 / (2 * cells / 5)),
+        for cells in (4, 8, 16)
+            problem = travelling_wave(T; timestep = T(0.25 / (2 * cells ÷ 4)),
                 xstep = one(T) / cells)
             result = integrate(problem,
                 SpaceTimeGalerkin(wave_ansatz(T; ncells = (2, cells), x_boundary = Free()),
@@ -832,5 +834,609 @@ end
         # central differences with the step δ_fd: truncation O(δ_fd²), rounding O(eps/δ_fd)
         @test maximum(abs, J_sym_ad .- J_sym_fd) ≤
               10 * (δ_fd^2 + eps(T) / δ_fd) * maximum(abs, J_sym_ad)
+    end
+
+    @testset "precomputed sparse coupling operators and projected targets" begin
+        allocations(f::F, a...) where {F} = (f(a...); @allocated f(a...))
+        @test fieldcount(M.MultiplierData) ≤ 12
+
+        # 1. Sparsity scaling O(nx) for BSplineMultiplier at nx = 40 and nx = 160
+        nnz_counts = Int[]
+        for (nc_x, xb, coup) in ((38, Free(), WeakInitialAndBoundaryConditions()),
+            (158, Free(), WeakInitialAndBoundaryConditions()),
+            (160, Dirichlet(), WeakInitialCondition()))
+            p_sc = Wave.problem(T = Float64, timespan = (0.0, 0.1), timestep = 0.05,
+                xstep = 1.0 / 16)
+            a_sc = TensorBSplineAnsatz(degree = 2, ncells = (2, nc_x),
+                xspan = (0.0, 1.0), x_boundary = xb)
+            int_sc = GeometricIntegrator(p_sc, SpaceTimeGalerkin(a_sc, coup))
+            w_sc = cache(int_sc).coupling.work
+            @test w_sc.space_coupling isa SparseMatrixCSC{Float64, Int}
+            @test w_sc.time_coupling isa SparseMatrixCSC{Float64, Int}
+            @test w_sc.target_proj isa Matrix{Float64}
+            @test w_sc.boundary_target_proj isa Matrix{Float64}
+            @test w_sc.left_space_idx isa Vector{Int}
+            @test w_sc.right_space_idx isa Vector{Int}
+            nx_sc, nλ_sc = size(w_sc.space_coupling)
+            if nc_x in (38, 158)
+                push!(nnz_counts, nnz(w_sc.space_coupling))
+            end
+            if nx_sc ≥ 158
+                @test nnz(w_sc.space_coupling) / (nx_sc * nλ_sc) < 0.1
+            end
+            if coup isa WeakInitialCondition
+                @test size(w_sc.time_coupling) == (M.ntime_functions(a_sc), 0)
+                @test size(w_sc.boundary_target_proj) == (0, 1)
+            end
+        end
+        # Linear O(nx) scaling (~4x from nx = 40 to nx = 160), far below quadratic (16x)
+        @test nnz_counts[2] / nnz_counts[1] < 4.5
+
+        # 2. Sparse-vs-dense direct quadrature oracle across precisions, bases, couplings, D = 1, 2
+        for T in (Float64, Float32, BigFloat)
+            a_x, b_x = T(0.1), T(0.7)
+            h = T(0.37)
+            for basis_sym in (:bspline, :lagrange),
+                (coup, xb) in ((WeakInitialCondition(; basis = basis_sym), Dirichlet()),
+                    (WeakInitialAndBoundaryConditions(; basis = basis_sym), Free())),
+                D in (1, 2)
+
+                prob = if D == 1
+                    Wave.problem(T = T, timespan = (zero(T), T(0.74)), timestep = h,
+                        xspan = (a_x, b_x), xstep = (b_x - a_x) / 6)
+                else
+                    VectorWave.problem(T = T, timespan = (zero(T), T(0.74)), timestep = h,
+                        xspan = (a_x, b_x), xstep = (b_x - a_x) / 6)
+                end
+                ans = TensorBSplineAnsatz(
+                    degree = T === BigFloat ? (2, 2) : (2, 3),
+                    ncells = T === BigFloat ? (1, 3) : (2, 5),
+                    xspan = (a_x, b_x), x_boundary = xb)
+                int = GeometricIntegrator(prob, SpaceTimeGalerkin(ans, coup))
+                c = cache(int)
+                sol = GeometricSolution(prob)
+                ss = solutionstep(int, sol[0])
+                reset!(ss, timesteps(sol)[1])
+                M.slab_bottom!(c, c.coupling, prob, ans, current(ss))
+
+                rng = Xoshiro(1001 + D)
+                x_vec = T[2 * rand(rng) - 1 for _ in 1:length(nlsolution(c))]
+                b_got = zeros(T, length(x_vec))
+                M.residual!(b_got, x_vec, nothing, parameters(prob), int)
+
+                # Independent dense quadrature oracle for coupling_term! on top of free_residual!
+                b_ref = zeros(T, length(x_vec))
+                nf = M.ntime_functions(ans)
+                nx = M.nspace_functions(ans)
+                nfree = nf * nx * D
+                data = c.coupling
+                w, tr = data.work, data.traces
+                tq, xq = c.ansatz.tabulation.time, c.ansatz.tabulation.space
+                qt, qx = M.nquadrature(tq), M.nquadrature(xq)
+                nλ, nμ = size(data.initial_multiplier, 1), size(data.boundary_basis, 1)
+                M.free_residual!(b_ref, c.ansatz, nf)
+                for d in 1:D
+                    # Bottom multiplier load (+1) and top multiplier load (-1)
+                    for (mult_mat, tvec, sgn) in (
+                        (data.initial_multiplier, tr.bottom_test, one(T)),
+                        (data.top_multiplier, tr.top_test, -one(T)))
+                        load_x = zeros(T, nx)
+                        for r in 1:qx
+                            val = sum(mult_mat[p, d] * data.multiplier_basis[p, r]
+                            for p in 1:nλ)
+                            wz = xq.weight[r] * val
+                            for l in axes(xq.index, 2)
+                                idx = xq.index[r, l]
+                                idx == 0 || (load_x[idx] += wz * xq.value[r, l])
+                            end
+                        end
+                        for j in 1:nx, a_i in 1:nf
+
+                            b_ref[M.free_index(a_i, j, d, nf, nx)] += sgn * load_x[j] *
+                                                                      tvec[a_i]
+                        end
+                    end
+                    # Top trace constraint: ∫ ψ_p (target - u(0, x)) dx
+                    for p in 1:nλ
+                        acc = zero(T)
+                        for r in 1:qx
+                            u_r = zero(T)
+                            for l in axes(xq.index, 2)
+                                idx = xq.index[r, l]
+                                idx == 0 || (u_r += c.ansatz.coeffs[1, idx, d] *
+                                        xq.value[r, l])
+                            end
+                            acc += data.multiplier_basis[p, r] * xq.weight[r] *
+                                   (w.target[r, d] - u_r)
+                        end
+                        b_ref[M.multiplier_index(nfree, D, nλ, nμ, :top, d, p)] = acc
+                    end
+                    if nμ > 0
+                        for (p₀, xvec, sgn, edge, t_off) in (
+                            (0, tr.left_space, one(T), :left, 0),
+                            (nμ, tr.right_space, -one(T), :right, qt))
+                            load_t = zeros(T, nf)
+                            for q in 1:qt
+                                val = sum(data.boundary_multiplier[p₀ + p, d] *
+                                          data.boundary_basis[p, q] for p in 1:nμ)
+                                wz = h * tq.weight[q] * val
+                                for l in axes(tq.index, 2)
+                                    idx = tq.index[q, l]
+                                    idx == 0 || (load_t[idx] += wz * tq.value[q, l])
+                                end
+                            end
+                            for j in 1:nx, a_i in 1:nf
+
+                                b_ref[M.free_index(a_i, j, d, nf, nx)] += sgn * xvec[j] *
+                                                                          load_t[a_i]
+                            end
+                            # End trace constraint: h * ∫ χ_p (btarget - u_end(t)) dt̂
+                            c_end = [sum(c.ansatz.coeffs[a_i, j, d] * xvec[j]
+                                     for j in 1:nx)
+                                     for a_i in 1:nf]
+                            for p in 1:nμ
+                                acc = zero(T)
+                                for q in 1:qt
+                                    u_q = zero(T)
+                                    for l in axes(tq.index, 2)
+                                        idx = tq.index[q, l]
+                                        idx == 0 || (u_q += c_end[idx] * tq.value[q, l])
+                                    end
+                                    acc += data.boundary_basis[p, q] * h * tq.weight[q] *
+                                           (w.boundary_target[t_off + q, d] - u_q)
+                                end
+                                b_ref[M.multiplier_index(
+                                    nfree, D, nλ, nμ, edge, d, p)] = acc
+                            end
+                        end
+                    end
+                end
+                @test eltype(b_got) === T
+                @test maximum(abs, b_got .- b_ref) ≤
+                      8 * eps(T) * max(one(T), maximum(abs, b_ref))
+
+                # Warm 0 B residual!, inference, and JET in Float64 and Float32
+                if T !== BigFloat
+                    @test (@inferred M.residual!(
+                        b_got, x_vec, nothing, parameters(prob), int)) === nothing
+                    if Base.JLOptions().check_bounds != 1
+                        # skipped where a run forces --check-bounds=yes
+                        @test allocations(collect, x_vec) > 0
+                        @test allocations(
+                            M.residual!, b_got, x_vec, nothing, parameters(prob), int) == 0
+                    end
+                    if JET.JET_AVAILABLE && D == 1 && basis_sym === :bspline
+                        args = (b_got, x_vec, nothing, parameters(prob), int)
+                        @test isempty(JET.get_reports(JET.report_opt(
+                            M.residual!, typeof.(args);
+                            target_modules = (MultisymplecticIntegrators,))))
+                    end
+                end
+            end
+        end
+
+        # 3. Multi-step target_proj & boundary_target_proj refresh, copy_coupling_data!
+        #    (ForwardDiff.Dual and RunningError{T}), extreme scales, and NaN/Inf propagation
+        for T in (Float64, Float32)
+            a_x, b_x = T(0.1), T(0.7)
+            h = T(0.15)
+            prob = VectorWave.problem(T = T, timespan = (zero(T), 2 * h), timestep = h,
+                xspan = (a_x, b_x), xstep = (b_x - a_x) / 6)
+            ans = TensorBSplineAnsatz(degree = 2, ncells = (2, 5),
+                xspan = (a_x, b_x), x_boundary = Free())
+            int = GeometricIntegrator(
+                prob, SpaceTimeGalerkin(ans, WeakInitialAndBoundaryConditions()))
+            c = cache(int)
+            sol = GeometricSolution(prob)
+            ss = solutionstep(int, sol[0])
+
+            # Step 1
+            reset!(ss, timesteps(sol)[1])
+            M.slab_bottom!(c, c.coupling, prob, ans, current(ss))
+            tp1 = copy(c.coupling.work.target_proj)
+            btp1 = copy(c.coupling.work.boundary_target_proj)
+            @test maximum(abs, tp1) > T(1e-2)
+            @test maximum(abs, btp1) > T(1e-2)
+            M.integrate_step!(current(ss), history(ss), parameters(ss), int)
+
+            # Step 2: both target_proj and boundary_target_proj must refresh
+            reset!(ss, timesteps(sol)[2])
+            M.slab_bottom!(c, c.coupling, prob, ans, current(ss))
+            tp2 = copy(c.coupling.work.target_proj)
+            btp2 = copy(c.coupling.work.boundary_target_proj)
+            @test maximum(abs, tp2 .- tp1) > T(1e-3)
+            @test maximum(abs, btp2 .- btp1) > T(1e-3)
+
+            # Direct check of target_proj and boundary_target_proj against step-2 targets
+            w = c.coupling.work
+            tq, xq = c.ansatz.tabulation.time, c.ansatz.tabulation.space
+            qt = M.nquadrature(tq)
+            nμ = size(c.coupling.boundary_basis, 1)
+            @test maximum(abs,
+                tp2 .- c.coupling.multiplier_basis * (xq.weight .* w.target)) ≤
+                  8 * eps(T) * max(one(T), maximum(abs, tp2))
+            @test maximum(abs,
+                btp2[1:nμ, :] .-
+                c.coupling.boundary_basis * (tq.weight .* w.boundary_target[1:qt, :])) ≤
+                  8 * eps(T) * max(one(T), maximum(abs, btp2))
+            @test maximum(abs,
+                btp2[(nμ + 1):(2 * nμ), :] .-
+                c.coupling.boundary_basis *
+                (tq.weight .* w.boundary_target[(qt + 1):(2 * qt), :])) ≤
+                  8 * eps(T) * max(one(T), maximum(abs, btp2))
+
+            # copy_coupling_data! propagates target_proj and boundary_target_proj to Dual
+            # and RunningError caches across WeakInitialCondition and
+            # WeakInitialAndBoundaryConditions (:bspline and :lagrange)
+            rng = Xoshiro(1029)
+            x2 = T[2 * rand(rng) - 1 for _ in 1:length(nlsolution(c))]
+            b2 = similar(x2)
+            M.residual!(b2, x2, nothing, parameters(prob), int)
+
+            RE = M.RunningError{T}
+            z_re = RE.(x2)
+            b_re = similar(z_re)
+            M.residual!(b_re, z_re, nothing, parameters(prob), int)
+            @test maximum(abs, getfield.(b_re, :value) .- b2) ≤
+                  8 * eps(T) * max(one(T), maximum(abs, b2))
+            @test any(e -> e.bound > zero(T), b_re)
+            @test M.roundoff_bound(x2, nothing, parameters(prob), int) > zero(T)
+
+            for (coup_cb, xb_cb) in (
+                (WeakInitialCondition(; basis = :bspline), Dirichlet()),
+                (WeakInitialCondition(; basis = :lagrange), Dirichlet()),
+                (WeakInitialAndBoundaryConditions(; basis = :bspline), Free()),
+                (WeakInitialAndBoundaryConditions(; basis = :lagrange), Free()))
+                a_cb = TensorBSplineAnsatz(degree = 2, ncells = (2, 5),
+                    xspan = (a_x, b_x), x_boundary = xb_cb)
+                int_cb = GeometricIntegrator(prob, SpaceTimeGalerkin(a_cb, coup_cb))
+                c_cb = cache(int_cb)
+                ss_cb = solutionstep(int_cb, GeometricSolution(prob)[0])
+                M.slab_bottom!(c_cb, c_cb.coupling, prob, a_cb, current(ss_cb))
+                n_cb = length(nlsolution(c_cb))
+                x_cb = T[2 * rand(Xoshiro(1031 + n_cb)) - 1 for _ in 1:n_cb]
+                b_cb = similar(x_cb)
+                M.residual!(b_cb, x_cb, nothing, parameters(prob), int_cb)
+                b_cb_re = similar(RE.(x_cb))
+                M.residual!(b_cb_re, RE.(x_cb), nothing, parameters(prob), int_cb)
+                @test maximum(abs, getfield.(b_cb_re, :value) .- b_cb) ≤
+                      8 * eps(T) * max(one(T), maximum(abs, b_cb))
+                @test any(e -> e.bound > zero(T), b_cb_re)
+                z_zero = fill(ForwardDiff.Dual{Nothing}(zero(T), one(T)), n_cb)
+                b_dual = similar(z_zero)
+                M.residual!(b_dual, z_zero, nothing, parameters(prob), int_cb)
+                b_at_zero = zeros(T, n_cb)
+                M.residual!(b_at_zero, zeros(T, n_cb), nothing, parameters(prob), int_cb)
+                @test maximum(abs, ForwardDiff.value.(b_dual) .- b_at_zero) ≤
+                      8 * eps(T) * max(one(T), maximum(abs, b_at_zero))
+                @test any(e -> !iszero(ForwardDiff.partials(e, 1)), b_dual)
+            end
+
+            # ForwardDiff Jacobian at step 2 agrees with central finite differences
+            J_ad = ForwardDiff.jacobian(
+                z -> begin
+                    out = similar(z)
+                    M.residual!(out, z, nothing, parameters(prob), int)
+                    out
+                end, x2)
+            δ = cbrt(eps(T))
+            J_fd = zeros(T, length(x2), length(x2))
+            fp, fm, zt = similar(x2), similar(x2), copy(x2)
+            for k in eachindex(x2)
+                zt[k] = x2[k] + δ
+                M.residual!(fp, zt, nothing, parameters(prob), int)
+                zt[k] = x2[k] - δ
+                M.residual!(fm, zt, nothing, parameters(prob), int)
+                J_fd[:, k] .= (fp .- fm) ./ (2 * δ)
+                zt[k] = x2[k]
+            end
+            @test maximum(abs, J_ad .- J_fd) ≤
+                  10 * (δ^2 + eps(T) / δ) * max(one(T), maximum(abs, J_ad))
+
+            # Extreme scales 3e±8 and NaN/±Inf propagation
+            for sc in (T(3e8), T(3e-8))
+                b_sc = similar(x2)
+                M.residual!(b_sc, sc .* x2, nothing, parameters(prob), int)
+                @test eltype(b_sc) === T && all(isfinite, b_sc)
+            end
+            for bad in (T(NaN), T(Inf), -T(Inf))
+                x_bad = copy(x2)
+                x_bad[1] = bad
+                b_bad = similar(x2)
+                M.residual!(b_bad, x_bad, nothing, parameters(prob), int)
+                @test any(!isfinite, b_bad)
+            end
+        end
+
+        # 4. RunningError{Float32} componentwise and L2-norm enclosure vs Float64,
+        #    RunningError{T} edge inputs, and copy_coupling_data! sentinel semantics
+        @testset "RunningError enclosure and copy_coupling_data! semantics" begin
+            half_eps32 = Float64(eps(Float32)) / 2
+
+            function osc_wave_problem(::Type{T}) where {T}
+                c_p = one(T)
+                val_u(x) = T(Float32(1000.0 * cos(20.0 * pi * Float64(Float32(x)))))
+                sol_u(t, x, p) = [val_u(xi) for xi in x]
+                sol_z(t, x, p) = zeros(T, length(x))
+                ics_fn(x, p) = (
+                    u = reshape([val_u(xi) for xi in x], :, 1),
+                    v = zeros(T, length(x), 1),
+                    w = zeros(T, length(x), 1)
+                )
+                bcs_fn(t, p) = (
+                    left = (
+                        u = [T(Float32(1000.0 * cos(20.0 * pi * Float64(Float32(t)))))],
+                        v = [zero(T)], w = [zero(T)]),
+                    right = (
+                        u = [T(Float32(1000.0 * cos(20.0 * pi * Float64(Float32(t)))))],
+                        v = [zero(T)], w = [zero(T)])
+                )
+                return LagrangianPDEProblem(Wave.density(; params = (c = c_p,)); D = 1,
+                    ics_function = ics_fn, bcs_function = bcs_fn,
+                    solutions = (u = sol_u, v = sol_z, w = sol_z),
+                    timespan = (zero(T), T(0.2)), timestep = T(0.1),
+                    xspan = (zero(T), one(T)), xstep = T(0.1), params = (c = c_p,))
+            end
+
+            function zero_target_wave_problem(::Type{T}) where {T}
+                c_p = one(T)
+                ics_z(x, p) = (u = zeros(eltype(x), length(x), 1),
+                    v = zeros(eltype(x), length(x), 1), w = zeros(eltype(x), length(x), 1))
+                bcs_z(t, p) = (
+                    left = (u = [zero(t)], v = [zero(t)], w = [zero(t)]),
+                    right = (u = [zero(t)], v = [zero(t)], w = [zero(t)]))
+                sol_z(t, x, p) = zeros(T, length(x))
+                return LagrangianPDEProblem(Wave.density(; params = (c = c_p,)); D = 1,
+                    ics_function = ics_z, bcs_function = bcs_z,
+                    solutions = (u = sol_z, v = sol_z, w = sol_z),
+                    timespan = (zero(T), T(0.2)), timestep = T(0.1),
+                    xspan = (zero(T), one(T)), xstep = T(0.1), params = (c = c_p,))
+            end
+
+            function assert_re_enclosure(p32, p64, a32, a64, coup, x32::Vector{Float32})
+                int32 = GeometricIntegrator(p32, SpaceTimeGalerkin(a32, coup))
+                int64 = GeometricIntegrator(p64, SpaceTimeGalerkin(a64, coup))
+                c32, c64 = cache(int32), cache(int64)
+                M.slab_bottom!(c32, c32.coupling, p32, a32,
+                    solutionstep(int32, GeometricSolution(p32)[0]))
+                M.slab_bottom!(c64, c64.coupling, p64, a64,
+                    solutionstep(int64, GeometricSolution(p64)[0]))
+                _, norm_bnd = M.roundoff_residual_and_bound(
+                    x32, nothing, parameters(p32), int32)
+                pre = map(v -> M.RunningError{Float32}(v), parameters(p32))
+                bre = Vector{M.RunningError{Float32}}(undef, length(x32))
+                M.residual!(bre, M.RunningError{Float32}.(x32), nothing, pre, int32)
+                r64 = zeros(Float64, length(x32))
+                M.residual!(r64, Float64.(x32), nothing, parameters(p64), int64)
+                norm_diff = sqrt(sum((Float64.(getfield.(bre, :value)) .- r64) .^ 2))
+                @test norm_diff ≤ Float64(norm_bnd)
+                nviol = count(
+                    i -> abs(Float64(bre[i].value) - r64[i]) >
+                         half_eps32 * Float64(bre[i].bound),
+                    eachindex(bre))
+                @test nviol == 0
+                return nothing
+            end
+
+            # Case A: OscF32 under WIBC(:lagrange) and WIC(:lagrange)
+            p32_osc, p64_osc = osc_wave_problem(Float32), osc_wave_problem(Float64)
+            a32_f = TensorBSplineAnsatz(degree = 2, ncells = (2, 8),
+                xspan = (0.0f0, 1.0f0), n = 3, x_boundary = Free())
+            a64_f = TensorBSplineAnsatz(degree = 2, ncells = (2, 8),
+                xspan = (0.0, 1.0), n = 3, x_boundary = Free())
+            coup_ib_lag = WeakInitialAndBoundaryConditions(; basis = :lagrange)
+            n_ib = length(cache(GeometricIntegrator(
+                p32_osc, SpaceTimeGalerkin(a32_f, coup_ib_lag))).x)
+            assert_re_enclosure(p32_osc, p64_osc, a32_f, a64_f, coup_ib_lag,
+                zeros(Float32, n_ib))
+
+            a32_d = TensorBSplineAnsatz(degree = 2, ncells = (2, 8),
+                xspan = (0.0f0, 1.0f0), n = 3, x_boundary = Dirichlet())
+            a64_d = TensorBSplineAnsatz(degree = 2, ncells = (2, 8),
+                xspan = (0.0, 1.0), n = 3, x_boundary = Dirichlet())
+            coup_ic_lag = WeakInitialCondition(; basis = :lagrange)
+            n_ic = length(cache(GeometricIntegrator(
+                p32_osc, SpaceTimeGalerkin(a32_d, coup_ic_lag))).x)
+            assert_re_enclosure(p32_osc, p64_osc, a32_d, a64_d, coup_ic_lag,
+                zeros(Float32, n_ic))
+
+            # Case B: SineGordon D=2 under WIBC and WIC (:lagrange and :bspline)
+            p32_sg = SineGordon.problem(; T = Float32, D = 2, timespan = (0.0f0, 0.2f0),
+                timestep = 0.1f0, xspan = (0.0f0, 1.0f0), xstep = 0.1f0)
+            p64_sg = SineGordon.problem(; T = Float64, D = 2, timespan = (0.0, 0.2),
+                timestep = 0.1, xspan = (0.0, 1.0), xstep = 0.1)
+            for basis_sym in (:lagrange, :bspline)
+                a32_sg = TensorBSplineAnsatz(degree = 2, ncells = (2, 12),
+                    xspan = (0.0f0, 1.0f0), n = 3, x_boundary = Free())
+                a64_sg = TensorBSplineAnsatz(degree = 2, ncells = (2, 12),
+                    xspan = (0.0, 1.0), n = 3, x_boundary = Free())
+                coup_sg = WeakInitialAndBoundaryConditions(; basis = basis_sym)
+                n_sg = length(cache(GeometricIntegrator(
+                    p32_sg, SpaceTimeGalerkin(a32_sg, coup_sg))).x)
+                assert_re_enclosure(p32_sg, p64_sg, a32_sg, a64_sg, coup_sg,
+                    zeros(Float32, n_sg))
+
+                a32_sg_d = TensorBSplineAnsatz(degree = 2, ncells = (2, 12),
+                    xspan = (0.0f0, 1.0f0), n = 3, x_boundary = Dirichlet())
+                a64_sg_d = TensorBSplineAnsatz(degree = 2, ncells = (2, 12),
+                    xspan = (0.0, 1.0), n = 3, x_boundary = Dirichlet())
+                coup_sg_d = WeakInitialCondition(; basis = basis_sym)
+                n_sg_d = length(cache(GeometricIntegrator(
+                    p32_sg, SpaceTimeGalerkin(a32_sg_d, coup_sg_d))).x)
+                assert_re_enclosure(p32_sg, p64_sg, a32_sg_d, a64_sg_d, coup_sg_d,
+                    zeros(Float32, n_sg_d))
+            end
+
+            # Wave with nonzero iterate across WIC/WIBC and :bspline/:lagrange
+            p32_w = Wave.problem(; T = Float32, timespan = (0.0f0, 0.2f0),
+                timestep = 0.1f0, xstep = 0.1f0)
+            p64_w = Wave.problem(; T = Float64, timespan = (0.0, 0.2),
+                timestep = 0.1, xstep = 0.1)
+            for (coup_w, xb_w) in (
+                (WeakInitialCondition(; basis = :bspline), Dirichlet()),
+                (WeakInitialCondition(; basis = :lagrange), Dirichlet()),
+                (WeakInitialAndBoundaryConditions(; basis = :bspline), Free()),
+                (WeakInitialAndBoundaryConditions(; basis = :lagrange), Free()))
+                a32_w = TensorBSplineAnsatz(degree = 2, ncells = (2, 8),
+                    xspan = (0.0f0, 1.0f0), n = 3, x_boundary = xb_w)
+                a64_w = TensorBSplineAnsatz(degree = 2, ncells = (2, 8),
+                    xspan = (0.0, 1.0), n = 3, x_boundary = xb_w)
+                n_w = length(cache(GeometricIntegrator(
+                    p32_w, SpaceTimeGalerkin(a32_w, coup_w))).x)
+                x32_w = Float32[2 * rand(Xoshiro(1061 + n_w)) - 1 for _ in 1:n_w]
+                assert_re_enclosure(p32_w, p64_w, a32_w, a64_w, coup_w, x32_w)
+            end
+
+            # Case C: Degree-3 :lagrange (and :bspline) zero-target, nonzero free coeff (M_λ)
+            p32_z, p64_z = zero_target_wave_problem(Float32),
+            zero_target_wave_problem(Float64)
+            for basis_sym in (:lagrange, :bspline)
+                a32_z = TensorBSplineAnsatz(degree = 3, ncells = (2, 8),
+                    xspan = (0.0f0, 1.0f0), n = 4, x_boundary = Free())
+                a64_z = TensorBSplineAnsatz(degree = 3, ncells = (2, 8),
+                    xspan = (0.0, 1.0), n = 4, x_boundary = Free())
+                coup_z = WeakInitialAndBoundaryConditions(; basis = basis_sym)
+                n_z = length(cache(GeometricIntegrator(
+                    p32_z, SpaceTimeGalerkin(a32_z, coup_z))).x)
+                x32_z = zeros(Float32, n_z)
+                x32_z[M.free_index(1, 10, 1, M.ntime_functions(a32_z),
+                    M.nspace_functions(a32_z))] = 1000.0f0
+                assert_re_enclosure(p32_z, p64_z, a32_z, a64_z, coup_z, x32_z)
+            end
+
+            # Case D: ncells = (1, 1) edge case (WIBC :lagrange and WIC :bspline)
+            for (coup_1, xb_1) in (
+                (WeakInitialAndBoundaryConditions(; basis = :lagrange), Free()),
+                (WeakInitialCondition(; basis = :bspline), Dirichlet()))
+                a32_1 = TensorBSplineAnsatz(degree = 2, ncells = (1, 1),
+                    xspan = (0.0f0, 1.0f0), n = 3, x_boundary = xb_1)
+                a64_1 = TensorBSplineAnsatz(degree = 2, ncells = (1, 1),
+                    xspan = (0.0, 1.0), n = 3, x_boundary = xb_1)
+                n_1 = length(cache(GeometricIntegrator(
+                    p32_osc, SpaceTimeGalerkin(a32_1, coup_1))).x)
+                x32_1 = Float32[2 * rand(Xoshiro(1041 + n_1)) - 1 for _ in 1:n_1]
+                assert_re_enclosure(p32_osc, p64_osc, a32_1, a64_1, coup_1, x32_1)
+            end
+
+            # RunningError{T} extreme scales (3e±8), 0, and NaN/±Inf in Float32 and Float64,
+            # plus copy_coupling_data! sentinel check (Dual copies O(nx); RunningError recomputes)
+            for T in (Float64, Float32)
+                RE = M.RunningError{T}
+                DT2 = ForwardDiff.Dual{Nothing, T, 2}
+                p_edge = Wave.problem(T = T, timespan = (zero(T), T(0.2)),
+                    timestep = T(0.1), xstep = T(0.1))
+                for (coup_e, xb_e) in (
+                    (WeakInitialAndBoundaryConditions(; basis = :lagrange), Free()),
+                    (WeakInitialCondition(; basis = :bspline), Dirichlet()))
+                    a_e = TensorBSplineAnsatz(degree = 2, ncells = (2, 6),
+                        xspan = (zero(T), one(T)), n = 3, x_boundary = xb_e)
+                    int_e = GeometricIntegrator(p_edge, SpaceTimeGalerkin(a_e, coup_e))
+                    c_e = cache(int_e)
+                    M.slab_bottom!(c_e, c_e.coupling, p_edge, a_e,
+                        solutionstep(int_e, GeometricSolution(p_edge)[0]))
+                    n_e = length(c_e.x)
+                    x_e = T[2 * rand(Xoshiro(1051 + n_e)) - 1 for _ in 1:n_e]
+                    b_re = Vector{RE}(undef, n_e)
+                    for sc in (zero(T), T(3e8), T(3e-8))
+                        M.residual!(
+                            b_re, RE.(sc .* x_e), nothing, parameters(p_edge), int_e)
+                        @test all(
+                            e -> isfinite(e.value) && isfinite(e.bound) &&
+                                 e.bound ≥ zero(T), b_re)
+                    end
+                    for bad in (T(NaN), T(Inf), -T(Inf))
+                        x_bad = RE.(x_e)
+                        x_bad[1] = RE(bad, abs(bad))
+                        M.residual!(b_re, x_bad, nothing, parameters(p_edge), int_e)
+                        @test any(e -> !isfinite(e.value) || !isfinite(e.bound), b_re)
+                    end
+
+                    # 0 B warm residual! allocation in Float32 and Float64
+                    if Base.JLOptions().check_bounds != 1
+                        # skipped where a run forces --check-bounds=yes
+                        b_e = similar(x_e)
+                        @test allocations(
+                            M.residual!, b_e, x_e, nothing, parameters(p_edge), int_e) == 0
+                    end
+                end
+
+                # Sentinel check for copy_coupling_data!: Dual{Nothing, T, 2} copies
+                # data.work.target_proj/boundary_target_proj directly; RunningError{T}
+                # recomputes from c.work.target/boundary_target with quadrature bounds,
+                # and _coupling_matrix accumulates quadrature bounds in ST for both bases.
+                p_sent = osc_wave_problem(T)
+                a_sent = TensorBSplineAnsatz(degree = 2, ncells = (2, 6),
+                    xspan = (zero(T), one(T)), n = 3, x_boundary = Free())
+                for basis_s in (:lagrange, :bspline)
+                    int_sent = GeometricIntegrator(p_sent,
+                        SpaceTimeGalerkin(a_sent,
+                            WeakInitialAndBoundaryConditions(; basis = basis_s)))
+                    c_sent = cache(int_sent)
+                    M.slab_bottom!(c_sent, c_sent.coupling, p_sent, a_sent,
+                        solutionstep(int_sent, GeometricSolution(p_sent)[0]))
+                    orig_tp = copy(c_sent.coupling.work.target_proj)
+                    orig_btp = copy(c_sent.coupling.work.boundary_target_proj)
+                    sentinel = T(12345)
+                    fill!(c_sent.coupling.work.target_proj, sentinel)
+                    fill!(c_sent.coupling.work.boundary_target_proj, sentinel)
+
+                    c_dual = cache(int_sent, DT2)
+                    M.copy_coupling_data!(c_dual.coupling, c_sent.coupling)
+                    @test all(e -> ForwardDiff.value(e) == sentinel,
+                        c_dual.coupling.work.target_proj)
+                    @test all(e -> ForwardDiff.value(e) == sentinel,
+                        c_dual.coupling.work.boundary_target_proj)
+
+                    c_re = cache(int_sent, RE)
+                    M.copy_coupling_data!(c_re.coupling, c_sent.coupling)
+                    @test maximum(abs,
+                        getfield.(c_re.coupling.work.target_proj, :value) .- orig_tp) ≤
+                          8 * eps(T) * max(one(T), maximum(abs, orig_tp))
+                    @test maximum(abs,
+                        getfield.(c_re.coupling.work.boundary_target_proj, :value) .-
+                        orig_btp) ≤
+                          8 * eps(T) * max(one(T), maximum(abs, orig_btp))
+                    @test any(e -> e.bound > abs(e.value), c_re.coupling.work.target_proj)
+                    @test any(e -> e.bound > abs(e.value),
+                        c_re.coupling.work.boundary_target_proj)
+                    @test any(e -> e.bound > abs(e.value),
+                        nonzeros(c_re.coupling.work.space_coupling))
+                    @test any(e -> e.bound > abs(e.value),
+                        nonzeros(c_re.coupling.work.time_coupling))
+                    # Lagrange RunningError coupling matrix retains every bound-bearing
+                    # entry (including entries whose primal value cancels to zero).
+                    if basis_s === :lagrange
+                        @test !M._is_exact_zero(RE(zero(T), eps(T)))
+                        @test M._is_exact_zero(RE(zero(T), zero(T)))
+                        Φ0_sp = basis_values(quadratures(quadrature(a_sent))[2], 0)
+                        w_sp = c_re.coupling.work.space_weights
+                        mb_sp = c_re.coupling.multiplier_basis
+                        M_re_sp = Matrix(c_re.coupling.work.space_coupling)
+                        for col in axes(M_re_sp, 2), row in axes(M_re_sp, 1)
+
+                            ref_ij = zero(RE)
+                            for r in axes(Φ0_sp, 2)
+                                iszero(Φ0_sp[row, r]) && continue
+                                ref_ij += RE(Φ0_sp[row, r]) * (w_sp[r] * mb_sp[col, r])
+                            end
+                            @test M_re_sp[row, col].value == ref_ij.value
+                            @test M_re_sp[row, col].bound == ref_ij.bound
+                        end
+                    end
+                end
+            end
+        end
+
+        # Full BigFloat integration under WeakInitialCondition and WeakInitialAndBoundaryConditions
+        for (coup, xb) in ((WeakInitialCondition(), Dirichlet()),
+            (WeakInitialAndBoundaryConditions(), Free()))
+            p_bf = Wave.problem(T = BigFloat, timespan = (big"0.0", big"0.05"),
+                timestep = big"0.05", xstep = big"0.25")
+            a_bf = TensorBSplineAnsatz(degree = 2, ncells = (2, 4),
+                xspan = (big"0.0", big"1.0"), n = 3, x_boundary = xb)
+            res_bf = integrate(p_bf, SpaceTimeGalerkin(a_bf, coup))
+            @test res_bf.stats.converged == [true]
+            @test eltype(res_bf.solution.u[end]) === BigFloat
+        end
     end
 end

@@ -62,48 +62,64 @@ function SlabTabulation(q::TensorProductQuadrature{T, 2}) where {T}
 end
 
 """
-    slab_values!(u, v, w, coeffs, tabulation, h)
+    slab_values!(u, v, w, coeffs, tabulation, h, sf_val, sf_slp)
 
 The field and its two derivatives at every point of the quadrature grid, from the coefficient array
-`coeffs` of size `(Nt, Nx, D)`, laid out component-major.
+`coeffs` of size `(Nt, Nx, D)`, laid out component-major, using two-stage sum-factorization with
+`(qt × Nx)` scratch matrices `sf_val` and `sf_slp`.
 
 `v` is the derivative in physical time, `∂ₜu = ∂_{t̂}u / h`, and `w` the derivative in space.
 """
 function slab_values!(
         u::AbstractArray{ST, 3}, v::AbstractArray{ST, 3}, w::AbstractArray{ST, 3},
-        coeffs::AbstractArray{ST, 3}, tabulation::SlabTabulation, h) where {ST}
+        coeffs::AbstractArray{ST, 3}, tabulation::SlabTabulation, h,
+        sf_val::AbstractMatrix{ST}, sf_slp::AbstractMatrix{ST}) where {ST}
     t = tabulation.time
     x = tabulation.space
-    hh = convert(ST, h)
+    qt = nquadrature(t)
+    qx = nquadrature(x)
+    nx = size(coeffs, 2)
     D = size(coeffs, 3)
-    fill!(u, zero(ST))
-    fill!(v, zero(ST))
-    fill!(w, zero(ST))
+    hh = convert(ST, h)
     for d in 1:D
-        for q in 1:nquadrature(t), r in 1:nquadrature(x)
-
-            value = zero(ST)
-            velocity = zero(ST)
-            gradient = zero(ST)
+        # Stage 1: contract time into (qt × nx) scratch buffers
+        for j in 1:nx
+            for q in 1:qt
+                sf_val[q, j] = zero(ST)
+                sf_slp[q, j] = zero(ST)
+            end
             for k in axes(t.index, 2)
-                ik = t.index[q, k]
-                ik == 0 && continue
-                φ = t.value[q, k]
-                φ′ = t.slope[q, k]
-                for l in axes(x.index, 2)
-                    jl = x.index[r, l]
-                    jl == 0 && continue
-                    ψ = x.value[r, l]
-                    ψ′ = x.slope[r, l]
-                    c = coeffs[ik, jl, d]
-                    value += c * φ * ψ
-                    velocity += c * φ′ * ψ
-                    gradient += c * φ * ψ′
+                for q in 1:qt
+                    ik = t.index[q, k]
+                    ik == 0 && continue
+                    c = coeffs[ik, j, d]
+                    sf_val[q, j] += c * t.value[q, k]
+                    sf_slp[q, j] += c * t.slope[q, k]
                 end
             end
-            u[q, r, d] = value
-            v[q, r, d] = velocity / hh
-            w[q, r, d] = gradient
+        end
+        # Stage 2: contract space with stride-1 inner loop in q
+        for r in 1:qx
+            for q in 1:qt
+                u[q, r, d] = zero(ST)
+                v[q, r, d] = zero(ST)
+                w[q, r, d] = zero(ST)
+            end
+            for l in axes(x.index, 2)
+                jl = x.index[r, l]
+                jl == 0 && continue
+                ψ = x.value[r, l]
+                ψ′ = x.slope[r, l]
+                for q in 1:qt
+                    sv = sf_val[q, jl]
+                    u[q, r, d] += sv * ψ
+                    v[q, r, d] += sf_slp[q, jl] * ψ
+                    w[q, r, d] += sv * ψ′
+                end
+            end
+            for q in 1:qt
+                v[q, r, d] /= hh
+            end
         end
     end
     return nothing
@@ -190,10 +206,11 @@ function _density_derivatives!(
 end
 
 """
-    interior_weak_form!(residual, ∂u, ∂v, ∂w, tabulation, h)
+    interior_weak_form!(residual, ∂u, ∂v, ∂w, tabulation, h, sf_val, sf_slp)
 
 The interior weak Euler–Lagrange form of one slab, from the derivatives of the density at the
-quadrature points.
+quadrature points, evaluated via two-stage sum-factorization with `(qt × Nx)` scratch matrices
+`sf_val` and `sf_slp`.
 
 For a test function `φ` it reads
 
@@ -211,27 +228,43 @@ residual is that form for every basis function, in the coefficient layout of the
 """
 function interior_weak_form!(residual::AbstractArray{ST, 3}, ∂u::AbstractArray{ST, 3},
         ∂v::AbstractArray{ST, 3}, ∂w::AbstractArray{ST, 3}, tabulation::SlabTabulation,
-        h) where {ST}
+        h, sf_val::AbstractMatrix{ST}, sf_slp::AbstractMatrix{ST}) where {ST}
     t = tabulation.time
     x = tabulation.space
+    qt = nquadrature(t)
+    qx = nquadrature(x)
+    nx = size(residual, 2)
     hh = convert(ST, h)
     fill!(residual, zero(ST))
-    for d in axes(residual, 3), q in 1:nquadrature(t), r in 1:nquadrature(x)
-        ω = t.weight[q] * x.weight[r]
-        ζu = hh * ω * ∂u[q, r, d]
-        ζv = ω * ∂v[q, r, d]
-        ζw = hh * ω * ∂w[q, r, d]
-        for k in axes(t.index, 2)
-            ik = t.index[q, k]
-            ik == 0 && continue
-            φ = t.value[q, k]
-            φ′ = t.slope[q, k]
+    for d in axes(residual, 3)
+        # Stage 1: contract space with stride-1 inner loop in q
+        fill!(sf_val, zero(ST))
+        fill!(sf_slp, zero(ST))
+        for r in 1:qx
+            wx = convert(ST, x.weight[r])
             for l in axes(x.index, 2)
                 jl = x.index[r, l]
                 jl == 0 && continue
-                ψ = x.value[r, l]
-                ψ′ = x.slope[r, l]
-                residual[ik, jl, d] += ζu * φ * ψ + ζv * φ′ * ψ + ζw * φ * ψ′
+                wψ = wx * x.value[r, l]
+                wψ′ = wx * x.slope[r, l]
+                hwψ = hh * wψ
+                hwψ′ = hh * wψ′
+                for q in 1:qt
+                    sf_val[q, jl] += hwψ * ∂u[q, r, d] + hwψ′ * ∂w[q, r, d]
+                    sf_slp[q, jl] += wψ * ∂v[q, r, d]
+                end
+            end
+        end
+        # Stage 2: contract time weighted by t.weight into residual[:, j, d]
+        for j in 1:nx
+            for k in axes(t.index, 2)
+                for q in 1:qt
+                    ik = t.index[q, k]
+                    ik == 0 && continue
+                    wt = t.weight[q]
+                    residual[ik, j, d] += wt * (sf_val[q, j] * t.value[q, k] +
+                                           sf_slp[q, j] * t.slope[q, k])
+                end
             end
         end
     end

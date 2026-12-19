@@ -204,7 +204,8 @@ The cache block of a [`CoMovingSplineAnsatz`](@ref): holds the spline coefficien
 `residual_c` and `residual_s`, the previous slab's top coefficients `top_c` and shift history
 `top_s` (`[s_top, s_prev_top]`), precomputed reference quadrature tables `tabulation`, spatial
 basis `xbasis`, and scratch buffers for shift slopes, `w`, top time derivatives (`tderiv_buf`),
-and active spatial basis values and slopes (`bvals`, `bslps`). `output` holds the physical output
+and active spatial basis values and slopes (`bvals`, `bslps`), plus `(qt × Nx)` sum-factorization
+scratch matrices (`sf_val`, `sf_slp`). `output` holds the physical output
 points, `trace` the reference basis at the space quadrature nodes, `xspan` the period, and
 `top_derivatives[a, k + 1]` the `k`-th derivative of the time basis function `a` at the top of the
 slab, `t̂ = 1`.
@@ -221,6 +222,8 @@ struct CoMovingSplineSlab{ST, T, XB}
     tderiv_buf::Matrix{ST}
     bvals::Vector{ST}
     bslps::Vector{ST}
+    sf_val::Matrix{ST}
+    sf_slp::Matrix{ST}
     tabulation::SlabTabulation{T}
     xbasis::XB
     output::ShiftedOutputEvaluation{T}
@@ -254,6 +257,8 @@ function ansatz_data(a::CoMovingSplineAnsatz{T}, problem::LagrangianPDEProblem,
         zeros(ST, nx, D),
         zeros(ST, p_x + 1),
         zeros(ST, p_x + 1),
+        zeros(ST, qt, nx),
+        zeros(ST, qt, nx),
         tab,
         xb,
         ShiftedOutputEvaluation{T}(collect(xgrid(problem))),
@@ -428,7 +433,6 @@ function slab_field!(
     t = s.tabulation.time
     xtab = s.tabulation.space
     hh = convert(ST, h)
-    D = size(s.coeffs, 3)
     qt = nquadrature(t)
     qx = nquadrature(xtab)
     for q in 1:qt
@@ -440,34 +444,11 @@ function slab_field!(
         end
         s.s_prime[q] = sp
     end
-    for d in 1:D, q in 1:qt
-
-        s_dot = s.s_prime[q] / hh
-        for r in 1:qx
-            val = zero(ST)
-            ut_co = zero(ST)
-            grad = zero(ST)
-            for k in axes(t.index, 2)
-                ik = t.index[q, k]
-                ik == 0 && continue
-                φ = t.value[q, k]
-                φ′ = t.slope[q, k]
-                for l in axes(xtab.index, 2)
-                    jl = xtab.index[r, l]
-                    jl == 0 && continue
-                    ψ = xtab.value[r, l]
-                    ψ′ = xtab.slope[r, l]
-                    c_val = s.coeffs[ik, jl, d]
-                    val += c_val * φ * ψ
-                    ut_co += c_val * φ′ * ψ
-                    grad += c_val * φ * ψ′
-                end
-            end
-            u[q, r, d] = val
-            v[q, r, d] = ut_co / hh - s_dot * grad
-            w[q, r, d] = grad
-            s.w_slab[q, r, d] = grad
-        end
+    slab_values!(u, v, w, s.coeffs, s.tabulation, hh, s.sf_val, s.sf_slp)
+    for d in axes(s.coeffs, 3), r in 1:qx, q in 1:qt
+        grad = w[q, r, d]
+        v[q, r, d] -= (s.s_prime[q] / hh) * grad
+        s.w_slab[q, r, d] = grad
     end
     return nothing
 end
@@ -480,31 +461,57 @@ function slab_weak_form!(s::CoMovingSplineSlab{ST}, ∂u, ∂v, ∂w, h) where {
     fill!(s.residual_s, zero(ST))
     qt = nquadrature(t)
     qx = nquadrature(xtab)
+    nx = size(s.residual_c, 2)
     D = size(s.residual_c, 3)
-    for d in 1:D, r in 1:qx
-
-        wx_r = xtab.weight[r]
-        for q in 1:qt
-            sp_q = s.s_prime[q]
-            ω = t.weight[q] * wx_r
-            ζu = hh * ω * ∂u[q, r, d]
-            ζv = ω * ∂v[q, r, d]
-            ζw = hh * ω * ∂w[q, r, d]
-            w_val = s.w_slab[q, r, d]
+    sf_val = s.sf_val
+    sf_slp = s.sf_slp
+    for d in 1:D
+        # Stage 1: contract space for residual_c into (qt × nx) scratch buffers
+        fill!(sf_val, zero(ST))
+        fill!(sf_slp, zero(ST))
+        for r in 1:qx
+            wx_r = convert(ST, xtab.weight[r])
+            for l in axes(xtab.index, 2)
+                jl = xtab.index[r, l]
+                jl == 0 && continue
+                wψ = wx_r * xtab.value[r, l]
+                wψ′ = wx_r * xtab.slope[r, l]
+                hwψ = hh * wψ
+                for q in 1:qt
+                    dv_q = ∂v[q, r, d]
+                    sf_val[q, jl] += hwψ * ∂u[q, r, d] +
+                                     wψ′ * (hh * ∂w[q, r, d] - dv_q * s.s_prime[q])
+                    sf_slp[q, jl] += wψ * dv_q
+                end
+            end
+        end
+        # Stage 2: contract time into residual_c[:, j, d]
+        for j in 1:nx
             for k in axes(t.index, 2)
+                for q in 1:qt
+                    ik = t.index[q, k]
+                    ik == 0 && continue
+                    wt = t.weight[q]
+                    s.residual_c[ik, j, d] += wt * (sf_val[q, j] * t.value[q, k] +
+                                               sf_slp[q, j] * t.slope[q, k])
+                end
+            end
+        end
+        # Sum-factorized shift residual: reuse sf_val[:, 1] for sv_q = ∑_r wx_r ∂v w_slab
+        for q in 1:qt
+            sf_val[q, 1] = zero(ST)
+        end
+        for r in 1:qx
+            wx_r = xtab.weight[r]
+            for q in 1:qt
+                sf_val[q, 1] += wx_r * ∂v[q, r, d] * s.w_slab[q, r, d]
+            end
+        end
+        for k in axes(t.index, 2)
+            for q in 1:qt
                 ik = t.index[q, k]
                 ik == 0 && continue
-                φ = t.value[q, k]
-                φ′ = t.slope[q, k]
-                s.residual_s[ik] -= ζv * φ′ * w_val
-                a_val = ζu * φ + ζv * φ′
-                a_slp = (ζw - ζv * sp_q) * φ
-                for l in axes(xtab.index, 2)
-                    jl = xtab.index[r, l]
-                    jl == 0 && continue
-                    s.residual_c[ik, jl, d] += a_val * xtab.value[r, l] +
-                                               a_slp * xtab.slope[r, l]
-                end
+                s.residual_s[ik] -= t.weight[q] * sf_val[q, 1] * t.slope[q, k]
             end
         end
     end
