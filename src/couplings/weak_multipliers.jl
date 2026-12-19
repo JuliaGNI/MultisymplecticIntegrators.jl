@@ -247,26 +247,37 @@ function _coupling_matrix(::Type{ST}, ::BSplineMultiplier, tr,
     return sparse(I_idx, J_idx, V_val, n, m)
 end
 
+@inline _is_exact_zero(x) = iszero(x)
+@inline _is_exact_zero(x::RunningError) = iszero(x.value) && iszero(x.bound)
+
 function _coupling_matrix(::Type{ST}, basis_kind::LagrangeMultiplier, tr,
         rule::SplineQuadrature{T}, idx::AbstractVector{<:Integer},
         mult_basis::AbstractMatrix{ST}, w_ST::Vector{ST}) where {ST, T}
     n, m = nbasis(tr), length(idx)
     m == 0 && return sparse(Int[], Int[], ST[], n, 0)
     Φ0 = basis_values(rule, 0)
-    w = quadrature_weights(rule)
-    λb_T = ST === T ? mult_basis :
-           multiplier_table(basis_kind, tr, quadrature_nodes(rule), idx, T)
-    M_dense = Φ0 * (Diagonal(w) * transpose(λb_T))
-    Φ0T = ST === T ? nothing : sparse(transpose(Φ0))
     I_idx, J_idx, V_val = Int[], Int[], ST[]
-    for col in 1:m, row in 1:n
+    if ST === T
+        w = quadrature_weights(rule)
+        M_dense = Φ0 * (Diagonal(w) * transpose(mult_basis))
+        for col in 1:m, row in 1:n
 
-        iszero(M_dense[row, col]) && continue
-        push!(I_idx, row)
-        push!(J_idx, col)
-        val = ST === T ? convert(ST, M_dense[row, col]) :
-              _coupling_entry(ST, Φ0T, w_ST, mult_basis, row, col)
-        push!(V_val, val)
+            v = M_dense[row, col]
+            iszero(v) && continue
+            push!(I_idx, row)
+            push!(J_idx, col)
+            push!(V_val, v)
+        end
+    else
+        Φ0T = sparse(transpose(Φ0))
+        for col in 1:m, row in 1:n
+
+            val = _coupling_entry(ST, Φ0T, w_ST, mult_basis, row, col)
+            _is_exact_zero(val) && continue
+            push!(I_idx, row)
+            push!(J_idx, col)
+            push!(V_val, val)
+        end
     end
     return sparse(I_idx, J_idx, V_val, n, m)
 end

@@ -242,10 +242,10 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: docs
 - found: 2026-11-21
 
-### K83 · `src/couplings/weak_multipliers.jl` has 832 lines, against a target of about 350.
+### K83 · `src/couplings/weak_multipliers.jl` has 843 lines, against a target of about 350.
 
 - location: `src/couplings/weak_multipliers.jl`
-- evidence: `wc -l src/couplings/weak_multipliers.jl` prints `832`. The file holds
+- evidence: `wc -l src/couplings/weak_multipliers.jl` prints `843`. The file holds
   `WeakInitialCondition` and `WeakInitialAndBoundaryConditions`, and the audit of 2026-10-31 set
   its target at about 350 lines. It has methods for `TensorBSplineAnsatz`
   (`src/couplings/weak_multipliers.jl`

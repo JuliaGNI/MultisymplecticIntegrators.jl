@@ -1123,20 +1123,76 @@ end
         qt, qx = M.nquadrature(tab.time), M.nquadrature(tab.space)
         nt, nx = tab.time.nbasis, tab.space.nbasis
 
-        # ForwardDiff.Dual on zero primal preserves nonzero tangents
+        # ForwardDiff.Dual on zero primal preserves exact tangents:
+        # uniform tangent yields zero exact time derivative by partition of unity;
+        # time-and-space-varying tangents match direct 4-nested reference tangents.
         DT = ForwardDiff.Dual{Nothing, T, 1}
-        c_dual = fill(ForwardDiff.Dual{Nothing}(zero(T), one(T)), nt, nx, 1)
         u_d = zeros(DT, qt, qx, 1)
         v_d = zeros(DT, qt, qx, 1)
         w_d = zeros(DT, qt, qx, 1)
         sf_vd = zeros(DT, qt, nx)
         sf_sd = zeros(DT, qt, nx)
-        M.slab_values!(u_d, v_d, w_d, c_dual, tab, h, sf_vd, sf_sd)
+        c_unif = fill(ForwardDiff.Dual{Nothing}(zero(T), one(T)), nt, nx, 1)
+        M.slab_values!(u_d, v_d, w_d, c_unif, tab, h, sf_vd, sf_sd)
         @test any(e -> !iszero(ForwardDiff.partials(e, 1)), u_d)
-        @test any(e -> !iszero(ForwardDiff.partials(e, 1)), v_d)
+        @test maximum(abs, ForwardDiff.partials.(v_d, 1)) ≤ 8 * eps(T) / h
         @test any(e -> !iszero(ForwardDiff.partials(e, 1)), w_d)
+
+        t_ax, x_ax = tab.time, tab.space
+        c_tang = T[T(k) + T(0.3) * T(j) for k in 1:nt, j in 1:nx, _ in 1:1]
+        c_dual = ForwardDiff.Dual{Nothing}.(zero(T), c_tang)
+        M.slab_values!(u_d, v_d, w_d, c_dual, tab, h, sf_vd, sf_sd)
+        u_tref, v_tref, w_tref = zeros(T, qt, qx, 1), zeros(T, qt, qx, 1),
+        zeros(T, qt, qx, 1)
+        for q in 1:qt, r in 1:qx
+
+            val, vel, grad = zero(T), zero(T), zero(T)
+            for k in axes(t_ax.index, 2)
+                ik = t_ax.index[q, k]
+                ik == 0 && continue
+                for l in axes(x_ax.index, 2)
+                    jl = x_ax.index[r, l]
+                    jl == 0 && continue
+                    cv = c_tang[ik, jl, 1]
+                    val += cv * t_ax.value[q, k] * x_ax.value[r, l]
+                    vel += cv * t_ax.slope[q, k] * x_ax.value[r, l]
+                    grad += cv * t_ax.value[q, k] * x_ax.slope[r, l]
+                end
+            end
+            u_tref[q, r, 1] = val
+            v_tref[q, r, 1] = vel / h
+            w_tref[q, r, 1] = grad
+        end
+        @test maximum(abs, ForwardDiff.partials.(u_d, 1) .- u_tref) ≤
+              8 * eps(T) * max(one(T), maximum(abs, u_tref))
+        @test maximum(abs, ForwardDiff.partials.(v_d, 1) .- v_tref) ≤
+              8 * eps(T) * max(one(T), maximum(abs, v_tref))
+        @test maximum(abs, ForwardDiff.partials.(w_d, 1) .- w_tref) ≤
+              8 * eps(T) * max(one(T), maximum(abs, w_tref))
+        @test maximum(abs, ForwardDiff.partials.(v_d, 1)) > T(1)
         res_d = zeros(DT, nt, nx, 1)
         M.interior_weak_form!(res_d, u_d, v_d, w_d, tab, h, sf_vd, sf_sd)
+        res_tref = zeros(T, nt, nx, 1)
+        for q in 1:qt, r in 1:qx
+
+            ω = t_ax.weight[q] * x_ax.weight[r]
+            zu = h * ω * u_tref[q, r, 1]
+            zv = ω * v_tref[q, r, 1]
+            zw = h * ω * w_tref[q, r, 1]
+            for k in axes(t_ax.index, 2)
+                ik = t_ax.index[q, k]
+                ik == 0 && continue
+                for l in axes(x_ax.index, 2)
+                    jl = x_ax.index[r, l]
+                    jl == 0 && continue
+                    res_tref[ik, jl, 1] += zu * t_ax.value[q, k] * x_ax.value[r, l] +
+                                           zv * t_ax.slope[q, k] * x_ax.value[r, l] +
+                                           zw * t_ax.value[q, k] * x_ax.slope[r, l]
+                end
+            end
+        end
+        @test maximum(abs, ForwardDiff.partials.(res_d, 1) .- res_tref) ≤
+              8 * eps(T) * max(one(T), maximum(abs, res_tref))
         @test any(e -> !iszero(ForwardDiff.partials(e, 1)), res_d)
 
         # RunningError{T}: value agrees with primal and bounds are positive

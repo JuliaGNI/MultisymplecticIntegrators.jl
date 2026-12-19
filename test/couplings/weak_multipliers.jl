@@ -1403,6 +1403,26 @@ end
                         nonzeros(c_re.coupling.work.space_coupling))
                     @test any(e -> e.bound > abs(e.value),
                         nonzeros(c_re.coupling.work.time_coupling))
+                    # Lagrange RunningError coupling matrix retains every bound-bearing
+                    # entry (including entries whose primal value cancels to zero).
+                    if basis_s === :lagrange
+                        @test !M._is_exact_zero(RE(zero(T), eps(T)))
+                        @test M._is_exact_zero(RE(zero(T), zero(T)))
+                        Φ0_sp = basis_values(quadratures(quadrature(a_sent))[2], 0)
+                        w_sp = c_re.coupling.work.space_weights
+                        mb_sp = c_re.coupling.multiplier_basis
+                        M_re_sp = Matrix(c_re.coupling.work.space_coupling)
+                        for col in axes(M_re_sp, 2), row in axes(M_re_sp, 1)
+
+                            ref_ij = zero(RE)
+                            for r in axes(Φ0_sp, 2)
+                                iszero(Φ0_sp[row, r]) && continue
+                                ref_ij += RE(Φ0_sp[row, r]) * (w_sp[r] * mb_sp[col, r])
+                            end
+                            @test M_re_sp[row, col].value == ref_ij.value
+                            @test M_re_sp[row, col].bound == ref_ij.bound
+                        end
+                    end
                 end
             end
         end
