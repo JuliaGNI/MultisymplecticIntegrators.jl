@@ -1,9 +1,9 @@
-# The types of the fixed-boundary coupling: the coupling, the datum of one slab, the fit of the
-# method's own guess and the predictor it starts from, and the tolerances of the family's solve.
+# The types of the fixed-boundary coupling: the coupling, the datum of one slab, and the tolerances
+# of the family's solve.
 #
-# The network block of this method holds the coupling's fit workspace, so the module includes this
-# file before `ansatz/network.jl`. The methods that dispatch on the network's ansatz and block are
-# in `couplings/fixed_boundary.jl`, which the module includes after it.
+# The module includes this file before `ansatz/network.jl`. The methods that dispatch on the
+# network's ansatz and block are in `couplings/fixed_boundary.jl`, which the module includes after
+# it.
 
 """
     FixedBoundary() <: SlabCoupling
@@ -31,11 +31,8 @@ slab: the slab's start time in row 1, its nodes in rows `2:(qt + 1)`, and its to
 slab's start time.
 
 `phi_next` is the solved level's parameters and `p_next` the momentum the step hands on; the
-next slab's datum is filled from these two copies. `v_top` is the solved slab's velocity at its
-top time, on the predictor's grid, which a later slab's predictor starts from. All three are
-taken when the step's solution is written, so that no buffer a later residual or a later guess
-rewrites can move them. `pred_mass` and `pred_grid` through `pred_history` are lazily
-populated predictor caches reused across steps.
+next slab's datum is filled from these two copies. Both are taken when the step's solution is
+written, so that no buffer a later residual or a later guess rewrites can move them.
 """
 mutable struct FixedBoundaryData{ST} <: CouplingData
     coupling::FixedBoundary
@@ -48,159 +45,7 @@ mutable struct FixedBoundaryData{ST} <: CouplingData
     start::ST
     p_next::Vector{ST}
     phi_next::Vector{ST}
-    v_top::Matrix{ST}
-    pred_mass::Vector{ST}
-    pred_grid::Vector{ST}
-    pred_u::Matrix{ST}
-    pred_v::Matrix{ST}
-    pred_acc::Matrix{ST}
-    pred_w::Matrix{ST}
-    pred_du::Matrix{ST}
-    pred_dw::Matrix{ST}
-    pred_history::Array{ST, 3}
 end
-
-"""
-    BubbleGreedy(; nα = 13, nβ = 13, nγ = 13, α_range = (-8.0, 8.0), β_range = (-8.0, 8.0),
-                  γ_range = (-6.0, 6.0), iterations = 60)
-
-The fit that starts a [`FixedBoundaryNetwork`](@ref) slab: the level's parameters by
-Levenberg–Marquardt from the datum to the target at the top of the slab, and then the bubble by a
-greedy selection of `St` atoms out of a dictionary of `tanh(α t̂ + β ŝ + γ)` units.
-
-The dictionary is `nα × nβ × nγ` atoms on the three ranges, less the atoms at `α = β = 0`, which
-no `(θ, s, ρ)` writes; both forms of the bubble therefore start from the same atoms, and the
-units are read in the form's own coordinates. The selection takes, at every step, the atom whose
-correlation with the target's remainder is largest in absolute value over the atoms and the
-components, and its output weights are the least-squares solution on the atoms taken so far. An
-atom that lies in the span of the atoms taken, to within the rounding of the orthogonalisation,
-is skipped, so the selection ends below `St` atoms where the dictionary holds fewer numerically
-independent atoms; the weights of the bubble's other units are zero.
-"""
-struct BubbleGreedy{R <: Tuple{Vararg{Real, 2}}} <: SlabFitMethod
-    nα::Int
-    nβ::Int
-    nγ::Int
-    α_range::R
-    β_range::R
-    γ_range::R
-    iterations::Int
-end
-
-function BubbleGreedy(; nα::Integer = 13, nβ::Integer = 13, nγ::Integer = 13,
-        α_range = (-8.0, 8.0), β_range = (-8.0, 8.0), γ_range = (-6.0, 6.0),
-        iterations::Integer = 60)
-    nα ≥ 1 && nβ ≥ 1 && nγ ≥ 1 || throw(ArgumentError(
-        "the dictionary needs a positive number of atoms in each range, got ($nα, $nβ, $nγ)"))
-    for (name, r) in (("α_range", α_range), ("β_range", β_range), ("γ_range", γ_range))
-        length(r) == 2 && all(isfinite, r) && r[1] < r[2] || throw(ArgumentError(
-            "$name must hold two increasing finite values, got $r"))
-    end
-    iterations ≥ 0 ||
-        throw(ArgumentError("iterations must be at least 0, got $iterations"))
-    # The three ranges are stored at the element type their own values promote to, so that a
-    # dictionary of another precision is built from that precision's numbers and not from
-    # `Float64`'s.
-    E = float(promote_type(eltype(α_range), eltype(β_range), eltype(γ_range)))
-    ranges = map(r -> (E(r[1]), E(r[2])), (α_range, β_range, γ_range))
-    return BubbleGreedy(Int(nα), Int(nβ), Int(nγ), ranges..., Int(iterations))
-end
-
-# The method at the element type of a slab: the key of the fit's workspace, whose dictionary is
-# built from exactly these converted ranges.
-function BubbleGreedy{NTuple{2, T}}(method::BubbleGreedy) where {T <: Real}
-    ranges = map(r -> (convert(T, r[1]), convert(T, r[2])),
-        (method.α_range, method.β_range, method.γ_range))
-    return BubbleGreedy{NTuple{2, T}}(
-        method.nα, method.nβ, method.nγ, ranges..., method.iterations)
-end
-
-"""
-    bubble_atoms(method::BubbleGreedy, ::Type{T})
-
-The dictionary of a bubble fit, as `(α, β, γ)` rows of precision `T`: every combination of the
-method's three ranges, less the atoms at `α = β = 0`, which have no `(θ, s, ρ)` coordinates and
-are dropped so that both forms of the bubble start from the same units.
-"""
-function bubble_atoms(method::BubbleGreedy, ::Type{T}) where {T}
-    # the ends are converted before the ranges are built, so that each atom is computed in `T`
-    α = range(T(method.α_range[1]), T(method.α_range[2]); length = method.nα)
-    β = range(T(method.β_range[1]), T(method.β_range[2]); length = method.nβ)
-    γ = range(T(method.γ_range[1]), T(method.γ_range[2]); length = method.nγ)
-    atoms = Matrix{T}(undef, method.nα * method.nβ * method.nγ, 3)
-    k = 0
-    for c in γ, b in β, a in α
-        k += 1
-        atoms[k, 1], atoms[k, 2], atoms[k, 3] = T(a), T(b), T(c)
-    end
-    keep = [i for i in axes(atoms, 1) if !(iszero(atoms[i, 1]) && iszero(atoms[i, 2]))]
-    return atoms[keep, :]
-end
-
-"""
-    FixedBoundaryFit{ST}
-
-The workspace of the fit that starts a fixed-boundary slab: the dictionary its method builds,
-that dictionary tabulated column-major (`N × m`) at the slab's nodes and weighted by `√(ωₜωₓ)`,
-the orthonormal basis `chosen` (`N × St`) and upper-triangular factor `gram` (`St × St`) of the
-incremental two-pass Modified Gram–Schmidt (MGS2) QR factorisation, the rank-1 correlation
-update buffers `atom_proj` and `corr_scale`, and the output weights it leaves.
-
-The workspace is keyed on the method converted to `ST` as well as on the sizes, so that a second
-fit of the same size reads its own dictionary and not the first one's; the key compares by
-value, so that a `BigFloat` slab, whose converted ranges are new objects at every fit, keeps its
-workspace.
-"""
-mutable struct FixedBoundaryFit{ST}
-    method::Union{Nothing, BubbleGreedy{NTuple{2, ST}}}
-    atoms::Matrix{ST}
-    table::Matrix{ST}
-    target::Matrix{ST}
-    chosen::Matrix{ST}
-    gram::Matrix{ST}
-    correlations::Matrix{ST}
-    residual::Matrix{ST}
-    coefficients::Matrix{ST}
-    atom_proj::Vector{ST}
-    corr_scale::Vector{ST}
-    selected::Vector{Int}
-    taken::Vector{Bool}
-    weighted::Vector{ST}
-end
-
-function FixedBoundaryFit(::Type{ST}) where {ST}
-    empty2 = zeros(ST, 0, 0)
-    return FixedBoundaryFit{ST}(
-        nothing, empty2, empty2, empty2, empty2, empty2, empty2, empty2, empty2,
-        ST[], ST[], Int[], Bool[], zeros(ST, 0))
-end
-
-"""
-    Predictor() <: SlabTarget
-
-A cheap predictor of the slab, as the target of a `FitTo`: Störmer–Verlet on a uniform grid of
-the span, from the bottom level's field and either the initial data's velocity or the previous
-slab's top velocity, with the side data imposed at every substep. The guess fits the level to the
-predictor's top and the bubble to what the predictor has beyond the interpolation of the two
-levels.
-
-The predictor integrates the unforced equation: it reads the density alone and no forcing of the
-problem. Only the solved slab reads the forcing, so on a forced problem the guess is a step of
-the unforced equation and the solve adds the load.
-
-It is a target of a [`FixedBoundaryNetwork`](@ref) alone, and its acceleration reads the density's
-velocity derivative as one constant `m` times the velocity — which holds for the wave equation,
-for sine-Gordon and for a generated density, and fails for a density whose momentum is not of
-that form, such as a doubled linear transport. Either mismatch raises `ArgumentError` when the
-integrator is built.
-"""
-struct Predictor <: SlabTarget end
-
-"""The number of grid points of the predictor's space stencil."""
-const PREDICTOR_POINTS = 101
-
-"""The number of Störmer–Verlet substeps of the predictor."""
-const PREDICTOR_SUBSTEPS = 10
 
 """
     fixed_boundary_qr_cut(::Type{T})

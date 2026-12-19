@@ -187,9 +187,6 @@ end
 """The whole parameter vector of a slab: the level's parameters, then the bubble's."""
 nparameters(a::FixedBoundaryNetwork) = nspatial(a) + nbubble(a)
 
-"""The number of outputs of the network, which is the number of components of the field."""
-noutputs(a::FixedBoundaryNetwork) = a.D
-
 """The space interval of the slab."""
 xspan(a::FixedBoundaryNetwork) = a.xspan
 
@@ -282,13 +279,12 @@ with respect to the solved level's free parameters, which is the momentum the st
 `u`, `v` and `w` hold the field and its derivatives at the nodes of the slab's own rule, `Ju`, `Jv`
 and `Jw` their derivative with respect to each equation's parameter, and `Jt_u`, `Jt_v` and `Jt_w`
 their derivative with respect to each of the solved level's free parameters. `datum` is what the
-block keeps of the coupling's datum, which the evaluation at the top of the slab needs;
-`top_sample` is the target at `t̂ = 1` on the space nodes, which the fit of the level reads.
+block keeps of the coupling's datum, which the evaluation at the top of the slab needs.
 `bubble_α`, `bubble_β`, `bubble_γ`, `bubble_r`, `bubble_t`, `spatial0_t` and `spatial1_t` are
 preallocated scratch buffers of element type `ST` for unit coordinates and `tanh` activations so
 `slab_field!` evaluates each `exp`/`sincos` once per bubble unit and each `tanh` once per node-unit
 pair without allocating, and `top_values!` reuses the unit coordinates and spatial `tanh`
-activations. `fit` is the workspace of the bubble's fit.
+activations.
 """
 struct FixedBoundarySlab{ST, T, A <: FixedBoundaryNetwork{T}}
     ansatz::A
@@ -305,7 +301,6 @@ struct FixedBoundarySlab{ST, T, A <: FixedBoundaryNetwork{T}}
     Jt_v::Array{ST, 4}
     Jt_w::Array{ST, 4}
     datum::FixedBoundaryDatum{ST}
-    top_sample::Matrix{ST}
     tabulation::FixedBoundaryTabulation{T}
     output::FixedBoundaryPoints{T}
     trace::FixedBoundaryPoints{T}
@@ -316,7 +311,6 @@ struct FixedBoundarySlab{ST, T, A <: FixedBoundaryNetwork{T}}
     bubble_t::Matrix{ST}
     spatial0_t::Vector{ST}
     spatial1_t::Vector{ST}
-    fit::FixedBoundaryFit{ST}
 end
 
 """
@@ -335,12 +329,11 @@ function ansatz_data(a::FixedBoundaryNetwork{T}, problem::LagrangianPDEProblem,
         zeros(ST, nf), zeros(ST, nfp), field3(), field3(), field3(),
         derivative(nf), derivative(nf), derivative(nf),
         derivative(nfp), derivative(nfp), derivative(nfp),
-        FixedBoundaryDatum(ST, nspatial(a), D), zeros(ST, qx, D), tb,
+        FixedBoundaryDatum(ST, nspatial(a), D), tb,
         FixedBoundaryPoints(collect(T, xgrid(problem))),
         FixedBoundaryPoints(collect(T, tb.xnode)),
         zeros(ST, a.St), zeros(ST, a.St), zeros(ST, a.St), zeros(ST, a.St),
-        zeros(ST, qt, a.St), zeros(ST, a.Sx), zeros(ST, a.Sx),
-        FixedBoundaryFit(ST))
+        zeros(ST, qt, a.St), zeros(ST, a.Sx), zeros(ST, a.Sx))
 end
 
 """
@@ -385,14 +378,6 @@ end
 @inline function top_sides(datum::FixedBoundaryDatum, d::Integer)
     return (datum.left0[d], datum.right0[d], datum.left1[d], datum.right1[d],
         datum.left1[d], datum.right1[d], datum.dleft1[d], datum.dright1[d])
-end
-
-# The same of the coupling's own block, which holds the slab's side data as soon as the slab's
-# datum is fixed. The block's copy is written by the first residual evaluation, so the guess that
-# runs before it reads this one.
-@inline function top_sides(data::FixedBoundaryData, d::Integer)
-    return (data.ga[1, d], data.gb[1, d], data.ga[end, d], data.gb[end, d],
-        data.ga[end, d], data.gb[end, d], data.dga[end, d], data.dgb[end, d])
 end
 
 """
@@ -926,135 +911,14 @@ function apply_guess!(c::SpaceTimeGalerkinCache{ST}, guess::Continuation,
 end
 
 """
-    apply_guess!(cache, guess::FitTo, ansatz::FixedBoundaryNetwork, problem, sol)
+    check_method(problem, method::SpaceTimeGalerkin{<:FixedBoundaryNetwork, <:SlabCoupling, <:FitTo})
 
-Fill the solver's vector of a fixed-boundary slab from a fit: the target is sampled at the nodes of
-the slab's own rule and at `t̂ = 1` on the space nodes, the fit brings the whole parameter vector to
-it, and the free entries of that vector are the unknowns of the step.
+A fixed-boundary network starts each step from `Continuation()`: a `FitTo` guess of any target
+is refused when the integrator is built.
 """
-function apply_guess!(c::SpaceTimeGalerkinCache{ST}, guess::FitTo,
-        ansatz::FixedBoundaryNetwork, problem::LagrangianPDEProblem, sol) where {ST}
-    sample = c.u
-    fill!(sample, zero(ST))
-    evaluate!(sample, guess.target, c, ansatz, problem, sol)
-    w = c.ansatz.params
-    fit!(w, fit_method(guess, ansatz), ansatz, sample, c)
-    nfp = length(spatial_free(ansatz))
-    nsp = nspatial(ansatz)
-    for (k, i) in enumerate(spatial_free(ansatz))
-        c.x[k] = w[i]
-    end
-    for (k, i) in enumerate(bubble_free(ansatz))
-        c.x[nfp + k] = w[nsp + i]
-    end
-    return nothing
+function check_method(::LagrangianPDEProblem,
+        method::SpaceTimeGalerkin{A, C, G}) where {
+        A <: FixedBoundaryNetwork, C <: SlabCoupling, G <: FitTo}
+    throw(ArgumentError("a FixedBoundaryNetwork takes the Continuation() guess alone, got " *
+                        "$(nameof(typeof(initial_guess(method))))"))
 end
-
-"""
-    evaluate!(sample, ::InitialCondition, cache, ansatz::FixedBoundaryNetwork, problem, sol)
-
-The problem's initial condition at the nodes of the slab's own rule, constant in the normalised
-time, and at `t̂ = 1` on the space nodes.
-"""
-function evaluate!(sample::AbstractArray{ST, 3}, ::InitialCondition,
-        c::SpaceTimeGalerkinCache, ansatz::FixedBoundaryNetwork,
-        problem::LagrangianPDEProblem, sol) where {ST}
-    initial = problem.ics_function(collect(ansatz.tabulation.xnode), parameters(problem))
-    for d in axes(sample, 3), r in axes(sample, 2), q in axes(sample, 1)
-        sample[q, r, d] = ST(initial.u[r, d])
-    end
-    for d in axes(c.ansatz.top_sample, 2), r in axes(c.ansatz.top_sample, 1)
-
-        c.ansatz.top_sample[r, d] = ST(initial.u[r, d])
-    end
-    return nothing
-end
-
-function evaluate!(sample::AbstractArray{ST, 3}, ::ExactSolution,
-        c::SpaceTimeGalerkinCache, ansatz::FixedBoundaryNetwork,
-        problem::LagrangianPDEProblem, sol) where {ST}
-    return fixed_boundary_target!(sample, c.ansatz, problem, sol, problem.solutions.u)
-end
-
-function evaluate!(sample::AbstractArray{ST, 3}, target::TargetFunction,
-        c::SpaceTimeGalerkinCache, ansatz::FixedBoundaryNetwork,
-        problem::LagrangianPDEProblem, sol) where {ST}
-    return fixed_boundary_target!(sample, c.ansatz, problem, sol, target.f)
-end
-
-"""
-    evaluate!(sample, ::Predictor, cache, ansatz::FixedBoundaryNetwork, problem, sol)
-
-The cheap predictor of the slab, at the nodes of the ansatz's rule: `predictor_sample!`, which
-`src/couplings/fixed_boundary.jl` declares.
-"""
-function evaluate!(sample::AbstractArray{ST, 3}, ::Predictor,
-        c::SpaceTimeGalerkinCache, ansatz::FixedBoundaryNetwork,
-        problem::LagrangianPDEProblem, sol) where {ST}
-    return predictor_sample!(sample, c.ansatz, c, problem, sol)
-end
-
-# A pointwise target `f(t, x, params)` at the nodes of the slab's own rule, and at the top on the
-# space nodes, converted to the block's element type.
-function fixed_boundary_target!(sample::AbstractArray{ST, 3}, s::FixedBoundarySlab,
-        problem::LagrangianPDEProblem, sol, f) where {ST}
-    t₀ = slab_start(problem, sol)
-    h = timestep(problem)
-    p = parameters(problem)
-    nodes = s.tabulation
-    for q in axes(sample, 1), r in axes(sample, 2)
-
-        value = f(t₀ + h * nodes.tnode[q], nodes.xnode[r], p)
-        for d in axes(sample, 3)
-            sample[q, r, d] = ST(value isa Number ? value : value[d])
-        end
-    end
-    for r in axes(s.top_sample, 1)
-        value = f(t₀ + h, nodes.xnode[r], p)
-        for d in axes(s.top_sample, 2)
-            s.top_sample[r, d] = ST(value isa Number ? value : value[d])
-        end
-    end
-    return nothing
-end
-
-"""
-    check_method(problem, method::SpaceTimeGalerkin{<:SpaceTimeAnsatz, <:SlabCoupling, <:FitTo})
-
-The refusals of a `FitTo` guess, on top of the core's: a fixed-boundary network takes
-`InitialCondition`, `ExactSolution`, `TargetFunction` and `Predictor` as targets and is fitted by
-`BubbleGreedy` alone, and a density its predictor cannot read is refused here; a `Predictor`
-on any other ansatz is refused, because another ansatz has no slab predictor to run.
-"""
-function check_method(problem::LagrangianPDEProblem,
-        method::SpaceTimeGalerkin{A, C, G}) where {A <: SpaceTimeAnsatz, C <: SlabCoupling,
-        G <: FitTo}
-    invoke(check_method, Tuple{LagrangianPDEProblem, SpaceTimeGalerkin}, problem, method)
-    guess = initial_guess(method)
-    target = guess.target
-    if A <: FixedBoundaryNetwork
-        supported_target(target) || throw(ArgumentError(
-            "a FixedBoundaryNetwork takes InitialCondition, ExactSolution, TargetFunction and " *
-            "Predictor as targets, got $(nameof(typeof(target)))"))
-        fit_method(guess, ansatz(method)) isa BubbleGreedy || throw(ArgumentError(
-            "a FixedBoundaryNetwork is fitted by BubbleGreedy, got " *
-            "$(nameof(typeof(fit_method(guess, ansatz(method)))))"))
-        target isa Predictor && check_predictor_density(problem)
-    elseif target isa Predictor
-        refuse_predictor(ansatz(method))
-    end
-    return nothing
-end
-
-"""Refuse a `Predictor` on an ansatz that has no slab predictor to run."""
-function refuse_predictor(a::SpaceTimeAnsatz)
-    throw(ArgumentError(
-        "Predictor() needs a FixedBoundaryNetwork; $(nameof(typeof(a))) has no slab predictor"))
-end
-
-"""Whether a target of a [`FixedBoundaryNetwork`](@ref) has a field map."""
-supported_target(::InitialCondition) = true
-supported_target(::ExactSolution) = true
-supported_target(::TargetFunction) = true
-supported_target(::Predictor) = true
-supported_target(::SlabTarget) = false
