@@ -1207,17 +1207,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: missing test
 - found: 2026-12-18, the critic (non-blocking)
 
-### K188 · The step of a `MethodOfLines` evaluates the residual at its guess twice, once for `r₀` and once for the round-off bound `β`.
-
-- location: `src/core/method_of_lines.jl` `β = step_bound(x, sol, params, int)`
-- evidence: `integrate_step!` for a `MethodOfLines` calls `guess_residual(x, sol, params, int)`
-  and then `step_bound(x, sol, params, int)` on the same `x`. The slab and box steps take both
-  values from one `RunningError{T}` evaluation through `step_residual_and_bound`
-  (`src/core/slab_integrator.jl` `function step_residual_and_bound(`), which accepts the same
-  arguments.
-- kind: defect
-- found: #148
-
 ### K190 · `fit_bubble!` accepts a non-finite sample without throwing `ArgumentError`: it returns zero bubble weights on `NaN` and a non-finite weight on `Inf`.
 
 - location: `src/couplings/fixed_boundary.jl` `function fit_bubble!(`
@@ -1277,19 +1266,19 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: 2026-12-18, the critic
 
-### K198 · `slab_values!` and `interior_weak_form!` do not check the full shapes, 1-based indexing or aliasing of their field and residual arrays.
+### K199 · The order window `3.8 ≤ o ≤ 4.2` of the rotating-wave test of `TangentBubbleMethod` is not derived from its error source and passes a real h² defect.
 
-- location: `src/core/weak_form.jl` `throw(ArgumentError("slab_values!: sf_val and sf_slp must not alias"))`,
-  `src/core/weak_form.jl` `fill!(residual, zero(ST))`
-- evidence: both 6-argument and 8-argument `slab_values!` and `interior_weak_form!` validate the
-  sizes, 1-based indexing and non-aliasing of the scratch matrices `sf_val` and `sf_slp`, but do
-  not check the shapes or 1-based axes of `u`, `v`, `w`, `coeffs`, `residual`, `∂u`, `∂v` and `∂w`
-  or aliasing between `residual` and `∂u`/`∂v`/`∂w` before `fill!(residual, zero(ST))`. On
-  `TensorBSplineAnsatz(degree = 1, ncells = (1, 1), xspan = (0.0, 1.0), x_boundary = Free())`
-  (`qt = qx = nt = nx = 2`, `h = 0.1`, Julia 1.13.5): passing an oversized `(3, 2, 1)` output
-  `u_big` filled with `99.0` to `slab_values!` leaves `u_big[3, 1, 1] == 99.0` untouched without
-  throwing `DimensionMismatch`, and aliasing `residual === ∂u` in `interior_weak_form!` corrupts
-  the result by `maximum(abs, r_alias .- r_ref) = 0.08415` because `fill!(residual, zero(ST))`
-  zeroes `∂u` before reading it. Pre-existing on `origin/main` (`fbfea90`).
-- kind: defect
-- found: 2026-12-18, the critic (pre-existing on `origin/main` at `fbfea90`)
+- location: `test/ansatz/tangent_bubble.jl` `@test all(o -> 3.8 ≤ o ≤ 4.2, orders)`
+- evidence: the testset bounds each observed order of the steps `h = 0.05`, `0.025` and `0.0125`
+  by a fixed window, with no derivation from the h² term of the error of a symmetric
+  fourth-order method or from the error of the exact solution it compares against. A global
+  error `h⁴ + 2e-5 h²`, an h² defect, gives the observed orders `3.966` and `3.872` on these
+  steps, which the window passes. The RK4 testset of the same file checks the shrinking
+  `|p₂ − 4 − (p₁ − 4)/4| ≤ 2r/ln 2 + |x̂| |p₁ − 4|/4` of the h² model
+  (`scripts/order_deviation_model.jl`), where the reference allowance `2r/ln 2` admits the data
+  and covers, by assumption, the μh⁴ term and the error floor of the computed results, about
+  `1e-14` there. The rotating wave has an exact solution and no reference allowance, so the
+  same check there needs an allowance of its own for the error floor of its computed results,
+  not the round-off of the error norm: in the RK4 testset that floor is far above round-off.
+- kind: missing test
+- found: #153

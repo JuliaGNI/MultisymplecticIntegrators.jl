@@ -480,10 +480,22 @@ keeping.
   nonlinear semi-discretisation.** The prototype's data of `PeriodicVectorWave` on `Linear(4, 2)`
   with the modes 1 and 3, whose cubic term couples the two modes, runs to `t = 2` at
   `h = 0.1`, `0.05` and `0.025` against RK4 on the Euler–Lagrange equations of the same averaged
-  density in `θ`, from the method's own start, at an eighth of the smallest step. The testset
-  asserts the reference's Richardson difference below `1e-2` of the smallest error and the
-  observed orders within `4 ± 0.3`; in `Float64` the errors in `θ` are `3.43e-7`, `2.15e-8` and
-  `1.34e-9`, of observed orders `3.998` and `3.9996`. It runs in the `ansatz` group.
+  density in `θ`, from the method's own start, at an eighth and a sixteenth of the smallest step,
+  the errors measured against the result at the sixteenth. The testset asserts `r ≤ 1e-2`, where `r`
+  is the difference of the RK4 results at the fixed steps `h₃/8` and `h₃/16`, relative to the
+  smallest error; `|x̂| ≤ 1/2`, with `x̂ = κh₁²` from the first error ratio, where the expansion
+  holds; and the 4× shrinking of the order deviation that the h² term of a symmetric fourth-order
+  error predicts: `|p₂ − 4 − (p₁ − 4)/4| ≤ 2r/ln 2 + |x̂| |p₁ − 4|/4`. In `Float64` the errors in
+  `θ` are `3.43e-7`, `2.15e-8` and `1.34e-9`, of observed orders `3.998` and `3.9996`, `r = 1.4e-3`,
+  and the check reads `1.3e-4 ≤ 3.9e-3`. The tolerance that admits the data is the reference
+  allowance `2r/ln 2`; the model term `|x̂| |p₁ − 4|/4` bounds only the remainder of the truncated κ
+  series and is `9e-7` here. The check assumes, and does not test, that what the model leaves out
+  stays below the reference allowance: the μh⁴ term of the error, admitted up to `|μ|h₁⁴ ≈ 0.016`,
+  and the error floor of the computed results, about `1e-14`, admitted up to `3.4e-12`. With a
+  converged reference the unchanged method fails, so the reference steps stay at `h₃/8` and `h₃/16`.
+  The check refuses an h² defect `C₄(h⁴ + c h²)` from `c = 2.4e-6`, which a window `4 ± 0.3` on each
+  order passes up to `c = 2.1e-4`. `scripts/order_deviation_model.jl` derives these bounds. It runs
+  in the `ansatz` group.
 
 - **`LowVariationalCoupling` gains `SpectralOperator` FFT Poisson solves, optional `Anderson`
   acceleration, and strided `diagnostics_every` in 1D1V, 2D2V, and 3D3V; `[compat]` `SimpleSplines`
@@ -746,9 +758,10 @@ keeping.
   `Newton` with an LU solve and backtracking, at options of its own, `f_abstol = 8 eps(T)` in the
   max norm, `f_reltol = 0` and `x_reltol = 4 eps(T)`, in place of the default options of a
   `SpaceTimeMethod` without a round-off bound. The method has one (`has_roundoff_bound` is true):
-  each step solves through `solve_bounded!` at its `step_bound`, so that the stop scales with the
-  state, and the record of `solve_stats` and the `stats` of `integrate` carry that bound of each
-  step as `bounds`; the cache holds `bounds`, `roundoff_x` and `roundoff_b`. On the Airy layer
+  each step solves through `solve_bounded!` at its round-off bound from `step_residual_and_bound`,
+  so that the stop scales with the state, and the record of `solve_stats` and the `stats` of
+  `integrate` carry that bound of each step as `bounds`; the cache holds `bounds`, `roundoff_x` and
+  `roundoff_b`. On the Airy layer
   scaled by `s = 1e4`, every step passes the residual test in 2–3 iterations, where all 20 steps
   stalled at the former `64 eps(T)` and `step_status` accepted them, in 3–7 iterations.
   GeometricSolvers reports a solve that stalls at the round-off of `θ`, its last step within the
@@ -1660,43 +1673,50 @@ keeping.
 
 ### Changed
 
-- **Sum-factorized slab assembly across `weak_form.jl`, `TensorBSplineSlab`, `CoMovingSplineSlab`,
-  and `SpatialELMSlab`, and precomputed sparse coupling operators in `weak_multipliers.jl`
-  (updates K83; records K198).**
-  - `slab_values!` and `interior_weak_form!` in `src/core/weak_form.jl` gain 8-argument
-    sum-factorized methods taking preallocated `(qt × Nx)` `ST`-typed scratch matrices `sf_val`
-    and `sf_slp` (guarded for size, 1-based indexing, and non-aliasing), contracting time and space
-    in two `O(qt nx wt + qt qx wx)` stages with stride-1 inner loops in `q` instead of one
-    `O(qt qx wt wx)` 4-nested loop. The existing 6-argument methods stay intact and delegate to the
-    8-argument methods. `TensorBSplineSlab{ST, T}` stores `sf_val` and `sf_slp` (keeping an
-    8-argument compatibility constructor) and wires `slab_field!` and `slab_weak_form!` to them.
-  - `CoMovingSplineSlab{ST, T, XB}` stores `sf_val` and `sf_slp`, delegating `slab_field!` to
-    8-argument `slab_values!` with the shift slope adjustment and evaluating `slab_weak_form!`
-    (including the collective shift residual `residual_s`) via two-stage sum-factorization.
-  - `SpatialELMSlab{ST, T, BC}` stores `sf_val`, `sf_slp`, and `wf_buf`, dispatching dense spatial
-    and time contractions in `slab_field!` and `slab_weak_form!` to allocation-free BLAS `mul!`
-    when `ST <: Union{Float32, Float64} && T === ST` and to allocation-free generic sum-factorized
-    loops for `ForwardDiff.Dual`, `RunningError{T}`, and `BigFloat`, preserving per-component
-    `InflowOutflow` basis selection (`s.tabulations[d]`).
-  - `MultiplierWork{ST}` in `src/couplings/weak_multipliers.jl` precomputes sparse coupling
-    matrices `space_coupling::SparseMatrixCSC{ST, Int}` (`O(p nx)` nonzeros for
-    `BSplineMultiplier`) and `time_coupling::SparseMatrixCSC{ST, Int}` (keeping the `!iszero`
-    sparsity pattern from basis type `T` and evaluating kept nonzeros in `ST` arithmetic when
-    `ST !== T` so `RunningError{T}` quadrature and `V \ I` bounds are preserved), static boundary
-    support index lists (`left_space_idx`, `right_space_idx`) built from raw `T`-typed basis values
-    before conversion to `ST`, quadrature weights `space_weights` and `time_weights`, and per-slab
-    projected targets `target_proj` and `boundary_target_proj` (refreshed in `slab_bottom!`; copied
-    directly in `copy_coupling_data!` when `ST1 === ST2` or `ST1 <: ForwardDiff.Dual{<:Any, ST2}`,
-    and re-projected in `ST1` from `target`/`boundary_target` otherwise) while keeping
-    `fieldcount(MultiplierData) == 12`, `w.target`, `w.boundary_target`, and `SymbolicAnsatz`
-    intact. `coupling_term!`, `bottom_multiplier!`, and `end_coefficients!` for
-    `TensorBSplineAnsatz` replace dense per-residual quadrature loops (`basis_load!` and
-    `trace_constraint!`) with allocation-free CSC matvecs and static boundary index loops.
-  - `test/Project.toml` declares `SparseArrays` in `[deps]`.
-  - Warm `residual!` allocates `0 B` in `Float32` and `Float64` across `TensorBSplineAnsatz`
-    (`CoefficientRestriction`, `WeakInitialCondition`, `WeakInitialAndBoundaryConditions`),
-    `CoMovingSplineAnsatz`, and `SpatialELMAnsatz` (cold process, `--check-bounds=auto`,
-    Julia 1.13.5), with `JET = 0` and `@inferred`.
+- **Sum-factorized slab assembly and precomputed sparse weak-multiplier operators (updates K83).**
+  - `slab_values!` and `interior_weak_form!` now evaluate tensor-product slab fields and interior
+    weak forms in two sum-factorized stages using preallocated `(qt × Nx)` scratch buffers on
+    `TensorBSplineSlab` and `CoMovingSplineSlab`, replacing the unfactored 4-nested loop.
+    `SpatialELMSlab` uses BLAS `mul!` for dense `Float32`/`Float64` spatial and time contractions
+    and stride-1 sum-factorized loops for `ForwardDiff.Dual`, `RunningError{T}`, and `BigFloat`.
+  - `WeakInitialCondition` and `WeakInitialAndBoundaryConditions` on `TensorBSplineAnsatz` now
+    precompute sparse coupling matrices (`O(p nx)` nonzeros for `BSplineMultiplier`, accumulating
+    nonzeros in `ST` when `ST !== T` so `RunningError{T}` bounds hold), static boundary support
+    indices, and per-slab projected targets (copied directly for same-type and `ForwardDiff.Dual`
+    caches, and re-projected in `ST1` for `RunningError` caches), replacing dense per-residual
+    quadrature loops.
+  - Warm `residual!` times (median of 15 samples, cold processes, Julia 1.13.5,
+    `--check-bounds=auto`, `BLAS.set_num_threads(1)`, aarch64 macOS, vs `main` at `0b451c0`):
+    `TensorBSpline` with `CoefficientRestriction` drops from `14.8 / 58.4 / 238 µs` to
+    `5.9 / 23.2 / 96.9 µs` (`nx = 20 / 80 / 320`, `2.5×`); `TensorBSpline` with
+    `WeakInitialAndBoundaryConditions` drops from `16.5 / 80.4 / 618 µs` to `6.5 / 24.3 / 98.7 µs`
+    (`2.5×`–`6.3×`); `CoMovingSpline` drops from `9.8 / 39.0 / 156 µs` to `4.4 / 16.6 / 68.0 µs`
+    (`2.3×`); and `SpatialELM` drops from `9.2 / 21.8 / 23.6 µs` to `3.1 / 4.6 / 4.8 µs` on
+    `:midpoint` (`3.0×`–`4.9×`) and `24.9 / 62.7 / 67.3 µs` to `5.4 / 8.4 / 9.0 µs` on `:gauss2`
+    (`4.6×`–`7.5×`), with `1.6×`–`2.7×` faster `ForwardDiff.jacobian!` across all four families.
+- **`MethodOfLines` and `TangentBubbleMethod` share one step, and the step evaluates its residual
+  at the guess once; the known issue K188 is closed.** Both methods are subtypes of the new
+  internal abstract type `ParameterStepMethod <: SpaceTimeMethod`, and their caches of
+  `ParameterStepCache{ST} <: IntegratorCache{ST}`. One method each of `integrate_step!`,
+  `solve_stats`, `reset!`, `nlsolution`, `default_solver`, `default_options` and `newton_cut`
+  serves both; the `reset!` of a `TangentBubbleCache` calls the shared one and zeroes the
+  amplitudes `a` and `trace_a` beside it. `has_roundoff_bound` tests the one abstract type. The
+  step takes the initial residual `r₀` and the round-off bound `β` from one `RunningError{T}`
+  evaluation through `step_residual_and_bound`, as the slab and box steps do, in place of an
+  evaluation in `T` for `r₀` and one in `RunningError{T}` for `β`. Under a caller's tolerance,
+  which turns the bound off, `r₀` comes from one evaluation in `T`, as before. The recorded `r₀`
+  can move by the round-off of the residual, within `√n β`; the other records, the solution and
+  the trace are unchanged. On the Airy layer (`LinearLayer`, ten steps of `h = 0.05`,
+  `μ = 5e-2`, Julia 1.13.5, cold processes), the solution and the bounds of a run are bit for bit
+  those of `main` at `29283d1`, the first two `r₀` move by at most one ulp, and a run allocates
+  3.5 % less with `MethodOfLines` (1566 → 1511 KiB per step at `ncells = 8`, 6033 → 5820 KiB at
+  `ncells = 32`) and 4.0 % to 4.3 % less with `TangentBubbleMethod` (31061 → 29815 KiB,
+  113029 → 108153 KiB). The step times differ by less than the noise of the loaded machine. The
+  internal `step_bound(x, sol, params, int)` is removed: after the shared step it has no caller in
+  `src/`, because every step (slab, box scheme, method of lines, tangent bubble) takes `r₀` and `β`
+  from `step_residual_and_bound`, which gives `β = roundoff_bound` where `roundoff_bounded(int)`
+  holds and zero where it does not. The tests that called it call `roundoff_bound` where the bound
+  is on and take `β` from `step_residual_and_bound`, or use zero, where it is off.
 - `src/couplings/fixed_boundary.jl` is split into the coupling's types, in
   `src/couplings/fixed_boundary_types.jl`, and its methods, and the module includes each file once.
   The code moves unchanged.

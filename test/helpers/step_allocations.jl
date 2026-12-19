@@ -29,6 +29,6 @@ end
 
 """The allocation of the round-off bound of a step at the iterate `x`, after one warm-up call."""
 function bound_allocations(x, int)
-    MultisymplecticIntegrators.step_bound(x, nothing, nothing, int)
-    return @allocated MultisymplecticIntegrators.step_bound(x, nothing, nothing, int)
+    MultisymplecticIntegrators.roundoff_bound(x, nothing, nothing, int)
+    return @allocated MultisymplecticIntegrators.roundoff_bound(x, nothing, nothing, int)
 end
