@@ -242,10 +242,10 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: docs
 - found: 2026-11-21
 
-### K83 · `src/couplings/weak_multipliers.jl` has 697 lines, against a target of about 350.
+### K83 · `src/couplings/weak_multipliers.jl` has 843 lines, against a target of about 350.
 
 - location: `src/couplings/weak_multipliers.jl`
-- evidence: `wc -l src/couplings/weak_multipliers.jl` prints `697`. The file holds
+- evidence: `wc -l src/couplings/weak_multipliers.jl` prints `843`. The file holds
   `WeakInitialCondition` and `WeakInitialAndBoundaryConditions`, and the audit of 2026-10-31 set
   its target at about 350 lines. It has methods for `TensorBSplineAnsatz`
   (`src/couplings/weak_multipliers.jl`
@@ -253,11 +253,10 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `SymbolicAnsatz` (`src/couplings/weak_multipliers.jl` `# ---- the symbolic ansatz`). The redraw
   of the kernels and couplings (`e7df04f`) left 395 lines, and the symbolic ansatz added 179
   (`3094f5f`), as `git diff --shortstat <c>^ <c> -- src/couplings/weak_multipliers.jl` prints.
-  The file also contracts its trace tables in scalar loops that a `mul!` on the tables would
-  replace: `row_dot` (`src/couplings/weak_multipliers.jl` `function row_dot(`), a row of a table
-  against a vector, and the sum in `basis_load!` (`src/couplings/weak_multipliers.jl`
-  `function basis_load!(`) of the multipliers' coefficients against the basis at each node. They
-  stay as they are until the rewrite to about 350 lines, of which replacing them is a part.
+  The file still contracts its trace tables in `row_dot` (`src/couplings/weak_multipliers.jl`
+  `function row_dot(`) for `coupling_update!` and `project!`, while `TensorBSplineAnsatz`
+  residual evaluation uses precomputed sparse coupling matrices. The file stays above target until
+  the rewrite to about 350 lines.
 - kind: defect
 - found: 2026-10-31
 

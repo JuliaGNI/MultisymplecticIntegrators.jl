@@ -1,3 +1,4 @@
+using ForwardDiff: ForwardDiff
 using GeometricBase: parameters, timestep
 using GeometricIntegratorsBase: GeometricIntegrator, cache, current, nlsolution,
                                 residual!, reset!, solutionstep
@@ -460,5 +461,250 @@ end
             @test isnan(u_nf[2, 1]) && isnan(v_nf[2, 1]) && isnan(w_nf[2, 1])
             @test isfinite(u_nf[1, 1]) && isfinite(v_nf[1, 1]) && isfinite(w_nf[1, 1])
         end
+    end
+
+    @testset "sum-factorized CoMovingSplineSlab kernels, AD, BigFloat, and zero allocations" begin
+        allocations(f::F, a...) where {F} = (f(a...); @allocated f(a...))
+        for T in (Float64, Float32)
+            L = T(2π)
+            h = T(0.37)
+            for (mesh_label, a) in (
+                ("uniform p=(2,3)",
+                CoMovingSplineAnsatz(degree = (2, 3), ncells = (2, 6), xspan = (
+                    zero(T), L))),
+                ("graded p=(2,3)",
+                CoMovingSplineAnsatz(degree = (2, 3), ncells = 2,
+                    xmesh = graded_periodic_mesh(T, 6, T(π); beta = T(0.45)))))
+                for D in (1, 2)
+                    prob = if D == 1
+                        u0(t, x, p) = T(0.4) * cos(x)
+                        v0(t, x, p) = T(0.2) * sin(x)
+                        w0(t, x, p) = -T(0.4) * sin(x)
+                        sols = (u = field_exact(u0, 1), v = field_exact(v0, 1),
+                            w = field_exact(w0, 1))
+                        LagrangianPDEProblem(Wave.density(; params = (c = T(0.5),));
+                            ics_function = (x, p) -> field_initial_data(
+                                sols, x, p, 1, zero(T)),
+                            bcs_function = (t, p) -> field_side_data(
+                                sols, t, p, 1, (zero(T), L)),
+                            timespan = (zero(T), 2 * h), timestep = h,
+                            xspan = (zero(T), L), xstep = L / 12, params = (c = T(0.5),))
+                    else
+                        PeriodicVectorWave.problem(T = T, timespan = (zero(T), 2 * h),
+                            timestep = h, xstep = L / 12)
+                    end
+                    int = GeometricIntegrator(
+                        prob, SpaceTimeGalerkin(a, CoefficientRestriction()))
+                    c = cache(int)
+                    s = c.ansatz
+                    t_ax, x_ax = s.tabulation.time, s.tabulation.space
+                    qt, qx = MultisymplecticIntegrators.nquadrature(t_ax),
+                    MultisymplecticIntegrators.nquadrature(x_ax)
+                    nt, nx = t_ax.nbasis, x_ax.nbasis
+                    nf = MultisymplecticIntegrators.free_rows(CoefficientRestriction(), a)
+
+                    @test s.sf_val isa Matrix{T} && size(s.sf_val) == (qt, nx)
+                    @test s.sf_slp isa Matrix{T} && size(s.sf_slp) == (qt, nx)
+
+                    # Populate nontrivial coefficients and nontrivial non-constant shifts so
+                    # s_prime != 0, -dv * sp_q != 0, and residual_s != 0.
+                    rng = Xoshiro(801 + D)
+                    x_vec = T[2 * rand(rng) - 1 for _ in 1:length(nlsolution(c))]
+                    bot_c = T[2 * rand(rng) - 1 for _ in 1:nx, _ in 1:D]
+                    bot_s = T[T(0.41)]
+                    bottom = (c = bot_c, s = bot_s)
+
+                    fill!(s.sf_val, T(NaN))
+                    fill!(s.sf_slp, T(Inf))
+                    u_got = fill(T(NaN), qt, qx, D)
+                    v_got = fill(T(Inf), qt, qx, D)
+                    w_got = fill(-T(Inf), qt, qx, D)
+                    MultisymplecticIntegrators.slab_field!(
+                        u_got, v_got, w_got, s, x_vec, bottom, nf, h)
+                    @test eltype(u_got) === T && eltype(v_got) === T && eltype(w_got) === T
+                    @test any(!iszero, s.s_prime)
+
+                    # Direct 4-nested reference for slab_field!
+                    u_ref = zeros(T, qt, qx, D)
+                    v_ref = zeros(T, qt, qx, D)
+                    w_ref = zeros(T, qt, qx, D)
+                    for d in 1:D, q in 1:qt
+
+                        s_dot = s.s_prime[q] / h
+                        for r in 1:qx
+                            val, ut_co, grad = zero(T), zero(T), zero(T)
+                            for k in axes(t_ax.index, 2)
+                                ik = t_ax.index[q, k]
+                                ik == 0 && continue
+                                for l in axes(x_ax.index, 2)
+                                    jl = x_ax.index[r, l]
+                                    jl == 0 && continue
+                                    cv = s.coeffs[ik, jl, d]
+                                    val += cv * t_ax.value[q, k] * x_ax.value[r, l]
+                                    ut_co += cv * t_ax.slope[q, k] * x_ax.value[r, l]
+                                    grad += cv * t_ax.value[q, k] * x_ax.slope[r, l]
+                                end
+                            end
+                            u_ref[q, r, d] = val
+                            v_ref[q, r, d] = ut_co / h - s_dot * grad
+                            w_ref[q, r, d] = grad
+                        end
+                    end
+                    tol = 8 * eps(T)
+                    @test maximum(abs, u_got .- u_ref) ≤
+                          tol * max(one(T), maximum(abs, u_ref))
+                    @test maximum(abs, v_got .- v_ref) ≤
+                          tol * max(one(T), maximum(abs, v_ref))
+                    @test maximum(abs, w_got .- w_ref) ≤
+                          tol * max(one(T), maximum(abs, w_ref))
+                    @test s.w_slab == w_got
+
+                    # Direct 4-nested reference for slab_weak_form!
+                    du = T[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:D]
+                    dv = T[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:D]
+                    dw = T[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:D]
+                    fill!(s.sf_val, T(NaN))
+                    fill!(s.sf_slp, -T(Inf))
+                    MultisymplecticIntegrators.slab_weak_form!(s, du, dv, dw, h)
+
+                    rc_ref = zeros(T, nt, nx, D)
+                    rs_ref = zeros(T, nt)
+                    for d in 1:D, r in 1:qx
+
+                        wx_r = x_ax.weight[r]
+                        for q in 1:qt
+                            sp_q = s.s_prime[q]
+                            ω = t_ax.weight[q] * wx_r
+                            ζu = h * ω * du[q, r, d]
+                            ζv = ω * dv[q, r, d]
+                            ζw = h * ω * dw[q, r, d]
+                            w_val = s.w_slab[q, r, d]
+                            for k in axes(t_ax.index, 2)
+                                ik = t_ax.index[q, k]
+                                ik == 0 && continue
+                                φ = t_ax.value[q, k]
+                                φ′ = t_ax.slope[q, k]
+                                rs_ref[ik] -= ζv * φ′ * w_val
+                                a_val = ζu * φ + ζv * φ′
+                                a_slp = (ζw - ζv * sp_q) * φ
+                                for l in axes(x_ax.index, 2)
+                                    jl = x_ax.index[r, l]
+                                    jl == 0 && continue
+                                    rc_ref[ik, jl, d] += a_val * x_ax.value[r, l] +
+                                                         a_slp * x_ax.slope[r, l]
+                                end
+                            end
+                        end
+                    end
+                    @test maximum(abs, rs_ref) > T(1e-3)
+                    @test maximum(abs, s.residual_c .- rc_ref) ≤
+                          tol * max(one(T), maximum(abs, rc_ref))
+                    @test maximum(abs, s.residual_s .- rs_ref) ≤
+                          tol * max(one(T), maximum(abs, rs_ref))
+
+                    # ForwardDiff Jacobian on a nonzero-shift state matches central differences,
+                    # and warm residual! allocates 0 B
+                    if mesh_label == "uniform p=(2,3)"
+                        sol = GeometricSolution(prob)
+                        ss = solutionstep(int, sol[0])
+                        reset!(ss, timesteps(sol)[1])
+                        MultisymplecticIntegrators.slab_bottom!(
+                            c, c.coupling, prob, a, current(ss))
+                        b_tmp = similar(x_vec)
+                        @test (@inferred residual!(
+                            b_tmp, x_vec, nothing, parameters(prob), int)) === nothing
+                        if Base.JLOptions().check_bounds != 1
+                            # skipped where a run forces --check-bounds=yes
+                            @test allocations(collect, x_vec) > 0
+                            @test allocations(
+                                residual!, b_tmp, x_vec, nothing, parameters(prob), int) ==
+                                  0
+                        end
+                        if D == 1
+                            J_ad = ForwardDiff.jacobian(
+                                z -> begin
+                                    out = similar(z)
+                                    residual!(out, z, nothing, parameters(prob), int)
+                                    out
+                                end, x_vec)
+                            δ = cbrt(eps(T))
+                            J_fd = zeros(T, length(x_vec), length(x_vec))
+                            fp, fm, zt = similar(x_vec), similar(x_vec), copy(x_vec)
+                            for k in eachindex(x_vec)
+                                zt[k] = x_vec[k] + δ
+                                residual!(fp, zt, nothing, parameters(prob), int)
+                                zt[k] = x_vec[k] - δ
+                                residual!(fm, zt, nothing, parameters(prob), int)
+                                J_fd[:, k] .= (fp .- fm) ./ (2 * δ)
+                                zt[k] = x_vec[k]
+                            end
+                            @test maximum(abs, J_ad .- J_fd) ≤
+                                  10 * (δ^2 + eps(T) / δ) * max(one(T), maximum(abs, J_ad))
+                        end
+                    end
+                end
+            end
+        end
+
+        # Direct BigFloat kernel call (default SVD throws MethodError at BigFloat per K104)
+        L_f = 2.0 * Float64(π)
+        a_f = CoMovingSplineAnsatz(degree = (2, 3), ncells = (1, 6), xspan = (0.0, L_f))
+        p_f = PeriodicVectorWave.problem(T = Float64, timespan = (0.0, 0.5),
+            timestep = 0.25, xstep = L_f / 12)
+        s_bf = MultisymplecticIntegrators.ansatz_data(a_f, p_f, BigFloat)
+        @test s_bf.sf_val isa Matrix{BigFloat} && s_bf.sf_slp isa Matrix{BigFloat}
+        t_ax, x_ax = s_bf.tabulation.time, s_bf.tabulation.space
+        qt, qx = MultisymplecticIntegrators.nquadrature(t_ax),
+        MultisymplecticIntegrators.nquadrature(x_ax)
+        nt, nx = t_ax.nbasis, x_ax.nbasis
+        nf = MultisymplecticIntegrators.free_rows(CoefficientRestriction(), a_f)
+        rng = Xoshiro(815)
+        nunk = MultisymplecticIntegrators.nunknowns(a_f, CoefficientRestriction(), p_f)
+        x_bf = BigFloat[2 * rand(rng) - 1 for _ in 1:nunk]
+        bot_bf = (c = BigFloat[2 * rand(rng) - 1 for _ in 1:nx, _ in 1:2],
+            s = BigFloat[big"0.33"])
+        h_bf = big"0.37"
+        u_bf = zeros(BigFloat, qt, qx, 2)
+        v_bf = zeros(BigFloat, qt, qx, 2)
+        w_bf = zeros(BigFloat, qt, qx, 2)
+        MultisymplecticIntegrators.slab_field!(
+            u_bf, v_bf, w_bf, s_bf, x_bf, bot_bf, nf, h_bf)
+        du_bf = BigFloat[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:2]
+        dv_bf = BigFloat[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:2]
+        dw_bf = BigFloat[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:2]
+        MultisymplecticIntegrators.slab_weak_form!(s_bf, du_bf, dv_bf, dw_bf, h_bf)
+        rc_bf = zeros(BigFloat, nt, nx, 2)
+        rs_bf = zeros(BigFloat, nt)
+        for d in 1:2, r in 1:qx
+
+            wx_r = BigFloat(x_ax.weight[r])
+            for q in 1:qt
+                sp_q = s_bf.s_prime[q]
+                ω = BigFloat(t_ax.weight[q]) * wx_r
+                ζu = h_bf * ω * du_bf[q, r, d]
+                ζv = ω * dv_bf[q, r, d]
+                ζw = h_bf * ω * dw_bf[q, r, d]
+                for k in axes(t_ax.index, 2)
+                    ik = t_ax.index[q, k]
+                    ik == 0 && continue
+                    φ = BigFloat(t_ax.value[q, k])
+                    φ′ = BigFloat(t_ax.slope[q, k])
+                    rs_bf[ik] -= ζv * φ′ * s_bf.w_slab[q, r, d]
+                    a_val = ζu * φ + ζv * φ′
+                    a_slp = (ζw - ζv * sp_q) * φ
+                    for l in axes(x_ax.index, 2)
+                        jl = x_ax.index[r, l]
+                        jl == 0 && continue
+                        rc_bf[ik, jl, d] += a_val * BigFloat(x_ax.value[r, l]) +
+                                            a_slp * BigFloat(x_ax.slope[r, l])
+                    end
+                end
+            end
+        end
+        @test eltype(s_bf.residual_c) === BigFloat && eltype(s_bf.residual_s) === BigFloat
+        @test maximum(abs, s_bf.residual_c .- rc_bf) ≤
+              8 * eps(BigFloat) * max(one(BigFloat), maximum(abs, rc_bf))
+        @test maximum(abs, s_bf.residual_s .- rs_bf) ≤
+              8 * eps(BigFloat) * max(one(BigFloat), maximum(abs, rs_bf))
     end
 end

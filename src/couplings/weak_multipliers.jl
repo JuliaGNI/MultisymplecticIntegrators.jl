@@ -112,7 +112,10 @@ const MultiplierWork{ST} = @NamedTuple{
     target::Matrix{ST}, boundary_target::Matrix{ST}, guess_multiplier::Matrix{ST},
     left_coefficients::Matrix{ST}, right_coefficients::Matrix{ST}, left_slopes::Matrix{ST},
     right_slopes::Matrix{ST}, space_row::Vector{ST}, time_row::Vector{ST},
-    space_work::Vector{ST}, time_work::Vector{ST}, lambda_bottom::Matrix{ST}}
+    lambda_bottom::Matrix{ST}, space_coupling::SparseMatrixCSC{ST, Int},
+    time_coupling::SparseMatrixCSC{ST, Int}, target_proj::Matrix{ST},
+    boundary_target_proj::Matrix{ST}, left_space_idx::Vector{Int},
+    right_space_idx::Vector{Int}, space_weights::Vector{ST}, time_weights::Vector{ST}}
 """The block of a weak-multiplier coupling `C` in the slab cache."""
 struct MultiplierData{ST, C <: MultiplierCoupling} <: CouplingData
     coupling::C
@@ -135,20 +138,33 @@ function coupling_data(c::MultiplierCoupling, a::TensorBSplineAnsatz{T},
     tn, xn = quadrature_nodes(rules[1]), quadrature_nodes(rules[2])
     tw, xw = quadrature_weights(rules[1]), quadrature_weights(rules[2])
     b, (nλ, nμ) = c.multiplier_basis, multiplier_counts(c, a)
+    sidx, bidx = space_multiplier_indices(c, a), boundary_multiplier_indices(c, a)
     qt, qx, xs = length(tn), length(xn), xspan(a)
-    λb = multiplier_table(b, xb, xn, space_multiplier_indices(c, a), ST)
-    μb = multiplier_table(b, tb, tn, boundary_multiplier_indices(c, a), ST)
+    λb = multiplier_table(b, xb, xn, sidx, ST)
+    μb = multiplier_table(b, tb, tn, bidx, ST)
     ev(bs, n, x, d = 0) = ST[evaluate(bs, i, x, d) for i in 1:n]
+    left_raw = T[evaluate(xb, i, xs[1]) for i in 1:nx]
+    right_raw = T[evaluate(xb, i, xs[2]) for i in 1:nx]
+    left_space_idx = findall(!iszero, left_raw)
+    right_space_idx = findall(!iszero, right_raw)
+    space_weights = ST.(xw)
+    time_weights = ST.(tw)
+    space_coupling = _coupling_matrix(ST, b, xb, rules[2], sidx, λb, space_weights)
+    time_coupling = _coupling_matrix(ST, b, tb, rules[1], bidx, μb, time_weights)
     zm(m) = zeros(ST, m, D)
     traces = (bottom_test = ev(tb, nt, zero(T)), top_test = ev(tb, nt, one(T)),
-        left_space = ev(xb, nx, xs[1]), right_space = ev(xb, nx, xs[2]),
+        left_space = ST.(left_raw), right_space = ST.(right_raw),
         left_slope = ev(xb, nx, xs[1], 1), right_slope = ev(xb, nx, xs[2], 1),
         x_u = zm(qx), x_v = zm(qx), x_w = zm(qx), x_load = zm(qx),
         t_u = zm(qt), t_v = zm(qt), t_w = zm(qt), t_load = zm(qt))
     work = (target = zm(qx), boundary_target = zm(2 * qt), guess_multiplier = zm(nλ),
         left_coefficients = zm(nt), right_coefficients = zm(nt), left_slopes = zm(nt),
         right_slopes = zm(nt), space_row = zeros(ST, nx), time_row = zeros(ST, nt),
-        space_work = zeros(ST, qx), time_work = zeros(ST, qt), lambda_bottom = zm(qx))
+        lambda_bottom = zm(qx), space_coupling = space_coupling,
+        time_coupling = time_coupling, target_proj = zm(nλ),
+        boundary_target_proj = zm(2 * nμ), left_space_idx = left_space_idx,
+        right_space_idx = right_space_idx, space_weights = space_weights,
+        time_weights = time_weights)
     return MultiplierData{ST, typeof(c)}(c, zm(nλ), zm(nλ), zm(qx), zm(2 * nμ), λb, μb,
         least_squares(λb, xw), least_squares(μb, tw), zm(nx), traces, work)
 end
@@ -191,22 +207,95 @@ function least_squares(basis::AbstractMatrix{ST}, weights) where {ST}
     load = basis * Diagonal(ST.(weights))
     return (load * transpose(basis)) \ load
 end
-function basis_load!(load::AbstractVector{ST}, coeffs::AbstractMatrix{ST},
-        basis::AbstractMatrix{ST}, axis, scale::ST, d::Integer, p₀::Integer = 0) where {ST}
-    fill!(load, zero(ST))
-    for r in axes(basis, 2)
-        val = zero(ST)
-        for p in axes(basis, 1)
-            val += coeffs[p₀ + p, d] * basis[p, r]
+function _coupling_entry(::Type{ST}, Φ0T::SparseMatrixCSC{T, Int},
+        w_ST::Vector{ST}, mult_basis::AbstractMatrix{ST},
+        row::Int, col::Int) where {ST, T}
+    rv = rowvals(Φ0T)
+    nz = nonzeros(Φ0T)
+    acc = zero(ST)
+    for k in nzrange(Φ0T, row)
+        r = rv[k]
+        acc += convert(ST, nz[k]) * (w_ST[r] * mult_basis[col, r])
+    end
+    return acc
+end
+
+# Precompute the constant (nbasis × nmult) sparse coupling matrix M[j, p] = ∫ Φ_j ψ_p dμ.
+# Keep the !iszero sparsity pattern from the basis element type T; when ST !== T, evaluate
+# kept nonzeros in ST arithmetic so RunningError{T} quadrature and V \ I bounds are preserved.
+function _coupling_matrix(::Type{ST}, ::BSplineMultiplier, tr,
+        rule::SplineQuadrature{T}, idx::AbstractVector{<:Integer},
+        mult_basis::AbstractMatrix{ST}, w_ST::Vector{ST}) where {ST, T}
+    n, m = nbasis(tr), length(idx)
+    m == 0 && return sparse(Int[], Int[], ST[], n, 0)
+    Φ0 = basis_values(rule, 0)
+    w = quadrature_weights(rule)
+    M_T = Φ0 * (Diagonal(w) * sparse(transpose(Φ0[idx, :])))
+    Φ0T = ST === T ? nothing : sparse(transpose(Φ0))
+    I_idx, J_idx, V_val = Int[], Int[], ST[]
+    rv, nz = rowvals(M_T), nonzeros(M_T)
+    for col in 1:m, ptr in nzrange(M_T, col)
+
+        iszero(nz[ptr]) && continue
+        row = rv[ptr]
+        push!(I_idx, row)
+        push!(J_idx, col)
+        val = ST === T ? convert(ST, nz[ptr]) :
+              _coupling_entry(ST, Φ0T, w_ST, mult_basis, row, col)
+        push!(V_val, val)
+    end
+    return sparse(I_idx, J_idx, V_val, n, m)
+end
+
+@inline _is_exact_zero(x) = iszero(x)
+@inline _is_exact_zero(x::RunningError) = iszero(x.value) && iszero(x.bound)
+
+function _coupling_matrix(::Type{ST}, basis_kind::LagrangeMultiplier, tr,
+        rule::SplineQuadrature{T}, idx::AbstractVector{<:Integer},
+        mult_basis::AbstractMatrix{ST}, w_ST::Vector{ST}) where {ST, T}
+    n, m = nbasis(tr), length(idx)
+    m == 0 && return sparse(Int[], Int[], ST[], n, 0)
+    Φ0 = basis_values(rule, 0)
+    I_idx, J_idx, V_val = Int[], Int[], ST[]
+    if ST === T
+        w = quadrature_weights(rule)
+        M_dense = Φ0 * (Diagonal(w) * transpose(mult_basis))
+        for col in 1:m, row in 1:n
+
+            v = M_dense[row, col]
+            iszero(v) && continue
+            push!(I_idx, row)
+            push!(J_idx, col)
+            push!(V_val, v)
         end
-        wz = scale * axis.weight[r] * val
-        for l in axes(axis.index, 2)
-            idx = axis.index[r, l]
-            idx == 0 || (load[idx] += wz * axis.value[r, l])
+    else
+        Φ0T = sparse(transpose(Φ0))
+        for col in 1:m, row in 1:n
+
+            val = _coupling_entry(ST, Φ0T, w_ST, mult_basis, row, col)
+            _is_exact_zero(val) && continue
+            push!(I_idx, row)
+            push!(J_idx, col)
+            push!(V_val, val)
+        end
+    end
+    return sparse(I_idx, J_idx, V_val, n, m)
+end
+
+function _sparse_mul_col!(load::AbstractVector{ST}, M::SparseMatrixCSC{ST, Int},
+        coeffs::AbstractMatrix{ST}, scale::ST, d::Integer, p₀::Integer = 0) where {ST}
+    fill!(load, zero(ST))
+    rv = rowvals(M)
+    nz = nonzeros(M)
+    for p in 1:size(M, 2)
+        c = scale * coeffs[p₀ + p, d]
+        for ptr in nzrange(M, p)
+            load[rv[ptr]] += nz[ptr] * c
         end
     end
     return nothing
 end
+
 function add_tensor_load!(b::AbstractVector{ST}, tvec::AbstractVector{ST},
         xvec::AbstractVector{ST}, nf::Integer, nx::Integer, d::Integer, sgn::ST) where {ST}
     # No short circuit on a zero entry: for some element types `==` compares the primal part
@@ -220,6 +309,19 @@ function add_tensor_load!(b::AbstractVector{ST}, tvec::AbstractVector{ST},
     end
     return nothing
 end
+
+function _add_tensor_load_sparse!(b::AbstractVector{ST}, tvec::AbstractVector{ST},
+        xvec::AbstractVector{ST}, xidx::Vector{Int}, nf::Integer, nx::Integer,
+        d::Integer, sgn::ST) where {ST}
+    for j in xidx
+        s = sgn * xvec[j]
+        for a in 1:nf
+            b[free_index(a, j, d, nf, nx)] += s * tvec[a]
+        end
+    end
+    return nothing
+end
+
 @inline function row_dot(A::AbstractMatrix, i::Integer, v::AbstractVector{ST}) where {ST}
     s = zero(ST)
     for j in axes(A, 2)
@@ -227,23 +329,38 @@ end
     end
     return s
 end
-function trace_constraint!(b::AbstractVector{ST}, work::AbstractVector{ST},
-        target::AbstractMatrix{ST}, t_off::Integer, coeffs, axis, scale::ST,
-        basis::AbstractMatrix{ST}, nfree::Integer, D::Integer, nλ::Integer, nμ::Integer,
-        edge::Symbol, d::Integer) where {ST}
-    for r in eachindex(work)
-        val = zero(ST)
-        for l in axes(axis.index, 2)
-            k = axis.index[r, l]
-            k == 0 || (val += coeffs[k] * axis.value[r, l])
+
+function _sparse_trace_constraint!(b::AbstractVector{ST},
+        target_proj::AbstractMatrix{ST}, p₀::Integer, coeffs,
+        M::SparseMatrixCSC{ST, Int}, scale::ST, nfree::Integer, D::Integer,
+        nλ::Integer, nμ::Integer, edge::Symbol, d::Integer) where {ST}
+    rv = rowvals(M)
+    nz = nonzeros(M)
+    for p in 1:size(M, 2)
+        acc = zero(ST)
+        for ptr in nzrange(M, p)
+            acc += nz[ptr] * coeffs[rv[ptr]]
         end
-        work[r] = scale * axis.weight[r] * (val - target[t_off + r, d])
-    end
-    for p in axes(basis, 1)
-        b[multiplier_index(nfree, D, nλ, nμ, edge, d, p)] = -row_dot(basis, p, work)
+        b[multiplier_index(nfree, D, nλ, nμ, edge, d, p)] = scale *
+                                                            (target_proj[p₀ + p, d] - acc)
     end
     return nothing
 end
+
+function _project_target!(dest::AbstractMatrix{ST}, p₀::Integer,
+        basis::AbstractMatrix{ST}, weights::AbstractVector,
+        target::AbstractMatrix{ST}, t_off::Integer) where {ST}
+    for d in axes(target, 2), p in axes(basis, 1)
+
+        s = zero(ST)
+        for r in axes(basis, 2)
+            s += basis[p, r] * (weights[r] * target[t_off + r, d])
+        end
+        dest[p₀ + p, d] = s
+    end
+    return nothing
+end
+
 function coupling_term!(
         b::AbstractVector{ST}, x::AbstractVector{ST}, data::MultiplierData{ST},
         c::SpaceTimeGalerkinCache{ST}, ansatz::TensorBSplineAnsatz,
@@ -251,32 +368,34 @@ function coupling_term!(
     nx, D = size(c.ansatz.top)
     nf = ntime_functions(ansatz)
     nλ, nμ = size(data.initial_multiplier, 1), size(data.boundary_basis, 1)
-    tq, xq = c.ansatz.tabulation.time, c.ansatz.tabulation.space
-    h, qt = convert(ST, timestep(problem)), nquadrature(tq)
+    h = convert(ST, timestep(problem))
     nt, nfree = size(data.work.left_coefficients, 1), nf * nx * D
-    w, tr, λb, μb = data.work, data.traces, data.multiplier_basis, data.boundary_basis
+    w, tr = data.work, data.traces
+    Mλ, Mμ = w.space_coupling, w.time_coupling
     coupling_unknowns!(data, x, D)
     for d in 1:D
         add_tensor_load!(
             b, tr.bottom_test, view(data.bottom_load, :, d), nf, nx, d, one(ST))
-        basis_load!(w.space_row, data.top_multiplier, λb, xq, one(ST), d)
+        _sparse_mul_col!(w.space_row, Mλ, data.top_multiplier, one(ST), d)
         add_tensor_load!(b, tr.top_test, w.space_row, nf, nx, d, -one(ST))
         if nμ > 0
-            basis_load!(w.time_row, data.boundary_multiplier, μb, tq, h, d, 0)
-            add_tensor_load!(b, w.time_row, tr.left_space, nf, nx, d, one(ST))
-            basis_load!(w.time_row, data.boundary_multiplier, μb, tq, h, d, nμ)
-            add_tensor_load!(b, w.time_row, tr.right_space, nf, nx, d, -one(ST))
+            _sparse_mul_col!(w.time_row, Mμ, data.boundary_multiplier, h, d, 0)
+            _add_tensor_load_sparse!(
+                b, w.time_row, tr.left_space, w.left_space_idx, nf, nx, d, one(ST))
+            _sparse_mul_col!(w.time_row, Mμ, data.boundary_multiplier, h, d, nμ)
+            _add_tensor_load_sparse!(
+                b, w.time_row, tr.right_space, w.right_space_idx, nf, nx, d, -one(ST))
         end
-        trace_constraint!(b, w.space_work, w.target, 0, view(c.ansatz.coeffs, 1, :, d),
-            xq, one(ST), λb, nfree, D, nλ, nμ, :top, d)
+        _sparse_trace_constraint!(b, w.target_proj, 0, view(c.ansatz.coeffs, 1, :, d),
+            Mλ, one(ST), nfree, D, nλ, nμ, :top, d)
     end
     nμ == 0 && return nothing
     end_coefficients!(data, c.ansatz.coeffs, nx, nt, D)
     for d in 1:D
-        trace_constraint!(b, w.time_work, w.boundary_target, 0,
-            view(w.left_coefficients, :, d), tq, h, μb, nfree, D, nλ, nμ, :left, d)
-        trace_constraint!(b, w.time_work, w.boundary_target, qt,
-            view(w.right_coefficients, :, d), tq, h, μb, nfree, D, nλ, nμ, :right, d)
+        _sparse_trace_constraint!(b, w.boundary_target_proj, 0,
+            view(w.left_coefficients, :, d), Mμ, h, nfree, D, nλ, nμ, :left, d)
+        _sparse_trace_constraint!(b, w.boundary_target_proj, nμ,
+            view(w.right_coefficients, :, d), Mμ, h, nfree, D, nλ, nμ, :right, d)
     end
     return nothing
 end
@@ -318,14 +437,18 @@ function end_coefficients!(data::MultiplierData{ST}, coeffs::Array{ST, 3},
     w, t = data.work, data.traces
     fill!(w.left_coefficients, zero(ST))
     fill!(w.right_coefficients, zero(ST))
-    for d in 1:D, j in 1:nx
-
-        ls = t.left_space[j]
-        rs = t.right_space[j]
-        for a in 1:nt
-            c_aj = coeffs[a, j, d]
-            w.left_coefficients[a, d] += c_aj * ls
-            w.right_coefficients[a, d] += c_aj * rs
+    for d in 1:D
+        for j in w.left_space_idx
+            ls = t.left_space[j]
+            for a in 1:nt
+                w.left_coefficients[a, d] += coeffs[a, j, d] * ls
+            end
+        end
+        for j in w.right_space_idx
+            rs = t.right_space[j]
+            for a in 1:nt
+                w.right_coefficients[a, d] += coeffs[a, j, d] * rs
+            end
         end
     end
     return nothing
@@ -449,12 +572,12 @@ multiplier_space_basis(ansatz::SymbolicAnsatz) = ansatz.trace
 # What the bottom multiplier contributes once per slab: its load on the coefficient rows of a
 # B-spline ansatz, and its values at the space nodes for a symbolic ansatz, whose rows are its
 # parameters.
-function bottom_multiplier!(data::MultiplierData{ST}, c::SpaceTimeGalerkinCache{ST},
+function bottom_multiplier!(data::MultiplierData{ST}, ::SpaceTimeGalerkinCache{ST},
         ::TensorBSplineAnsatz) where {ST}
-    xq = c.ansatz.tabulation.space
+    Mλ = data.work.space_coupling
     for d in axes(data.initial_multiplier, 2)
-        basis_load!(view(data.bottom_load, :, d), data.initial_multiplier,
-            data.multiplier_basis, xq, one(ST), d)
+        _sparse_mul_col!(view(data.bottom_load, :, d), Mλ, data.initial_multiplier,
+            one(ST), d)
     end
     return nothing
 end
@@ -480,8 +603,10 @@ function slab_bottom!(c::SpaceTimeGalerkinCache{ST}, data::MultiplierData{ST},
         w.target .= c.trace_u
         copyto!(data.initial_multiplier, data.top_multiplier)
     end
+    _project_target!(w.target_proj, 0, data.multiplier_basis, w.space_weights, w.target, 0)
     bottom_multiplier!(data, c, ansatz)
-    size(data.boundary_basis, 1) == 0 && return nothing
+    nμ = size(data.boundary_basis, 1)
+    nμ == 0 && return nothing
     tq, h = c.ansatz.tabulation.time, timestep(problem)
     qt, D, t₀ = nquadrature(tq), size(w.boundary_target, 2), slab_start(problem, sol)
     for rt in 1:qt
@@ -491,6 +616,10 @@ function slab_bottom!(c::SpaceTimeGalerkinCache{ST}, data::MultiplierData{ST},
             w.boundary_target[qt + rt, d] = ST(bcs.right.u[d])
         end
     end
+    _project_target!(w.boundary_target_proj, 0, data.boundary_basis, w.time_weights,
+        w.boundary_target, 0)
+    _project_target!(w.boundary_target_proj, nμ, data.boundary_basis, w.time_weights,
+        w.boundary_target, qt)
     return nothing
 end
 function check_coupling(::LagrangianPDEProblem, c::MultiplierCoupling, a::TensorBSplineAnsatz)
@@ -506,12 +635,29 @@ function copy_internal_variables!(sol::SolutionStep, c::SpaceTimeGalerkinCache{
         <:Any, <:Any, <:MultiplierData})
     (copyto!(internal(sol).top_multiplier, c.coupling.top_multiplier); nothing)
 end
-function copy_coupling_data!(c::MultiplierData, data::MultiplierData)
+function copy_coupling_data!(
+        c::MultiplierData{ST1}, data::MultiplierData{ST2}) where {ST1, ST2}
     c === data && return nothing
     c.initial_multiplier .= data.initial_multiplier
     c.bottom_load .= data.bottom_load
     c.work.target .= data.work.target
     c.work.boundary_target .= data.work.boundary_target
+    if ST1 === ST2 || ST1 <: Dual{<:Any, ST2}
+        c.work.target_proj .= data.work.target_proj
+        c.work.boundary_target_proj .= data.work.boundary_target_proj
+    else
+        w = c.work
+        _project_target!(w.target_proj, 0, c.multiplier_basis, w.space_weights,
+            w.target, 0)
+        nμ = size(c.boundary_basis, 1)
+        if nμ > 0
+            qt = length(w.time_weights)
+            _project_target!(w.boundary_target_proj, 0, c.boundary_basis, w.time_weights,
+                w.boundary_target, 0)
+            _project_target!(w.boundary_target_proj, nμ, c.boundary_basis, w.time_weights,
+                w.boundary_target, qt)
+        end
+    end
     c.work.lambda_bottom .= data.work.lambda_bottom
     return nothing
 end
