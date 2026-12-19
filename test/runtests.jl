@@ -37,6 +37,7 @@ const TESTS = [
         "Inference" => "quality/inference.jl",
         "JET" => "quality/jet.jl",
         "Interface conformance" => "quality/interface.jl",
+        "Size-scaling allocations" => "quality/allocations.jl",
         "Plotting" => "plots.jl"
     ],
     "slow" => [
