@@ -8,7 +8,8 @@
 # with `--startup-file=no --check-bounds=auto --project=$(Base.active_project())` and
 # `BLAS.set_num_threads(1)`, so no row's compilation flatters the next. Prints a machine conditions
 # header and a Markdown table of accuracy, warm kernel and step median times/bytes, and wall-time
-# growth ratios. Writes nothing to disk.
+# growth ratios (`vlasov_maxwell` reports `—` in the kernel columns because `_vm_step!` is the full
+# splitting step). Writes nothing to disk.
 
 const ALL_FAMILIES = ("bspline", "box", "low1d", "vlasov_maxwell", "vftt")
 const VALID_PRECISIONS = Dict("Float64" => Float64, "Float32" => Float32)
@@ -80,21 +81,23 @@ function parse_cli(args::Vector{String})
 end
 
 # Validate CLI options before loading the package so invalid invocations fail immediately.
-if abspath(PROGRAM_FILE) == @__FILE__
+const _CLI_OPTS = if abspath(PROGRAM_FILE) == @__FILE__
     parse_cli(ARGS)
+else
+    nothing
 end
 
-using GeometricBase: parameters, timestep
+using GeometricBase: parameters
 using GeometricEquations: problem as gproblem
 using GeometricIntegratorsBase: GeometricIntegrator, cache, current, history,
-                                integrate_step!,
-                                nlsolution, residual!, solutionstep
+                                integrate_step!, nlsolution, reset!, residual!,
+                                solutionstep
 using GeometricSolutions: GeometricSolution
 using LinearAlgebra: BLAS
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: vftt_mass_matrix, vftt_model, vftt_step!, vftt_stepper
 using Printf: @printf, @sprintf
-using SimpleSplines: Periodic, degree, nbasis
+using SimpleSplines: Free, degree, nbasis
 
 const M = MultisymplecticIntegrators
 
@@ -117,11 +120,15 @@ function _median_float(xs::Vector{Float64})
     return isodd(n) ? s[(n + 1) ÷ 2] : 0.5 * (s[n ÷ 2] + s[n ÷ 2 + 1])
 end
 
-function _measure_median(f::F, args::A; samples::Int = 5) where {F, A}
+function _measure_median(f::F, args::A; samples::Int = 5, setup::S = nothing) where {
+        F, A, S}
+    setup === nothing || setup()
     f(args...)
+    setup === nothing || setup()
     bytes = @allocated f(args...)
     times_us = Vector{Float64}(undef, samples)
     for k in 1:samples
+        setup === nothing || setup()
         t0 = time_ns()
         f(args...)
         times_us[k] = (time_ns() - t0) / 1.0e3
@@ -135,6 +142,13 @@ end
 
 function _call_step!(solstep, int)
     return integrate_step!(current(solstep), history(solstep), parameters(gproblem(int)), int)
+end
+
+function _reset_step!(int, solstep, sol0, t1)
+    reset!(int)
+    copy!(solstep, sol0)
+    reset!(solstep, t1)
+    return nothing
 end
 
 function _call_low1d_deposit!(phi, rho, b_vals, xbasis, poisson, X, w)
@@ -153,8 +167,8 @@ function _run_bspline(::Type{T}, nx::Int) where {T}
     prob = SineGordon.problem(; T = T, timespan = (zero(T), 4 * h), timestep = h,
         xspan = (zero(T), one(T)), xstep = one(T) / nx)
     ansatz = TensorBSplineAnsatz(; degree = 2, ncells = (1, nx),
-        xspan = xspan(prob), x_boundary = Periodic())
-    method = SpaceTimeGalerkin(ansatz, CoefficientRestriction())
+        xspan = xspan(prob), x_boundary = Free())
+    method = SpaceTimeGalerkin(ansatz, WeakInitialAndBoundaryConditions())
     res = integrate(prob, method)
     err = Float64(maximum(solution_error(prob, res)))
 
@@ -166,8 +180,10 @@ function _run_bspline(::Type{T}, nx::Int) where {T}
 
     int_step = GeometricIntegrator(prob, method)
     sol = GeometricSolution(prob)
-    st = solutionstep(int_step, sol[0])
-    st_us, sb = _measure_median(_call_step!, (st, int_step); samples = 5)
+    sol0 = sol[0]
+    st = solutionstep(int_step, sol0)
+    st_us, sb = _measure_median(_call_step!, (st, int_step); samples = 5,
+        setup = () -> _reset_step!(int_step, st, sol0, h))
     return (axis = "nx", size_label = string(nx), metric = err, aux = NaN,
         kernel_us = kt_us, kernel_bytes = kb, step_us = st_us, step_bytes = sb)
 end
@@ -188,8 +204,10 @@ function _run_box(::Type{T}, nx::Int) where {T}
 
     int_step = GeometricIntegrator(prob, method)
     sol = GeometricSolution(prob)
-    st = solutionstep(int_step, sol[0])
-    st_us, sb = _measure_median(_call_step!, (st, int_step); samples = 5)
+    sol0 = sol[0]
+    st = solutionstep(int_step, sol0)
+    st_us, sb = _measure_median(_call_step!, (st, int_step); samples = 5,
+        setup = () -> _reset_step!(int_step, st, sol0, h))
     return (axis = "nx", size_label = string(nx), metric = err, aux = NaN,
         kernel_us = kt_us, kernel_bytes = kb, step_us = st_us, step_bytes = sb)
 end
@@ -242,7 +260,7 @@ function _run_vlasov_maxwell(::Type{T}, n_side::Int) where {T}
     st_us, sb = _measure_median(M._vm_step!, (state, h); samples = 5)
     np_total = 2 * n_side * n_side
     return (axis = "N_p", size_label = string(np_total), metric = drift, aux = gauss,
-        kernel_us = st_us, kernel_bytes = sb, step_us = st_us, step_bytes = sb)
+        kernel_us = NaN, kernel_bytes = -1, step_us = st_us, step_bytes = sb)
 end
 
 function _vftt_state(::Type{T}, R::Int) where {T}
@@ -314,8 +332,15 @@ function _fmt_sci(x::Float64)
     return isnan(x) ? "—" : @sprintf("%.3e", x)
 end
 
-function main(args::Vector{String} = ARGS)
-    opts = parse_cli(args)
+function _fmt_us(x::Float64)
+    return isnan(x) ? "—" : @sprintf("%.2f", x)
+end
+
+function _fmt_bytes(n::Int)
+    return n < 0 ? "—" : string(n)
+end
+
+function main(opts::NamedTuple)
     if opts.mode === :one
         r = run_one(opts.family, opts.size, opts.T)
         println(join(
@@ -356,13 +381,16 @@ function main(args::Vector{String} = ARGS)
             ratio_str = isnan(prev_step_us) ? "—" :
                         @sprintf("%.2f×", step_us / prev_step_us)
             prev_step_us = step_us
-            @printf("| %s | %s | %s | %s | %s | %s | %.2f | %d | %.2f | %d | %s |\n",
+            @printf("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n",
                 family, axis, size_label, opts.prec_str, _fmt_sci(metric), _fmt_sci(aux),
-                kernel_us, kernel_bytes, step_us, step_bytes, ratio_str)
+                _fmt_us(kernel_us), _fmt_bytes(kernel_bytes),
+                _fmt_us(step_us), _fmt_bytes(step_bytes), ratio_str)
         end
     end
 end
 
-if abspath(PROGRAM_FILE) == @__FILE__
-    main()
+main(args::Vector{String} = ARGS) = main(parse_cli(args))
+
+if _CLI_OPTS !== nothing
+    main(_CLI_OPTS)
 end
