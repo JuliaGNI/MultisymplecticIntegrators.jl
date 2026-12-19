@@ -255,6 +255,8 @@ function _run_low1d(::Type{T}, np_side::Int) where {T}
     kt_us, kb = _measure_median(_call_low1d_deposit!,
         (phi, rho, b_vals, ansatz.xbasis, poisson, X, w); fold = true)
 
+    X0 = copy(X)
+    V0 = copy(V)
     X_bar = similar(X)
     dphi_bar = similar(X)
     x_a, x_b = xspan(prob)
@@ -263,10 +265,28 @@ function _run_low1d(::Type{T}, np_side::Int) where {T}
     st_us, sb = _measure_median(_call_low1d_step!,
         (X, V, X_bar, dphi_bar, phi, rho, b_vals, d_vals,
             ansatz.xbasis, poisson, w, x_a, L, h, tol, coupling.max_iterations);
-        samples = 5)
+        samples = 5, setup = () -> (copyto!(X, X0); copyto!(V, V0)))
     np_total = np_side * np_side
     return (axis = "N_p", size_label = string(np_total), metric = drift, aux = NaN,
         kernel_us = kt_us, kernel_bytes = kb, step_us = st_us, step_bytes = sb)
+end
+
+function _reset_vm_state!(dst, src)
+    copyto!(dst.x, src.x)
+    copyto!(dst.vx, src.vx)
+    copyto!(dst.vy, src.vy)
+    dst.A0 = src.A0
+    copyto!(dst.Ac, src.Ac)
+    copyto!(dst.As, src.As)
+    dst.Ey0 = src.Ey0
+    copyto!(dst.Eyc, src.Eyc)
+    copyto!(dst.Eys, src.Eys)
+    copyto!(dst.Exc, src.Exc)
+    copyto!(dst.Exs, src.Exs)
+    copyto!(dst.x_cached, src.x_cached)
+    copyto!(dst.sin_x, src.sin_x)
+    copyto!(dst.cos_x, src.cos_x)
+    return nothing
 end
 
 function _run_vlasov_maxwell(::Type{T}, n_side::Int) where {T}
@@ -278,8 +298,10 @@ function _run_vlasov_maxwell(::Type{T}, n_side::Int) where {T}
                     abs(res.total_energy[1]))
     gauss = Float64(maximum(res.gauss_residual))
 
+    state0 = M._vm_setup(prob, method)
     state = M._vm_setup(prob, method)
-    st_us, sb = _measure_median(M._vm_step!, (state, h); samples = 5)
+    st_us, sb = _measure_median(M._vm_step!, (state, h); samples = 5,
+        setup = () -> _reset_vm_state!(state, state0))
     np_total = 2 * n_side * n_side
     return (axis = "N_p", size_label = string(np_total), metric = drift, aux = gauss,
         kernel_us = NaN, kernel_bytes = -1, step_us = st_us, step_bytes = sb)
