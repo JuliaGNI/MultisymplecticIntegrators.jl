@@ -15,8 +15,7 @@ Each slab starts its solve from a guess, the `initial_guess` keyword of
   unnamed method resolves through `default_fit(ansatz)`.
 
 The examples on this page integrate `Wave` for two steps, with the B-spline ansatz of the
-[B-spline family](bspline.md) unless a fit method needs a network. A run whose method may fail shows
-its stats, and nothing reads them.
+[B-spline family](bspline.md). A run whose method may fail shows its stats, and nothing reads them.
 
 ```@example guess
 using MultisymplecticIntegrators
@@ -41,12 +40,9 @@ quadrature.
 | [`PreviousSlab`](@ref) | the previous slab's solution, extrapolated beyond its top; the initial condition at the first slab |
 | [`ExactSolution`](@ref) | the problem's exact solution at the slab's physical time; refused at construction for a problem without one |
 | [`TargetFunction`](@ref) | a user function `f(t, x, params)` in physical time |
-| [`Predictor`](@ref) | a Störmer–Verlet run of the slab; a target of a [`FixedBoundaryNetwork`](@ref) alone |
 
-A [`FixedBoundaryNetwork`](@ref) takes `InitialCondition`, `ExactSolution`, `TargetFunction` and
-`Predictor` alone. `integrate` refuses `PreviousSlab` and every user-defined target on it with an
-`ArgumentError`, before any step runs. For a target function of your own on that ansatz, use
-`TargetFunction`.
+A [`FixedBoundaryNetwork`](@ref) takes `Continuation()` alone: `integrate` refuses a `FitTo` of
+any target on it with an `ArgumentError`, before any step runs.
 
 ```@example guess
 guessed(FitTo(InitialCondition()))
@@ -64,8 +60,6 @@ guessed(FitTo(ExactSolution()))
 guessed(FitTo(TargetFunction((t, x, params) -> sinpi(x) * cos(t))))
 ```
 
-`Predictor()` is shown with the fit method of its ansatz, `BubbleGreedy`, below.
-
 ## The fit methods
 
 A fit method is a [`SlabFitMethod`](@ref).
@@ -73,16 +67,9 @@ A fit method is a [`SlabFitMethod`](@ref).
 | fit method | for |
 |:--|:--|
 | [`Projection`](@ref) | an ansatz linear in its coefficients: the `L²` projection on the slab's quadrature |
-| [`BubbleGreedy`](@ref) | a [`FixedBoundaryNetwork`](@ref): the level and the bubble fitted to the target |
 
 ```@example guess
 guessed(FitTo(InitialCondition(); method = Projection()))
-```
-
-```@example guess
-boundary = FixedBoundaryNetwork(Sx = 4, St = 4, xspan = (0.0, 1.0), ncells = 8)
-integrate(problem, SpaceTimeGalerkin(boundary, FixedBoundary();
-    initial_guess = FitTo(Predictor(); method = BubbleGreedy()))).stats
 ```
 
 ## A target of your own

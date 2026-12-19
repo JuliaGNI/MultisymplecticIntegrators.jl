@@ -267,22 +267,15 @@ end
 
 # The names the family's rows and runner build, taken from their owners so that this section loads
 # under any driver that includes the registry.
-using MultisymplecticIntegrators: Continuation, FitTo, FixedBoundary, FixedBoundaryNetwork,
-                                  LevenbergMarquardt, Predictor, SpaceTimeGalerkin,
-                                  integrate
+using MultisymplecticIntegrators: Continuation, FixedBoundary, FixedBoundaryNetwork,
+                                  SpaceTimeGalerkin, integrate
 import GeometricSolvers
 
 """
-The branches of the fixed-boundary family: the dead branch — the previous level continued and solved
-by the family's default GeometricSolvers `Newton` in `(α, β, γ)` — and the live branch's four
-combinations of the bubble's form and its solve, each started by the predictor.
+The branch of the fixed-boundary family: the dead branch — the previous level continued and solved
+by the family's default GeometricSolvers `Newton` in `(α, β, γ)`.
 """
-const FIXED_BOUNDARY_BRANCHES = (
-    (name = "dead", form = :abg, solve = :newton),
-    (name = "live-abg-joint", form = :abg, solve = :joint),
-    (name = "live-tsr-joint", form = :tsr, solve = :joint),
-    (name = "live-abg-projected", form = :abg, solve = :projected),
-    (name = "live-tsr-projected", form = :tsr, solve = :projected))
+const FIXED_BOUNDARY_BRANCHES = ((name = "dead", form = :abg, solve = :newton),)
 
 # The problems of the family, as the symbol a row selects on and the name its stem carries.
 const FIXED_BOUNDARY_PROBLEMS = ((problem = :wave, name = "wave"),
@@ -294,16 +287,12 @@ const FIXED_BOUNDARY_STEPS = (0.1, 0.05, 0.025)
 
 The solver method of a branch's solve: the family's default solver for `:newton`, GeometricSolvers'
 `Newton` with the truncated SVD of `SVDFactorization` and the dogleg trust region of `DogLeg`,
-which the family's `initsolver` cuts at `fixed_boundary_qr_cut`; Levenberg–Marquardt for `:joint`;
-and Levenberg–Marquardt with the bubble's output weights eliminated for `:projected`.
+which the family's `initsolver` cuts at `fixed_boundary_qr_cut`.
 """
 function fixed_boundary_solver_method(solve::Symbol)
     solve === :newton && return GeometricSolvers.Newton(;
         linsolve = GeometricSolvers.SVDFactorization(), globalization = GeometricSolvers.DogLeg())
-    solve === :joint && return LevenbergMarquardt()
-    solve === :projected && return LevenbergMarquardt(variable_projection = true)
-    throw(ArgumentError("the fixed-boundary family has no solve `$(solve)`; it takes " *
-                        ":newton, :joint or :projected"))
+    throw(ArgumentError("the fixed-boundary family has no solve `$(solve)`; it takes :newton"))
 end
 
 # One row of the matrix: a problem of the family, a time step and a branch.
@@ -320,7 +309,7 @@ end
 
 """
 The fixed-boundary family's rows of the matrix: `Wave` and `SineGordon` at three time steps, on the
-dead branch and on the four combinations of the bubble's form and its solve.
+dead branch.
 
 A row's `method` is its branch, its `resolution` its time step, and its `parameters` the bubble's
 form, the solve, the two networks' widths, the `steps` it integrates — the time step's ladder up to
@@ -351,10 +340,10 @@ entry, and not the `BigFloat` entry, which cannot run (K53 in `KNOWN_ISSUES.md`)
 const FIXED_BOUNDARY = (
     (stem = "wave-fixed-boundary-plateau-extended",
         label = "wave, plateau, extended precision",
-        problem = :wave, timestep = 0.025, steps = 1, form = :tsr, solve = :joint,
+        problem = :wave, timestep = 0.025, steps = 1, form = :tsr, solve = :newton,
         Sx = 8, St = 10, T = BigFloat, f_reltol = big"1e-8"),
     (stem = "wave-fixed-boundary-plateau-h0.025", label = "wave, plateau, h = 0.025",
-        problem = :wave, timestep = 0.025, steps = 40, form = :tsr, solve = :joint,
+        problem = :wave, timestep = 0.025, steps = 40, form = :tsr, solve = :newton,
         Sx = 12, St = 16, T = Float64, f_reltol = nothing))
 
 """
@@ -392,15 +381,14 @@ end
     fixed_boundary_method(entry)
 
 The method of a fixed-boundary row or entry, at its own element type: its ansatz, the
-fixed-boundary coupling, and the guess its branch starts from.
+fixed-boundary coupling, and the `Continuation()` guess.
 """
 function fixed_boundary_method(entry)
     settings = fixed_boundary_settings(entry)
     T = settings.T
     ansatz = FixedBoundaryNetwork(Sx = settings.Sx, St = settings.St,
         bubble_form = settings.form, xspan = (zero(T), one(T)), ncells = 20, nq = (6, 4))
-    guess = settings.solve === :newton ? Continuation() : FitTo(Predictor())
-    return SpaceTimeGalerkin(ansatz, FixedBoundary(); initial_guess = guess)
+    return SpaceTimeGalerkin(ansatz, FixedBoundary(); initial_guess = Continuation())
 end
 
 """
@@ -434,10 +422,9 @@ end
 The registry's `run` for the fixed-boundary family: integrate one entry with the solver its branch
 names and return the archive of its per-step record.
 
-The solver is the family's default GeometricSolvers `Newton` on the dead branch, and
-Levenberg–Marquardt on the live one — joint, or with the bubble's output weights eliminated. The
-convergence flags are the run's own record and not an assertion: no live-branch variant of this
-method converges, and an entry that did not converge is a result of the probe.
+The solver is the family's default GeometricSolvers `Newton` on the dead branch. The convergence
+flags are the run's own record and not an assertion: an entry that did not converge is a result of
+the probe.
 """
 function fixed_boundary_run(entry)
     problem = fixed_boundary_problem(entry)

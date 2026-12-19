@@ -15,22 +15,17 @@ The default solver of the method is GeometricSolvers' `Newton` with the truncate
 `GeometricSolvers.SVDFactorization()` as its linear solve, cut at the family's
 [`fixed_boundary_qr_cut`](@ref), and the dogleg trust region `GeometricSolvers.DogLeg()`: its Newton
 direction is the minimum-norm step of the slab Jacobian. Its step at
-`BigFloat` throws (K104 in `KNOWN_ISSUES.md`). A caller may name
-[`LevenbergMarquardt`](@ref) instead, which damps the step by a shift on the singular values of the
-Jacobian; `LevenbergMarquardt(variable_projection = true)` eliminates the bubble's output weights in
-an inner solve. Both variants solve by GeometricSolvers' Newton method with its
-Levenberg–Marquardt globalization, the projected one on GeometricSolvers' `BlockEliminated`, and
-the least-squares fits of the datum and of the level solve the same way.
+`BigFloat` throws (K104 in `KNOWN_ISSUES.md`). A caller may name another GeometricSolvers method
+instead, such as `GeometricSolvers.Newton(; globalization = GeometricSolvers.LevenbergMarquardt(T))`,
+which damps the step by a shift on the singular values of the Jacobian. The least-squares fit of
+the datum solves by GeometricSolvers' Newton method with that globalization.
 
-The default guess, [`Continuation`](@ref), starts the solved level at the previous level's
-parameters and the bubble at the previous slab's, and at the first slab at the datum and at
-[`bubble_start`](@ref). A `FitTo` fits with the ansatz's [`default_fit`](@ref),
-[`BubbleGreedy`](@ref), the one fit method a fixed-boundary network takes. Its target
-[`Predictor`](@ref) is a Störmer–Verlet run of the slab on a uniform grid: the guess fits the level
-to the predictor's top, and the bubble to what the predictor has beyond the interpolation of the two
-levels.
+The guess is [`Continuation`](@ref), the one guess a fixed-boundary network takes: it starts the
+solved level at the previous level's parameters and the bubble at the previous slab's, and at the
+first slab at the datum and at [`bubble_start`](@ref). A `FitTo` guess of any target is refused
+when the integrator is built.
 
-The solve may fail, so each example prints the run's stats and claims nothing about them.
+The solve may fail, so the example prints the run's stats and claims nothing about them.
 
 ```@example fixed_boundary
 using MultisymplecticIntegrators
@@ -38,12 +33,5 @@ using MultisymplecticIntegrators
 problem = Wave.problem(timespan = (0.0, 0.2), timestep = 0.1, xstep = 0.05)
 ansatz = FixedBoundaryNetwork(Sx = 4, St = 4, xspan = (0.0, 1.0), ncells = 8)
 result = integrate(problem, SpaceTimeGalerkin(ansatz, FixedBoundary()))
-result.stats
-```
-
-```@example fixed_boundary
-method = SpaceTimeGalerkin(ansatz, FixedBoundary();
-    initial_guess = FitTo(Predictor(); method = BubbleGreedy()))
-result = integrate(problem, method)
 result.stats
 ```
