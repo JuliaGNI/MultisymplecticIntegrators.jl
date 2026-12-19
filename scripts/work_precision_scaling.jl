@@ -120,18 +120,29 @@ function _median_float(xs::Vector{Float64})
     return isodd(n) ? s[(n + 1) ÷ 2] : 0.5 * (s[n ÷ 2] + s[n ÷ 2 + 1])
 end
 
-function _measure_median(f::F, args::A; samples::Int = 5, setup::S = nothing) where {
-        F, A, S}
+function _measure_median(f::F, args::A; samples::Int = 5, setup::S = nothing,
+        fold::Bool = false) where {F, A, S}
     setup === nothing || setup()
     f(args...)
     setup === nothing || setup()
     bytes = @allocated f(args...)
+    reps = 1
+    if fold && setup === nothing
+        t0 = time_ns()
+        f(args...)
+        dt_ns = time_ns() - t0
+        if dt_ns < 20_000
+            reps = clamp(ceil(Int, 20_000 / max(dt_ns, UInt64(1))), 1, 10_000)
+        end
+    end
     times_us = Vector{Float64}(undef, samples)
     for k in 1:samples
         setup === nothing || setup()
         t0 = time_ns()
-        f(args...)
-        times_us[k] = (time_ns() - t0) / 1.0e3
+        for _ in 1:reps
+            f(args...)
+        end
+        times_us[k] = (time_ns() - t0) / (1.0e3 * reps)
     end
     return _median_float(times_us), bytes
 end
@@ -175,8 +186,9 @@ function _run_bspline(::Type{T}, nx::Int) where {T}
     int = GeometricIntegrator(prob, method)
     x = copy(nlsolution(cache(int)))
     b = similar(x)
-    kt_us, kb = _measure_median(_call_residual!, (
-        b, x, nothing, parameters(gproblem(int)), int))
+    kt_us, kb = _measure_median(
+        _call_residual!, (
+            b, x, nothing, parameters(gproblem(int)), int); fold = true)
 
     int_step = GeometricIntegrator(prob, method)
     sol = GeometricSolution(prob)
@@ -199,8 +211,9 @@ function _run_box(::Type{T}, nx::Int) where {T}
     int = GeometricIntegrator(prob, method)
     x = copy(nlsolution(cache(int)))
     b = similar(x)
-    kt_us, kb = _measure_median(_call_residual!, (
-        b, x, nothing, parameters(gproblem(int)), int))
+    kt_us, kb = _measure_median(
+        _call_residual!, (
+            b, x, nothing, parameters(gproblem(int)), int); fold = true)
 
     int_step = GeometricIntegrator(prob, method)
     sol = GeometricSolution(prob)
@@ -231,7 +244,7 @@ function _run_low1d(::Type{T}, np_side::Int) where {T}
     b_vals = zeros(T, degree(ansatz.xbasis) + 1)
     d_vals = zeros(T, degree(ansatz.xbasis) + 1)
     kt_us, kb = _measure_median(_call_low1d_deposit!,
-        (phi, rho, b_vals, ansatz.xbasis, poisson, X, w))
+        (phi, rho, b_vals, ansatz.xbasis, poisson, X, w); fold = true)
 
     X_bar = similar(X)
     dphi_bar = similar(X)
@@ -291,7 +304,7 @@ function _run_vftt(::Type{T}, R::Int) where {T}
 
     model = vftt_model(prob, ansatz)
     scratch = M._VFTTScratch{T}(ansatz.nq, R, 2)
-    kt_us, kb = _measure_median(M._vftt_lagrangian, (model, q0, v0, scratch))
+    kt_us, kb = _measure_median(M._vftt_lagrangian, (model, q0, v0, scratch); fold = true)
 
     stepper = vftt_stepper(model, h, length(q0))
     p0 = vftt_mass_matrix(prob, ansatz, q0) * v0
