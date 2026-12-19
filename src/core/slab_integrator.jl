@@ -896,8 +896,7 @@ end
 
 The norm of a step's residual at its guess `x`, evaluated before the solve, because the solver's
 status reports the residual norm at the iterate it returns and none at the guess: the residual is
-evaluated once at `x`, and its Euclidean norm `‖F(x)‖₂` returned. [`step_residual`](@ref) calls it
-at the iterate of a solve that eliminates a block.
+evaluated once at `x`, and its Euclidean norm `‖F(x)‖₂` returned.
 """
 function guess_residual(x, sol, params, int)
     b = _residual_scratch(cache(int), x)

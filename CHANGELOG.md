@@ -30,7 +30,7 @@ keeping.
   entries of the lifting's scratch. The registry's fixed-boundary matrix keeps its dead-branch
   rows alone, six of thirty. `KNOWN_ISSUES.md` loses K50, K94, K95, K184 and K190, which were
   about the removed code, and K96, whose `least_squares!` now infers its return type, as a new
-  `@inferred` test checks; K52, K53 and K84 lose their sentences on the removed names.
+  `@inferred` test checks; K51, K52, K53 and K84 lose their sentences on the removed names.
 
 - **The multiplier network and its families are removed: `NetworkAnsatz`, `trace_basis`,
   `OrthogonalGreedy`, `TrainedHiddenLayer` and `PINNTraining` are no longer exported or defined.**

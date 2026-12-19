@@ -102,7 +102,7 @@ A user-defined fit method is a subtype of `SlabFitMethod` with one method of the
 MultisymplecticIntegrators.fit!(coeffs, method, ansatz, sample, cache)
 ```
 
-which places the coefficients `coeffs` — of size `(Nt, Nx, D)` for a tensor ansatz, and the
-parameter vector for a network — from the sampled target `sample`. `cache` is the slab's
+which places the coefficients `coeffs` — of size `(Nt, Nx, D)` for a tensor ansatz — from the
+sampled target `sample`. `cache` is the slab's
 [`SpaceTimeGalerkinCache`](@ref), which a fit may read. The contract is stated with
 [`Projection`](@ref).

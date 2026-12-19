@@ -53,10 +53,10 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   and target read the block's parameter vector measures its own first output on the second
   application. Measured on `Wave` over two steps, step 2's datum `φ₀` differs from step 1's solved
   `φ₁` by `5.90` at `Sx = St = 4` and by `0.427` at `Sx = 8`, `St = 10`, and by `0` through
-  `integrate_step!` alone. The double call is the base's; the family keeps its datum, its momentum
-  and its top velocity in the copies `coupling_update!` writes (`phi_next`, `p_next`, `v_top`), and
-  its fits read the level the fit builds, so that a second application of its guess cannot move the
-  level, the momentum or the velocity the next slab reads.
+  `integrate_step!` alone. The double call is the base's; the family keeps its datum and its
+  momentum in the copies `coupling_update!` writes (`phi_next`, `p_next`), so that a second
+  application of its `Continuation()` guess cannot move the level or the momentum the next slab
+  reads.
 - kind: upstream
 - found: 2026-11-09
 
@@ -80,7 +80,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 ### K53 · The plateau probe's extended-precision entry cannot run, because the fit of the first datum takes an SVD that GeometricSolvers does not provide at `BigFloat`.
 
-- location: `scripts/experiments.jl` (the `BigFloat` plateau entry); GeometricSolvers 0.1.0's
+- location: `scripts/experiments.jl` (the `BigFloat` plateau entry); GeometricSolvers 0.1.10's
   `SVDFactorization`, which factorises only LAPACK element types, called from
   `src/core/levenberg_marquardt.jl` `function least_squares!(`, reached from
   `src/couplings/fixed_boundary.jl` `function first_datum!(`
@@ -96,7 +96,7 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   that names none, and `fixed_boundary_solver_keywords` hands the entry's value to the solver, so
   an integrator on the family's default GeometricSolvers `Newton` builds, as "FB18" and "FB8" build
   it. The entry stays in the registry and in the build-only testset "FB18", which builds it and
-  never runs it. GeometricSolvers 0.1.0 defines the dense SVD's `factorize!!` for a
+  never runs it. GeometricSolvers 0.1.10 defines the dense SVD's `factorize!!` for a
   `StridedMatrix{<:BlasFloat}` only (`src/linear/dense.jl:330`).
 - kind: defect
 - found: 2026-11-10
