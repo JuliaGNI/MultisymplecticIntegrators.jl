@@ -29,9 +29,9 @@ keeping.
   that K184 recorded goes too: the held-parameter test of the direct linear solve and the leading
   entries of the lifting's scratch. The registry's fixed-boundary matrix keeps its dead-branch
   rows alone, six of thirty. `KNOWN_ISSUES.md` loses K50, K94, K95, K184 and K190, which were
-  about the removed code, and K96, whose `least_squares!` now infers its return type, as a new
-  `@inferred` test checks; K51, K52, K53, K84, K125 and K126 lose their references to the removed
-  names.
+  about the removed code, and K96, which no longer held before this change: under GeometricSolvers
+  0.1.10, the `[compat]` floor, `least_squares!` infers its return type, and a new `@inferred` test
+  checks it. K51, K52, K53, K84, K125 and K126 lose their references to the removed names.
 
 - **The multiplier network and its families are removed: `NetworkAnsatz`, `trace_basis`,
   `OrthogonalGreedy`, `TrainedHiddenLayer` and `PINNTraining` are no longer exported or defined.**

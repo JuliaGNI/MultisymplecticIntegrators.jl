@@ -9,17 +9,16 @@ const SG = M.SineGordon
 # ---- helpers -------------------------------------------------------------------------
 
 """
-    oracle_floor(oracle, datum, θ; perturbations = 8, seed = 0x5eed, rows = :)
+    oracle_floor(oracle, datum, θ; perturbations = 8, seed = 0x5eed)
 
 The round-off floor of the oracle's own gradient at `oracle_vector(oracle, datum, θ)`, which is the
 datum level's free parameters followed by `θ`: the largest change in that gradient, in the
 residual's layout — `p₀`'s rows and then `∂S/∂Θ`'s, as [`oracle_residual`](@ref) builds them —
 over `perturbations` seeded perturbations, each of `eps(T)` relative to an entry and an absolute
-`eps(T)` below one, read at the residual's rows `rows` alone (`:` is every row). It reads the
-oracle's action and nothing of the package.
+`eps(T)` below one. It reads the oracle's action and nothing of the package.
 """
 function oracle_floor(oracle::FixedBoundaryOracle, datum, θ::AbstractVector{T};
-        perturbations = 8, seed = 0x5eed, rows = :) where {T}
+        perturbations = 8, seed = 0x5eed) where {T}
     a = oracle.ansatz
     nfp, nf = length(M.spatial_free(a)), M.nfree(a)
     z = oracle_vector(oracle, datum, θ)
@@ -33,7 +32,7 @@ function oracle_floor(oracle::FixedBoundaryOracle, datum, θ::AbstractVector{T};
     for _ in 1:perturbations
         direction = 2 .* rand(rng, T, length(z)) .- 1
         z₊ = z .+ eps(T) .* direction .* max.(one(T), abs.(z))
-        floor = max(floor, maximum(abs, view(gradient(z₊) - g₀, rows)))
+        floor = max(floor, maximum(abs, gradient(z₊) - g₀))
     end
     return floor
 end

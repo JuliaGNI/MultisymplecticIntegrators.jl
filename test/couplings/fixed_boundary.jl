@@ -1,13 +1,13 @@
 using GeometricBase: parameters, timestep, timespan
 using GeometricIntegratorsBase
 using GeometricSolutions
-using LinearAlgebra: BLAS, ColumnNorm, I, cond, diag, norm, qr
+using LinearAlgebra: BLAS, ColumnNorm, diag, norm, qr
 using MultisymplecticIntegrators
 using Random
 using Test
 
 import GeometricIntegratorsBase: GeometricIntegrator, cache, current, integrate!, reset!,
-                                 solutionstep, solver
+                                 solutionstep
 import GeometricBase: ntime, timesteps
 
 include("../helpers/problem_generator.jl")

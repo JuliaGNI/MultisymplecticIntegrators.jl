@@ -86,7 +86,7 @@ end
     targets = (InitialCondition(), ExactSolution(), PreviousSlab(),
         TargetFunction((t, x, p) -> zero(T)))
     for target in targets
-        @test_throws r"^ArgumentError: a FixedBoundaryNetwork takes the Continuation\(\) guess alone, got FitTo" GeometricIntegrator(
+        @test_throws r"^ArgumentError: a FixedBoundaryNetwork takes the Continuation\(\) guess alone, got FitTo$" GeometricIntegrator(
             problem, SpaceTimeGalerkin(a, FixedBoundary(); initial_guess = FitTo(target)))
     end
     result = integrate(problem,
@@ -142,7 +142,7 @@ end
     end
     # N7: the momentum handed on, at the final iterate of a step that the family's `Newton` takes,
     # capped at three iterations, unchanged by a further residual evaluation and by a second step
-    for solvermethod in (FAMILY_NEWTON,)
+    let solvermethod = FAMILY_NEWTON
         problem = clause_problem(:wave; steps = 2)
         ansatz = clause_ansatz(problem)
         method = SpaceTimeGalerkin(ansatz, FixedBoundary(); initial_guess = Continuation())
@@ -494,7 +494,7 @@ end
     problem = clause_problem(:wave; T = Float32)
     method = SpaceTimeGalerkin(clause_ansatz(problem), FixedBoundary())
     build(s; kwargs...) = GeometricIntegrator(problem, method; solver = s, kwargs...)
-    for s in (FAMILY_NEWTON,)
+    let s = FAMILY_NEWTON
         o = solver(build(s; max_iterations = 0)).options
         @test (o.min_iterations, o.max_iterations) == (0, 0)
         o = solver(build(s; max_iterations = 5)).options
@@ -623,10 +623,9 @@ end
     for form in (:abg, :tsr)
         a = fixed_ansatz(problem; form = form)
         m = SpaceTimeGalerkin(a, FixedBoundary())
-        solvermethod = FAMILY_NEWTON
         # The cache is read after two steps, not as `Cache` built it: the datum and the momentum the
         # steps handed on are written by the run.
-        int = GeometricIntegrator(problem, m; solver = solvermethod, max_iterations = 2)
+        int = GeometricIntegrator(problem, m; solver = FAMILY_NEWTON, max_iterations = 2)
         c = cache(int)
         solution = GeometricSolution(problem)
         solstep = solutionstep(int, solution[0])
@@ -636,7 +635,7 @@ end
             M.initial_guess!(current(solstep), nothing, parameters(problem), int)
             integrate!(solstep, int)
         end
-        result = integrate(problem, m; solver = solvermethod, max_iterations = 2)
+        result = integrate(problem, m; solver = FAMILY_NEWTON, max_iterations = 2)
         assert_no_upcast(result.solution.u, Float32)
         assert_no_upcast(c.x, Float32)
         assert_no_upcast(c.coupling.momentum, Float32)

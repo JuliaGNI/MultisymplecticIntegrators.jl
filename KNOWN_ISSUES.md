@@ -1151,3 +1151,27 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   not the round-off of the error norm: in the RK4 testset that floor is far above round-off.
 - kind: missing test
 - found: #153
+
+### K200 · The allocation bound of the periodic guess in `test/ansatz/nested_symbolic.jl` fails on Windows.
+
+- location: `test/ansatz/nested_symbolic.jl` `@test guess_alloc(x_g, nothing, ps_g, int_g) ≤`
+- evidence: the test asserts that the guess allocates at most 32 bytes more than one residual
+  evaluation, `guess_alloc(…) ≤ res_alloc(…) + 32`. The job "Julia 1 - windows-latest" failed
+  this assertion as `15781 ≤ 15765` in CI run 50333362029 on `main` and in CI run 50523547387 on a
+  branch that does not touch the file: the difference is 48 bytes. Windows quantises allocation
+  figures by 16 bytes, and the tolerance of 32 bytes is not derived from the two figures.
+- kind: found late
+- found: 2026-12-19
+
+### K201 · FB16 asserts the warnings of step 2 after a failed step 1.
+
+- location: `test/couplings/fixed_boundary_steps.jl` `@testset "FB16 a failed step is carried and its record kept"`
+- evidence: the testset runs two steps of the fixed-boundary network at `max_iterations = 1` and
+  asserts with `@test_logs` that step 2 warns `GeometricSolvers returned MAXITERS at timestep n=2`.
+  Step 2 starts from the state that the failed step 1 leaves, and a state after a failed Newton
+  solve can differ across runners. The status of step 2 is not injected through a seam of the
+  integration loop. The assertion holds at a cap of one iteration in every run so far. The same
+  assertion stood under the package's removed `LevenbergMarquardt()`, so the change of solver does
+  not cause it.
+- kind: found late
+- found: 2026-12-19
