@@ -71,10 +71,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `0.746, 5.34e-3, 6.94e-5, 7.24e-7, 5.93e-9, 3.7e-17 … 3.6e-25` under `:abg`. A projected step
   from that guess therefore eliminates, by its inner solve, an `a*(z)` that a perturbation of a
   hidden entry breaks, and its reduced Jacobian is not the derivative of `z ↦ F_o(z, a*(z))`. The
-  package builds no projected solve: a caller builds one on GeometricSolvers' `BlockEliminated`,
-  and no test asserts a projected solve from `Continuation()`. A `bubble_start`
-  without the pairing would be a different guess for every run of the family, and the guess is what
-  the matrix compares.
+  package builds no projected solve, and no test asserts a projected solve from `Continuation()`.
+  A `bubble_start` without the pairing would be a different guess for every run of the family, and
+  the guess is what the matrix compares.
 - kind: defect
 - found: 2026-11-10
 
@@ -543,8 +542,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   pair. On `Wave` at
   `h = xstep = 0.05`, `FixedBoundaryNetwork(Sx = 8, St = 10, ncells = 3, nq = (6, 4), D = 1)`,
   `solver(GeometricIntegrator(problem, method; f_reltol = nothing)).options` is, for the default
-  `Newton`, `GeometricSolvers.Newton()`, `GeometricSolvers.Picard()` and `LevenbergMarquardt()`
-  alike (Julia 1.13.5, GeometricIntegratorsBase 0.8.1, GeometricSolvers 0.1.9):
+  `Newton`, `GeometricSolvers.Newton()` and `GeometricSolvers.Picard()` alike (Julia 1.13.5,
+  GeometricIntegratorsBase 0.8.1, GeometricSolvers 0.1.9):
 
   ```
   Float64 f_reltol=nothing: f_abstol=0.0 f_reltol=1.0e-8
@@ -563,8 +562,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `FixedBoundaryNetwork(Sx = 8, St = 10, ncells = 3, nq = (6, 4), D = 1)` and `FixedBoundary()`
   in `Float32`, `integrate(GeometricIntegrator(problem, method; solver = s))` ends with no step
   recorded for `s = GeometricSolvers.Newton()`, whose linear solve is `LUFactorization()`, and for
-  `s = GeometricSolvers.Picard()`; the family's default `Newton`, with the truncated SVD, and
-  `LevenbergMarquardt()` end `Success`. The same on the package at `903f829`, so the failure does
+  `s = GeometricSolvers.Picard()`; the family's default `Newton`, with the truncated SVD, ends
+  `Success`. The same on the package at `903f829`, so the failure does
   not depend on the default tolerances (Julia 1.13.5, GeometricIntegratorsBase 0.8.1,
   GeometricSolvers 0.1.9):
 
