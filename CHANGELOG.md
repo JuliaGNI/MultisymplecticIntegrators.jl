@@ -1689,6 +1689,27 @@ keeping.
 
 ### Changed
 
+- **Sum-factorized slab assembly and precomputed sparse weak-multiplier operators (updates K83).**
+  - `slab_values!` and `interior_weak_form!` now evaluate tensor-product slab fields and interior
+    weak forms in two sum-factorized stages using preallocated `(qt × Nx)` scratch buffers on
+    `TensorBSplineSlab` and `CoMovingSplineSlab`, replacing the unfactored 4-nested loop.
+    `SpatialELMSlab` uses BLAS `mul!` for dense `Float32`/`Float64` spatial and time contractions
+    and stride-1 sum-factorized loops for `ForwardDiff.Dual`, `RunningError{T}`, and `BigFloat`.
+  - `WeakInitialCondition` and `WeakInitialAndBoundaryConditions` on `TensorBSplineAnsatz` now
+    precompute sparse coupling matrices (`O(p nx)` nonzeros for `BSplineMultiplier`, accumulating
+    nonzeros in `ST` when `ST !== T` so `RunningError{T}` bounds hold), static boundary support
+    indices, and per-slab projected targets (copied directly for same-type and `ForwardDiff.Dual`
+    caches, and re-projected in `ST1` for `RunningError` caches), replacing dense per-residual
+    quadrature loops.
+  - Warm `residual!` times (median of 15 samples, cold processes, Julia 1.13.5,
+    `--check-bounds=auto`, `BLAS.set_num_threads(1)`, aarch64 macOS, vs `main` at `0b451c0`):
+    `TensorBSpline` with `CoefficientRestriction` drops from `14.8 / 58.4 / 238 µs` to
+    `5.9 / 23.2 / 96.9 µs` (`nx = 20 / 80 / 320`, `2.5×`); `TensorBSpline` with
+    `WeakInitialAndBoundaryConditions` drops from `16.5 / 80.4 / 618 µs` to `6.5 / 24.3 / 98.7 µs`
+    (`2.5×`–`6.3×`); `CoMovingSpline` drops from `9.8 / 39.0 / 156 µs` to `4.4 / 16.6 / 68.0 µs`
+    (`2.3×`); and `SpatialELM` drops from `9.2 / 21.8 / 23.6 µs` to `3.1 / 4.6 / 4.8 µs` on
+    `:midpoint` (`3.0×`–`4.9×`) and `24.9 / 62.7 / 67.3 µs` to `5.4 / 8.4 / 9.0 µs` on `:gauss2`
+    (`4.6×`–`7.5×`), with `1.6×`–`2.7×` faster `ForwardDiff.jacobian!` across all four families.
 - **`MethodOfLines` and `TangentBubbleMethod` share one step, and the step evaluates its residual
   at the guess once; the known issue K188 is closed.** Both methods are subtypes of the new
   internal abstract type `ParameterStepMethod <: SpaceTimeMethod`, and their caches of
@@ -1712,7 +1733,6 @@ keeping.
   from `step_residual_and_bound`, which gives `β = roundoff_bound` where `roundoff_bounded(int)`
   holds and zero where it does not. The tests that called it call `roundoff_bound` where the bound
   is on and take `β` from `step_residual_and_bound`, or use zero, where it is off.
-
 - `src/couplings/fixed_boundary.jl` is split into the coupling's types, in
   `src/couplings/fixed_boundary_types.jl`, and its methods, and the module includes each file once.
   The code moves unchanged.
