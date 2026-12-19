@@ -550,7 +550,7 @@ end
                             w_ref[q, r, d] = grad
                         end
                     end
-                    tol = 32 * eps(T)
+                    tol = 8 * eps(T)
                     @test maximum(abs, u_got .- u_ref) ≤
                           tol * max(one(T), maximum(abs, u_ref))
                     @test maximum(abs, v_got .- v_ref) ≤
@@ -703,8 +703,8 @@ end
         end
         @test eltype(s_bf.residual_c) === BigFloat && eltype(s_bf.residual_s) === BigFloat
         @test maximum(abs, s_bf.residual_c .- rc_bf) ≤
-              32 * eps(BigFloat) * max(one(BigFloat), maximum(abs, rc_bf))
+              8 * eps(BigFloat) * max(one(BigFloat), maximum(abs, rc_bf))
         @test maximum(abs, s_bf.residual_s .- rs_bf) ≤
-              32 * eps(BigFloat) * max(one(BigFloat), maximum(abs, rs_bf))
+              8 * eps(BigFloat) * max(one(BigFloat), maximum(abs, rs_bf))
     end
 end

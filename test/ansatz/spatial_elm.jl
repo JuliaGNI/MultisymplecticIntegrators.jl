@@ -750,8 +750,7 @@ end
                         w_ref[q, i, d] = grad
                     end
                 end
-                # BLAS gemm sums r products in a different order from the scalar loop
-                tol = 32 * eps(T)
+                tol = 8 * eps(T)
                 @test maximum(abs, u_got .- u_ref) ≤ tol * max(one(T), maximum(abs, u_ref))
                 @test maximum(abs, v_got .- v_ref) ≤ tol * max(one(T), maximum(abs, v_ref))
                 @test maximum(abs, w_got .- w_ref) ≤ tol * max(one(T), maximum(abs, w_ref))
@@ -918,11 +917,11 @@ end
                 end
             end
             @test maximum(abs, u_bf .- u_ref_bf) ≤
-                  32 * eps(BigFloat) * max(one(BigFloat), maximum(abs, u_ref_bf))
+                  8 * eps(BigFloat) * max(one(BigFloat), maximum(abs, u_ref_bf))
             @test maximum(abs, v_bf .- v_ref_bf) ≤
-                  32 * eps(BigFloat) * max(one(BigFloat), maximum(abs, v_ref_bf))
+                  8 * eps(BigFloat) * max(one(BigFloat), maximum(abs, v_ref_bf))
             @test maximum(abs, w_bf .- w_ref_bf) ≤
-                  32 * eps(BigFloat) * max(one(BigFloat), maximum(abs, w_ref_bf))
+                  8 * eps(BigFloat) * max(one(BigFloat), maximum(abs, w_ref_bf))
             du_bf = BigFloat[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:D]
             dv_bf = BigFloat[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:D]
             dw_bf = BigFloat[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:D]
@@ -950,7 +949,7 @@ end
             end
             @test eltype(u_bf) === BigFloat && eltype(s_bf.residual) === BigFloat
             @test maximum(abs, s_bf.residual .- res_bf) ≤
-                  32 * eps(BigFloat) * max(one(BigFloat), maximum(abs, res_bf))
+                  8 * eps(BigFloat) * max(one(BigFloat), maximum(abs, res_bf))
         end
     end
 end

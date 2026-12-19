@@ -276,7 +276,7 @@ end
         # the output grid moved onto the nodes of the trace, so both are read at the same points
         c.ansatz = M.TensorBSplineSlab{T, T}(
             s.coeffs, s.residual, s.top, s.tabulation, s.trace,
-            s.trace, s.top_derivatives, s.top_expansion)
+            s.trace, s.top_derivatives, s.top_expansion, s.sf_val, s.sf_slp)
         nq, D = size(c.trace_u)
         u, v, w = zeros(T, nq * D), zeros(T, nq * D), zeros(T, nq * D)
         M.assign!(u, v, w, c, problem)
@@ -451,10 +451,12 @@ _cache_at(int, ::Val{T}) where {T} = cache(int, T)
         end
 
         # Dirty buffers are completely overwritten
+        sf_val = zeros(T, qt, size(coeffs, 2))
+        sf_slp = zeros(T, qt, size(coeffs, 2))
         u_out = fill(T(NaN), qt, qx, D)
         v_out = fill(T(Inf), qt, qx, D)
         w_out = fill(-T(Inf), qt, qx, D)
-        M.slab_values!(u_out, v_out, w_out, coeffs, tab, h)
+        M.slab_values!(u_out, v_out, w_out, coeffs, tab, h, sf_val, sf_slp)
         @test eltype(u_out) === T && eltype(v_out) === T && eltype(w_out) === T
         @test isapprox(u_out, u_ref; rtol = 8 * eps(T))
         @test isapprox(v_out, v_ref; rtol = 8 * eps(T))
@@ -483,11 +485,11 @@ _cache_at(int, ::Val{T}) where {T} = cache(int, T)
             end
         end
         res_out = fill(T(42), size(coeffs))
-        M.interior_weak_form!(res_out, du, dv, dw, tab, h)
+        M.interior_weak_form!(res_out, du, dv, dw, tab, h, sf_val, sf_slp)
         @test eltype(res_out) === T
         @test isapprox(res_out, res_ref; rtol = 8 * eps(T))
         res_first = copy(res_out)
-        M.interior_weak_form!(res_out, du, dv, dw, tab, h)
+        M.interior_weak_form!(res_out, du, dv, dw, tab, h, sf_val, sf_slp)
         @test res_out == res_first
 
         # Two consecutive residual! calls return identical vectors
@@ -503,12 +505,13 @@ _cache_at(int, ::Val{T}) where {T} = cache(int, T)
 
         # Scaled inputs (3e8 and 3e-8) agree to 8 * eps(T)
         for s in (T(3e8), T(3e-8))
-            M.slab_values!(u_out, v_out, w_out, s .* coeffs, tab, h)
+            M.slab_values!(u_out, v_out, w_out, s .* coeffs, tab, h, sf_val, sf_slp)
             @test eltype(u_out) === T
             @test isapprox(u_out, s .* u_ref; rtol = 8 * eps(T))
             @test isapprox(v_out, s .* v_ref; rtol = 8 * eps(T))
             @test isapprox(w_out, s .* w_ref; rtol = 8 * eps(T))
-            M.interior_weak_form!(res_out, s .* du, s .* dv, s .* dw, tab, h)
+            M.interior_weak_form!(
+                res_out, s .* du, s .* dv, s .* dw, tab, h, sf_val, sf_slp)
             @test isapprox(res_out, s .* res_ref; rtol = 8 * eps(T))
         end
 
@@ -516,7 +519,7 @@ _cache_at(int, ::Val{T}) where {T} = cache(int, T)
         for bad in (T(NaN), T(Inf), -T(Inf))
             cbad = copy(coeffs)
             cbad[1, 1, 1] = bad
-            M.slab_values!(u_out, v_out, w_out, cbad, tab, h)
+            M.slab_values!(u_out, v_out, w_out, cbad, tab, h, sf_val, sf_slp)
             @test eltype(u_out) === T
             @test any(!isfinite, u_out)
             xbad = copy(x)
@@ -987,21 +990,6 @@ end
     end
 end
 
-struct _ZeroBasedScratch{E} <: AbstractMatrix{E}
-    data::Matrix{E}
-end
-Base.axes(A::_ZeroBasedScratch) = (0:(size(A.data, 1) - 1), 0:(size(A.data, 2) - 1))
-Base.size(A::_ZeroBasedScratch) = size(A.data)
-Base.getindex(A::_ZeroBasedScratch, i::Int, j::Int) = A.data[i + 1, j + 1]
-Base.setindex!(A::_ZeroBasedScratch, v, i::Int, j::Int) = (A.data[i + 1, j + 1] = v)
-
-struct _OneBasedAliasScratch{E} <: AbstractMatrix{E}
-    data::Matrix{E}
-end
-Base.size(A::_OneBasedAliasScratch) = size(A.data)
-Base.getindex(A::_OneBasedAliasScratch, i::Int, j::Int) = A.data[i, j]
-Base.setindex!(A::_OneBasedAliasScratch, v, i::Int, j::Int) = (A.data[i, j] = v)
-
 @testset "Sum-factorized weak_form and TensorBSplineSlab" begin
     @testset "8-arg sum-factorized kernels against direct 4-nested oracle, $T" for T in (
         Float64, Float32, BigFloat)
@@ -1069,9 +1057,7 @@ Base.setindex!(A::_OneBasedAliasScratch, v, i::Int, j::Int) = (A.data[i, j] = v)
             w_out = fill(-T(Inf), qt, qx, D)
             M.slab_values!(u_out, v_out, w_out, coeffs, tab, h, sf_val, sf_slp)
             @test eltype(u_out) === T && eltype(v_out) === T && eltype(w_out) === T
-            # Sum-factorization reorders the same degree-(3,4) products; 32 eps covers the
-            # multi-term rounding bound across both precisions and BigFloat.
-            tol = 32 * eps(T)
+            tol = 8 * eps(T)
             @test maximum(abs, u_out .- u_ref) ≤ tol * max(one(T), maximum(abs, u_ref))
             @test maximum(abs, v_out .- v_ref) ≤ tol * max(one(T), maximum(abs, v_ref))
             @test maximum(abs, w_out .- w_ref) ≤ tol * max(one(T), maximum(abs, w_ref))
@@ -1083,221 +1069,7 @@ Base.setindex!(A::_OneBasedAliasScratch, v, i::Int, j::Int) = (A.data[i, j] = v)
             @test eltype(res_out) === T
             @test maximum(abs, res_out .- res_ref) ≤
                   tol * max(one(T), maximum(abs, res_ref))
-
-            # 6-arg methods delegate to the 8-arg sum-factorized kernels and match identically
-            u6, v6, w6 = similar(u_out), similar(v_out), similar(w_out)
-            res6 = similar(res_out)
-            M.slab_values!(u6, v6, w6, coeffs, tab, h)
-            M.interior_weak_form!(res6, du, dv, dw, tab, h)
-            @test u6 == u_out && v6 == v_out && w6 == w_out
-            @test res6 == res_out
-
-            # Wrong-sized scratch buffers throw DimensionMismatch with descriptive messages
-            bad_sf = zeros(T, qt + 1, nx)
-            @test_throws r"^DimensionMismatch: sf_val has size" M.slab_values!(
-                u_out, v_out, w_out, coeffs, tab, h, bad_sf, sf_slp)
-            @test_throws r"^DimensionMismatch: sf_slp has size" M.slab_values!(
-                u_out, v_out, w_out, coeffs, tab, h, sf_val, bad_sf)
-            @test_throws r"^DimensionMismatch: sf_val has size" M.interior_weak_form!(
-                res_out, du, dv, dw, tab, h, bad_sf, sf_slp)
-            @test_throws r"^DimensionMismatch: sf_slp has size" M.interior_weak_form!(
-                res_out, du, dv, dw, tab, h, sf_val, bad_sf)
-
-            # Aliased scratch buffers (identical or overlapping views) are refused before
-            # writing outputs; disjoint views of one buffer are accepted.
-            u_saved = copy(u_out)
-            res_saved = copy(res_out)
-            @test_throws r"^ArgumentError: slab_values!: sf_val and sf_slp must not alias$" M.slab_values!(
-                u_out, v_out, w_out, coeffs, tab, h, sf_val, sf_val)
-            @test u_out == u_saved
-            @test_throws r"^ArgumentError: interior_weak_form!: sf_val and sf_slp must not alias$" M.interior_weak_form!(
-                res_out, du, dv, dw, tab, h, sf_val, sf_val)
-            @test res_out == res_saved
-            sf_big = zeros(T, qt, 2 * nx)
-            @test_throws r"^ArgumentError: slab_values!: sf_val and sf_slp must not alias$" M.slab_values!(
-                u_out, v_out, w_out, coeffs, tab, h,
-                view(sf_big, :, 1:nx), view(sf_big, :, 2:(nx + 1)))
-            @test_throws r"^ArgumentError: interior_weak_form!: sf_val and sf_slp must not alias$" M.interior_weak_form!(
-                res_out, du, dv, dw, tab, h,
-                view(sf_big, :, 1:nx), view(sf_big, :, 2:(nx + 1)))
-            u_dv, v_dv, w_dv = similar(u_out), similar(v_out), similar(w_out)
-            res_dv = similar(res_out)
-            M.slab_values!(u_dv, v_dv, w_dv, coeffs, tab, h,
-                view(sf_big, :, 1:nx), view(sf_big, :, (nx + 1):(2 * nx)))
-            M.interior_weak_form!(res_dv, du, dv, dw, tab, h,
-                view(sf_big, :, 1:nx), view(sf_big, :, (nx + 1):(2 * nx)))
-            @test u_dv == u_out && v_dv == v_out && w_dv == w_out
-            @test res_dv == res_out
         end
-
-        # Non-1-based scratch matrices are refused by require_one_based_indexing
-        a_ob = TensorBSplineAnsatz(degree = 2, ncells = (1, 3),
-            xspan = (zero(T), one(T)), x_boundary = Dirichlet())
-        tab_ob = M.SlabTabulation(quadrature(a_ob))
-        qt_ob, qx_ob = M.nquadrature(tab_ob.time), M.nquadrature(tab_ob.space)
-        nt_ob, nx_ob = tab_ob.time.nbasis, tab_ob.space.nbasis
-        c_ob = zeros(T, nt_ob, nx_ob, 1)
-        u_ob = zeros(T, qt_ob, qx_ob, 1)
-        v_ob = zeros(T, qt_ob, qx_ob, 1)
-        w_ob = zeros(T, qt_ob, qx_ob, 1)
-        r_ob = zeros(T, nt_ob, nx_ob, 1)
-        sf_good = zeros(T, qt_ob, nx_ob)
-        sf_zb = _ZeroBasedScratch(zeros(T, qt_ob, nx_ob))
-        @test_throws r"^ArgumentError: offset arrays are not supported" M.slab_values!(
-            u_ob, v_ob, w_ob, c_ob, tab_ob, h, sf_zb, sf_good)
-        @test_throws r"^ArgumentError: offset arrays are not supported" M.slab_values!(
-            u_ob, v_ob, w_ob, c_ob, tab_ob, h, sf_good, sf_zb)
-        @test_throws r"^ArgumentError: offset arrays are not supported" M.interior_weak_form!(
-            r_ob, u_ob, v_ob, w_ob, tab_ob, h, sf_zb, sf_good)
-        @test_throws r"^ArgumentError: offset arrays are not supported" M.interior_weak_form!(
-            r_ob, u_ob, v_ob, w_ob, tab_ob, h, sf_good, sf_zb)
-    end
-
-    @testset "_matrices_alias covers reshapes, wrappers, interleaved, negative-stride, empty, and root fallback, $T" for T in (
-        Float64, Float32, BigFloat)
-        h = T(0.1)
-        a = TensorBSplineAnsatz(degree = 1, ncells = (1, 1),
-            xspan = (zero(T), one(T)), x_boundary = Free())
-        tab = M.SlabTabulation(quadrature(a))
-        qt, qx = M.nquadrature(tab.time), M.nquadrature(tab.space)
-        nt, nx = tab.time.nbasis, tab.space.nbasis
-        @assert qt == nx == 2
-
-        rng = Xoshiro(719)
-        coeffs = T[2 * rand(rng) - 1 for _ in 1:nt, _ in 1:nx, _ in 1:1]
-        du = T[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:1]
-        dv = T[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:1]
-        dw = T[2 * rand(rng) - 1 for _ in 1:qt, _ in 1:qx, _ in 1:1]
-        u_ref, v_ref, w_ref = zeros(T, qt, qx, 1), zeros(T, qt, qx, 1), zeros(T, qt, qx, 1)
-        r_ref = zeros(T, nt, nx, 1)
-        M.slab_values!(u_ref, v_ref, w_ref, coeffs, tab, h)
-        M.interior_weak_form!(r_ref, du, dv, dw, tab, h)
-        u_out, v_out, w_out = similar(u_ref), similar(v_ref), similar(w_ref)
-        r_out = similar(r_ref)
-
-        # 1. Identity check on a non-pointer 1-based custom AbstractMatrix wrapper
-        custom_a = _OneBasedAliasScratch(zeros(T, qt, nx))
-        custom_b = _OneBasedAliasScratch(zeros(T, qt, nx))
-        @test_throws r"^ArgumentError: slab_values!: sf_val and sf_slp must not alias$" M.slab_values!(
-            u_out, v_out, w_out, coeffs, tab, h, custom_a, custom_a)
-        @test_throws r"^ArgumentError: interior_weak_form!: sf_val and sf_slp must not alias$" M.interior_weak_form!(
-            r_out, du, dv, dw, tab, h, custom_a, custom_a)
-        M.slab_values!(u_out, v_out, w_out, coeffs, tab, h, custom_a, custom_b)
-        @test u_out == u_ref && v_out == v_ref && w_out == w_ref
-        M.interior_weak_form!(r_out, du, dv, dw, tab, h, custom_a, custom_b)
-        @test r_out == r_ref
-
-        # 2. Empty matrices never alias (same backing or disjoint 0x0)
-        mat_buf = zeros(T, qt, 2 * nx)
-        @test !M._matrices_alias(view(mat_buf, 1:0, 1:2),
-            view(reshape(vec(mat_buf), length(mat_buf), 1), 1:0, 1:1))
-        @test !M._matrices_alias(zeros(T, 0, 0), zeros(T, 0, 0))
-        e_same = view(mat_buf, 1:0, 1:2)
-        @test !M._matrices_alias(e_same, e_same)
-
-        # 3. Reshaped vectors, overlapping/disjoint reshaped views, and transpose/adjoint/PermutedDimsArray
-        vec_buf = zeros(T, qt * nx)
-        r1 = reshape(vec_buf, qt, nx)
-        r2 = reshape(vec_buf, qt, nx)
-        @test_throws r"^ArgumentError: slab_values!: sf_val and sf_slp must not alias$" M.slab_values!(
-            u_out, v_out, w_out, coeffs, tab, h, r1, r2)
-        @test_throws r"^ArgumentError: interior_weak_form!: sf_val and sf_slp must not alias$" M.interior_weak_form!(
-            r_out, du, dv, dw, tab, h, r1, r2)
-
-        big_vec = zeros(T, 2 * qt * nx)
-        rv1 = reshape(view(big_vec, 1:(qt * nx)), qt, nx)
-        rv2 = reshape(view(big_vec, 2:(qt * nx + 1)), qt, nx)
-        rv_disj = reshape(view(big_vec, (qt * nx + 1):(2 * qt * nx)), qt, nx)
-        @test_throws r"^ArgumentError: slab_values!: sf_val and sf_slp must not alias$" M.slab_values!(
-            u_out, v_out, w_out, coeffs, tab, h, rv1, rv2)
-        @test_throws r"^ArgumentError: interior_weak_form!: sf_val and sf_slp must not alias$" M.interior_weak_form!(
-            r_out, du, dv, dw, tab, h, rv1, rv2)
-        M.slab_values!(u_out, v_out, w_out, coeffs, tab, h, rv1, rv_disj)
-        @test u_out == u_ref && v_out == v_ref && w_out == w_ref
-        M.interior_weak_form!(r_out, du, dv, dw, tab, h, rv1, rv_disj)
-        @test r_out == r_ref
-
-        v1 = view(mat_buf, :, 1:nx)
-        for wrap in (transpose, adjoint, v -> PermutedDimsArray(v, (2, 1)))
-            v_alias = wrap(view(mat_buf, :, 1:nx))
-            v_disj = wrap(view(mat_buf, :, (nx + 1):(2 * nx)))
-            @test_throws r"^ArgumentError: slab_values!: sf_val and sf_slp must not alias$" M.slab_values!(
-                u_out, v_out, w_out, coeffs, tab, h, v1, v_alias)
-            @test_throws r"^ArgumentError: interior_weak_form!: sf_val and sf_slp must not alias$" M.interior_weak_form!(
-                r_out, du, dv, dw, tab, h, v1, v_alias)
-            M.slab_values!(u_out, v_out, w_out, coeffs, tab, h, v1, v_disj)
-            @test u_out == u_ref && v_out == v_ref && w_out == w_ref
-            M.interior_weak_form!(r_out, du, dv, dw, tab, h, v1, v_disj)
-            @test r_out == r_ref
-        end
-
-        # 4. Interleaved strided views on same parent and distinct-parent reshaped views
-        big_sf = zeros(T, 2 * qt, 2 * nx)
-        iv1 = @view big_sf[1:2:end, 1:2:end]
-        iv2 = @view big_sf[2:2:end, 1:2:end]
-        M.slab_values!(u_out, v_out, w_out, coeffs, tab, h, iv1, iv2)
-        @test u_out == u_ref && v_out == v_ref && w_out == w_ref
-        M.interior_weak_form!(r_out, du, dv, dw, tab, h, iv1, iv2)
-        @test r_out == r_ref
-
-        iv_vec = zeros(T, 2 * qt * nx)
-        dp1 = view(reshape(iv_vec, 2 * qt, nx), 1:2:(2 * qt), 1:nx)
-        dp2 = view(reshape(iv_vec, 2 * qt, nx), 2:2:(2 * qt), 1:nx)
-        M.slab_values!(u_out, v_out, w_out, coeffs, tab, h, dp1, dp2)
-        @test u_out == u_ref && v_out == v_ref && w_out == w_ref
-        M.interior_weak_form!(r_out, du, dv, dw, tab, h, dp1, dp2)
-        @test r_out == r_ref
-        @test !M._matrices_alias(view(reshape(iv_vec, qt, 2 * nx), 1:2:qt, 1:nx),
-            view(reshape(iv_vec, qt, 2 * nx), 2:2:qt, 1:nx))
-        if T !== BigFloat && Base.JLOptions().check_bounds != 1
-            # skipped where a run forces --check-bounds=yes
-            @test _core_allocations(
-                M.slab_values!, u_out, v_out, w_out, coeffs, tab, h, iv1, iv2) == 0
-            @test _core_allocations(
-                M.interior_weak_form!, r_out, du, dv, dw, tab, h, iv1, iv2) == 0
-            @test _core_allocations(
-                M.slab_values!, u_out, v_out, w_out, coeffs, tab, h, dp1, dp2) == 0
-            @test _core_allocations(
-                M.interior_weak_form!, r_out, du, dv, dw, tab, h, dp1, dp2) == 0
-        end
-
-        # 5. Negative-stride views (disjoint and overlapping, including across different parent shapes)
-        neg1 = view(reshape(big_vec, qt, 2 * nx), qt:-1:1, 1:nx)
-        neg_disj = view(reshape(big_vec, qt, 2 * nx), qt:-1:1, (nx + 1):(2 * nx))
-        M.slab_values!(u_out, v_out, w_out, coeffs, tab, h, neg1, neg_disj)
-        @test u_out == u_ref && v_out == v_ref && w_out == w_ref
-        M.interior_weak_form!(r_out, du, dv, dw, tab, h, neg1, neg_disj)
-        @test r_out == r_ref
-        M.slab_values!(u_out, v_out, w_out, coeffs, tab, h, neg_disj, rv1)
-        @test u_out == u_ref && v_out == v_ref && w_out == w_ref
-        M.interior_weak_form!(r_out, du, dv, dw, tab, h, neg_disj, rv1)
-        @test r_out == r_ref
-        @test_throws r"^ArgumentError: slab_values!: sf_val and sf_slp must not alias$" M.slab_values!(
-            u_out, v_out, w_out, coeffs, tab, h, neg1, rv1)
-        @test_throws r"^ArgumentError: interior_weak_form!: sf_val and sf_slp must not alias$" M.interior_weak_form!(
-            r_out, du, dv, dw, tab, h, neg1, rv1)
-        # Single reversed column overlaps element 1 strictly below pointer(neg_col)
-        neg_col = view(reshape(big_vec, qt, 2 * nx), qt:-1:1, 1:1)
-        first_elem = reshape(view(big_vec, 1:1), 1, 1)
-        @test M._matrices_alias(neg_col, first_elem)
-
-        # 6. Root fallback for non-strided SubArrays and custom array wrappers
-        mat_small = zeros(T, qt, nx)
-        ns_view = view(mat_small, collect(1:qt), 1:nx)
-        rs_same = reshape(vec(mat_small), qt, nx)
-        indep = zeros(T, qt, nx)
-        @test_throws r"^ArgumentError: slab_values!: sf_val and sf_slp must not alias$" M.slab_values!(
-            u_out, v_out, w_out, coeffs, tab, h, ns_view, rs_same)
-        @test_throws r"^ArgumentError: interior_weak_form!: sf_val and sf_slp must not alias$" M.interior_weak_form!(
-            r_out, du, dv, dw, tab, h, ns_view, rs_same)
-        M.slab_values!(u_out, v_out, w_out, coeffs, tab, h, ns_view, indep)
-        @test u_out == u_ref && v_out == v_ref && w_out == w_ref
-        M.interior_weak_form!(r_out, du, dv, dw, tab, h, ns_view, indep)
-        @test r_out == r_ref
-        @test_throws r"^ArgumentError: slab_values!: sf_val and sf_slp must not alias$" M.slab_values!(
-            u_out, v_out, w_out, coeffs, tab, h, custom_a, view(custom_a, collect(1:qt), 1:nx))
-        @test_throws r"^ArgumentError: interior_weak_form!: sf_val and sf_slp must not alias$" M.interior_weak_form!(
-            r_out, du, dv, dw, tab, h, custom_a, view(custom_a, collect(1:qt), 1:nx))
     end
 
     @testset "mixed-precision ST = BigFloat on Float64 tabulation preserves ST precision" begin
@@ -1339,7 +1111,7 @@ Base.setindex!(A::_OneBasedAliasScratch, v, i::Int, j::Int) = (A.data[i, j] = v)
         end
         @test eltype(res_got) === BigFloat
         @test maximum(abs, res_got .- res_ref) ≤
-              32 * eps(BigFloat) * max(one(BigFloat), maximum(abs, res_ref))
+              8 * eps(BigFloat) * max(one(BigFloat), maximum(abs, res_ref))
     end
 
     @testset "Dual, RunningError, hostile inputs, and zero-alloc TensorBSplineSlab, $T" for T in (
@@ -1371,8 +1143,10 @@ Base.setindex!(A::_OneBasedAliasScratch, v, i::Int, j::Int) = (A.data[i, j] = v)
         RE = M.RunningError{T}
         rng = Xoshiro(709)
         c_p = T[2 * rand(rng) - 1 for _ in 1:nt, _ in 1:nx, _ in 1:1]
+        sf_v = zeros(T, qt, nx)
+        sf_s = zeros(T, qt, nx)
         u_p, v_p, w_p = zeros(T, qt, qx, 1), zeros(T, qt, qx, 1), zeros(T, qt, qx, 1)
-        M.slab_values!(u_p, v_p, w_p, c_p, tab, h)
+        M.slab_values!(u_p, v_p, w_p, c_p, tab, h, sf_v, sf_s)
         u_r, v_r, w_r = zeros(RE, qt, qx, 1), zeros(RE, qt, qx, 1), zeros(RE, qt, qx, 1)
         M.slab_values!(
             u_r, v_r, w_r, RE.(c_p), tab, h, zeros(RE, qt, nx), zeros(RE, qt, nx))
@@ -1382,8 +1156,6 @@ Base.setindex!(A::_OneBasedAliasScratch, v, i::Int, j::Int) = (A.data[i, j] = v)
         @test all(e -> e.bound ≥ zero(T), u_r) && any(e -> e.bound > zero(T), v_r)
 
         # Hostile scalar magnitudes and non-finite propagation
-        sf_v = zeros(T, qt, nx)
-        sf_s = zeros(T, qt, nx)
         for val in (zero(T), -zero(T), nextfloat(zero(T)), floatmin(T), eps(T), one(T),
             T(3e8), T(3e-8))
             c_h = fill(val, nt, nx, 1)

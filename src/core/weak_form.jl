@@ -61,97 +61,7 @@ function SlabTabulation(q::TensorProductQuadrature{T, 2}) where {T}
     return SlabTabulation{T}(AxisTabulation(rules[1]), AxisTabulation(rules[2]))
 end
 
-@inline _unwrap_alias(A::SubArray) = A
-@inline function _unwrap_alias(A::AbstractArray)
-    p = parent(A)
-    return p === A ? A : _unwrap_alias(p)
-end
-
-@inline function _root_array(A::AbstractArray)
-    p = parent(A)
-    return p === A ? A : _root_array(p)
-end
-
-@inline _is_int_index(::Integer) = true
-@inline _is_int_index(::AbstractArray{<:Integer}) = true
-@inline _is_int_index(::Any) = false
-
-@inline _indices_overlap(::Tuple{}, ::Tuple{}) = true
-@inline function _indices_overlap(idxA::Tuple, idxB::Tuple)
-    a, b = first(idxA), first(idxB)
-    (_is_int_index(a) && _is_int_index(b) && isdisjoint(a, b)) && return false
-    return _indices_overlap(Base.tail(idxA), Base.tail(idxB))
-end
-
-@inline function _same_storage_layout(A::AbstractArray, B::AbstractArray)
-    A === B && return true
-    if A isa StridedArray && B isa StridedArray
-        axes(A) == axes(B) || return false
-        strides(A) == strides(B) || return false
-        Base.elsize(A) == Base.elsize(B) || return false
-        (isempty(A) || isempty(B)) && return false
-        return Base.GC.@preserve A B UInt(pointer(A)) == UInt(pointer(B))
-    end
-    return false
-end
-
-@inline function _byte_span(A::DenseArray)
-    lo = UInt(pointer(A))
-    hi = lo + UInt(length(A)) * UInt(Base.elsize(A))
-    return (lo, hi)
-end
-
-@inline function _byte_span(A::StridedArray)
-    base = UInt(pointer(A))
-    es = UInt(Base.elsize(A))
-    sz = size(A)
-    st = strides(A)
-    min_off = 0
-    max_off = 0
-    for d in 1:ndims(A)
-        δ = (sz[d] - 1) * st[d]
-        if δ < 0
-            min_off += δ
-        else
-            max_off += δ
-        end
-    end
-    lo = base - UInt(-min_off) * es
-    hi = base + UInt(max_off + 1) * es
-    return (lo, hi)
-end
-
-@inline function _spans_overlap(A::StridedArray, B::StridedArray)
-    return Base.GC.@preserve A B begin
-        loA, hiA = _byte_span(A)
-        loB, hiB = _byte_span(B)
-        loA < hiB && loB < hiA
-    end
-end
-
-function _matrices_alias(A::AbstractMatrix, B::AbstractMatrix)
-    (isempty(A) || isempty(B)) && return false
-    A === B && return true
-    uA, uB = _unwrap_alias(A), _unwrap_alias(B)
-    if uA isa SubArray && uB isa SubArray && _same_storage_layout(parent(uA), parent(uB))
-        idxA, idxB = parentindices(uA), parentindices(uB)
-        if length(idxA) == length(idxB) == ndims(parent(uA))
-            return _indices_overlap(idxA, idxB)
-        end
-    end
-    if uA isa StridedArray && uB isa StridedArray
-        return _spans_overlap(uA, uB)
-    end
-    rA, rB = _root_array(uA), _root_array(uB)
-    rA === rB && return true
-    if rA isa StridedArray && rB isa StridedArray
-        return _spans_overlap(rA, rB)
-    end
-    return false
-end
-
 """
-    slab_values!(u, v, w, coeffs, tabulation, h)
     slab_values!(u, v, w, coeffs, tabulation, h, sf_val, sf_slp)
 
 The field and its two derivatives at every point of the quadrature grid, from the coefficient array
@@ -170,13 +80,6 @@ function slab_values!(
     qx = nquadrature(x)
     nx = size(coeffs, 2)
     D = size(coeffs, 3)
-    Base.require_one_based_indexing(sf_val, sf_slp)
-    size(sf_val) == (qt, nx) ||
-        throw(DimensionMismatch("sf_val has size $(size(sf_val)), expected ($qt, $nx)"))
-    size(sf_slp) == (qt, nx) ||
-        throw(DimensionMismatch("sf_slp has size $(size(sf_slp)), expected ($qt, $nx)"))
-    _matrices_alias(sf_val, sf_slp) &&
-        throw(ArgumentError("slab_values!: sf_val and sf_slp must not alias"))
     hh = convert(ST, h)
     for d in 1:D
         # Stage 1: contract time into (qt × nx) scratch buffers
@@ -220,16 +123,6 @@ function slab_values!(
         end
     end
     return nothing
-end
-
-function slab_values!(
-        u::AbstractArray{ST, 3}, v::AbstractArray{ST, 3}, w::AbstractArray{ST, 3},
-        coeffs::AbstractArray{ST, 3}, tabulation::SlabTabulation, h) where {ST}
-    qt = nquadrature(tabulation.time)
-    nx = size(coeffs, 2)
-    sf_val = Matrix{ST}(undef, qt, nx)
-    sf_slp = Matrix{ST}(undef, qt, nx)
-    return slab_values!(u, v, w, coeffs, tabulation, h, sf_val, sf_slp)
 end
 
 """
@@ -313,7 +206,6 @@ function _density_derivatives!(
 end
 
 """
-    interior_weak_form!(residual, ∂u, ∂v, ∂w, tabulation, h)
     interior_weak_form!(residual, ∂u, ∂v, ∂w, tabulation, h, sf_val, sf_slp)
 
 The interior weak Euler–Lagrange form of one slab, from the derivatives of the density at the
@@ -342,13 +234,6 @@ function interior_weak_form!(residual::AbstractArray{ST, 3}, ∂u::AbstractArray
     qt = nquadrature(t)
     qx = nquadrature(x)
     nx = size(residual, 2)
-    Base.require_one_based_indexing(sf_val, sf_slp)
-    size(sf_val) == (qt, nx) ||
-        throw(DimensionMismatch("sf_val has size $(size(sf_val)), expected ($qt, $nx)"))
-    size(sf_slp) == (qt, nx) ||
-        throw(DimensionMismatch("sf_slp has size $(size(sf_slp)), expected ($qt, $nx)"))
-    _matrices_alias(sf_val, sf_slp) &&
-        throw(ArgumentError("interior_weak_form!: sf_val and sf_slp must not alias"))
     hh = convert(ST, h)
     fill!(residual, zero(ST))
     for d in axes(residual, 3)
@@ -384,16 +269,6 @@ function interior_weak_form!(residual::AbstractArray{ST, 3}, ∂u::AbstractArray
         end
     end
     return nothing
-end
-
-function interior_weak_form!(residual::AbstractArray{ST, 3}, ∂u::AbstractArray{ST, 3},
-        ∂v::AbstractArray{ST, 3}, ∂w::AbstractArray{ST, 3}, tabulation::SlabTabulation,
-        h) where {ST}
-    qt = nquadrature(tabulation.time)
-    nx = size(residual, 2)
-    sf_val = Matrix{ST}(undef, qt, nx)
-    sf_slp = Matrix{ST}(undef, qt, nx)
-    return interior_weak_form!(residual, ∂u, ∂v, ∂w, tabulation, h, sf_val, sf_slp)
 end
 
 """

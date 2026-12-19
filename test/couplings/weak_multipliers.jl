@@ -993,7 +993,7 @@ end
                 end
                 @test eltype(b_got) === T
                 @test maximum(abs, b_got .- b_ref) ≤
-                      32 * eps(T) * max(one(T), maximum(abs, b_ref))
+                      8 * eps(T) * max(one(T), maximum(abs, b_ref))
 
                 # Warm 0 B residual!, inference, and JET in Float64 and Float32
                 if T !== BigFloat
@@ -1054,16 +1054,16 @@ end
             nμ = size(c.coupling.boundary_basis, 1)
             @test maximum(abs,
                 tp2 .- c.coupling.multiplier_basis * (xq.weight .* w.target)) ≤
-                  32 * eps(T) * max(one(T), maximum(abs, tp2))
+                  8 * eps(T) * max(one(T), maximum(abs, tp2))
             @test maximum(abs,
                 btp2[1:nμ, :] .-
                 c.coupling.boundary_basis * (tq.weight .* w.boundary_target[1:qt, :])) ≤
-                  32 * eps(T) * max(one(T), maximum(abs, btp2))
+                  8 * eps(T) * max(one(T), maximum(abs, btp2))
             @test maximum(abs,
                 btp2[(nμ + 1):(2 * nμ), :] .-
                 c.coupling.boundary_basis *
                 (tq.weight .* w.boundary_target[(qt + 1):(2 * qt), :])) ≤
-                  32 * eps(T) * max(one(T), maximum(abs, btp2))
+                  8 * eps(T) * max(one(T), maximum(abs, btp2))
 
             # copy_coupling_data! propagates target_proj and boundary_target_proj to Dual
             # and RunningError caches across WeakInitialCondition and
@@ -1078,7 +1078,7 @@ end
             b_re = similar(z_re)
             M.residual!(b_re, z_re, nothing, parameters(prob), int)
             @test maximum(abs, getfield.(b_re, :value) .- b2) ≤
-                  32 * eps(T) * max(one(T), maximum(abs, b2))
+                  8 * eps(T) * max(one(T), maximum(abs, b2))
             @test any(e -> e.bound > zero(T), b_re)
             @test M.roundoff_bound(x2, nothing, parameters(prob), int) > zero(T)
 
@@ -1100,7 +1100,7 @@ end
                 b_cb_re = similar(RE.(x_cb))
                 M.residual!(b_cb_re, RE.(x_cb), nothing, parameters(prob), int_cb)
                 @test maximum(abs, getfield.(b_cb_re, :value) .- b_cb) ≤
-                      32 * eps(T) * max(one(T), maximum(abs, b_cb))
+                      8 * eps(T) * max(one(T), maximum(abs, b_cb))
                 @test any(e -> e.bound > zero(T), b_cb_re)
                 z_zero = fill(ForwardDiff.Dual{Nothing}(zero(T), one(T)), n_cb)
                 b_dual = similar(z_zero)
@@ -1108,7 +1108,7 @@ end
                 b_at_zero = zeros(T, n_cb)
                 M.residual!(b_at_zero, zeros(T, n_cb), nothing, parameters(prob), int_cb)
                 @test maximum(abs, ForwardDiff.value.(b_dual) .- b_at_zero) ≤
-                      32 * eps(T) * max(one(T), maximum(abs, b_at_zero))
+                      8 * eps(T) * max(one(T), maximum(abs, b_at_zero))
                 @test any(e -> !iszero(ForwardDiff.partials(e, 1)), b_dual)
             end
 
@@ -1391,11 +1391,11 @@ end
                     M.copy_coupling_data!(c_re.coupling, c_sent.coupling)
                     @test maximum(abs,
                         getfield.(c_re.coupling.work.target_proj, :value) .- orig_tp) ≤
-                          32 * eps(T) * max(one(T), maximum(abs, orig_tp))
+                          8 * eps(T) * max(one(T), maximum(abs, orig_tp))
                     @test maximum(abs,
                         getfield.(c_re.coupling.work.boundary_target_proj, :value) .-
                         orig_btp) ≤
-                          32 * eps(T) * max(one(T), maximum(abs, orig_btp))
+                          8 * eps(T) * max(one(T), maximum(abs, orig_btp))
                     @test any(e -> e.bound > abs(e.value), c_re.coupling.work.target_proj)
                     @test any(e -> e.bound > abs(e.value),
                         c_re.coupling.work.boundary_target_proj)

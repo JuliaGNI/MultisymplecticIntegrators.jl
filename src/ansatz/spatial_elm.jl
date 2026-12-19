@@ -677,27 +677,26 @@ function _elm_slab_field_generic!(u, v, w, coeffs, tab::SlabTabulation, hh::ST,
                 ss += c * t.slope[q, k]
             end
             sf_val[q, j] = sv
-            sf_slp[q, j] = ss
+            sf_slp[q, j] = ss / hh
         end
     end
-    for i in 1:qx
+    for i in 1:qx, q in 1:qt
+
+        u[q, i, d] = zero(ST)
+        v[q, i, d] = zero(ST)
+        w[q, i, d] = zero(ST)
+    end
+    for j in 1:r
         for q in 1:qt
-            u[q, i, d] = zero(ST)
-            v[q, i, d] = zero(ST)
-            w[q, i, d] = zero(ST)
-        end
-        for j in 1:r
-            ψ = x.value[i, j]
-            ψ′ = x.slope[i, j]
-            for q in 1:qt
-                sv = sf_val[q, j]
+            sv = sf_val[q, j]
+            ss = sf_slp[q, j]
+            for i in 1:qx
+                ψ = x.value[i, j]
+                ψ′ = x.slope[i, j]
                 u[q, i, d] += sv * ψ
-                v[q, i, d] += sf_slp[q, j] * ψ
+                v[q, i, d] += ss * ψ
                 w[q, i, d] += sv * ψ′
             end
-        end
-        for q in 1:qt
-            v[q, i, d] /= hh
         end
     end
     return nothing
@@ -752,31 +751,60 @@ function _elm_slab_weak_form_blas!(residual, ∂u, ∂v, ∂w, tab::SlabTabulati
 end
 
 function _elm_slab_weak_form_generic!(residual, ∂u, ∂v, ∂w, tab::SlabTabulation, hh::ST,
-        sf_val::Matrix{ST}, sf_slp::Matrix{ST}, d::Integer) where {ST}
+        sf_val::Matrix{ST}, sf_slp::Matrix{ST}, wf_buf::Matrix{ST}, d::Integer) where {ST}
     t, x = tab.time, tab.space
     qt, nt = size(t.value)
     qx, r = size(x.value)
-    fill!(sf_val, zero(ST))
-    fill!(sf_slp, zero(ST))
     for i in 1:qx
         wx = convert(ST, x.weight[i])
-        for j in 1:r
-            wψ = wx * x.value[i, j]
-            wψ′ = wx * x.slope[i, j]
-            hwψ = hh * wψ
-            hwψ′ = hh * wψ′
-            for q in 1:qt
-                sf_val[q, j] += hwψ * ∂u[q, i, d] + hwψ′ * ∂w[q, i, d]
-                sf_slp[q, j] += wψ * ∂v[q, i, d]
+        for q in 1:qt
+            wf_buf[q, i] = hh * (convert(ST, t.weight[q]) * wx) * ∂u[q, i, d]
+        end
+    end
+    for j in 1:r
+        for q in 1:qt
+            acc = zero(ST)
+            for i in 1:qx
+                acc += wf_buf[q, i] * x.value[i, j]
             end
+            sf_val[q, j] = acc
+        end
+    end
+    for i in 1:qx
+        wx = convert(ST, x.weight[i])
+        for q in 1:qt
+            wf_buf[q, i] = hh * (convert(ST, t.weight[q]) * wx) * ∂w[q, i, d]
+        end
+    end
+    for j in 1:r
+        for q in 1:qt
+            acc = sf_val[q, j]
+            for i in 1:qx
+                acc += wf_buf[q, i] * x.slope[i, j]
+            end
+            sf_val[q, j] = acc
+        end
+    end
+    for i in 1:qx
+        wx = convert(ST, x.weight[i])
+        for q in 1:qt
+            wf_buf[q, i] = (convert(ST, t.weight[q]) * wx) * ∂v[q, i, d]
+        end
+    end
+    for j in 1:r
+        for q in 1:qt
+            acc = zero(ST)
+            for i in 1:qx
+                acc += wf_buf[q, i] * x.value[i, j]
+            end
+            sf_slp[q, j] = acc
         end
     end
     for j in 1:r
         for k in 1:nt
             acc = zero(ST)
             for q in 1:qt
-                acc += t.weight[q] * (sf_val[q, j] * t.value[q, k] +
-                        sf_slp[q, j] * t.slope[q, k])
+                acc += sf_val[q, j] * t.value[q, k] + sf_slp[q, j] * t.slope[q, k]
             end
             residual[k, j, d] = acc
         end
@@ -794,7 +822,7 @@ function slab_weak_form!(s::SpatialELMSlab{ST, T}, ∂u, ∂v, ∂w, h) where {S
     else
         for d in axes(s.residual, 3)
             _elm_slab_weak_form_generic!(s.residual, ∂u, ∂v, ∂w, s.tabulations[d], hh,
-                s.sf_val, s.sf_slp, d)
+                s.sf_val, s.sf_slp, s.wf_buf, d)
         end
     end
     return nothing

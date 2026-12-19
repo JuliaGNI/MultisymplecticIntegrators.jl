@@ -262,18 +262,6 @@ struct TensorBSplineSlab{ST, T}
     sf_slp::Matrix{ST}
 end
 
-function TensorBSplineSlab{ST, T}(
-        coeffs::Array{ST, 3}, residual::Array{ST, 3}, top::Matrix{ST},
-        tabulation::SlabTabulation{T}, output::PointEvaluation{T},
-        trace::PointEvaluation{T}, top_derivatives::Matrix{T},
-        top_expansion::Array{ST, 3}) where {ST, T}
-    qt = nquadrature(tabulation.time)
-    nx = size(coeffs, 2)
-    return TensorBSplineSlab{ST, T}(
-        coeffs, residual, top, tabulation, output, trace, top_derivatives,
-        top_expansion, zeros(ST, qt, nx), zeros(ST, qt, nx))
-end
-
 """
     ansatz_data(ansatz, problem, ST)
 
