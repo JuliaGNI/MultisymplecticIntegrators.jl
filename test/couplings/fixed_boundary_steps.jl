@@ -1,7 +1,8 @@
-# The fixed-boundary coupling: the two types and their pair; the momentum, the side data, the solves
-# and their tolerances over one or two steps; the runs, the continuation, the predictor, the bubble
-# fit, the element type, the two charts and a failed step; the family's rows. One of the files of
-# `test/couplings/fixed_boundary*.jl`, which share `test/helpers/fixed_boundary_setup.jl`.
+# The fixed-boundary coupling: the two types and their pair, and the refused `FitTo` guess; the
+# momentum, the side data, the datum's fit, the solve and its tolerances over one or two steps; the
+# runs, the continuation, the element type, the two charts and a failed step; the family's rows. One
+# of the files of `test/couplings/fixed_boundary*.jl`, which share
+# `test/helpers/fixed_boundary_setup.jl`.
 using GeometricBase: parameters, timestep, timespan
 using GeometricIntegratorsBase
 using GeometricSolutions
@@ -70,24 +71,34 @@ const FAMILY_NEWTON = GeometricSolvers.Newton(;
     @test default_solver(method) isa GeometricSolvers.Newton
     @test solver(int).method isa GeometricSolvers.Newton
     @test solver(int).method.linsolve isa GeometricSolvers.SVDFactorization
-    # Levenberg–Marquardt is the solver a caller names, and the family builds it as its own
-    named = GeometricIntegrator(problem, method; solver = LevenbergMarquardt())
-    @test solver(named) isa GeometricSolvers.NonlinearSolver
-    @test solver(named).method.globalization isa GeometricSolvers.LevenbergMarquardt
-    # the `FitTo(Predictor())` guess changes the guess and not the solver
-    predicted = SpaceTimeGalerkin(a, FixedBoundary(); initial_guess = FitTo(Predictor()))
-    @test solver(GeometricIntegrator(problem, predicted)).method isa GeometricSolvers.Newton
     @test length(cache(int).x) == 28
-    # A fit method other than `BubbleGreedy` on a fixed-boundary network is refused by name.
-    @test_throws r"^ArgumentError: a FixedBoundaryNetwork is fitted by BubbleGreedy, got Projection$" M.fit!(
-        zeros(1), Projection(), a, nothing, cache(int))
     @test M.coupling_unknowns(FixedBoundary(), a, problem) == 0
     @test M.free_rows(FixedBoundary(), a) == 28
     @test total_free_coefficients(method, problem) == 28
-    # A `PreviousSlab` target has no field map for this ansatz, so the guess is refused and the
-    # refusal names the target it was given.
-    @test_throws r"^ArgumentError: a FixedBoundaryNetwork takes InitialCondition, ExactSolution, TargetFunction and Predictor as targets, got PreviousSlab$" GeometricIntegrator(
-        problem, SpaceTimeGalerkin(a, FixedBoundary(); initial_guess = FitTo(PreviousSlab())))
+end
+
+@testset "FB0 a FitTo guess is refused and Continuation() runs, $T" for T in (Float32, Float64)
+    # The network starts each step from `Continuation()`: a `FitTo` of any target is refused when
+    # the integrator is built, by the network's own refusal, which reads
+    # "a FixedBoundaryNetwork takes the Continuation() guess alone, got FitTo{…}".
+    problem = clause_problem(:wave; steps = 2, T = T)
+    a = clause_ansatz(problem)
+    targets = (InitialCondition(), ExactSolution(), PreviousSlab(),
+        TargetFunction((t, x, p) -> zero(T)))
+    for target in targets
+        @test_throws r"^ArgumentError: a FixedBoundaryNetwork takes the Continuation\(\) guess alone, got FitTo" GeometricIntegrator(
+            problem, SpaceTimeGalerkin(a, FixedBoundary(); initial_guess = FitTo(target)))
+    end
+    result = integrate(problem,
+        SpaceTimeGalerkin(a, FixedBoundary(); initial_guess = Continuation()))
+    @test result.solution.retcode == GeometricSolutions.ReturnCode.Success
+    @test length(result.stats.converged) == 2
+    @test all(result.stats.converged)
+    for n in 1:2
+        @test eltype(result.solution.u[n]) === T
+        @test all(isfinite, result.solution.u[n])
+        @test result.solution.u[n] != result.solution.u[0]
+    end
 end
 
 # ---- FB3 -----------------------------------------------------------------------------
@@ -129,10 +140,9 @@ end
         @test maximum(abs, c.coupling.momentum - expect) ≤
               100 * eps(Float64) * maximum(abs, expect)
     end
-    # N7: the momentum handed on, at the final iterate of a step that is capped at three LM
-    # iterations and of one the family's `Newton` takes, unchanged by a further residual
-    # evaluation and by a second step
-    for solvermethod in (LevenbergMarquardt(), FAMILY_NEWTON)
+    # N7: the momentum handed on, at the final iterate of a step that the family's `Newton` takes,
+    # capped at three iterations, unchanged by a further residual evaluation and by a second step
+    for solvermethod in (FAMILY_NEWTON,)
         problem = clause_problem(:wave; steps = 2)
         ansatz = clause_ansatz(problem)
         method = SpaceTimeGalerkin(ansatz, FixedBoundary(); initial_guess = Continuation())
@@ -220,175 +230,12 @@ end
     end
 end
 
-# ---- FB5 -----------------------------------------------------------------------------
-
-@testset "FB5 variable projection" begin
-    for name in (:wave, :sinegordon), form in (:abg, :tsr)
-
-        problem = name === :wave ?
-                  WF.problem(timespan = (0.0, 0.1), timestep = 0.05, xstep = 0.05,
-            xspan = (0.0, 1.0)) :
-                  SG.problem(timespan = (0.0, 0.1), timestep = 0.05, xstep = 0.05,
-            xspan = (0.0, 1.0))
-        ansatz = FixedBoundaryNetwork(Sx = 8, St = 10, bubble_form = form,
-            xspan = (0.0, 1.0), ncells = 20, nq = (6, 4), D = components(problem))
-        slab = fixed_slab(problem, ansatz; guess = FitTo(Predictor()),
-            solver = LevenbergMarquardt(variable_projection = true), max_iterations = 5)
-        int, c = slab.int, cache(slab.int)
-        p = parameters(problem)
-        slot = length(M.variable_projection_indices(slab.method))
-        @test slot == ansatz.St * ansatz.D
-        @test M.variable_projection_indices(slab.method) ==
-              collect((M.nfree(ansatz) - slot + 1):M.nfree(ansatz))
-        projected = M.variable_projection_indices(slab.method)
-        oracle = ActionOracle(problem, slab.method; block = c.ansatz)
-        datum = fixed_datum(c)
-        M.initial_guess!(current(slab.solstep), nothing, p, int)
-        θ₀ = copy(c.x)
-        # A fixed-boundary guess is a function of the slab's datum alone, so a second application of
-        # it writes the same vector; that is what lets the two applications a step makes agree.
-        M.initial_guess!(current(slab.solstep), nothing, p, int)
-        @test c.x == θ₀
-        # the guess is not at a root of the eliminated block's equations: the scale of the
-        # oracle's gradient at the projected rows
-        g₀ = oracle_residual(oracle, datum, θ₀)
-        scale = maximum(abs, view(g₀, projected))
-        @test scale ≥ sqrt(eps(Float64))
-        # one projected step: its recorded residual is the test's own full-system `‖F‖`
-        r₀ = norm(slab_residual(int, θ₀, p))
-        integrate!(slab.solstep, int)
-        x₁ = copy(c.x)
-        @test x₁ != θ₀
-        @test c.iterations[end] ≤ 5
-        @test abs(c.residuals[end] - norm(slab_residual(int, x₁, p))) ≤
-              8 * eps(Float64) * max(1, c.residuals[end])
-        @test abs(c.initial_residuals[end] - r₀) ≤ 8 * eps(Float64) * max(1, r₀)
-        # after the step, the eliminated block is at a root of its own equations: the oracle's
-        # gradient at the projected rows is compared with the larger of `100 eps · scale` and the
-        # round-off floor of the oracle's own gradient at the result, read at the projected rows
-        floor = maximum(abs, view(oracle_residual(oracle, datum, x₁), projected))
-        noise = oracle_floor(oracle, datum, x₁; rows = projected)
-        @test noise ≤ 1e6 * eps(Float64) * scale
-        @test floor ≤ max(100 * eps(Float64) * scale, noise)
-        @info("FB5 the eliminated block after one projected step",
-            VERSION, T="Float64", name=name, form=form, scale=scale,
-            floor=floor, noise=noise, ratio=Float64(noise/(eps(Float64)*scale)),
-            machine=Sys.MACHINE, cpu=Sys.CPU_NAME,
-            blas_threads=BLAS.get_num_threads(), check_bounds=Base.JLOptions().check_bounds)
-    end
-end
-
-# ---- FB6 -----------------------------------------------------------------------------
-
-@testset "FB6 the record of a step under each form and solve" begin
-    @test default_solver(SpaceTimeGalerkin(fixed_ansatz(PROBLEMS[:wave]()),
-        FixedBoundary())) isa GeometricSolvers.Newton
-    for name in (:wave, :sinegordon), form in (:abg, :tsr),
-        solve in (:lm, :projected, :newton)
-        problem = PROBLEMS[name]()
-        a = FixedBoundaryNetwork(Sx = 8, St = 10, bubble_form = form,
-            xspan = xspan(problem), ncells = 20, nq = (6, 4), D = components(problem))
-        m = SpaceTimeGalerkin(a, FixedBoundary(); initial_guess = FitTo(Predictor()))
-        solvermethod = if solve === :lm
-            LevenbergMarquardt()
-        elseif solve === :projected
-            LevenbergMarquardt(variable_projection = true)
-        else
-            FAMILY_NEWTON
-        end
-        int = GeometricIntegrator(problem, m; solver = solvermethod, max_iterations = 3)
-        c = cache(int)
-        p = parameters(problem)
-        solution = GeometricSolution(problem)
-        solstep = solutionstep(int, solution[0])
-        options = solver(int).options
-        ns = M.nspatial(a)
-        solved = Float64[]
-        for n in 1:2
-            reset!(solstep, timesteps(solution)[n])
-            M.slab_bottom!(c, c.coupling, problem, a, current(solstep))
-            # The datum of a later slab is the level the step before it solved, and not whatever
-            # the guess of that step left in the block's parameter vector: a run under `integrate!`
-            # applies the guess twice, and the second application overwrote that vector.
-            n == 2 && @test c.coupling.phi == solved
-            # A fixed-boundary guess is a function of the slab's datum alone — the fit and the
-            # predictor read the datum, not the block's parameter vector — so the vector measured
-            # here is the one the step's own guess writes; FB5 asserts that at the first slab.
-            M.initial_guess!(current(solstep), nothing, p, int)
-            r₀ = norm(slab_residual(int, c.x, p))
-            integrate!(solstep, int)
-            r₁ = norm(slab_residual(int, c.x, p))
-            @test length(c.iterations) == n
-            @test c.iterations[end] ≤ 3
-            # the record against the test's own full-system norms, at the guess and at the final one
-            @test abs(c.residuals[end] - r₁) ≤ 8 * eps(Float64) * max(1, r₁)
-            @test abs(c.initial_residuals[end] - r₀) ≤ 8 * eps(Float64) * max(1, r₀)
-            @test isfinite(c.residuals[end]) && isfinite(c.initial_residuals[end])
-            @test c.converged[end] == M.step_converged(
-                c.residuals[end], c.initial_residuals[end], c.bounds[end], options)
-            solved = copy(c.ansatz.params[1:ns])
-        end
-    end
-end
-
-# ---- FB6b ----------------------------------------------------------------------------
-
-# The projected solve of `LevenbergMarquardt(variable_projection = true)`, with an inner solve that
-# stops short: one inner Newton step on a decomposition cut at half the largest singular value. The
-# inner equations then keep a residual, which the `fnorm` of a `BlockEliminated`, the norm of the
-# outer equations alone, leaves out; under the package's own inner solve that residual is many
-# orders of magnitude below the outer one, and FB6 cannot tell the two norms apart.
-struct TruncatedInner <: GeometricSolvers.NonlinearMethod end
-
-function GeometricIntegratorsBase.initsolver(::TruncatedInner,
-        method::SpaceTimeGalerkin{<:FixedBoundaryNetwork},
-        caches::GeometricIntegratorsBase.CacheDict, p; options...)
-    projected = GeometricIntegratorsBase.initsolver(
-        LevenbergMarquardt(variable_projection = true), method, caches, p; options...)
-    x = GeometricIntegratorsBase.nlsolution(caches)
-    T = eltype(x)
-    be = projected.prob
-    short = GeometricSolvers.BlockEliminated(be.prob, be.inner; inner_eqs = be.inner_eqs,
-        inner_method = GeometricSolvers.Newton(;
-            linsolve = GeometricSolvers.SVDFactorization(; rtol = T(0.5))),
-        inner_options = GeometricSolvers.Options(T; max_iterations = 1))
-    return GeometricSolvers.init(short, x, projected.method, p; options = projected.options)
-end
-
-@testset "FB6b the record of a projected step whose inner equations keep a residual" begin
-    for name in (:wave, :sinegordon), max_iterations in (1, 3)
-
-        problem = PROBLEMS[name]()
-        a = FixedBoundaryNetwork(Sx = 8, St = 10, xspan = xspan(problem), ncells = 20,
-            nq = (6, 4), D = components(problem))
-        m = SpaceTimeGalerkin(a, FixedBoundary(); initial_guess = FitTo(Predictor()))
-        int = GeometricIntegrator(problem, m; solver = TruncatedInner(), max_iterations)
-        @test solver(int).prob isa GeometricSolvers.BlockEliminated
-        c = cache(int)
-        p = parameters(problem)
-        solution = GeometricSolution(problem)
-        solstep = solutionstep(int, solution[0])
-        reset!(solstep, timesteps(solution)[1])
-        status = integrate!(solstep, int)
-        r₁ = norm(slab_residual(int, c.x, p))
-        # the fixture reaches the case: the inner equations keep most of the residual
-        @test status.fnorm < r₁ / 10
-        # the record is the whole system's norm at the returned iterate, from `residual!` here
-        @test abs(c.residuals[end] - r₁) ≤ 8 * eps(Float64) * max(1, r₁)
-        # the solver's iteration count and verdict stay its own
-        @test c.iterations[end] == status.iterations
-        @test status.code == GeometricSolvers.MAXITERS
-        @test c.converged[end] == M.step_converged(
-            c.residuals[end], c.initial_residuals[end], c.bounds[end], solver(int).options)
-    end
-end
-
 # ---- FB7 -----------------------------------------------------------------------------
 
-@testset "FB7 the parts of the LM solves" begin
+@testset "FB7 the parts of the datum's least-squares fit" begin
     f!(b, x) = (b .= atan.(x))
 
-    # the schedule and the cuts of the method of both Levenberg–Marquardt solves
+    # the schedule and the cuts of the method of the fit
     method = M.lm_method(Float64)
     @test method isa GeometricSolvers.Newton
     lm = method.globalization
@@ -399,40 +246,17 @@ end
     @test method.linsolve.rtol == 0
     @test M.lm_method(Float64; μ₀ = 1e-3).globalization.μ₀ == 1e-3
 
-    # the problem: the joint system, or its block of `projected` eliminated
+    # the residual and its Jacobian, as GeometricSolvers calls them
     joint = GeometricSolvers.NonlinearProblem(M.lm_functions(f!, 2)...)
     @test joint.J !== nothing
-    @test M.lm_problem(joint, nothing, Float64) === joint
-    # an empty projected block is solved as the joint system
-    @test M.lm_problem(joint, Int[], Float64) === joint
-    projected = M.lm_problem(joint, [2], Float64)
-    @test projected isa GeometricSolvers.BlockEliminated
-    @test collect(projected.inner) == [2]
-    @test collect(projected.inner_eqs) == [2]
-    @test projected.prob.J !== nothing
-    @test projected.inner_method isa GeometricSolvers.Newton
-    @test projected.inner_method.linsolve.rtol == 1e-12
-    # GeometricSolvers' default inner stop, tied to the outer residual: zero inner tolerances
-    # chase a round-off floor that a slab residual does not reach, at one Jacobian of the whole
-    # slab per inner step (K95)
-    @test projected.inner_options === nothing
-
-    # the stops: only the residual test, the cap and `μ > μ_max` end a solve
-    o = M.lm_options(Float64; max_iterations = 7, f_abstol = 1e-9, f_reltol = 1e-8)
-    @test o isa GeometricSolvers.Options{Float64}
-    @test (o.f_abstol, o.f_reltol, o.x_abstol, o.x_reltol, o.g_tol, o.max_iterations,
-        o.max_stalls, o.rate_test) == (1e-9, 1e-8, 0.0, 0.0, 0.0, 7, 1, false)
-    # a cap below zero takes no step, and a cap past GeometricSolvers' `Int32` count is clamped
-    @test M.lm_options(Float64; max_iterations = -1).max_iterations == 0
-    @test M.lm_options(Float64; max_iterations = typemax(Int)).max_iterations ==
-          typemax(Int32)
 
     # steps are counted: the undamped first trial from `x = 2` overshoots, so a count of trials
     # would be at least 2 after one step
     F₀ = norm(atan.([2.0, -3.0]))
     @test abs(atan(2.0 - 5 * atan(2.0))) > abs(atan(2.0))
     z, one_step = GeometricSolvers.solve(joint, [2.0, -3.0], method;
-        options = M.lm_options(Float64; max_iterations = 1))
+        options = GeometricSolvers.Options(Float64; f_abstol = 0.0, f_reltol = 0.0,
+            max_iterations = 1))
     @test one_step.iterations == 1
     @test norm(atan.(z)) < F₀
 
@@ -466,11 +290,21 @@ end
     @test Ju[1, :] == [1.0, 2.0] && Ju[2, :] == [0.0, 0.0]
     @test norm(M.least_squares!([0.0, 0.0], plane!, 1) - [0.2, 0.4]) ≤ 1e-12
 
-    # the fit's cap is clamped as the options' cap
+    # the fit's cap is clamped to GeometricSolvers' `Int32` count, and a cap below zero takes no
+    # step
     @test M.least_squares_setup([0.0, 0.0], plane!, 1;
         iterations = typemax(Int)).options.max_iterations == typemax(Int32)
     @test M.least_squares_setup([0.0, 0.0], plane!, 1; iterations = -1).options.max_iterations ==
           0
+
+    # the fit infers its own vector, in either element type and with a caller's damping, and moves
+    # it from the start
+    for T in (Float32, Float64)
+        xT = T[0]
+        @test (@inferred M.least_squares!(xT, line!, 3; μ₀ = T(1e-3))) === xT
+        @test eltype(xT) === T
+        @test xT[1] > zero(T)
+    end
 end
 
 # ---- FB8 -----------------------------------------------------------------------------
@@ -479,8 +313,6 @@ end
     # N13 and N18's third check: the plan's control is `:last_layer` on a linear density, with the
     # spatial hidden layer held at `φ₀`'s fit for the whole run — which is the `Continuation()`
     # guess — and the unknowns `c` and `a`, in both forms and in both element types.
-    # `FitTo(Predictor())` is not the control: it moves level 1's hidden layer away from level 0's,
-    # and the affine system then has no solution (K50).
     #
     # The slab's Jacobian is rank-deficient, and the part of the initial residual outside its range is
     # a floor that no step removes: on entry 10 of the generated family it is `1.51e-10` of the
@@ -542,20 +374,17 @@ end
         BigFloat)
     # The default GeometricSolvers `Newton` builds at an element type LAPACK does not provide, once
     # the caller names the tolerance; its step at `BigFloat` is K104 in `KNOWN_ISSUES.md`. The
-    # option reaches the solver's options unmoved, for the default solver and for
-    # Levenberg–Marquardt, and the same build without the tolerance raises the family's refusal.
+    # option reaches the solver's options unmoved, and the same build without the tolerance raises
+    # the family's refusal.
     big = WF.problem(T = BigFloat, timespan = (big"0.0", big"0.1"), timestep = big"0.05",
         xstep = big"0.05", xspan = (big"0.0", big"1.0"))
     big_method = SpaceTimeGalerkin(fixed_ansatz(big; Sx = 4, St = 4), FixedBoundary())
     big_default = GeometricIntegrator(big, big_method; f_reltol = big"1e-30")
+    @test eltype(nlsolution(cache(big_default))) === BigFloat
     @test solver(big_default).options isa GeometricSolvers.Options{BigFloat}
     @test solver(big_default).options.f_reltol == big"1e-30"
-    big_int = GeometricIntegrator(big, big_method; solver = LevenbergMarquardt(),
-        f_reltol = big"1e-30")
-    @test eltype(nlsolution(cache(big_int))) === BigFloat
-    @test solver(big_int).options.f_reltol == big"1e-30"
     @test_throws r"^ArgumentError: the fixed-boundary network has no measured f_reltol at BigFloat; name the tolerance as an option of its own$" GeometricIntegrator(
-        big, big_method; solver = LevenbergMarquardt())
+        big, big_method)
     # the family's rank cut is one value per element type, `1e-12` at `Float64` and `10 eps(T)`
     # for another type
     @test M.fixed_boundary_qr_cut(Float64) == 1e-12
@@ -593,8 +422,7 @@ end
     reltol = Dict(Float64 => 1e-8, Float32 => 0.0f0)
     miniter = Dict(Float64 => 0, Float32 => 1)
     for T in (Float64, Float32),
-        s in (nothing, GeometricSolvers.Newton(), GeometricSolvers.Picard(),
-            LevenbergMarquardt())
+        s in (nothing, GeometricSolvers.Newton(), GeometricSolvers.Picard())
 
         problem = clause_problem(:wave; T = T)
         method = SpaceTimeGalerkin(fixed_ansatz(problem), FixedBoundary())
@@ -661,12 +489,12 @@ end
 
 @testset "a Float32 step capped at zero iterations" begin
     # The family's `Float32` minimum of one iteration holds under a positive cap only: a cap of zero
-    # takes no step under either solver, as at `Float64`, and so does Levenberg–Marquardt's cap
-    # below zero. A caller who names the minimum keeps it, and is refused under a cap of zero.
+    # takes no step, as at `Float64`. A caller who names the minimum keeps it, and is refused under a
+    # cap of zero.
     problem = clause_problem(:wave; T = Float32)
     method = SpaceTimeGalerkin(clause_ansatz(problem), FixedBoundary())
     build(s; kwargs...) = GeometricIntegrator(problem, method; solver = s, kwargs...)
-    for s in (FAMILY_NEWTON, LevenbergMarquardt())
+    for s in (FAMILY_NEWTON,)
         o = solver(build(s; max_iterations = 0)).options
         @test (o.min_iterations, o.max_iterations) == (0, 0)
         o = solver(build(s; max_iterations = 5)).options
@@ -681,8 +509,6 @@ end
         @test isapprox(only(run.stats.residuals), only(run.stats.initial_residuals);
             rtol = 8 * eps(Float32))
     end
-    o = solver(build(LevenbergMarquardt(); max_iterations = -1)).options
-    @test (o.min_iterations, o.max_iterations) == (0, 0)
 end
 
 @testset "N14 one converged slab under GeometricSolvers.Newton" begin
@@ -750,9 +576,9 @@ end
     for form in (:abg, :tsr)
         problem = PROBLEMS[:wave]()
         ansatz = fixed_ansatz(problem; form = form)
-        # the claim is the guess's layout, whatever the solver; on this coarse rule the default
-        # `Newton` stalls at the cap (K94), so Levenberg–Marquardt solves the first slab
-        slab = fixed_slab(problem, ansatz; solver = LevenbergMarquardt())
+        # the claim is the guess's layout, whatever the solver and whether its step converges, so
+        # the family's `Newton` solves the first slab under a cap of three iterations
+        slab = fixed_slab(problem, ansatz; solver = FAMILY_NEWTON, max_iterations = 3)
         c = cache(slab.int)
         nfp = length(M.spatial_free(ansatz))
         M.initial_guess!(current(slab.solstep), nothing, parameters(problem), slab.int)
@@ -783,205 +609,10 @@ end
     method = SpaceTimeGalerkin(abg, FixedBoundary())
     result = integrate(problem, method; max_iterations = 2)
     @test isfinite(norm(result.solution.u[end]))
-    atoms = bubble_atoms(BubbleGreedy(), Float64)
+    # the atoms FB15 places hold no unit at `r = 0`
+    atoms = bubble_atoms_grid()
     @test size(atoms, 1) == 2184
     @test !any(iszero(atoms[i, 1]) && iszero(atoms[i, 2]) for i in axes(atoms, 1))
-end
-
-# ---- FB12 ----------------------------------------------------------------------------
-
-@testset "FB12 the predictor against the test's own copy" begin
-    for name in (:wave, :sinegordon)
-        problem = PROBLEMS[name]()
-        ansatz = fixed_ansatz(problem)
-        slab = fixed_slab(problem, ansatz; max_iterations = 3)
-        c = cache(slab.int)
-        tb = ansatz.tabulation
-        p = parameters(problem)
-        h = timestep(problem)
-        grid = collect(range(xspan(problem)[1], xspan(problem)[2]; length = 101))
-        dx = grid[2] - grid[1]
-        dt = h / 10
-        # The density's one constant `m`, computed here rather than read from the code under test:
-        # `∂L/∂v = m v`, so `m` is that derivative at `v = 1` with `u` and `w` at zero.
-        mass = derivative_v(problem.density, 0.0, 1.0, 0.0, p)
-        # The test's own Störmer–Verlet: ten substeps, central differences, the side data imposed at
-        # every substep of the slab that starts at `t₀`, and nothing of the package's predictor but
-        # the density's own derivatives.
-        function stormer_verlet(u, v, t₀)
-            accel(u, v) = begin
-                a = zeros(length(u))
-                w = similar(u)
-                for j in eachindex(u)
-                    j1, j2 = max(j - 1, 1), min(j + 1, length(u))
-                    w[j] = (u[j2] - u[j1]) / ((j2 - j1) * dx)
-                end
-                du = zeros(length(u))
-                dw = zeros(length(u))
-                for j in eachindex(u)
-                    du[j] = derivative_u(problem.density, u[j], v[j], w[j], p)
-                    dw[j] = derivative_w(problem.density, u[j], v[j], w[j], p)
-                end
-                for j in 2:(length(u) - 1)
-                    a[j] = (du[j] - (dw[j + 1] - dw[j - 1]) / (2dx)) / mass
-                end
-                a
-            end
-            U = zeros(11, length(u))
-            U[1, :] .= u
-            a = accel(u, v)
-            for k in 1:10
-                v .+= dt / 2 .* a
-                u .+= dt .* v
-                u[1] = problem.bcs_function(t₀ + k * dt, p).left.u[1]
-                u[end] = problem.bcs_function(t₀ + k * dt, p).right.u[1]
-                a = accel(u, v)
-                v .+= dt / 2 .* a
-                U[k + 1, :] .= u
-            end
-            return U
-        end
-        at(values, x) = begin
-            j = clamp(floor(Int, (x - grid[1]) / dx) + 1, 1, length(grid) - 1)
-            λ = (x - grid[j]) / dx
-            (1 - λ) * values[j] + λ * values[j + 1]
-        end
-        sample = zeros(Float64, length(tb.tnode), length(tb.xnode), ansatz.D)
-        function compare(U)
-            for q in eachindex(tb.tnode), r in eachindex(tb.xnode)
-
-                position = tb.tnode[q] * 10
-                k = clamp(floor(Int, position) + 1, 1, 10)
-                λ = position - (k - 1)
-                expect = (1 - λ) * at(U[k, :], tb.xnode[r]) +
-                         λ * at(U[k + 1, :], tb.xnode[r])
-                @test abs(sample[q, r, 1] - expect) ≤
-                      1e3 * eps(Float64) * max(1, abs(expect))
-            end
-            return nothing
-        end
-        # the first slab: from the datum's level and the initial data's velocity
-        M.evaluate!(sample, Predictor(), c, ansatz, problem, current(slab.solstep))
-        initial = problem.ics_function(grid, p)
-        u = [level_network(problem, ansatz, c.coupling.phi, x, 0.0, 1) for x in grid]
-        compare(stormer_verlet(u, collect(initial.v), 0.0))
-        # the second slab: from the level the step produced and the velocity at that slab's top
-        datum = copy(c.coupling.phi)
-        integrate!(slab.solstep, slab.int)
-        ns = M.nspatial(ansatz)
-        φ1 = copy(c.ansatz.params[1:ns])
-        Θ = copy(c.ansatz.params[(ns + 1):end])
-        oracle = ActionOracle(problem, slab.method; block = c.ansatz)
-        velocity = [top_velocity(oracle, problem, ansatz, datum, φ1, Θ, 0.0, x, 1)
-                    for x in grid]
-        next_fixed_slab!(slab, 2)
-        @test c.coupling.phi == φ1
-        M.evaluate!(sample, Predictor(), c, ansatz, problem, current(slab.solstep))
-        compare(stormer_verlet([level_network(problem, ansatz, φ1, x, h, 1) for x in grid],
-            velocity, h))
-        @test isfinite(maximum(abs, c.ansatz.top_sample))
-    end
-    transport = M.LinearTransport.problem(timespan = (0.0, 0.1), timestep = 0.05,
-        xstep = 0.05, xspan = (0.0, 1.0))
-    ansatz = fixed_ansatz(transport; Sx = 2, St = 2)
-    @test_throws r"^ArgumentError: Predictor\(\) needs a density whose ∂L/∂v" GeometricIntegrator(
-        transport,
-        SpaceTimeGalerkin(ansatz, FixedBoundary(); initial_guess = FitTo(Predictor())))
-    # A density whose `∂L/∂v` is nonlinear vanishes at zero velocity and gives one value at
-    # `v = 1` too: only a second velocity shows that its ratio is not the constant `m`.
-    u_, v_, w_ = Symbolics.variable.((:u, :v, :w))
-    cubic = LagrangianDensity(v_^3 / 3, u_, v_, w_)
-    @test_throws r"^ArgumentError: Predictor\(\) needs one constant ∂L/∂v / v" M.predictor_mass(
-        cubic, NamedTuple(), Float64, 1)
-    wave = PROBLEMS[:wave]()
-    spline = TensorBSplineAnsatz(degree = 3, ncells = (1, 5), xspan = (0.0, 1.0))
-    @test_throws r"^ArgumentError: Predictor\(\) needs a FixedBoundaryNetwork; TensorBSplineAnsatz has no slab predictor$" GeometricIntegrator(
-        wave, SpaceTimeGalerkin(spline, WeakInitialCondition();
-            initial_guess = FitTo(Predictor())))
-end
-
-# ---- FB13 ----------------------------------------------------------------------------
-
-@testset "FB13 a second bubble fit on one block reads its own dictionary" begin
-    problem = PROBLEMS[:wave]()
-    ansatz = fixed_ansatz(problem)
-    slab = fixed_slab(problem, ansatz)
-    c = cache(slab.int)
-    tb = ansatz.tabulation
-    sample = zeros(Float64, length(tb.tnode), length(tb.xnode), ansatz.D)
-    M.evaluate!(sample, InitialCondition(), c, ansatz, problem, current(slab.solstep))
-    w = collect(c.ansatz.params)
-    M.fit!(w, BubbleGreedy(γ_range = (-6.0, 6.0)), ansatz, sample, c)
-    M.fit!(w, BubbleGreedy(γ_range = (-3.0, 3.0)), ansatz, sample, c)
-    second = copy(w)
-    chosen = c.ansatz.fit.selected[1:ansatz.St]
-    @test all(c.ansatz.fit.atoms[i, 3] ≤ 3.0 for i in chosen)
-    @test c.ansatz.fit.method.γ_range == (-3.0, 3.0)
-    c.ansatz.fit.method = nothing
-    w2 = collect(c.ansatz.params)
-    M.fit!(w2, BubbleGreedy(γ_range = (-3.0, 3.0)), ansatz, sample, c)
-    @test second ≈ w2
-    # The workspace keys on the method converted to the slab's element type, so its field is
-    # concretely typed, and a `Float32` slab keeps a `Float32` key and `Float32` atoms.
-    for T in (Float64, Float32)
-        @test fieldtype(M.FixedBoundaryFit{T}, :method) ===
-              Union{Nothing, BubbleGreedy{NTuple{2, T}}}
-        @test isconcretetype(BubbleGreedy{NTuple{2, T}})
-    end
-    p32 = WF.problem(T = Float32, timespan = (0.0f0, 0.1f0), timestep = 0.05f0,
-        xstep = 0.05f0, xspan = (0.0f0, 1.0f0))
-    a32 = fixed_ansatz(p32)
-    s32 = fixed_slab(p32, a32)
-    c32 = cache(s32.int)
-    tb32 = a32.tabulation
-    sample32 = zeros(Float32, length(tb32.tnode), length(tb32.xnode), a32.D)
-    M.evaluate!(sample32, InitialCondition(), c32, a32, p32, current(s32.solstep))
-    w32 = collect(c32.ansatz.params)
-    M.fit!(w32, BubbleGreedy(nα = 3, nβ = 3, nγ = 3), a32, sample32, c32)
-    @test c32.ansatz.fit.method isa BubbleGreedy{NTuple{2, Float32}}
-    @test c32.ansatz.fit.atoms isa Matrix{Float32}
-    # The dictionary is built from ends converted to the element type: at `BigFloat` the value
-    # `-1/3` of the range `(-1, 1)` on four points carries `BigFloat`'s precision, not `Float64`'s,
-    # in each of the three columns.
-    third = bubble_atoms(
-        BubbleGreedy(nα = 4, nβ = 4, nγ = 4, α_range = (-1.0, 1.0), β_range = (-1.0, 1.0),
-            γ_range = (-1.0, 1.0)),
-        BigFloat)
-    for j in 1:3
-        @test minimum(abs(third[i, j] + big(1) / 3) for i in axes(third, 1)) ≤
-              4 * eps(BigFloat)
-    end
-    # A `BigFloat` slab converts the `Float64` ranges to new `BigFloat` objects at every fit; the
-    # key compares by value, so a second fit with the same method keeps the table the first built,
-    # and a method of other ranges builds it again. The fits of the levels take an `svd` that
-    # `BigFloat` lacks (K53), so the slab gets its side data alone and the bubble's fit runs on its
-    # own.
-    pbig = WF.problem(T = BigFloat, timespan = (big"0.0", big"0.1"), timestep = big"0.05",
-        xstep = big"0.05", xspan = (big"0.0", big"1.0"))
-    abig = fixed_ansatz(pbig; Sx = 4, St = 4)
-    cbig = cache(GeometricIntegrator(pbig, SpaceTimeGalerkin(abig, FixedBoundary());
-        solver = LevenbergMarquardt(), f_reltol = big"1e-30"))
-    tbbig = abig.tabulation
-    for (row, t̂) in enumerate((zero(BigFloat), tbbig.tnode..., one(BigFloat)))
-        M.side_row!(cbig.coupling, pbig, row, timestep(pbig) * t̂)
-    end
-    samplebig = BigFloat[sin(π * x) * (1 + t)
-                         for t in tbbig.tnode, x in tbbig.xnode, _ in 1:abig.D]
-    wbig, small = collect(cbig.ansatz.params), BubbleGreedy(nα = 3, nβ = 3, nγ = 3)
-    M.fit_bubble!(wbig, small, abig, cbig.coupling, samplebig, cbig.ansatz)
-    table = cbig.ansatz.fit.table
-    @test cbig.ansatz.fit.method isa BubbleGreedy{NTuple{2, BigFloat}}
-    M.fit_bubble!(wbig, small, abig, cbig.coupling, samplebig, cbig.ansatz)
-    @test cbig.ansatz.fit.table === table
-    # each of the three ranges is part of the key
-    for other in ((; α_range = (-4.0, 4.0)), (; β_range = (-4.0, 4.0)),
-        (; γ_range = (-3.0, 3.0)))
-        M.fit_bubble!(wbig, small, abig, cbig.coupling, samplebig, cbig.ansatz)
-        before = cbig.ansatz.fit.table
-        M.fit_bubble!(wbig, BubbleGreedy(; nα = 3, nβ = 3, nγ = 3, other...), abig,
-            cbig.coupling, samplebig, cbig.ansatz)
-        @test cbig.ansatz.fit.table !== before
-    end
 end
 
 # ---- FB14 ----------------------------------------------------------------------------
@@ -989,13 +620,12 @@ end
 @testset "FB14 no silent upcast" begin
     problem = WF.problem(T = Float32, timespan = (0.0, 0.1), timestep = 0.05, xstep = 0.05,
         xspan = (0.0, 1.0))
-    for form in (:abg, :tsr), solve in (:newton, :lm)
-
+    for form in (:abg, :tsr)
         a = fixed_ansatz(problem; form = form)
         m = SpaceTimeGalerkin(a, FixedBoundary())
-        solvermethod = solve === :lm ? LevenbergMarquardt() : FAMILY_NEWTON
-        # The cache is read after two steps, not as `Cache` built it: the datum, the momentum the
-        # steps handed on and the fit's dictionary are written by the run.
+        solvermethod = FAMILY_NEWTON
+        # The cache is read after two steps, not as `Cache` built it: the datum and the momentum the
+        # steps handed on are written by the run.
         int = GeometricIntegrator(problem, m; solver = solvermethod, max_iterations = 2)
         c = cache(int)
         solution = GeometricSolution(problem)
@@ -1013,12 +643,8 @@ end
         assert_no_upcast(c.coupling.phi, Float32)
         assert_no_upcast(c.coupling.p_next, Float32)
         assert_no_upcast(c.coupling.phi_next, Float32)
-        assert_no_upcast(c.coupling.v_top, Float32)
         assert_no_upcast(c.ansatz.params, Float32)
         assert_no_upcast(c.ansatz.momentum, Float32)
-        assert_no_upcast(c.ansatz.top_sample, Float32)
-        assert_no_upcast(c.ansatz.fit.atoms, Float32)
-        assert_no_upcast(c.ansatz.fit.table, Float32)
         assert_no_upcast(c.u, Float32)
         assert_no_upcast(c.v, Float32)
         assert_no_upcast(c.w, Float32)
@@ -1028,7 +654,7 @@ end
 # ---- FB15 ----------------------------------------------------------------------------
 
 @testset "FB15 the two forms are one scheme" begin
-    # N8: at the same greedy atoms the bubble is one bubble in two charts, so the field and its two
+    # N8: at the same atoms the bubble is one bubble in two charts, so the field and its two
     # derivatives agree at every node, the `:tsr` residual is the `:abg` residual after the chart's
     # transpose, and no parameter of either form is wrapped into a range.
     problem = clause_problem(:wave)
@@ -1040,10 +666,10 @@ end
     p = parameters(problem)
     M.initial_guess!(current(slab_abg.solstep), nothing, p, slab_abg.int)
     M.initial_guess!(current(slab_tsr.solstep), nothing, p, slab_tsr.int)
-    # the same greedy atoms in both blocks, each in its own coordinates: the dictionary is one
-    # dictionary, so atom `k` is the same bubble in either form, and the output weights are one
-    # nonzero number in both
-    atoms = bubble_atoms(BubbleGreedy(), Float64)
+    # the same atoms in both blocks, each in its own coordinates: the dictionary is one dictionary,
+    # so atom `k` is the same bubble in either form, and the output weights are one nonzero number
+    # in both
+    atoms = bubble_atoms_grid()
     St, nsp = tsr.St, M.nspatial(tsr)
     for k in 1:St
         i = 1 + (k - 1) * 218
@@ -1106,9 +732,8 @@ end
     # the one place that acts on the record.
     problem = clause_problem(:wave; timestep = 0.05, steps = 2)
     method = SpaceTimeGalerkin(clause_ansatz(problem), FixedBoundary();
-        initial_guess = FitTo(Predictor()))
-    int = GeometricIntegrator(problem, method; solver = LevenbergMarquardt(),
-        max_iterations = 1)
+        initial_guess = Continuation())
+    int = GeometricIntegrator(problem, method; solver = FAMILY_NEWTON, max_iterations = 1)
     c = cache(int)
     solution = GeometricSolution(problem)
     solstep = solutionstep(int, solution[0])
@@ -1130,7 +755,7 @@ end
     # warns once in GeometricIntegratorsBase, on its `MAXITERS`, and once on the package's record,
     # so the run's log is exactly these four records. Under `:error` GeometricIntegratorsBase
     # throws first, on the `MAXITERS` of the first step.
-    result = integrate(problem, method; solver = LevenbergMarquardt(), max_iterations = 1)
+    result = integrate(problem, method; solver = FAMILY_NEWTON, max_iterations = 1)
     @test length(result.stats.converged) == 2
     @test !result.stats.converged[1]
     @test length(result.traces) == 2
@@ -1139,30 +764,30 @@ end
         r"did not converge at timestep n=1") (:warn,
         r"^GeometricSolvers returned MAXITERS at timestep n=2 ") (:warn,
         r"did not converge at timestep n=2") integrate(
-        problem, method; solver = LevenbergMarquardt(), max_iterations = 1,
+        problem, method; solver = FAMILY_NEWTON, max_iterations = 1,
         on_failure = :warn)
     @test_throws r"^Nonlinear solver failed at timestep n=1: GeometricSolvers returned MAXITERS" integrate(
-        problem, method; solver = LevenbergMarquardt(), max_iterations = 1,
+        problem, method; solver = FAMILY_NEWTON, max_iterations = 1,
         on_failure = :error)
 end
 
 # ---- FB18 ----------------------------------------------------------------------------
 
 @testset "FB18 the family's rows build and the plateau is a record" begin
-    # N23: the registry holds the family's 32 entries — 30 rows of the matrix and 2 runs of the
+    # N23: the registry holds the family's 8 entries — 6 rows of the matrix and 2 runs of the
     # plateau probe — each with a distinct stem, one of the plateau's at `Sx = 12`, `St = 16` and
     # `h = 0.025` and one at `BigFloat`, and the plateau's numbers are a record and no assertion.
     plateau = family_entries(:fixed_boundary)
     matrix = family_entries(:fixed_boundary_matrix)
     @test length(plateau) == 2
-    @test length(matrix) == 30
+    @test length(matrix) == 6
     @test allunique(entry.stem for entry in Iterators.flatten((plateau, matrix)))
     @test all(entry -> occursin("plateau", entry.stem), plateau)
     @test !any(entry -> occursin("plateau", entry.stem), matrix)
     @test all(entry -> entry.steps ≥ 1, plateau)
     @test all(entry -> entry.parameters.steps ≥ 1, matrix)
     @test length(Set((entry.problem, entry.parameters.form, entry.parameters.solve,
-                         entry.resolution.timestep) for entry in matrix)) == 30
+                         entry.resolution.timestep) for entry in matrix)) == 6
     # a matrix row integrates its ladder up to `t = 0.2`, the final time of the other families'
     # rows of its problem, so that the rows of one problem compare errors at one time
     @test all(entry -> entry.parameters.steps * entry.resolution.timestep ≈ 0.2, matrix)
@@ -1182,7 +807,7 @@ end
         FAMILIES[:fixed_boundary] = held
     end
     # a plateau entry names its solve as a row's `parameters` do; `solver` is a row's solver method
-    @test all(entry -> entry.solve in (:newton, :joint, :projected), plateau)
+    @test all(entry -> entry.solve === :newton, plateau)
     @test !any(entry -> haskey(entry, :solver), plateau)
     # the cheapest row, the largest time step, runs at `Float64`
     largest = maximum(entry.resolution.timestep for entry in matrix)
@@ -1199,7 +824,8 @@ end
     extended = only(filter(entry -> entry.T === BigFloat, plateau))
     @test extended.f_reltol == big"1e-8"
     extended_int = GeometricIntegrator(fixed_boundary_problem(extended),
-        fixed_boundary_method(extended); solver = M.LevenbergMarquardt(),
+        fixed_boundary_method(extended);
+        solver = fixed_boundary_solver_method(extended.solve),
         fixed_boundary_solver_keywords(extended)...)
     @test solver(extended_int).options.f_reltol == extended.f_reltol
     for entry in entries

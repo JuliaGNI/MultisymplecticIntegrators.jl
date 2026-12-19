@@ -7,8 +7,8 @@ using Test
 # public. `no_implicit_imports` is off so that the guard has one form in every package of the
 # stack; the check of the explicit imports' public-ness is off because the package imports names
 # that their owners do not mark `public`: `CacheType`, `IntegratorCache`,
-# `copy_internal_variables!`, `default_options`, `initial_guess!`, `internal`, `method`, `residual!`,
-# `solver` and `solver_options` from `GeometricIntegratorsBase`; `Jacobian` and `derivative` from
+# `copy_internal_variables!`, `default_options`, `initial_guess!`, `internal`, `method`, `residual!`
+# and `solver` from `GeometricIntegratorsBase`; `Jacobian` and `derivative` from
 # `SymbolicNeuralNetworks`; `Chunk`, `Dual`,
 # `GradientConfig`, `HessianConfig`, `JacobianConfig`, `Tag`, `gradient`, `gradient!`, `hessian!`,
 # `jacobian`, `value` and `≺` from `ForwardDiff`; and `diffrule` and `diffrules` from `DiffRules`.

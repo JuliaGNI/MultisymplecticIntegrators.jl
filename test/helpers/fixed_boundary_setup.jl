@@ -65,6 +65,21 @@ function compare_gradient(b, ∇S, ::Type{T}; oracle, datum, θ, label = (;)) wh
     return nothing
 end
 
+"""
+    bubble_atoms_grid()
+
+A dictionary of `(α, β, γ)` atoms, one per row: every combination of 13 values of `α` and of `β`
+on `[-8, 8]` and 13 of `γ` on `[-6, 6]`, with `α` fastest, less the atoms at `α = β = 0`, which have
+no `(θ, s, ρ)` coordinates. Its 2184 rows give a test atoms that both forms of the bubble can hold.
+"""
+function bubble_atoms_grid()
+    α = range(-8.0, 8.0; length = 13)
+    β = range(-8.0, 8.0; length = 13)
+    γ = range(-6.0, 6.0; length = 13)
+    rows = [(a, b, c) for c in γ for b in β for a in α if !(iszero(a) && iszero(b))]
+    return [row[j] for row in rows, j in 1:3]
+end
+
 """A fixed-boundary network on a problem's span and component count."""
 function fixed_ansatz(problem; Sx = 8, St = 10, form = :abg, mode = :all, ncells = 3,
         nq = (6, 4))
@@ -76,8 +91,8 @@ end
 The clause's own slab of a problem: the network and the bubble of `Sx = 8` and `St = 10` units, on
 `nq = (6, 4)` nodes and 20 cells of its span. Every testset that asserts one of the section's
 numbers runs on it; a testset whose claim holds at any rule and whose cost would otherwise dominate
-— the continuation's layout, the predictor, the two fit workspaces, the refused options — runs
-`fixed_ansatz`'s coarser rule with the same network and bubble.
+— the continuation's layout, the refused options — runs `fixed_ansatz`'s coarser rule with the same
+network and bubble.
 """
 function clause_ansatz(problem; Sx = 8, St = 10, form = :abg, mode = :all)
     return fixed_ansatz(problem; Sx = Sx, St = St, form = form, mode = mode, ncells = 20)
@@ -154,28 +169,6 @@ function level_network(problem, a, φ, x, t, d)
         m += φ[2a.Sx + (i - 1) * a.D + d] * tanh(φ[i] * ŝ + φ[a.Sx + i])
     end
     return (1 - ŝ) * ga + ŝ * gb + (x - xa) * (xb - x) * m
-end
-
-"""
-    top_velocity(oracle, problem, ansatz, φ0, φ1, Θ, t₀, x, d)
-
-The velocity of a solved slab's field at its top time, `∂_{t̂}u / h`, from the oracle's own field:
-the value a predictor of the slab after it starts its substeps from. `φ0` is that slab's datum, `φ1`
-the level its solve produced and `Θ` its bubble.
-"""
-function top_velocity(oracle, problem, ansatz, φ0, φ1, Θ, t₀, x, d)
-    h = timestep(problem)
-    p = parameters(problem)
-    t₁ = t₀ + h
-    at0 = problem.bcs_function(t₀, p)
-    at1 = problem.bcs_function(t₁, p)
-    dga = ForwardDiff.derivative(τ -> problem.bcs_function(τ, p).left.u[d], t₁)
-    dgb = ForwardDiff.derivative(τ -> problem.bcs_function(τ, p).right.u[d], t₁)
-    sides = (at0.left.u[d], at0.right.u[d], at1.left.u[d], at1.right.u[d],
-        at1.left.u[d], at1.right.u[d], dga, dgb)
-    _, ut, _ = oracle_component(oracle, ansatz, d, φ0, φ1, Θ, one(h), x, h, sides,
-        ansatz.Sx, ansatz.St, ansatz.bubble_form)
-    return ut / h
 end
 
 """

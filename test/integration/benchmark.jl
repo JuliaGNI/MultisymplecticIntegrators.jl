@@ -513,13 +513,11 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
             :sine_gordon => keys(SineGordon.problem().params),
             :vector_wave => keys(VectorWave.problem().params))
         @test problem_keys[:wave] != problem_keys[:sine_gordon]
-        fixed_boundary_methods = (:fixed_boundary_dead, :fixed_boundary_live_abg_joint,
-            :fixed_boundary_live_tsr_joint, :fixed_boundary_live_abg_projected,
-            :fixed_boundary_live_tsr_projected)
+        fixed_boundary_methods = (:fixed_boundary_dead,)
         families = (
             symbolic_matrix = (count = 3, methods = (:symbolic,), problems = (:wave,),
                 build = (symbolic_matrix_problem, symbolic_matrix_method)),
-            fixed_boundary_matrix = (count = 30, methods = fixed_boundary_methods,
+            fixed_boundary_matrix = (count = 6, methods = fixed_boundary_methods,
                 problems = (:wave, :sine_gordon),
                 build = (fixed_boundary_problem, fixed_boundary_method)))
         @test allunique(row.entry.stem for row in rows)
@@ -565,8 +563,7 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
                 @test integrator isa GeometricIntegrator
                 # The built method is the one the row names.
                 if name === :fixed_boundary_matrix
-                    @test MultisymplecticIntegrators.initial_guess(method) isa
-                          (entry.parameters.solve === :newton ? Continuation : FitTo)
+                    @test MultisymplecticIntegrators.initial_guess(method) isa Continuation
                     @test ansatz(method).Sx == entry.parameters.Sx
                     @test ansatz(method).St == entry.parameters.St
                     @test ansatz(method).bubble_form === entry.parameters.form
@@ -590,10 +587,6 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
         family_newton = MultisymplecticIntegrators.default_solver(SpaceTimeGalerkin(
             FixedBoundaryNetwork(Sx = 8, St = 10, bubble_form = :abg, mode = :all,
                 xspan = (0.0, 1.0), nq = (6, 4), ncells = 3, D = 1), FixedBoundary()))
-        solvers = Dict(:newton => family_newton,
-            :joint => MultisymplecticIntegrators.LevenbergMarquardt(),
-            :projected => MultisymplecticIntegrators.LevenbergMarquardt(
-                variable_projection = true))
         @test family_newton.linsolve isa GeometricSolvers.SVDFactorization
         @test family_newton.globalization isa GeometricSolvers.DogLeg
         newton_rows = 0
@@ -601,18 +594,13 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
             @test occursin("-fixed-boundary-", entry.stem)
             @test entry.parameters.steps * entry.resolution.timestep ≈ 0.2
             @test ntime(fixed_boundary_problem(entry)) == entry.parameters.steps
-            @test entry.solver == (solver = solvers[entry.parameters.solve],)
-            @test endswith(string(entry.method), string(entry.parameters.solve)) ||
-                  entry.parameters.solve === :newton
-            if entry.parameters.solve === :newton
-                newton_rows += 1
-                @test entry.solver.solver.linsolve isa GeometricSolvers.SVDFactorization
-                @test entry.solver.solver.globalization isa GeometricSolvers.DogLeg
-            end
+            @test entry.parameters.solve === :newton
+            @test entry.solver == (solver = family_newton,)
+            newton_rows += 1
+            @test entry.solver.solver.linsolve isa GeometricSolvers.SVDFactorization
+            @test entry.solver.solver.globalization isa GeometricSolvers.DogLeg
         end
         @test newton_rows == 6
-        @test count(entry -> entry.solver.solver == solvers[:projected],
-            family_entries(:fixed_boundary_matrix)) == 12
         # A family of the figure archives contributes no row, and the run-only family is registered.
         symbolic = Set(entry.stem for entry in family_entries(:symbolic))
         @test !isempty(symbolic)
