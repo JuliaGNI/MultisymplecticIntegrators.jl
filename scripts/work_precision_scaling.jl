@@ -5,8 +5,9 @@
 #       [--quick] [--families <csv>] [--precision Float64|Float32]
 #
 # Each `(family, size)` row runs in a fresh child Julia process launched via `Base.julia_cmd()`
-# with `--startup-file=no --check-bounds=auto --project=$(Base.active_project())` and
-# `BLAS.set_num_threads(1)`, so no row's compilation flatters the next. Prints a machine conditions
+# with `--threads=<default>,<interactive> --startup-file=no --check-bounds=auto` and
+# `--project=$(Base.active_project())`, plus `BLAS.set_num_threads(1)`, so no row's compilation
+# flatters the next. Prints a machine conditions
 # header and a Markdown table of accuracy, warm kernel and step median times/bytes, and wall-time
 # growth ratios (`vlasov_maxwell` reports `—` in the kernel columns because `_vm_step!` is the full
 # splitting step). Writes nothing to disk.
@@ -90,8 +91,8 @@ end
 using GeometricBase: parameters
 using GeometricEquations: problem as gproblem
 using GeometricIntegratorsBase: GeometricIntegrator, cache, current, history,
-                                integrate_step!, nlsolution, reset!, residual!,
-                                solutionstep
+                                initial_guess!, integrate_step!, nlsolution, reset!,
+                                residual!, solutionstep
 using GeometricSolutions: GeometricSolution
 using LinearAlgebra: BLAS
 using MultisymplecticIntegrators
@@ -153,6 +154,14 @@ end
 
 function _call_step!(solstep, int)
     return integrate_step!(current(solstep), history(solstep), parameters(gproblem(int)), int)
+end
+
+function _call_box_step!(solstep, int)
+    cur = current(solstep)
+    hist = history(solstep)
+    params = parameters(gproblem(int))
+    initial_guess!(cur, hist, params, int)
+    return integrate_step!(cur, hist, params, int)
 end
 
 function _reset_step!(int, solstep, sol0, t1)
@@ -219,7 +228,7 @@ function _run_box(::Type{T}, nx::Int) where {T}
     sol = GeometricSolution(prob)
     sol0 = sol[0]
     st = solutionstep(int_step, sol0)
-    st_us, sb = _measure_median(_call_step!, (st, int_step); samples = 5,
+    st_us, sb = _measure_median(_call_box_step!, (st, int_step); samples = 5,
         setup = () -> _reset_step!(int_step, st, sol0, h))
     return (axis = "nx", size_label = string(nx), metric = err, aux = NaN,
         kernel_us = kt_us, kernel_bytes = kb, step_us = st_us, step_bytes = sb)
@@ -363,10 +372,11 @@ function main(opts::NamedTuple)
     end
 
     BLAS.set_num_threads(1)
+    threads = "$(Threads.nthreads(:default)),$(Threads.nthreads(:interactive))"
     println("# Work-Precision Size-Scaling Benchmark")
     println("- Julia: ", VERSION)
     println("- Arch: ", Sys.ARCH)
-    println("- Julia threads: ", Threads.nthreads())
+    println("- Julia threads: ", threads)
     println("- BLAS threads: ", BLAS.get_num_threads())
     println("- check_bounds: ", Base.JLOptions().check_bounds)
     println("- Precision: ", opts.prec_str)
@@ -381,7 +391,7 @@ function main(opts::NamedTuple)
     for family in opts.families
         prev_step_us = NaN
         for sz in _family_sizes(family, opts.quick)
-            cmd = `$(Base.julia_cmd()) --startup-file=no --check-bounds=auto --project=$project $(@__FILE__) --one $family $sz $(opts.prec_str)`
+            cmd = `$(Base.julia_cmd()) --threads=$threads --startup-file=no --check-bounds=auto --project=$project $(@__FILE__) --one $family $sz $(opts.prec_str)`
             line = last(split(readchomp(cmd), '\n'))
             fields = split(line, '\t')
             axis, size_label = fields[1], fields[2]

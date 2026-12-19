@@ -1676,7 +1676,7 @@ keeping.
 - **Expanded `JET` and `@inferred` quality coverage, added CI size-scaling allocation checks, and
   added `scripts/work_precision_scaling.jl`.**
   - `test/helpers/quality_cases.jl`, `test/quality/jet.jl`, and `test/quality/inference.jl` now
-    cover `CoMovingSplineAnsatz` (with `CoefficientRestriction` on `SineGordon.problem`) and all
+    cover `CoMovingSplineAnsatz` (with `CoefficientRestriction` on `SineGordon.problem`) and
     five specialized integrator families (`LowVariationalCoupling` 1D/2D/3D,
     `FibredSchurCoupling`, `VlasovMaxwellSplitting`, `VariationalFTTAnsatz`, and
     `RationalChebyshevKvHAnsatz`) in both `Float64` and `Float32`, with explicit coverage-count

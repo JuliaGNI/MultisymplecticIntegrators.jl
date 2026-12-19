@@ -4,7 +4,7 @@
 # with those of SymbolicNeuralNetworks, and the tangent bubble method of the same chain — each
 # built at `T ∈ (Float64, Float32)` and `D ∈ (1, 2)`, unforced and forced; `quality_comoving_entry`
 # for `CoMovingSplineAnsatz` with `CoefficientRestriction` on `SineGordon.problem`; and
-# `QUALITY_SPECIALIZED_CASES` for the five specialized integrator families (`LowVariationalCoupling`
+# `QUALITY_SPECIALIZED_CASES` for five specialized integrator families (`LowVariationalCoupling`
 # 1D/2D/3D, `FibredSchurCoupling`, `VlasovMaxwellSplitting`, `VariationalFTTAnsatz`, and
 # `RationalChebyshevKvHAnsatz`) at `T ∈ (Float64, Float32)`. The unforced problem is `Wave.problem`
 # for `D = 1` and `VectorWave.problem` for `D = 2`; the forced one is the manufactured problem of
