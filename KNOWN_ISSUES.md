@@ -1170,8 +1170,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   asserts with `@test_logs` that step 2 warns `GeometricSolvers returned MAXITERS at timestep n=2`.
   Step 2 starts from the state that the failed step 1 leaves, and a state after a failed Newton
   solve can differ across runners. The status of step 2 is not injected through a seam of the
-  integration loop. The assertion holds at a cap of one iteration in every run so far. The same
-  assertion stood under the package's removed `LevenbergMarquardt()`, so the change of solver does
-  not cause it.
+  integration loop. The assertion holds at a cap of one iteration in every run so far.
 - kind: found late
 - found: 2026-12-19
