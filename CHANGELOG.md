@@ -20,7 +20,7 @@ keeping.
   are removed: `BubbleGreedy`, `Predictor`, `bubble_atoms` and `LevenbergMarquardt` are no longer
   exported or defined.** A fixed-boundary network takes the `Continuation()` guess alone, and
   `GeometricIntegrator` refuses `FitTo` of any target on it with
-  `ArgumentError: a FixedBoundaryNetwork takes the Continuation() guess alone, got FitTo…`. The
+  `ArgumentError: a FixedBoundaryNetwork takes the Continuation() guess alone, got FitTo`. The
   greedy bubble fit, the Störmer–Verlet predictor and the projected variant
   (`variable_projection = true`) go with them, together with the fit's workspace
   `FixedBoundaryFit` and the network's `top_sample`. A caller who wants a Levenberg–Marquardt

@@ -917,8 +917,8 @@ A fixed-boundary network starts each step from `Continuation()`: a `FitTo` guess
 is refused when the integrator is built.
 """
 function check_method(::LagrangianPDEProblem,
-        method::SpaceTimeGalerkin{A, C, G}) where {
+        ::SpaceTimeGalerkin{A, C, G}) where {
         A <: FixedBoundaryNetwork, C <: SlabCoupling, G <: FitTo}
-    throw(ArgumentError("a FixedBoundaryNetwork takes the Continuation() guess alone, got " *
-                        "$(nameof(typeof(initial_guess(method))))"))
+    throw(ArgumentError("a FixedBoundaryNetwork takes the Continuation() guess alone, " *
+                        "got FitTo"))
 end

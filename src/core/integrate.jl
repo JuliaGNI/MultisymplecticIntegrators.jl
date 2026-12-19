@@ -119,8 +119,9 @@ step of the truncated SVD throws a `MethodError` (K104 in `KNOWN_ISSUES.md`).
 
 The keyword `solver` takes another GeometricSolvers method. A `GeometricSolvers.Newton` that a
 caller names gets the same cut where its linear solve is an `SVDFactorization` with no cut of its
-own, and keeps any other linear solve: `GeometricSolvers.Newton()` solves with its `LUFactorization`, which can end a run
-of the symbolic ansatz with `SINGULAR` (K99 in `KNOWN_ISSUES.md`).
+own, and keeps any other linear solve: `GeometricSolvers.Newton()` solves with its
+`LUFactorization`, which can end a run of the symbolic ansatz with `SINGULAR` (K99 in
+`KNOWN_ISSUES.md`).
 The option `linear_solver_method` replaces the linear solve of a `GeometricSolvers.Newton`, before
 the cut, and must be a linear method of GeometricSolvers, or the integrator's constructor raises an
 `ArgumentError`. An option that GeometricIntegratorsBase 0.8 removed, such as

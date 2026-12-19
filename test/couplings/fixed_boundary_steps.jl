@@ -80,7 +80,7 @@ end
 @testset "FB0 a FitTo guess is refused and Continuation() runs, $T" for T in (Float32, Float64)
     # The network starts each step from `Continuation()`: a `FitTo` of any target is refused when
     # the integrator is built, by the network's own refusal, which reads
-    # "a FixedBoundaryNetwork takes the Continuation() guess alone, got FitTo{…}".
+    # "a FixedBoundaryNetwork takes the Continuation() guess alone, got FitTo".
     problem = clause_problem(:wave; steps = 2, T = T)
     a = clause_ansatz(problem)
     targets = (InitialCondition(), ExactSolution(), PreviousSlab(),
