@@ -1673,6 +1673,24 @@ keeping.
 
 ### Changed
 
+- **Expanded `JET` and `@inferred` quality coverage, added CI size-scaling allocation checks, and
+  added `scripts/work_precision_scaling.jl`.**
+  - `test/helpers/quality_cases.jl`, `test/quality/jet.jl`, and `test/quality/inference.jl` now
+    cover `CoMovingSplineAnsatz` (with `CoefficientRestriction` on `SineGordon.problem`) and all
+    five specialized integrator families (`LowVariationalCoupling` 1D/2D/3D,
+    `FibredSchurCoupling`, `VlasovMaxwellSplitting`, `VariationalFTTAnsatz`, and
+    `RationalChebyshevKvHAnsatz`) in both `Float64` and `Float32`, with explicit coverage-count
+    assertions while keeping `QUALITY_METHODS` and `test/quality/interface.jl` unchanged.
+  - `test/quality/allocations.jl` (registered under `"quality"` in `test/runtests.jl`) asserts
+    size-independent `O(1)` (`≤ 64 B`) warm kernel allocations across `Float64` and `Float32` for
+    `TensorBSplineAnsatz` (all four couplings), `CoMovingSplineAnsatz`, `SpatialELMAnsatz`,
+    `FixedBoundaryNetwork`, `BoxScheme`, `LowVariationalCoupling` 1D/2D/3D,
+    `VlasovMaxwellSplitting`, `VariationalFTTAnsatz`, and `RationalChebyshevKvHAnsatz`, alongside
+    positive and synthetic `O(N)` controls, guarded for runs that force `--check-bounds=yes`.
+  - `scripts/work_precision_scaling.jl` (documented in `scripts/README.md`) runs a cold
+    one-process-per-row work-precision scaling sweep across `bspline`, `box`, `low1d`,
+    `vlasov_maxwell`, and `vftt` spanning `nx`, `N_p`, and `R` in `Float64` or `Float32` under
+    `--project=.`, writing nothing to disk and refusing invalid CLI options with `ArgumentError`.
 - **Sum-factorized slab assembly and precomputed sparse weak-multiplier operators (updates K83).**
   - `slab_values!` and `interior_weak_form!` now evaluate tensor-product slab fields and interior
     weak forms in two sum-factorized stages using preallocated `(qt × Nx)` scratch buffers on
