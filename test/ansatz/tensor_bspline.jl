@@ -653,7 +653,7 @@ end
             @test eltype(proj) === T
             @test all(isfinite, proj)
 
-            # Explicit n = (p, p + 1) and legacy n = (p + 1, p + 1) both succeed
+            # Explicit n = (p, p + 1) and full-rank n = (p + 1, p + 1) both succeed
             a_red = TensorBSplineAnsatz(degree = p, ncells = (1, 10),
                 xspan = (zero(T), one(T)), n = (p, p + 1))
             @test M.time_quadrature_order(a_red) == p

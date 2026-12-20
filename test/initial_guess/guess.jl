@@ -344,9 +344,7 @@ end
             qt_full = M.nquadrature(M.boundary_time_tabulation(c.ansatz))
             @test qt_int == nt_cells * p
             @test qt_full == nt_cells * (p + 1)
-            for (qt_sz, t_ax) in (
-                (qt_int, c.ansatz.tabulation.time),
-                (qt_full, M.boundary_time_tabulation(c.ansatz)))
+            for qt_sz in (qt_int, qt_full)
                 sample = fill(T(NaN), qt_sz, qx, 1)
                 M.evaluate!(sample, PreviousSlab(), c, ansatz, problem, nothing)
                 @test all(isfinite, sample) && any(!iszero, sample)
