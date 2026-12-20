@@ -1,20 +1,26 @@
-# The entry points of the inference and JET checks: eleven methods — seven pairs of an ansatz and a
-# coupling that the slab integrator accepts, the box scheme, the method of lines of a nested
-# symbolic chain with the derivatives of ForwardDiff and with those of SymbolicNeuralNetworks, and
-# the tangent bubble method of the same chain — each
-# built as a `GeometricIntegrator` at `T ∈ (Float64, Float32)` and `D ∈ (1, 2)`, unforced and
-# forced. The unforced problem is `Wave.problem` for `D = 1` and `VectorWave.problem` for `D = 2`;
-# the forced one is the manufactured problem of `manufactured.jl`, whose forcing returns a real
-# number at `D = 1` and one value per component at `D = 2`, the two forms a forcing may take. Every
-# method is built at a small size, because the checks read types, not values.
+# The entry points of the inference and JET checks: eleven `GeometricIntegrator` methods in
+# `QUALITY_METHODS` — seven pairs of an ansatz and a coupling that the slab integrator accepts, the
+# box scheme, the method of lines of a nested symbolic chain with the derivatives of ForwardDiff and
+# with those of SymbolicNeuralNetworks, and the tangent bubble method of the same chain — each
+# built at `T ∈ (Float64, Float32)` and `D ∈ (1, 2)`, unforced and forced; `quality_comoving_entry`
+# for `CoMovingSplineAnsatz` with `CoefficientRestriction` on `SineGordon.problem`; and
+# `QUALITY_SPECIALIZED_CASES` for five specialized integrator families (`LowVariationalCoupling`
+# 1D/2D/3D, `FibredSchurCoupling`, `VlasovMaxwellSplitting`, `VariationalFTTAnsatz`, and
+# `RationalChebyshevKvHAnsatz`) at `T ∈ (Float64, Float32)`. The unforced problem is `Wave.problem`
+# for `D = 1` and `VectorWave.problem` for `D = 2`; the forced one is the manufactured problem of
+# `manufactured.jl`, whose forcing returns a real number at `D = 1` and one value per component at
+# `D = 2`, the two forms a forcing may take. Every method is built at a small size, because the
+# checks read types, not values.
 
 using AbstractNeuralNetworks: Linear, NestedSymbolicChain, PolynomialLayer
 using MultisymplecticIntegrators
+using MultisymplecticIntegrators: vftt_lagrangian, vftt_mass_matrix, vftt_model,
+                                  vftt_step!, vftt_stepper
 using SimpleSplines: Dirichlet, Free
 using Symbolics: Num, @variables
 using GeometricIntegratorsBase: GeometricIntegrator, cache, current, nlsolution,
                                 solutionstep
-using GeometricBase: parameters
+using GeometricBase: parameters, timestep
 using GeometricEquations: problem as gproblem
 using GeometricSolutions: GeometricSolution
 
@@ -120,3 +126,113 @@ function quality_entry(make, T, D, forced::Bool)
     b = similar(x)
     return int, (b, x, sol, parameters(gproblem(int)), int)
 end
+
+"""
+    quality_comoving_entry(T)
+
+The integrator of `CoMovingSplineAnsatz` with `CoefficientRestriction()` on `SineGordon.problem` in
+element type `T`, and the arguments `(b, x, nothing, params, int)` of its `residual!`.
+"""
+function quality_comoving_entry(T)
+    problem = SineGordon.problem(; T = T, timespan = (zero(T), T(0.2)),
+        timestep = T(0.1), xstep = T(0.05))
+    ansatz = CoMovingSplineAnsatz(; degree = 2, ncells = (2, 8), xspan = (zero(T), one(T)))
+    int = GeometricIntegrator(problem, SpaceTimeGalerkin(ansatz, CoefficientRestriction()))
+    x = copy(nlsolution(cache(int)))
+    b = similar(x)
+    return int, (b, x, nothing, parameters(gproblem(int)), int)
+end
+
+function _quality_low1d_calls(T)
+    problem = NonlinearVlasovPoisson.landau_damping(;
+        T = T, timespan = (zero(T), T(0.2)), timestep = T(0.1))
+    ansatz = LowFlowMapAnsatz(; degree = 2, ncells = 8, xspan = xspan(problem),
+        vspan = vspan(problem), nparticles = (8, 8))
+    coupling = LowVariationalCoupling(; scheme = :midpoint)
+    return (("_integrate_low", MultisymplecticIntegrators._integrate_low,
+        (problem, ansatz, coupling)),)
+end
+
+function _quality_low2d_calls(T)
+    problem = NonlinearVlasovPoisson.landau_damping_2d(;
+        T = T, timespan = (zero(T), T(0.2)), timestep = T(0.1))
+    ansatz = LowFlowMap2DAnsatz(; degree = (2, 2), ncells = (6, 6), xspan = xspan(problem),
+        vspan = vspan(problem), nparticles = (2, 2, 2, 2))
+    coupling = LowVariationalCoupling(; scheme = :midpoint)
+    return (("_integrate_low_2d", MultisymplecticIntegrators._integrate_low_2d,
+        (problem, ansatz, coupling)),)
+end
+
+function _quality_low3d_calls(T)
+    problem = NonlinearVlasovPoisson.landau_damping_3d(;
+        T = T, timespan = (zero(T), T(0.2)), timestep = T(0.1))
+    ansatz = LowFlowMap3DAnsatz(; degree = (2, 2, 2), ncells = (4, 4, 4),
+        xspan = xspan(problem), vspan = vspan(problem), nparticles = (2, 2, 2, 4))
+    coupling = LowVariationalCoupling(; scheme = :midpoint)
+    return (("_integrate_low_3d", MultisymplecticIntegrators._integrate_low_3d,
+        (problem, ansatz, coupling)),)
+end
+
+function _quality_fibred_calls(T)
+    problem = LinearisedParityVlasov.maxwellian(;
+        T = T, timespan = (zero(T), T(0.2)), timestep = T(0.1))
+    ansatz = FibredSpaceTimeAnsatz(; degree = (2, 2), ncells = (6, 6),
+        xspan = xspan(problem), vspan = vspan(problem))
+    return (("_integrate_fibred", MultisymplecticIntegrators._integrate_fibred,
+        (problem, ansatz)),)
+end
+
+function _quality_vlasov_maxwell_calls(T)
+    problem = VlasovMaxwell1D2VProblem(; timespan = (zero(T), T(0.2)), timestep = T(0.1))
+    method = VlasovMaxwellSplitting(; nmodes = 2, nx = 4, nv = 4)
+    state = MultisymplecticIntegrators._vm_setup(problem, method)
+    return (("integrate", integrate, (problem, method)),
+        ("_vm_step!", MultisymplecticIntegrators._vm_step!, (state, timestep(problem))))
+end
+
+function _quality_vftt_calls(T)
+    problem = SeparableLagrangianPDEProblem(;
+        xspan = ((zero(T), one(T)), (zero(T), one(T))),
+        timespan = (zero(T), T(0.03)), timestep = T(0.015),
+        c = T(0.5), m = T(0.5), β = T(1.0))
+    q = T[0.7, 0.3, 0.4, 0.25, 0.25]
+    v = T[0.0, 0.2, -0.1, 0.0, 0.0]
+    ansatz = VariationalFTTAnsatz(q, v; nq = 8, inertia = T(1e-4))
+    model = vftt_model(problem, ansatz)
+    stepper = vftt_stepper(model, timestep(problem), length(q))
+    p0 = vftt_mass_matrix(problem, ansatz, q) * v
+    guess = q .+ timestep(problem) .* v
+    return (("vftt_lagrangian", vftt_lagrangian, (problem, ansatz, q, v)),
+        ("vftt_mass_matrix", vftt_mass_matrix, (problem, ansatz, q)),
+        ("vftt_step!", vftt_step!, (stepper, q, p0, guess)),
+        ("integrate", integrate, (problem, ansatz)))
+end
+
+function _quality_kvh_calls(T)
+    problem = NonlinearVlasovPoisson.landau_damping(;
+        T = T, alpha = T(0.05), k = T(0.5),
+        timespan = (zero(T), T(0.1)), timestep = T(0.05))
+    ansatz = RationalChebyshevKvHAnsatz(; Nx = 4, Nv = 8, Lv = T(2.5), Vc = T(7))
+    basis = MultisymplecticIntegrators.kvh_basis(problem, ansatz)
+    z = MultisymplecticIntegrators.kvh_initial_state(basis, problem)
+    g = similar(z)
+    r = similar(z)
+    step_params = MultisymplecticIntegrators._kvh_step_params(basis, z, zero(T))
+    work = MultisymplecticIntegrators._KvHWorkspace{T}(basis.Nx, basis.Nv)
+    return (
+        ("kvh_gradient!", MultisymplecticIntegrators.kvh_gradient!,
+            (g, basis, z, step_params.E, work)),
+        ("_kvh_residual!", MultisymplecticIntegrators._kvh_residual!, (r, z, step_params)),
+        ("integrate", integrate, (problem, ansatz)))
+end
+
+# Specialized integrator families by name, each mapping `T` to a tuple of `(label, f, args)` calls.
+const QUALITY_SPECIALIZED_CASES = [
+    "Low variational coupling 1D" => _quality_low1d_calls,
+    "Low variational coupling 2D" => _quality_low2d_calls,
+    "Low variational coupling 3D" => _quality_low3d_calls,
+    "Fibred Schur coupling" => _quality_fibred_calls,
+    "Vlasov-Maxwell splitting" => _quality_vlasov_maxwell_calls,
+    "Variational FTT ansatz" => _quality_vftt_calls,
+    "Rational-Chebyshev KvH ansatz" => _quality_kvh_calls
+]
