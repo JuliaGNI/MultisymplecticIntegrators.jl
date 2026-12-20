@@ -532,12 +532,11 @@ GeometricBase.ntime(s::FakeDiagSolution) = s.nt
             length_of_span = xspan[2] - xspan[1]
             for fixed in (FixedBoundaryNetwork(xspan = xspan, D = D),
                 FixedBoundaryNetwork(
-                Sx = 4, St = 4, xspan = xspan, ncells = 7, nq = (3, 4),
-                D = D))
+                nfeatures = 4, St = 4, xspan = xspan, ncells = 7, n = 3, D = D))
                 fixed_weights = space_quadrature_weights(fixed)
-                nodes = fixed.tabulation.xnode
+                nodes = space_quadrature_nodes(fixed)
                 @test eltype(fixed_weights) === T
-                @test length(fixed_weights) == fixed.ncells * fixed.nq[2] == length(nodes)
+                @test length(fixed_weights) == fixed.ncells * fixed.n == length(nodes)
                 @test all(>(zero(T)), fixed_weights)
                 @test isapprox(sum(fixed_weights), length_of_span; rtol = 8 * eps(T))
                 @test isapprox(sum(fixed_weights .* nodes .^ 2),
@@ -560,7 +559,8 @@ GeometricBase.ntime(s::FakeDiagSolution) = s.nt
             c₀, c₁ = one(T), T(3) / 2
             unit = (zero(T), one(T))
             for ansatz in (FixedBoundaryNetwork(xspan = unit, D = D),
-                FixedBoundaryNetwork(Sx = 4, St = 4, xspan = unit, ncells = 7, nq = (3, 4),
+                FixedBoundaryNetwork(
+                nfeatures = 4, St = 4, xspan = unit, ncells = 7, n = 3,
                 D = D))
                 n = D * length(space_quadrature_weights(ansatz))
                 trace(c, m = n) = (u = zeros(T, m), v = fill(c, m), w = zeros(T, m))

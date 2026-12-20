@@ -215,17 +215,17 @@ function families(::Type{T}) where {T}
     span = (zero(T), one(T))
     symbolic = SymbolicAnsatz(p[1] * sin(p[2] * x - p[3] * t), t, x, p;
         xspan = span, start = T[1, 1, 1])
-    fixed = FixedBoundaryNetwork(Sx = 8, St = 10, bubble_form = :abg, mode = :all,
-        xspan = span, nq = (6, 4), ncells = 3, D = 1)
+    fixed = FixedBoundaryNetwork(xspan = span)
     return (bspline = bspline(T), box = BoxScheme(),
         symbolic = SpaceTimeGalerkin(symbolic, WeakInitialAndBoundaryConditions()),
         fixed = SpaceTimeGalerkin(fixed, FixedBoundary()))
 end
 
-# The linear solve of a family's step: LU where the Jacobian is square and of full rank, the SVD
-# where it is a saddle point that can be rank deficient.
+# The linear solve of a family's Newton step: LU where the Jacobian is square and of full rank, the
+# SVD where it is a saddle point that can be rank deficient. The fixed-boundary network takes a
+# `Fallback` of three Newton methods instead.
 const LU_FAMILIES = (:bspline, :box)
-const SVD_FAMILIES = (:symbolic, :fixed)
+const SVD_FAMILIES = (:symbolic,)
 
 @testset "the default solver of each family" begin
     methods = families(Float64)
@@ -242,14 +242,20 @@ const SVD_FAMILIES = (:symbolic, :fixed)
         @test newton.linsolve isa GS.SVDFactorization
         @test newton.linsolve.rtol === nothing
     end
+    @test default_solver(methods.fixed) isa GS.Fallback
 end
 
 @testset "the solver each family builds, $T" for T in (Float32, Float64)
-    cut = (bspline = nothing, box = nothing, symbolic = sqrt(eps(T)),
-        fixed = MultisymplecticIntegrators.fixed_boundary_qr_cut(T))
-    cap = (bspline = 100, box = 100, symbolic = 100, fixed = 300)
+    cut = (bspline = nothing, box = nothing, symbolic = sqrt(eps(T)))
+    cap = (bspline = 100, box = 100, symbolic = 100)
     for (family, method) in pairs(families(T))
         s = solver(GeometricIntegrator(wave(T), method))
+        if family === :fixed
+            @test s.method isa GS.Fallback
+            @test s.options isa GS.Options{T}
+            @test s.options.max_iterations == 75
+            continue
+        end
         @test s.method isa GS.Newton
         @test s.method.globalization isa GS.DogLeg
         if family in LU_FAMILIES

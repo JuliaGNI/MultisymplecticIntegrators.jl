@@ -91,9 +91,7 @@ end
 
 function fb(T, problem)
     SpaceTimeGalerkin(
-        FixedBoundaryNetwork(
-            Sx = 8, St = 10, bubble_form = :abg, xspan = (zero(T), one(T)),
-            ncells = 20, nq = (6, 4)), FixedBoundary())
+        FixedBoundaryNetwork(xspan = (zero(T), one(T))), FixedBoundary())
 end
 
 function box(T, P)

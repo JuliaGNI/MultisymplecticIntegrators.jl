@@ -54,7 +54,8 @@ function quality_symbolic(T, D)
 end
 
 function quality_fixed_boundary(T, D)
-    FixedBoundaryNetwork(Sx = 4, St = 4, xspan = (zero(T), one(T)), ncells = 8, D = D)
+    FixedBoundaryNetwork(
+        nfeatures = 4, St = 2, xspan = (zero(T), one(T)), ncells = 8, D = D)
 end
 
 # Each method by name, as a function of `T` and `D` that builds it.
