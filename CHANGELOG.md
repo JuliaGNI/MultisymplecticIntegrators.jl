@@ -73,7 +73,8 @@ keeping.
   `FixedBoundaryNetwork` stays, and `HardConstraintLifting` takes a `TensorBSplineAnsatz` alone;
   its refusal of another ansatz names that type only. The three testsets of
   `test/integration/step_outcome.jl` that ran on a network now run on a `CoMovingSplineAnsatz`
-  slab: from the zero field for a step at `SINGULAR`, and as a family without a round-off bound.
+  slab: as a method outside the round-off families, as a family without a round-off bound, and
+  from the zero field for a step at `SINGULAR`.
   `KNOWN_ISSUES.md` loses K38, K39, K43, K44, K47, K58, K59, K64, K72, K78, K100, K106, K107 and
   K180, which were about the removed code alone, and K83, K91, K101 and K104 lose their network
   clauses. The retirement leaves a little dead code, which `KNOWN_ISSUES.md` records as K184: the
