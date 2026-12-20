@@ -19,8 +19,8 @@ names the pull request that removed it.
 | 7 | Bilinear FEM wave integrator (`FEM_Multisymplectic_Integrator`), with `:exact` and Taylor start-up and BDF2 velocity | `test/ansatz/tensor_bspline.jl` | "A1a the FEM equivalence at degree 1" | [The B-spline family](bspline.md) |
 | 8 | Network integrator (`NN_PDE_Integrator`), `:Fully` and `:Partially` | — | — | **retired**: the multiplier network is removed, as `CHANGELOG.md` records |
 | 9 | Multiplier bases `:BSplineDirichlet` and `:Lagrange` (nodal) | `test/couplings/weak_multipliers.jl` | "A3a the two bases agree as the mesh refines" | [The B-spline family](bspline.md) |
-| 10 | Symbolic network (a hand-built Symbolics expression) | `test/ansatz/symbolic.jl` | "A4a the closed form over five slabs" | [The symbolic family](symbolic.md) |
-| 11 | SINDy integrator (`Sindy_PDE_Integrator`, a closed-form symbolic ansatz) | `test/ansatz/symbolic.jl` | "A4b the vector field of two expressions" | [The symbolic family](symbolic.md) |
+| 10 | Symbolic network (a hand-built Symbolics expression) | — | — | **retired**: the symbolic ansatz with weak multipliers is removed, as `CHANGELOG.md` records; [the method of lines](method_of_lines.md) solves a nested symbolic chain |
+| 11 | SINDy integrator (`Sindy_PDE_Integrator`, a closed-form symbolic ansatz) | — | — | **retired**: removed with the symbolic ansatz, as `CHANGELOG.md` records |
 | 12 | ELM (`ELM_PDE_int`): random-feature hidden layers, output layer solved | — | — | **retired**: the ELM family on the multiplier network is removed, as `CHANGELOG.md` records; [the spatial ELM ansatz](spatial_elm.md) expands the field in a fixed spatial basis of features |
 | 13 | ELM's LSGD training of the hidden layers | — | — | **retired**: the training of the hidden layers is removed, as `CHANGELOG.md` records; [the spatial ELM ansatz](spatial_elm.md) builds its spatial basis once, when it is constructed |
 | 14 | ELM's direct least-squares branch (`IPMT <: ELM`, `problem_matrix_assemble`) | — | — | **retired**: removed with the ELM family, as `CHANGELOG.md` records; [the spatial ELM ansatz](spatial_elm.md) |

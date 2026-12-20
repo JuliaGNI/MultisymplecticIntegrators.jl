@@ -13,7 +13,7 @@ the shell that drives an integrator over the slabs of the time span.
 ## The manual
 
 - The families, one page each, with a running example: [the B-spline family](bspline.md) under
-  its three couplings, [the spatial ELM ansatz](spatial_elm.md), [the symbolic family](symbolic.md),
+  its three couplings, [the spatial ELM ansatz](spatial_elm.md),
   [the fixed-boundary network](fixed_boundary.md) and [the box scheme](box_scheme.md), the
   baseline.
 - [The initial guess](guess.md): the default, the targets and the fit methods, and how to add

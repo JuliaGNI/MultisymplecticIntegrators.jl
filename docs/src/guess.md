@@ -9,8 +9,8 @@ Each slab starts its solve from a guess, the `initial_guess` keyword of
 
 - [`Continuation`](@ref), **the default**: the previous slab's solution, carried into the new slab.
   At the first slab there is nothing to carry: a B-spline ansatz falls back to
-  `FitTo(InitialCondition())` with the ansatz's [`default_fit`](@ref), a symbolic ansatz takes its
-  `start` vector, and a fixed-boundary network starts at the slab's datum.
+  `FitTo(InitialCondition())` with the ansatz's [`default_fit`](@ref), and a fixed-boundary
+  network starts at the slab's datum.
 - [`FitTo`](@ref)`(target; method)`: fit the ansatz to a target on the slab with a fit method. An
   unnamed method resolves through `default_fit(ansatz)`.
 
