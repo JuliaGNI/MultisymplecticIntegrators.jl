@@ -42,16 +42,16 @@ end
 """
     space_quadrature_weights(ansatz)
 
-The weights of a [`FixedBoundaryNetwork`](@ref)'s own space rule, the Gauss rule on each of its
-cells, which is the rule its slab stores the trace on.
+The weights of a [`FixedBoundaryNetwork`](@ref)'s space rule, the composite Gauss rule of its basis,
+which is the rule its slab stores the trace on.
 """
-space_quadrature_weights(ansatz::FixedBoundaryNetwork) = ansatz.tabulation.xweight
+space_quadrature_weights(ansatz::FixedBoundaryNetwork) = ansatz.weights
 
 function space_quadrature_nodes(ansatz::SymbolicAnsatz)
     return space_quadrature_nodes(ansatz.trace)
 end
 
-space_quadrature_nodes(ansatz::FixedBoundaryNetwork) = ansatz.tabulation.xnode
+space_quadrature_nodes(ansatz::FixedBoundaryNetwork) = ansatz.nodes
 
 """
     energy_error(problem, method, traces)
@@ -81,11 +81,21 @@ function energy_error(problem::LagrangianPDEProblem, method::SpaceTimeGalerkin, 
 end
 
 function energy_error(problem::LagrangianPDEProblem,
-        ansatz::Union{
-            TensorBSplineAnsatz, CoMovingSplineAnsatz, SymbolicAnsatz, FixedBoundaryNetwork},
+        ansatz::Union{TensorBSplineAnsatz, CoMovingSplineAnsatz, SymbolicAnsatz},
         traces)
     return quadrature_energy_error(problem, space_quadrature_weights(ansatz), traces,
         space_quadrature_nodes(ansatz))
+end
+
+"""
+    energy_error(problem, ansatz::FixedBoundaryNetwork, traces)
+
+The relative energy deviation of a fixed-boundary run: at the top of each slab,
+`Σ_r w_r E(u, u_t, u_x)` on the space rule of the network's basis, with `E = v ∂L/∂v − L` the
+[`energy_density`](@ref) of the problem's own density, relative to the first stored step.
+"""
+function energy_error(problem::LagrangianPDEProblem, ansatz::FixedBoundaryNetwork, traces)
+    return quadrature_energy_error(problem, ansatz.weights, traces, ansatz.nodes)
 end
 
 """

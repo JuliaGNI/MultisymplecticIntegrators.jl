@@ -12,7 +12,8 @@ using SimpleSplines
 import GeometricSolvers
 import DiffRules: diffrule, diffrules
 import ForwardDiff: Chunk, Dual, GradientConfig, HessianConfig, JacobianConfig, Tag,
-                    gradient, gradient!, hessian!, jacobian, partials as dual_partials,
+                    gradient, gradient!, hessian!, jacobian, jacobian!,
+                    partials as dual_partials,
                     value, ≺
 using ADTypes: AutoForwardDiff, AutoSparse, KnownJacobianSparsityDetector
 using SparseArrays: SparseMatrixCSC, nonzeros, nzrange, rowvals, sparse
@@ -105,9 +106,6 @@ include("core/roundoff.jl")
 include("core/slab_integrator.jl")
 export SpaceTimeGalerkin, SpaceTimeGalerkinCache, ansatz, coupling, total_free_coefficients
 
-# the least-squares solve of the fixed-boundary datum, and the Jacobian of the direct linear solve
-include("core/levenberg_marquardt.jl")
-
 include("ansatz/symbolic.jl")
 export SymbolicAnsatz
 
@@ -123,7 +121,7 @@ include("couplings/fixed_boundary_types.jl")
 include("ansatz/network.jl")
 
 include("couplings/fixed_boundary.jl")
-export FixedBoundaryNetwork, FixedBoundary, fixed_boundary_f_reltol
+export FixedBoundaryNetwork, FixedBoundary
 
 # the couplings
 include("couplings/coefficient_restriction.jl")

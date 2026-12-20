@@ -99,8 +99,8 @@ initial_guess(method::SpaceTimeGalerkin) = method.initial_guess
 
 The nonlinear solver of a slab: GeometricSolvers' `Newton`, globalised by the dogleg trust region
 of `GeometricSolvers.DogLeg`, with the LU of `GeometricSolvers.LUFactorization` as its linear solve
-for a tensor B-spline ansatz. The symbolic, the fixed-boundary and the co-moving spline families
-give it a truncated SVD instead.
+for a tensor B-spline ansatz. The symbolic and the co-moving spline families give it a truncated
+SVD instead, and the fixed-boundary network a `GeometricSolvers.Fallback` of three methods.
 """
 function default_solver(::SpaceTimeGalerkin)
     return GeometricSolvers.Newton(; linsolve = GeometricSolvers.LUFactorization(),
@@ -396,8 +396,7 @@ the cache of the problem's element type into the cache the solver works in, wher
 evaluates at another element type.
 
 An ansatz whose every unknown is a row of the solver's vector keeps nothing here, and the default
-does nothing; a fixed-boundary network in `:last_layer` mode frees its output weights alone and
-leaves its hidden layers in the block, which the block of another element type does not inherit.
+does nothing.
 """
 copy_ansatz_data!(cache_data, data) = nothing
 
@@ -961,6 +960,21 @@ function direct_status(converged::Bool, residual, ::Type{T}) where {T}
     code = converged ? GeometricSolvers.SUCCESS : GeometricSolvers.MAXITERS
     return GeometricSolvers.SolverStatus{T}(code, Int32(2), convert(T, residual), T(NaN),
         Int32(0), false, false)
+end
+
+"""
+    jacobian_of(f!, x, n)
+
+The Jacobian, at `x`, of the `n`-residual `f!(b, x)`, returned as a `Matrix{eltype(x)}`. The
+residual buffer is the routine's own, so that a caller's residual is not overwritten by the
+differentiation.
+"""
+function jacobian_of(f!, x::AbstractVector{T}, n::Integer) where {T}
+    y = Vector{T}(undef, n)
+    out = Matrix{T}(undef, n, length(x))
+    cfg = JacobianConfig(f!, y, x)
+    jacobian!(out, f!, y, x, cfg)
+    return out
 end
 
 """
