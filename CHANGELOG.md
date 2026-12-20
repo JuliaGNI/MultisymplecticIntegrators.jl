@@ -28,13 +28,15 @@ keeping.
   `symbolic_matrix_model.jl` (the registry families `:symbolic` and `:symbolic_matrix`), the
   `sym-*` cases of `tolerance_floors.jl` and `roundoff_bound.jl`, the symbolic row of the table of
   `default_options`, and `Symbolics` in the docs environment go too; the package keeps `Symbolics`
-  and `SymbolicNeuralNetworks`. Four tests move to kept fixtures: the cut of a caller's
+  and `SymbolicNeuralNetworks`. Five tests move to kept fixtures: the cut of a caller's
   `GeometricSolvers.Newton` (`A4c`) and the caller's other fields now run on the fixed-boundary
   slab in `test/integration/geometric_solvers.jl`; the step at `SINGULAR` in
   `test/integration/step_outcome.jl` runs on a `CoMovingSplineAnsatz` slab from the zero field,
   whose shift column of the Jacobian is exactly zero; the refusal of `HardConstraintLifting` is
-  tested on a `CoMovingSplineAnsatz`; and the registry check of a run-only family reads `:spline`.
-  `KNOWN_ISSUES.md` loses K99 and K109, and K83 and K104 lose their symbolic clauses.
+  tested on a `CoMovingSplineAnsatz`; the registry check of a run-only family reads `:spline`; and
+  the run of `scripts/run_family.jl` that archives a family's default entry, in
+  `test/integration/benchmark.jl`, runs `:spline`. `KNOWN_ISSUES.md` loses K99 and K109, and K83
+  and K104 lose their symbolic clauses.
 
 - **The live branch of `FixedBoundaryNetwork` and the package's own Levenberg–Marquardt solver
   are removed: `BubbleGreedy`, `Predictor`, `bubble_atoms` and `LevenbergMarquardt` are no longer

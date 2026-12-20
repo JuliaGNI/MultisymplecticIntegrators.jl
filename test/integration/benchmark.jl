@@ -12,6 +12,11 @@ using Test
 
 include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
 
+# The family driver, in a module of its own: it includes every model file again, and the registry
+# refuses a family that this module already registered through `run_benchmark.jl`.
+module FamilyDriver end
+Base.include(FamilyDriver, joinpath(@__DIR__, "..", "..", "scripts", "run_family.jl"))
+
 @testset "Benchmark matrix" begin
     # The smoke matrix, run once by the driver into a directory of its own: "the timing record",
     # "each run in its own process" and "one table per problem and final time" read its archives,
@@ -593,5 +598,31 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
         run_only = Set(entry.stem for entry in family_entries(:spline))
         @test !isempty(run_only)
         @test !any(entry -> entry.stem in run_only, [row.entry for row in rows])
+    end
+
+    @testset "the one driver archives the entry" begin
+        # `run_family.jl` runs the run-only family's default entry and archives it under the
+        # directory it is given, with the keys of the solution schema and the stem it added.
+        directory = mktempdir()
+        try
+            @test FamilyDriver.main(["spline", "--runs-dir", directory]) == 0
+            stem = FamilyDriver.default_entry(:spline).stem
+            path = joinpath(directory, stem * ".jld2")
+            @test isfile(path)
+            data = load(path)
+            @test sort!(collect(keys(data))) ==
+                  sort!([
+                "kind", "stem", "label", "problem_label", "timestep", "t", "x", "u"])
+            @test data["stem"] == stem
+            @test data["problem_label"] == "Wave"
+            @test data["kind"] == "solution"
+            t = data["t"]
+            x = data["x"]
+            u = data["u"]
+            @test length(u) == 1
+            @test size(u[1]) == (length(t), length(x))
+        finally
+            rm(directory; recursive = true, force = true)
+        end
     end
 end
