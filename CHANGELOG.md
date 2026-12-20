@@ -20,7 +20,12 @@ keeping.
   or defined.** Its slab Jacobian is rank deficient at a zero-amplitude start, and its registry
   entry's first `Float64` step does not converge on the default solver, as K99 and K109 recorded.
   Its replacement is a `NestedSymbolicAnsatz` under `MethodOfLines` or `TangentBubbleMethod`,
-  which imposes the boundary through the embedding of its chain and takes no multiplier. Its slab
+  which takes no multiplier and imposes none of the problem's side data: its default
+  `x_boundary = Free()` imposes no boundary condition, `Periodic()` makes the field periodic, and
+  `Dirichlet()` makes it vanish at both ends, so that the cache throws an `ArgumentError` for side
+  data of `u` that do not vanish. A run with such side data takes a
+  `TensorBSplineAnsatz(…; x_boundary = Free())` under `WeakInitialAndBoundaryConditions()`, which
+  imposes the problem's side data weakly. Its slab
   `SymbolicSlab`, its default solver and its cut `√eps(T)` go with it, together with the
   multiplier block's `lambda_bottom`, `multiplier_space_basis` and `multiplier_values!`, which only
   the symbolic ansatz read; a weak multiplier coupling now takes a `TensorBSplineAnsatz` alone. The
@@ -277,7 +282,9 @@ keeping.
   - `NN_PDE_Integrator` → removed with the multiplier network; nothing replaces it
   - `NN_PDE_Integrator_Symbolic` → removed with the multiplier network; nothing replaces it
   - `Sindy_PDE_Integrator` → removed with the symbolic ansatz; a `NestedSymbolicAnsatz` under
-    `MethodOfLines` or `TangentBubbleMethod` replaces it
+    `MethodOfLines` or `TangentBubbleMethod` replaces it where the side data of `u` vanish or the
+    field is periodic, and `SpaceTimeGalerkin(TensorBSplineAnsatz(…; x_boundary = Free()),
+    WeakInitialAndBoundaryConditions())` where they do not
   - `ELM_PDE_int` → `SpatialELMAnsatz`, which expands the field in a fixed spatial basis of
     features, under `CoefficientRestriction`; the ELM on the multiplier network is removed
   - `TrialNN_PDE_int` → `SpaceTimeGalerkin(TensorBSplineAnsatz(…; x_boundary = Dirichlet()),
