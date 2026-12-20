@@ -261,7 +261,7 @@ end
         dJ = maximum(abs(discrete_charge(problem, a, s.q, s.p) - J₀) / abs(J₀)
         for s in run.steps)
         @test dJ ≤ (T === Float64 ? 1e-11 : 1e-5)
-        @test energy_drift(problem, a, run) ≤ (T === Float64 ? 1e-4 : 1e-5)
+        @test energy_drift(problem, a, run) ≤ (T === Float64 ? 1e-10 : 1e-5)
     end
 end
 
@@ -340,6 +340,32 @@ end
             rtol = 8 * eps(T))
         @test all(iszero, slab.c.x[(N + 1):off])
         @test slab.c.x[(off + 1):end] == vcat(a.η0, a.τc0)
+    end
+end
+
+@testset "B2 a density linear in the velocity" begin
+    # Linear transport, `L = ψ (v₁ + c w₁)`, has `c_kin = 0`, and its first datum's momentum `ψ` is
+    # zero, so `h p₀ / c_kin` is `0 / 0`: the solved level starts at `q₀`, and the run follows the
+    # travelling Gaussian. Measured: error `6.6e-8` (`Float64`) and `5.0e-6`
+    # (`Float32`) at `t = 0.2`, where the Gaussian has moved by `3.7e-3`.
+    for T in (Float32, Float64)
+        problem = M.LinearTransport.problem(
+            T = T, timespan = (zero(T), T(0.2)), timestep = T(0.1), xstep = T(0.05))
+        a = FixedBoundaryNetwork(xspan = M.xspan(problem), D = 2)
+        slab = fb_slab(problem, a)
+        data = slab.c.coupling
+        @test data.ckin == 0
+        M.apply_guess!(slab.c, Continuation(), a, problem, nothing)
+        @test slab.c.x[1:M.ncoefficients(a)] == data.q0
+        result = integrate(problem, SpaceTimeGalerkin(a, FixedBoundary()))
+        @test result.solution.retcode == ReturnCode.Success
+        @test all(result.stats.converged)
+        xs = collect(M.xgrid(problem))
+        nx = length(xs)
+        u = result.solution.u[end][1:nx]
+        exact = [M.LinearTransport.solution_u(result.solution.t[end], x)[1] for x in xs]
+        @test maximum(abs, u .- exact) ≤ (T === Float64 ? 1e-6 : 5e-5)
+        @test maximum(abs, u .- result.solution.u[0][1:nx]) ≥ 1e-3
     end
 end
 

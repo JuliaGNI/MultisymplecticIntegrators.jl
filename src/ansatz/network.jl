@@ -280,9 +280,14 @@ trace_evaluation(s::FixedBoundarySlab) = s.trace
     unit_derivatives(σ, z)
 
 The value `σ(z)`, the first derivative `σ'(z)` and the second derivative `σ''(z)` of an activation,
-from one evaluation on a nested dual number.
+from one evaluation on a nested dual number. A non-finite `z` gives `NaN` for all three, so that a
+diverged hidden parameter ends the step as non-finite for every activation.
 """
 @inline function unit_derivatives(σ::F, z::R) where {F, R <: Real}
+    if !isfinite(z)
+        nan = oftype(z, NaN)
+        return nan, nan, nan
+    end
     y = Dual{typeof(Tag(unit_derivatives, R))}(z, one(z))
     v, s = _value_slope(σ, y)
     return value(v), value(s), dual_partials(s, 1)
@@ -532,8 +537,9 @@ end
 
 Fill the solver's vector of a fixed-boundary slab: the next level starts at the linear predictor
 `q_n + h p_n / c_kin`, with `c_kin` the kinetic coefficient of the density, the prefix and the
-amplitudes at zero, and the hidden parameters at their seeds. Every slab starts so, so that the
-guess of a step depends on `(q_n, p_n)` alone.
+amplitudes at zero, and the hidden parameters at their seeds. A density linear in the velocity has
+`c_kin = 0` and no such predictor, and its next level starts at `q_n`. Every slab starts so, so
+that the guess of a step depends on `(q_n, p_n)` alone.
 """
 function apply_guess!(c::SpaceTimeGalerkinCache{ST}, guess::Continuation,
         ansatz::FixedBoundaryNetwork, problem::LagrangianPDEProblem, sol) where {ST}
@@ -542,7 +548,8 @@ function apply_guess!(c::SpaceTimeGalerkinCache{ST}, guess::Continuation,
     off = hidden_offset(ansatz)
     h = convert(ST, timestep(problem))
     for i in 1:N
-        c.x[i] = data.q0[i] + h * data.momentum[i] / data.ckin
+        c.x[i] = iszero(data.ckin) ? data.q0[i] :
+                 data.q0[i] + h * data.momentum[i] / data.ckin
     end
     for i in (N + 1):off
         c.x[i] = zero(ST)

@@ -1064,15 +1064,3 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: 2026-12-20, the critic of the fixed-boundary network's rebuild, outside the clause "the
   scale of the data"
-
-### K203 · A Snake unit of `FixedBoundaryNetwork` throws `DomainError` at a non-finite argument, where the other five activations return `NaN`.
-
-- location: `src/ansatz/network.jl` `@inline function unit_derivatives(`
-- evidence: `M.unit_derivatives(M._activation(:snake, Float64), Inf)` throws
-  `DomainError with Inf: sincos(x) is only defined for finite x.`, from `sin` in
-  AbstractNeuralNetworks 0.11.1's `SnakeActivation`; SiLU, Swish, Mish and Rational return a
-  `NaN` in the value or a derivative, and `tanh` returns `(1.0, 0.0, 0.0)`. A solver iterate whose
-  hidden parameter `η` diverges to `±Inf` under `activation = :snake` therefore throws instead of
-  ending the step as failed. No clause's run reaches a non-finite iterate.
-- kind: upstream
-- found: 2026-12-20, the critic of the fixed-boundary network's rebuild

@@ -1,5 +1,5 @@
 # The fixed-boundary coupling: the residual against the gradient of the anchored action, and the
-# units at the signed zero of their argument. One of the files of
+# units at the signed zero and at a non-finite value of their argument. One of the files of
 # `test/couplings/fixed_boundary*.jl`, which share `test/helpers/fixed_boundary_setup.jl`.
 using ForwardDiff
 using GeometricBase: parameters, timestep, timespan
@@ -125,5 +125,25 @@ end
                       16 * eps(T) * max(abs(σ1(z) * η), 1)
             end
         end
+    end
+end
+
+@testset "B2 a non-finite argument of the units" begin
+    # every activation gives `NaN` for the unit and its derivatives, in the solver's precision and
+    # on the dual numbers of its Jacobian, so that a diverged `η` ends the step as non-finite
+    for T in (Float32, Float64), activation in M.FIXED_BOUNDARY_ACTIVATIONS
+
+        problem = fb_problem(:wave, T)
+        a = fb_network(problem; St = 1, activation = activation)
+        for z in (T(Inf), T(-Inf), T(NaN))
+            @test all(isnan, M.unit_derivatives(a.σ, z))
+            dual = ForwardDiff.Dual{Nothing}(z, one(T))
+            @test all(d -> isnan(ForwardDiff.value(d)), M.unit_derivatives(a.σ, dual))
+        end
+        slab = fb_slab(problem, a)
+        M.initial_guess!(current(slab.solstep), nothing, parameters(problem), slab.int)
+        x = copy(slab.c.x)
+        x[M.hidden_offset(a) + 1] = T(Inf)
+        @test !all(isfinite, fb_residual(slab, x))
     end
 end
