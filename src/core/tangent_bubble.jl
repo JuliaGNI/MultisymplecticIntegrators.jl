@@ -161,19 +161,17 @@ end
     return out, @inbounds(embed.B[r]), @inbounds(embed.B′[r])
 end
 
-# Value and spatial slope of a `KernelNestedAnsatz` at node `r`, skipping `a.kernels.gradient`.
-@inline function _bubble_kernel_eval(a::KernelNestedAnsatz, θ, x, span, ::Nothing, ::Int)
-    input, slope, B, B′ = nested_embedding(a, x, span)
-    return a.kernels.value(input, θ), a.kernels.slope(input, θ), slope, B, B′
+# Spatial embedding `(input, slope, B, B′)` at node `r`, computed or read from `embed`.
+@inline function _bubble_embedding(a::KernelNestedAnsatz, x, span, ::Nothing, ::Int)
+    return nested_embedding(a, x, span)
 end
 
-@inline function _bubble_kernel_eval(a::KernelNestedAnsatz, θ, x, span,
+@inline function _bubble_embedding(::KernelNestedAnsatz, x, span,
         embed::SpatialEmbeddings, r::Int)
-    input = @inbounds view(embed.input, :, r)
-    slope = @inbounds view(embed.slope, :, r)
-    B = @inbounds embed.B[r]
-    B′ = @inbounds embed.B′[r]
-    return a.kernels.value(input, θ), a.kernels.slope(input, θ), slope, B, B′
+    return (@inbounds view(embed.input, :, r)),
+    (@inbounds view(embed.slope, :, r)),
+    (@inbounds embed.B[r]),
+    (@inbounds embed.B′[r])
 end
 
 # Evaluate `(Φa, wa, b, bx, Φb, wb)` at node `r` as `NTuple{D}`s for `D = 1, 2, 3`.
@@ -219,14 +217,7 @@ end
         embed::Union{Nothing, SpatialEmbeddings}, ::Nothing, ::Nothing, r::Int, ::Type{Sa},
         ::Type{Sb}) where {D, Sa, Sb}
     bnd = a.x_boundary
-    if embed === nothing
-        input, slope, B, B′ = nested_embedding(a, xr, span)
-    else
-        input = @inbounds view(embed.input, :, r)
-        slope = @inbounds view(embed.slope, :, r)
-        B = @inbounds embed.B[r]
-        B′ = @inbounds embed.B′[r]
-    end
+    input, slope, B, B′ = _bubble_embedding(a, xr, span, embed, r)
     ca = a.kernels.value(input, psa)
     cxa = a.kernels.slope(input, psa)
     cb = a.kernels.value(input, psb)
@@ -285,14 +276,7 @@ function _slab_node_vec!(Φa::Vector{Sa}, wa::Vector{Sa}, b::Vector{Sa}, bx::Vec
         embed::Union{Nothing, SpatialEmbeddings}, ::Nothing, ::Nothing, r::Int) where {
         Sa, Sb}
     bnd = a.x_boundary
-    if embed === nothing
-        input, slope, B, B′ = nested_embedding(a, xr, span)
-    else
-        input = @inbounds view(embed.input, :, r)
-        slope = @inbounds view(embed.slope, :, r)
-        B = @inbounds embed.B[r]
-        B′ = @inbounds embed.B′[r]
-    end
+    input, slope, B, B′ = _bubble_embedding(a, xr, span, embed, r)
     ca = a.kernels.value(input, psa)
     cxa = a.kernels.slope(input, psa)
     cb = a.kernels.value(input, psb)
@@ -624,9 +608,10 @@ The cache of a [`TangentBubbleMethod`](@ref): the nodes and the weights of the a
 nodes of the output grid, the initial parameters `θ⁰`, velocity `θ̇⁰` and momentum `p₀` of the
 method of lines; the parameters `θₙ`, the momentum `pₙ` and the amplitudes `a` of the last step
 and the parameters `θₙ₋₁` before them; the solver's vector `[θₙ₊₁; a]`; the trace of the last
-step; the record of the solve of every step; and, in `roundoff_x` and `roundoff_b`, the iterate
-and the residual of the evaluation of [`roundoff_bound`](@ref), in the cache of element type
-`RunningError{T}`, empty in every other cache.
+step; the record of the solve of every step; in `roundoff_x` and `roundoff_b`, the iterate and the
+residual of the evaluation of [`roundoff_bound`](@ref), in the cache of element type
+`RunningError{T}`, empty in every other cache; and precomputed [`SpatialEmbeddings`](@ref) at the
+quadrature nodes and the output grid (empty in a `RunningError{T}` cache).
 """
 mutable struct TangentBubbleCache{ST} <: ParameterStepCache{ST}
     nodes::Vector{ST}

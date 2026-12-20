@@ -305,7 +305,7 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         @test M_ana ≈ M_ad rtol = 64 * eps(T)
         @test M_ana == transpose(M_ana)
         assert_no_upcast(M_ana, T)
-        # ForwardDiff through zoom_mass_matrix matches directional derivative of M_ad.
+        # ForwardDiff through zoom_mass_matrix matches central finite differences.
         dir = T.(collect(range(-0.1, 0.1; length = length(q))))
         dM_ana = ForwardDiff.derivative(
             s -> zoom_mass_matrix(problem, ansatz, q .+ s .* dir), zero(T))

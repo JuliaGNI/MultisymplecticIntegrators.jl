@@ -308,8 +308,9 @@ function _zoom_energies(model::ZoomModel{d, T}, q, q̇,
     length(q̇) == expected || throw(DimensionMismatch(
         "_zoom_energies: q̇ has length $(length(q̇)), expected $expected"))
     dims = ntuple(_ -> model.nq, Val(d))
-    (size(scratch.U) == dims && size(scratch.Ut) == dims) || throw(DimensionMismatch(
-        "_zoom_energies: scratch size $(size(scratch.U)) does not match $dims"))
+    (size(scratch.U) == dims && size(scratch.Ut) == dims &&
+     (d == 1 || size(scratch.tmp) == (model.nq, model.M))) || throw(DimensionMismatch(
+        "_zoom_energies: scratch size $(size(scratch.U)) / $(size(scratch.tmp)) does not match $dims / ($(model.nq), $(model.M))"))
     P = promote_type(T, eltype(q), eltype(q̇))
     promote_type(S, P) === S || throw(ArgumentError(
         "_zoom_energies: scratch element type $S would narrow $P"))

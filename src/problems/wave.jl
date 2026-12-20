@@ -72,10 +72,10 @@ function density(; params = default_parameters(), m = 0.0, β = 0.0)
     mT = convert(T, m)
     βT = convert(T, β)
     p = (c = params.c,)
-    if iszero(mT) && iszero(βT)
+    m² = mT^2
+    if iszero(m²) && iszero(βT)
         return LagrangianDensity(_wave_L, _wave_du, _wave_dv, _wave_dw, (:c,), p, true)
     end
-    m² = mT^2
     return LagrangianDensity(
         _WavePotentialL{T}(m², βT), _WavePotentialDu{T}(m², βT), _wave_dv, _wave_dw,
         (:c,), p, iszero(βT))
