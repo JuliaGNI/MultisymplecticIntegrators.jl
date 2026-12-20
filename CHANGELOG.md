@@ -16,6 +16,26 @@ keeping.
 
 ### Breaking Changes
 
+- **The symbolic ansatz with weak multipliers is removed: `SymbolicAnsatz` is no longer exported
+  or defined.** Its slab Jacobian is rank deficient at a zero-amplitude start, and its registry
+  entry's first `Float64` step does not converge on the default solver, as K99 and K109 recorded.
+  Its replacement is a `NestedSymbolicAnsatz` under `MethodOfLines` or `TangentBubbleMethod`,
+  which imposes the boundary through the embedding of its chain and takes no multiplier. Its slab
+  `SymbolicSlab`, its default solver and its cut `√eps(T)` go with it, together with the
+  multiplier block's `lambda_bottom`, `multiplier_space_basis` and `multiplier_values!`, which only
+  the symbolic ansatz read; a weak multiplier coupling now takes a `TensorBSplineAnsatz` alone. The
+  manual's page *The symbolic family*, the scripts `symbolic_model.jl` and
+  `symbolic_matrix_model.jl` (the registry families `:symbolic` and `:symbolic_matrix`), the
+  `sym-*` cases of `tolerance_floors.jl` and `roundoff_bound.jl`, the symbolic row of the table of
+  `default_options`, and `Symbolics` in the docs environment go too; the package keeps `Symbolics`
+  and `SymbolicNeuralNetworks`. Four tests move to kept fixtures: the cut of a caller's
+  `GeometricSolvers.Newton` (`A4c`) and the caller's other fields now run on the fixed-boundary
+  slab in `test/integration/geometric_solvers.jl`; the step at `SINGULAR` in
+  `test/integration/step_outcome.jl` runs on a `CoMovingSplineAnsatz` slab from the zero field,
+  whose shift column of the Jacobian is exactly zero; the refusal of `HardConstraintLifting` is
+  tested on a `CoMovingSplineAnsatz`; and the registry check of a run-only family reads `:spline`. `KNOWN_ISSUES.md` loses K99 and K109, and K83 and K104 lose their
+  symbolic clauses.
+
 - **The live branch of `FixedBoundaryNetwork` and the package's own Levenberg–Marquardt solver
   are removed: `BubbleGreedy`, `Predictor`, `bubble_atoms` and `LevenbergMarquardt` are no longer
   exported or defined.** A fixed-boundary network takes the `Continuation()` guess alone, and
