@@ -12,13 +12,12 @@ include(joinpath(@__DIR__, "..", "..", "scripts", "run_benchmark.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "problem_generator.jl"))
 include(joinpath(@__DIR__, "..", "helpers", "testsetup.jl"))
 
-# The module a copy of the driver is included into, for the one row whose child process ends on an
-# exit code the tree's own registry cannot produce: the parent reads the child's code, so the row
-# that ends on a code of its own needs a registry, and therefore a copy, of its own.
+# The module the driver is included into, for the row whose child process ends on an exit code
+# of its own: its `child_command` is replaced so the child exits with code 3 directly.
 module ExitingRow end
 
-# The same, for the row whose child the operating system kills: the parent reads the signal, and the
-# arm does not exist on Windows.
+# The same, for the row whose child the operating system kills: its `child_command` raises
+# signal 9, and the arm does not exist on Windows.
 module SignalledRow end
 
 # The same, for the row whose child process cannot start: the driver's `child_command` is replaced

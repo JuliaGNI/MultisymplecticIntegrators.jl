@@ -60,7 +60,7 @@ The command that runs one row in a process of its own: this script, this Julia, 
 and the row's stem.
 """
 function child_command(stem)
-    return `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $(@__FILE__) --runs-dir $(RUNS_DIR[]) --one $(stem)`
+    return `$(Base.julia_cmd()) --startup-file=no --code-coverage=none --project=$(Base.active_project()) $(@__FILE__) --runs-dir $(RUNS_DIR[]) --one $(stem)`
 end
 
 # The rows a selection names: the registry's own selection when no stem is given, and the named

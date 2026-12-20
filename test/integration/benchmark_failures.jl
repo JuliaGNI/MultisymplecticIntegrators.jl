@@ -114,22 +114,19 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
         @test occursin("code", ghosted["message"])
         @test ghosted["steps"] == 0
         @test load(joinpath(selection_dir, "wave-box-h0.1.jld2"))["status"] == :ok
-        # The child's own exit code reaches the archive. A row whose benchmark ends its process
-        # cannot be registered in the tree's own registry, so the driver reads the row from a copy
-        # of the scripts, and its child ends on code 3 — which no guess of the parent's makes.
-        copy = mktempdir()
-        cp(joinpath(@__DIR__, "..", "..", "scripts"), joinpath(copy, "scripts"))
-        mkpath(joinpath(copy, "test"))
-        cp(joinpath(@__DIR__, "..", "helpers"), joinpath(copy, "test", "helpers"))
-        write(joinpath(copy, "scripts", "zz_exiting_model.jl"), """
-            const EXITING = ((stem = "exits-three", label = "exits", method = :exiting,
-                problem = :wave, problem_label = "Wave", tag = :matrix,
-                resolution = (timestep = $(T(1) / 20),), parameters = (k = 1,)),)
-            register_family!(:exiting, EXITING; benchmark = entry -> exit(3))
-            """)
-        Base.include(ExitingRow, joinpath(copy, "scripts", "run_benchmark.jl"))
-        copied_runs = joinpath(copy, "runs")
-        mkpath(copied_runs)
+        # The child's own exit code reaches the archive: override `child_command` so the child
+        # exits with code 3 directly without cold-loading the package stack.
+        Base.include(ExitingRow,
+            joinpath(@__DIR__, "..", "..", "scripts", "run_benchmark.jl"))
+        Core.eval(ExitingRow,
+            quote
+                const EXITING = ((stem = "exits-three", label = "exits", method = :exiting,
+                    problem = :wave, problem_label = "Wave", tag = :matrix,
+                    resolution = (timestep = $(T(1) / 20),), parameters = (k = 1,)),)
+                register_family!(:exiting, EXITING; benchmark = entry -> exit(3))
+                child_command(stem) = `$(Base.julia_cmd()) --startup-file=no --code-coverage=none -e "exit(3)"`
+            end)
+        copied_runs = mktempdir()
         @test Base.invokelatest(ExitingRow.main, [
             "--runs-dir", copied_runs, "exits-three"]) == 0
         exited = load(joinpath(copied_runs, "exits-three.jld2"))
@@ -139,15 +136,18 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
         # A child the operating system kills is archived as a signal rather than as a code, and the
         # driver still returns 0. Windows has no signal to raise, so the arm is Unix's.
         if !Sys.iswindows()
-            write(
-                joinpath(copy, "scripts", "zz_signalled_model.jl"), """
-              const SIGNALLED = ((stem = "killed-nine", label = "killed", method = :signalled,
-                  problem = :wave, problem_label = "Wave", tag = :matrix,
-                  resolution = (timestep = $(T(1) / 20),), parameters = (k = 1,)),)
-              register_family!(:signalled, SIGNALLED;
-                  benchmark = entry -> ccall(:raise, Cint, (Cint,), 9))
-              """)
-            Base.include(SignalledRow, joinpath(copy, "scripts", "run_benchmark.jl"))
+            Base.include(SignalledRow,
+                joinpath(@__DIR__, "..", "..", "scripts", "run_benchmark.jl"))
+            Core.eval(SignalledRow,
+                quote
+                    const SIGNALLED = ((stem = "killed-nine", label = "killed",
+                        method = :signalled, problem = :wave, problem_label = "Wave",
+                        tag = :matrix, resolution = (timestep = $(T(1) / 20),),
+                        parameters = (k = 1,)),)
+                    register_family!(:signalled, SIGNALLED;
+                        benchmark = entry -> ccall(:raise, Cint, (Cint,), 9))
+                    child_command(stem) = `$(Base.julia_cmd()) --startup-file=no --code-coverage=none -e "ccall(:raise, Cint, (Cint,), 9)"`
+                end)
             @test Base.invokelatest(SignalledRow.main, [
                 "--runs-dir", copied_runs, "killed-nine"]) == 0
             killed = load(joinpath(copied_runs, "killed-nine.jld2"))
@@ -167,7 +167,7 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
             mkpath(runs_dir)
             jldsave(joinpath(runs_dir, "undrawable.jld2"); kind = "phase-portrait")
             script = joinpath(@__DIR__, "..", "..", "scripts", "figures.jl")
-            command = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $(script) --runs-dir $(runs_dir) --results-dir $(joinpath(directory, "results"))`
+            command = `$(Base.julia_cmd()) --startup-file=no --code-coverage=none --project=$(Base.active_project()) $(script) --runs-dir $(runs_dir) --results-dir $(joinpath(directory, "results"))`
             out = IOBuffer()
             err = IOBuffer()
             process = run(pipeline(ignorestatus(command); stdout = out, stderr = err))

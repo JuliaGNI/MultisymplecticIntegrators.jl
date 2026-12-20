@@ -1690,6 +1690,14 @@ keeping.
 
 ### Changed
 
+- **Disabled inherited `--code-coverage` in benchmark driver subprocesses and avoided cold package
+  loads in exit-code and signal failure tests.**
+  - `child_command` in `scripts/run_benchmark.jl` passes `--code-coverage=none` so child benchmark
+    processes do not inherit test coverage instrumentation from `Base.julia_cmd()`.
+  - `test/integration/benchmark_failures.jl` passes `--code-coverage=none` to the renderer failure
+    subprocess and overrides `child_command` in `ExitingRow` and `SignalledRow` to exit with code 3
+    or raise signal 9 directly without copying `scripts/` or loading the package stack.
+
 - **Expanded `JET` and `@inferred` quality coverage, added CI size-scaling allocation checks, and
   added `scripts/work_precision_scaling.jl`.**
   - `test/helpers/quality_cases.jl`, `test/quality/jet.jl`, and `test/quality/inference.jl` now
