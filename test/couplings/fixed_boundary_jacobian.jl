@@ -36,9 +36,9 @@ include("../helpers/fixed_boundary_setup.jl")
     # ratio of error to bound is 0.124 in `Float64` and 0.026 in `Float32` (issue #63). The
     # differences are taken on the `Float64` slab in both precisions: the residual's round-off at
     # `Float32` sits in differences `cbrt(eps(Float32))` apart, where its own truncation error is
-    # larger than the bound. The `Float64` slab is the same slab —
-    # `transplant_datum!` copies the datum across, so that both element types differentiate one
-    # function of the unknowns rather than two fits of it.
+    # larger than the bound. The `Float64` slab is the same slab — `transplant_datum!` copies the
+    # datum across, so that both element types differentiate one function of the unknowns rather
+    # than two fits of it.
     for T in (Float64, Float32)
         entries = generate_problems(T; rng = Xoshiro(SEED))
         reference_entries = T === Float64 ? entries :

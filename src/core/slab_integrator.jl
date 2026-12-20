@@ -14,9 +14,9 @@ coefficient array, `(Nt, Nx)` per component. For the coefficient array, a coupli
 bottom row of the time direction supplies it as a datum — the initial condition at the first step
 and the previous slab's top row after it — and the remaining `Nt - 1` rows are determined by the
 interior weak Euler–Lagrange form of the slab, tested against the basis functions that vanish at
-the top of the slab. The `v` term of that form leaves one boundary term at the bottom of the slab, the
-momentum flux, which the coupling supplies as well; the top of the slab is free, so its flux is not
-imposed but measured, and handed on as the next slab's bottom flux.
+the top of the slab. The `v` term of that form leaves one boundary term at the bottom of the slab,
+the momentum flux, which the coupling supplies as well; the top of the slab is free, so its flux is
+not imposed but measured, and handed on as the next slab's bottom flux.
 
 The unknown count is the coupling's: the free rows of each space function and each component, plus
 the coupling's own unknowns behind them. A [`CoefficientRestriction`](@ref) fixes the bottom row, so
