@@ -12,7 +12,7 @@
 # keys of `CASES` below.
 #
 # The round-off families (`tbs-*`, `sym-*`, `box-*`, `direct-*` and `fb-*`) converge at their
-# round-off bound. The measured ratios are in the docstring of `default_options`.
+# round-off bound. The measured ratios of all but `fb-*` are in the docstring of `default_options`.
 using MultisymplecticIntegrators, GeometricIntegratorsBase, Symbolics, SimpleSplines
 using Logging, Printf
 

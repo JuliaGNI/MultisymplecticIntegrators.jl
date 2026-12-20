@@ -90,9 +90,9 @@ as well as to the rule above:
   that under `:error` GeometricIntegratorsBase throws its `Nonlinear solver failed` error first;
   only a step that returns no status reaches the error of the NaN under `:error`.
 
-The default solver of every method is GeometricSolvers' `Newton`: with the LU of
-`GeometricSolvers.LUFactorization` as its linear solve for a tensor B-spline ansatz, the box
-scheme, a method of lines and a tangent bubble method, and with the truncated SVD of
+The default solver of every method but a fixed-boundary network is GeometricSolvers' `Newton`:
+with the LU of `GeometricSolvers.LUFactorization` as its linear solve for a tensor B-spline ansatz,
+the box scheme, a method of lines and a tangent bubble method, and with the truncated SVD of
 `GeometricSolvers.SVDFactorization` for a symbolic ansatz, cut at `√eps(T)`. It globalises the
 Newton step by the dogleg trust region of `GeometricSolvers.DogLeg`, and for a method of lines and
 a tangent bubble method by the line search of `GeometricSolvers.Backtracking`. A fixed-boundary
@@ -105,15 +105,15 @@ lines and a tangent bubble method raises its `f_abstol` by `β` (see [`solve_bou
 Every method but a method of lines and a tangent bubble method solves at the
 [`default_options`](@ref) of a `SpaceTimeMethod`, `min_iterations = 1` and `f_abstol = 8 eps(T)`
 (the method defines no `solversize`), and at the other defaults of `GeometricSolvers.Options`: a
-slab of a tensor B-spline, a symbolic or a fixed-boundary network ansatz and the box scheme with
-`f_reltol = 0`, so that their steps converge at the round-off bound `β`, and every other method
-with `f_reltol = √eps(T)`. A fixed-boundary network caps a step at 75 iterations. The bound
-belongs to these defaults: a caller who names an `f_abstol` or an `f_reltol` of another value than
-its default is solved and judged by the tolerances alone, with `β = 0`, and a tolerance that the
-caller does not name keeps its default value (see [`roundoff_bounded`](@ref)). A method of lines
-and a tangent bubble method solve at `min_iterations = 1`, `f_abstol = 8 eps(T)`, `f_reltol = 0`,
-`x_reltol = 4 eps(T)` and the max norm, with their round-off bound in that norm. At `BigFloat` a
-step of the truncated SVD throws a `MethodError` (K104 in `KNOWN_ISSUES.md`).
+slab of a tensor B-spline, a symbolic, a spatial ELM or a fixed-boundary network ansatz and the box
+scheme with `f_reltol = 0`, so that their steps converge at the round-off bound `β`, and every
+other method with `f_reltol = √eps(T)`. A fixed-boundary network caps a step at 75 iterations.
+The bound belongs to these defaults: a caller who names an `f_abstol` or an `f_reltol` of another
+value than its default is solved and judged by the tolerances alone, with `β = 0`, and a tolerance
+that the caller does not name keeps its default value (see [`roundoff_bounded`](@ref)). A method of
+lines and a tangent bubble method solve at `min_iterations = 1`, `f_abstol = 8 eps(T)`,
+`f_reltol = 0`, `x_reltol = 4 eps(T)` and the max norm, with their round-off bound in that norm. At
+`BigFloat` a step of the truncated SVD throws a `MethodError` (K104 in `KNOWN_ISSUES.md`).
 
 The keyword `solver` takes another GeometricSolvers method. A `GeometricSolvers.Newton` that a
 caller names gets the same cut where its linear solve is an `SVDFactorization` with no cut of its
