@@ -28,7 +28,7 @@ keeping.
   `symbolic_matrix_model.jl` (the registry families `:symbolic` and `:symbolic_matrix`), the
   `sym-*` cases of `tolerance_floors.jl` and `roundoff_bound.jl`, the symbolic row of the table of
   `default_options`, and `Symbolics` in the docs environment go too; the package keeps `Symbolics`
-  and `SymbolicNeuralNetworks`. Five tests move to kept fixtures: the cut of a caller's
+  and `SymbolicNeuralNetworks`. Six tests move to kept fixtures: the cut of a caller's
   `GeometricSolvers.Newton` (`A4c`) and the caller's other fields now run on the fixed-boundary
   slab in `test/integration/geometric_solvers.jl`; the step at `SINGULAR` in
   `test/integration/step_outcome.jl` runs on a `CoMovingSplineAnsatz` slab from the zero field,
@@ -1601,10 +1601,10 @@ keeping.
   asserts `@inferred residual!(b, x, sol, params, int)` and `@inferred cache(int, T)`, and
   `test/quality/jet.jl` asserts that `JET.report_opt` with
   `target_modules = (MultisymplecticIntegrators,)` reports nothing on either. Both run in the `quality`
-  group over 72 entries, built in `test/helpers/quality_cases.jl`: six pairs of an
+  group over 80 entries, built in `test/helpers/quality_cases.jl`: six pairs of an
   ansatz and a coupling that `SpaceTimeGalerkin` accepts (the B-spline ansatz under each of its
   four couplings, and the fixed-boundary and the spatial ELM ansatz under their own),
-  `BoxScheme()` and two `MethodOfLines`, in `Float64`
+  `BoxScheme()`, two `MethodOfLines` and a `TangentBubbleMethod`, in `Float64`
   and `Float32`, with `D = 1` and `D = 2`, unforced and forced. The unforced entries run on
   `Wave.problem` (`D = 1`) and `VectorWave.problem` (`D = 2`) with `sol = nothing`; the forced ones
   on the manufactured problem of `test/helpers/manufactured.jl`, whose forcing returns a real number

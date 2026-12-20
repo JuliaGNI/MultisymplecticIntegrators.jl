@@ -1,6 +1,6 @@
 # Exact structural Jacobian sparsity patterns `P::SparseMatrixCSC{Bool, Int}` for the
 # space-time Galerkin B-spline / co-moving spline families and the Preissmann box scheme.
-# Dense ansätze (network, spatial ELM, fixed-boundary network) fall back to `nothing`
+# Dense ansätze (spatial ELM, fixed-boundary network) fall back to `nothing`
 # so `initsolver` leaves their dense forward-mode Jacobian unchanged.
 
 @inline is_coupled_density(::LagrangianDensity) = false
