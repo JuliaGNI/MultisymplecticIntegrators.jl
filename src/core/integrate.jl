@@ -106,7 +106,7 @@ raises its `f_abstol` by `β` (see [`solve_bounded!`](@ref)).
 Every method but a fixed-boundary network, a method of lines and a tangent bubble method solves at
 the [`default_options`](@ref) of a `SpaceTimeMethod`, `min_iterations = 1` and
 `f_abstol = 8 eps(T)` (the method defines no `solversize`), and at the other defaults of
-`GeometricSolvers.Options`: a slab of a tensor B-spline ansatz and the box scheme with
+`GeometricSolvers.Options`: a tensor B-spline or a spatial ELM slab and the box scheme with
 `f_reltol = 0`, so that their steps converge at the round-off bound `β`, and every other method
 with `f_reltol = √eps(T)`. A fixed-boundary network solves at its family's options, with a
 cap of 300 iterations and its round-off bound: `f_abstol = 0` and `f_reltol = 0` at `Float32`,
