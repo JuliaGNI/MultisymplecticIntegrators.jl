@@ -21,9 +21,13 @@ keeping.
   entry's first `Float64` step does not converge on the default solver, as K99 and K109 recorded.
   Its replacement is a `NestedSymbolicAnsatz` under `MethodOfLines` or `TangentBubbleMethod`,
   which takes no multiplier and imposes none of the problem's side data: its default
-  `x_boundary = Free()` imposes no boundary condition, `Periodic()` makes the field periodic, and
-  `Dirichlet()` makes it vanish at both ends, so that the cache throws an `ArgumentError` for side
-  data of `u` that do not vanish. A run with such side data takes a
+  `x_boundary = Free()` imposes no boundary condition, `Periodic()` makes the field periodic and
+  imposes no prescribed side value, and `Dirichlet()` makes it vanish at both ends. Under
+  `Dirichlet()` the cache samples the side data of `u` at the step times only, and throws an
+  `ArgumentError` where they exceed `√eps(T)` times the larger of 1 and the largest initial value
+  of `|u|`; side data that vanish at every step time but not between them, or that stay below
+  that tolerance, pass the check, so it does not detect all incompatible side data. A run with
+  prescribed nonzero side values of `u`, periodic or not, takes a
   `TensorBSplineAnsatz(…; x_boundary = Free())` under `WeakInitialAndBoundaryConditions()`, which
   imposes the problem's side data weakly. Its slab
   `SymbolicSlab`, its default solver and its cut `√eps(T)` go with it, together with the
@@ -283,9 +287,10 @@ keeping.
   - `NN_PDE_Integrator` → removed with the multiplier network; nothing replaces it
   - `NN_PDE_Integrator_Symbolic` → removed with the multiplier network; nothing replaces it
   - `Sindy_PDE_Integrator` → removed with the symbolic ansatz; a `NestedSymbolicAnsatz` under
-    `MethodOfLines` or `TangentBubbleMethod` replaces it where the side data of `u` vanish or the
-    field is periodic, and `SpaceTimeGalerkin(TensorBSplineAnsatz(…; x_boundary = Free()),
-    WeakInitialAndBoundaryConditions())` where they do not
+    `MethodOfLines` or `TangentBubbleMethod` replaces it where the side data of `u` vanish, or
+    where the condition is periodic and prescribes no side value, and
+    `SpaceTimeGalerkin(TensorBSplineAnsatz(…; x_boundary = Free()),
+    WeakInitialAndBoundaryConditions())` where the side values of `u` are prescribed and nonzero
   - `ELM_PDE_int` → `SpatialELMAnsatz`, which expands the field in a fixed spatial basis of
     features, under `CoefficientRestriction`; the ELM on the multiplier network is removed
   - `TrialNN_PDE_int` → `SpaceTimeGalerkin(TensorBSplineAnsatz(…; x_boundary = Dirichlet()),
