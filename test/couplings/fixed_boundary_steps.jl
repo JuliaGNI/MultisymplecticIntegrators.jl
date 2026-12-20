@@ -108,6 +108,23 @@ function no_prefix_run(problem, a)
 end
 
 """
+    top_velocity(a, q0, x, h)
+
+The field's derivative in time at the top of a slab of a periodic network, at the nodes of its
+space rule, written out from `c'(1) = q₁ − q₀ − (a₁ + a₂ + Σ_k c^nl_k σ(η_k (1 − τ_{c,k})))` and
+the basis, component after component.
+"""
+function top_velocity(a, q0, x, h)
+    S, D, St = size(a.Φ, 2), a.D, a.St
+    N = S * D
+    q1, a1, a2 = x[1:N], x[(N + 1):(2N)], x[(2N + 1):(3N)]
+    cnl = reshape(x[(3N + 1):((3 + St) * N)], N, St)
+    η, τc = x[((3 + St) * N + 1):((3 + St) * N + St)], x[((3 + St) * N + St + 1):end]
+    cτ = q1 .- q0 .- (a1 .+ a2 .+ cnl * [a.σ(η[k] * (1 - τc[k])) for k in 1:St])
+    return vcat([a.Φ * cτ[((d - 1) * S + 1):(d * S)] for d in 1:D]...) ./ h
+end
+
+"""
     one_sided(T; h = 0.1, nsteps = 10, c = 0.5)
 
 The negative control (a), the one-sided TrialNN network of the prototype on its Wave case: one
@@ -230,10 +247,32 @@ end
         run = fb_steps(problem, a)
         @test all(s.code == SUCCESS for s in run.steps)
         J₀ = discrete_charge(problem, a, run.datum.q, run.datum.p)
+        # the datum's charge is the charge of the problem's initial data on the space rule, up to
+        # the projection on the basis (measured `2.6e-5` relative); a momentum of one component
+        # read from the other gives a charge of the opposite sign
+        ic = problem.ics_function(a.nodes, parameters(problem))
+        J_ic = sum(a.weights .* (ic.u[:, 1] .* ic.v[:, 2] .- ic.u[:, 2] .* ic.v[:, 1]))
+        @test abs(J₀ - J_ic) ≤ 1e-3 * abs(J_ic)
         dJ = maximum(abs(discrete_charge(problem, a, s.q, s.p) - J₀) / abs(J₀)
         for s in run.steps)
         @test dJ ≤ (T === Float64 ? 1e-11 : 1e-5)
         @test energy_drift(problem, a, run) ≤ (T === Float64 ? 1e-4 : 1e-5)
+    end
+end
+
+@testset "B2 the trace at the top of the slab" begin
+    # The trace's velocity is the field's own `∂_t u` at `τ = 1`, with the units' bracket at the top;
+    # measured within `2.6 eps(T)` relative. Without the units' term it moves by `7.8e-4` or more.
+    for T in (Float32, Float64)
+        problem = fb_problem(:periodic, T; steps = 3)
+        a = fb_network(problem; mu_anchor = 1e-3)
+        run = fb_steps(problem, a)
+        h = timestep(problem)
+        bottoms = [[run.datum.q]; [s.q for s in run.steps[1:(end - 1)]]]
+        for (s, q0) in zip(run.steps, bottoms)
+            @test maximum(abs, s.trace.v .- top_velocity(a, q0, s.x, h)) ≤
+                  10 * size(a.Φ, 2) * eps(T) * maximum(abs, s.trace.v)
+        end
     end
 end
 

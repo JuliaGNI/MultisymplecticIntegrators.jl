@@ -68,6 +68,17 @@ end
             @test alloc_barrier(M.residual!, (b, x, nothing, params, slab.int)) == 0
         end
     end
+    # An accumulator that starts from a float literal sums a `Float32` slab in `Float64` and
+    # rounds on its store into the typed residual, which the result type and `@inferred` above
+    # cannot see; no statement of the network's sources assigns a float literal.
+    sources = joinpath.(pkgdir(M), "src",
+        ("ansatz/network.jl", "couplings/fixed_boundary.jl",
+            "couplings/fixed_boundary_types.jl"))
+    literal = r"^\s*[\w\[\], ]+ =\s*-?\d+\.\d*(e-?\d+)?(f0)?\s*$"
+    @test isempty([line for file in sources
+                   for line in eachline(file) if occursin(literal, line)])
+    @test occursin(literal, "        r0 = 0.0")
+    @test !occursin(literal, "        r0 = zero(ST)")
 end
 
 @testset "B2 argument guards" begin
@@ -142,11 +153,12 @@ end
             if boundary isa Dirichlet
                 @test maximum(abs, ends_value) ≤ 10 * eps(T) * maximum(abs, a.Φ)
             else
-                # the embedding `θ = 2π s` rounds `θ` at `s = 1` by up to `eps(T) 2π`, which moves
-                # a function by that times its derivative in `θ`, `L/(2π)` times its derivative in
-                # `x`; the scale of the second derivative is the difference of the slopes at
-                # neighbouring nodes. Measured: 3.8 and 0.55 of `eps(T)` times the scales, both
-                # types.
+                # the periodic features take the half-turn argument `y = 2s − 2(j − 1)/nfeatures` in
+                # `cospi` and `sinpi`, `−r` at `s = 0` and `2 − r` at `s = 1`, so each feature
+                # rounds on its own at the two ends, at the scale of its slope, and the transform
+                # carries these roundings into the basis with cancellation; the scale of the second
+                # derivative is the difference of the slopes at neighbouring nodes. Measured, in
+                # `eps(T)` times the scales: values 3.8 (`Float64`) and 1.9 (`Float32`), slopes 0.55.
                 L = span[2] - span[1]
                 Φxx = diff(a.Φx; dims = 1) ./ diff(a.nodes)
                 @test maximum(abs, ends_value[1, :] - ends_value[2, :]) ≤
