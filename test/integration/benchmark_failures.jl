@@ -114,6 +114,10 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
         @test occursin("code", ghosted["message"])
         @test ghosted["steps"] == 0
         @test load(joinpath(selection_dir, "wave-box-h0.1.jld2"))["status"] == :ok
+        # `child_command` disables inherited coverage instrumentation after `Base.julia_cmd()`.
+        cov_flags = filter(
+            startswith("--code-coverage="), child_command("wave-box-h0.1").exec)
+        @test !isempty(cov_flags) && last(cov_flags) == "--code-coverage=none"
         # The child's own exit code reaches the archive: override `child_command` so the child
         # exits with code 3 directly without cold-loading the package stack.
         Base.include(ExitingRow,
