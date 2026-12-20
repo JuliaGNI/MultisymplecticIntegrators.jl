@@ -18,8 +18,8 @@ the shell that drives an integrator over the slabs of the time span.
   baseline.
 - [The initial guess](guess.md): the default, the targets and the fit methods, and how to add
   your own.
-- [Verification](verification.md): the convergence tables, the long-time energy and the
-  stability bound.
+- [Verification](verification.md): the convergence tables, the long-time energy and
+  stability.
 - [From the old stack](inventory.md): every feature of `294f023`, with its test and its page.
 - The reference: [the slab seam](seam.md), the [library](library.md),
   [the ansatz families](ansatz.md), [the warped spline ansatz](warped_spline.md),

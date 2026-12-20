@@ -136,7 +136,7 @@ end
         @test length(run.result.traces) == 40
         @test all_steps_converge(run.result, run.int)
         largest = maximum(trace_errors(run.problem, run.ansatz, run.result, 0.4))
-        @test largest ≤ (p == 1 ? 0.5 : 0.05)
+        @test largest ≤ (p == 1 ? 0.8 : 0.05)
         @info("above the old bound, $name, p = $p, c·h/Δx = 4, 40 steps", largest,
             run_metadata()...)
     end

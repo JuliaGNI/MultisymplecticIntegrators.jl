@@ -76,16 +76,20 @@ guessed(FitTo(InitialCondition(); method = Projection()))
 
 A user-defined target is a subtype of `SlabTarget` with one method of the unexported
 `MultisymplecticIntegrators.evaluate!(sample, target, cache, ansatz, problem, sol)`, which fills
-`sample`, of size `(Qt, Qx, D)`, with the target's value at the slab's quadrature points. Here the
-quadrature points come from the ansatz's block in the cache; the target is a standing profile.
+`sample`, of size `(Qt, Qx, D)`, with the target's value at the slab's quadrature points. Under
+[`Projection`](@ref) on a [`TensorBSplineAnsatz`](@ref), `sample` has the full-rank time node count
+(`MultisymplecticIntegrators.boundary_time_tabulation(cache.ansatz).node`), while interior calls
+pass the interior node count from `MultisymplecticIntegrators.quadrature_points(cache.ansatz)`.
+Here the space nodes come from `space_quadrature_nodes(ansatz)` and the target is a standing
+profile, filling every time row of `axes(sample, 1)`.
 
 ```@example guess
 struct StandingProfile <: SlabTarget end
 
 function MultisymplecticIntegrators.evaluate!(sample::AbstractArray{ST, 3}, ::StandingProfile,
         cache, ansatz::TensorBSplineAnsatz, problem, sol) where {ST}
-    tnodes, xnodes = MultisymplecticIntegrators.quadrature_points(cache.ansatz)
-    for d in axes(sample, 3), r in eachindex(xnodes), q in eachindex(tnodes)
+    xnodes = space_quadrature_nodes(ansatz)
+    for d in axes(sample, 3), r in eachindex(xnodes), q in axes(sample, 1)
         sample[q, r, d] = sinpi(xnodes[r])
     end
     return nothing
