@@ -1082,7 +1082,8 @@ nunknowns(ansatz::TensorBSplineAnsatz, coupling, problem) =
 
 with the coupling that leaves the free rows and the problem that fixes the component count in scope.
 An ansatz that keeps its unknowns as a parameter vector declares its own count instead; a
-[`FixedBoundaryNetwork`](@ref) has one per parameter its mode frees.
+[`FixedBoundaryNetwork`](@ref) has one per coefficient of its solved level, of its prefix and of its
+amplitudes, and one per hidden parameter.
 """
 function nunknowns(ansatz::TensorBSplineAnsatz, coupling::SlabCoupling,
         problem::LagrangianPDEProblem)

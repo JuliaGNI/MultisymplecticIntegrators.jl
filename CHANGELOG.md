@@ -27,12 +27,13 @@ keeping.
   `μ = mu_anchor · max(1, m₀)` holds near their seeds. The step solves the discrete
   Euler–Lagrange equations of that anchored action and hands on the discrete momentum. The tests
   bound the drift of the discrete energy of `(q, p)` on `Wave` by `1e-7` in `Float64`, and the
-  drift of the discrete charge of the periodic vector wave by `1e-11`. `x_boundary = Periodic()` takes periodic problems, and the network takes
-  `Float32` or `Float64` from `xspan`. The default solver is a GeometricSolvers `Fallback` of a
-  Newton step on the LU with a line search, the same with a dogleg, and the truncated SVD with
-  Levenberg–Marquardt damping, at `f_reltol = 0`, `f_abstol = 8 eps(T)` and 75 iterations. The
-  first datum is the projection of the initial data on the basis, so `src/core/levenberg_marquardt.jl`
-  and its least-squares fit go, and `scripts/fb8_floor.jl` with them. The registry's
+  drift of the discrete charge of the periodic vector wave by `1e-11`. `x_boundary = Periodic()`
+  takes periodic problems, and the network takes `Float32` or `Float64` from `xspan`. The default
+  solver is a GeometricSolvers `Fallback` of a Newton step on the LU with a line search, the same
+  with a dogleg, and the truncated SVD with Levenberg–Marquardt damping, at `f_reltol = 0`,
+  `f_abstol = 8 eps(T)` and 75 iterations. The first datum is the projection of the initial data
+  on the basis, so `src/core/levenberg_marquardt.jl` and its least-squares fit go, and
+  `scripts/fb8_floor.jl` with them. The registry's
   fixed-boundary rows and run name the network's width and run at its default solver; the
   `BigFloat` plateau entry goes. `KNOWN_ISSUES.md` loses K52, K53, K91, K125, K126 and K201, whose
   code or tests are gone; K104 keeps its symbolic half.
@@ -51,7 +52,7 @@ keeping.
   entries of the lifting's scratch. `KNOWN_ISSUES.md` loses K50, K94, K95, K184 and K190, which were
   about the removed code, and K96, which no longer held before this change: under GeometricSolvers
   0.1.10, the `[compat]` floor, `least_squares!` infers its return type, and the rebuilt network
-  above removes the function. K51, K52, K53, K84, K125 and K126 lose their references to the removed names.
+  above removes the function. K51 and K84 lose their references to the removed names.
 
 - **The multiplier network and its families are removed: `NetworkAnsatz`, `trace_basis`,
   `OrthogonalGreedy`, `TrainedHiddenLayer` and `PINNTraining` are no longer exported or defined.**

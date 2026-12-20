@@ -74,16 +74,15 @@ initial or boundary datum that is not finite is refused before the first solve.
 [`energy_error`](@ref) of the network reads the trace at the top of each slab, whose velocity is
 the field's own `∂_t u` at `τ = 1`. That velocity differs from the discrete Legendre velocity
 `Σ_j (p_{n+1,j} / c_kin) Φ_j + ∂_t ℓ` of the momentum handed on by the time discretisation, so the
-diagnostic drifts by more than the discrete energy of `(q, p)`, which the step map conserves to the
-solver's tolerance.
+diagnostic drifts by more than the discrete energy of `(q, p)`.
 
 ## The controls
 
 Two variants of the network fail and show what its parts do. A one-sided slab field, with no term
 that vanishes at both ends, leaves the velocity at the top of the slab near zero on one mode of the
 wave, and its error at the final time is at least `0.5`. Without the prefix
-`(a₁, a₂)`, the discrete energy of a four-step `Wave` run drifts by more than `1e-3`. The tests of `test/couplings/fixed_boundary_steps.jl`
-run both.
+`(a₁, a₂)`, the discrete energy of a four-step `Wave` run drifts by more than `1e-3`. The tests of
+`test/couplings/fixed_boundary_steps.jl` run both.
 
 ```@example fixed_boundary
 using MultisymplecticIntegrators

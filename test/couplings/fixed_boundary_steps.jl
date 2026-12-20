@@ -305,7 +305,7 @@ end
         control = one_sided(T)
         @test control.top ≤ (T === Float64 ? 1e-8 : 1e-4)
         @test control.error ≥ 0.5
-        # (b) without the prefix the discrete energy drifts; the repaired network's stays within
+        # (b) without the prefix the discrete energy drifts; the network's stays within
         # the bound of the Wave run in its precision
         problem = fb_problem(:wave, T)
         a = fb_network(problem)
