@@ -241,8 +241,20 @@ function fail_at(j)
 end
 
 function step_audit(problem, ansatz, result, eps_fd)
-    symplecticity_defect(
-        (q, p) -> zoom_step(problem, ansatz, q, p), result.q[:, 1], result.p[:, 1]; eps_fd)
+    model = MultisymplecticIntegrators.vftt_model(problem, ansatz)
+    h = timestep(problem)
+    stepper = MultisymplecticIntegrators.vftt_stepper(model, h, size(result.q, 1))
+    T = eltype(model.lower)
+    function step_fn(q, p)
+        qv = Vector{T}(q)
+        pv = Vector{T}(p)
+        guess = qv .+ h .* (MultisymplecticIntegrators._vftt_mass_matrix(model, qv) \ pv)
+        q_next, p_next, residual, success, _ = MultisymplecticIntegrators.vftt_step!(
+            stepper, qv, pv, guess)
+        success || error("zoom_step: the step did not converge, residual $residual")
+        return q_next, p_next
+    end
+    return symplecticity_defect(step_fn, result.q[:, 1], result.p[:, 1]; eps_fd)
 end
 
 runs_1d = Dict(T => integrate(problem_1d(T), ansatz_1d(T)) for T in (Float64, Float32))
@@ -285,6 +297,23 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         @test !isapprox(E, E_bare; rtol = rtol_E)
         assert_no_upcast(L, T)
         assert_no_upcast(E, T)
+        # Analytical mass matrix matches ForwardDiff Hessian of kinetic energy in T and Dual{T}.
+        M_ana = zoom_mass_matrix(problem, ansatz, q)
+        f_kin = qd -> MultisymplecticIntegrators._vftt_kinetic(
+            MultisymplecticIntegrators.vftt_model(problem, ansatz), q, qd)
+        M_ad = ForwardDiff.hessian(f_kin, zeros(T, length(q)))
+        @test M_ana ≈ M_ad rtol = 64 * eps(T)
+        @test M_ana == transpose(M_ana)
+        assert_no_upcast(M_ana, T)
+        # ForwardDiff through zoom_mass_matrix matches directional derivative of M_ad.
+        dir = T.(collect(range(-0.1, 0.1; length = length(q))))
+        dM_ana = ForwardDiff.derivative(
+            s -> zoom_mass_matrix(problem, ansatz, q .+ s .* dir), zero(T))
+        dM_fd = (zoom_mass_matrix(problem, ansatz, Float64.(q) .+ 1e-6 .* Float64.(dir)) .-
+                 zoom_mass_matrix(problem, ansatz, Float64.(q) .- 1e-6 .* Float64.(dir))) ./
+                2e-6
+        @test dM_ana ≈ dM_fd rtol = (T === Float64 ? 1e-7 : 1e-4)
+        assert_no_upcast(dM_ana, T)
     end
 
     @testset "the static closed form, d = $d, $T" for d in (1, 2), T in (Float64, Float32)

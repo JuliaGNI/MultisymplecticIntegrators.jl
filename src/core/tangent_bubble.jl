@@ -120,39 +120,234 @@ end
 ≺(::Type{TangentBubbleTag}, ::Type) = false
 ≺(::Type{TangentBubbleTag}, ::Type{TangentBubbleTag}) = false
 
-# The parameters `θ` seeded with `direction` under `TangentBubbleTag`, in the form that
-# `_node_state!` reads, with a zero velocity.
-function bubble_seeded_parameters(method::TangentBubbleMethod, θ, direction, ::Type{S}) where {S}
-    E = Dual{TangentBubbleTag, S, 1}
-    θε = E[Dual{TangentBubbleTag}(S(θ[i]), S(direction[i])) for i in eachindex(θ)]
-    return seeded_parameters(ansatz(method), method.lines.layout, θε, zero(θε), E, StateTag)
+# Seeded parameters for the left end `θa` (under `TangentBubbleTag` along `direction`) and the
+# right end `θb` (plain scalar `Sb`, no `TangentBubbleTag` wrapper). `ForwardDiffNestedAnsatz`
+# carries no `StateTag` wrapper on parameters because only the spatial coordinate is differentiated
+# in `StateTag`; `KernelNestedAnsatz` stores flat parameter vectors directly.
+function _bubble_seeded_a(
+        ::ForwardDiffNestedAnsatz, layout, θa, direction, ::Type{Sa}) where {Sa}
+    E = Dual{TangentBubbleTag, Sa, 1}
+    θε = E[Dual{TangentBubbleTag}(Sa(θa[i]), Sa(direction[i])) for i in eachindex(θa)]
+    return unflatten(layout, θε)
 end
 
-# The chain of `D` components at the point `x` on both ends of the step: `(Φₙ, ∂ₓΦₙ, b, ∂ₓb)` from
-# `psa`, θₙ seeded with the amplitudes, and `(Φₙ₊₁, ∂ₓΦₙ₊₁)` from `psb`, θₙ₊₁ with a zero seed.
-@inline function slab_node(a::NestedSymbolicAnsatz, psa, psb, x::S, span, D) where {S}
-    E = TangentBubbleTag
-    ua, va, wa = Vector{S}(undef, D), Vector{S}(undef, D), Vector{S}(undef, D)
-    ub, vb, wb = Vector{S}(undef, D), Vector{S}(undef, D), Vector{S}(undef, D)
-    _node_state!(ua, va, wa, a, psa, x, span, nothing, nothing, 0, StateTag)
-    _node_state!(ub, vb, wb, a, psb, x, span, nothing, nothing, 0, StateTag)
-    return ([value(E, o) for o in ua], [value(E, o) for o in wa],
-        [dual_partials(E, o, 1) for o in ua], [dual_partials(E, o, 1) for o in wa],
-        [value(E, o) for o in ub], [value(E, o) for o in wb])
+function _bubble_seeded_a(
+        ::KernelNestedAnsatz, layout, θa, direction, ::Type{Sa}) where {Sa}
+    E = Dual{TangentBubbleTag, Sa, 1}
+    return E[Dual{TangentBubbleTag}(Sa(θa[i]), Sa(direction[i])) for i in eachindex(θa)]
 end
 
-# The state `(u, v, w)` of the slab at `τ` from the parts of `slab_node`.
-@inline function slab_state(Φa, wa, b, bx, Φb, wb, τ, h)
+function _bubble_seeded_b(::ForwardDiffNestedAnsatz, layout, θb, ::Type{Sb}) where {Sb}
+    return unflatten(layout, Sb[Sb(θb[i]) for i in eachindex(θb)])
+end
+
+function _bubble_seeded_b(::KernelNestedAnsatz, layout, θb, ::Type{Sb}) where {Sb}
+    return Sb[Sb(θb[i]) for i in eachindex(θb)]
+end
+
+@inline function _make_bubble_x_buf(::ForwardDiffNestedAnsatz, embed::SpatialEmbeddings,
+        ::Type{S}, ::Type{TT}) where {S, TT}
+    return Vector{Dual{TT, S, 1}}(undef, size(embed.input, 1))
+end
+@inline _make_bubble_x_buf(::Any, ::Any, ::Type, ::Type) = nothing
+
+@inline function _cached_bubble_fd_node(a::ForwardDiffNestedAnsatz, ps,
+        embed::SpatialEmbeddings, x_buf::Vector{Dual{TT, S, 1}}, r::Int,
+        ::Type{TT}) where {S, TT}
+    @inbounds for m in eachindex(x_buf)
+        x_buf[m] = Dual{TT}(S(embed.input[m, r]), S(embed.slope[m, r]))
+    end
+    out = a.chain(x_buf, ps)
+    return out, @inbounds(embed.B[r]), @inbounds(embed.B′[r])
+end
+
+# Value and spatial slope of a `KernelNestedAnsatz` at node `r`, skipping `a.kernels.gradient`.
+@inline function _bubble_kernel_eval(a::KernelNestedAnsatz, θ, x, span, ::Nothing, ::Int)
+    input, slope, B, B′ = nested_embedding(a, x, span)
+    return a.kernels.value(input, θ), a.kernels.slope(input, θ), slope, B, B′
+end
+
+@inline function _bubble_kernel_eval(a::KernelNestedAnsatz, θ, x, span,
+        embed::SpatialEmbeddings, r::Int)
+    input = @inbounds view(embed.input, :, r)
+    slope = @inbounds view(embed.slope, :, r)
+    B = @inbounds embed.B[r]
+    B′ = @inbounds embed.B′[r]
+    return a.kernels.value(input, θ), a.kernels.slope(input, θ), slope, B, B′
+end
+
+# Evaluate `(Φa, wa, b, bx, Φb, wb)` at node `r` as `NTuple{D}`s for `D = 1, 2, 3`.
+@inline function _slab_node_val(::Val{D}, a::ForwardDiffNestedAnsatz, psa, psb, xr, span,
+        ::Nothing, ::Nothing, ::Nothing, ::Int, ::Type{Sa}, ::Type{Sb}) where {D, Sa, Sb}
+    Ea = Dual{TangentBubbleTag, Sa, 1}
+    out_a = nested_field(a, psa, Dual{StateTag}(Ea(Sa(xr)), one(Ea)), span)
+    out_b = nested_field(a, psb, Dual{StateTag}(Sb(xr), one(Sb)), span)
+    Φa = ntuple(d -> Sa(value(TangentBubbleTag, value(StateTag, out_a[d]))), Val(D))
+    b = ntuple(d -> Sa(dual_partials(TangentBubbleTag, value(StateTag, out_a[d]), 1)), Val(D))
+    wa = ntuple(d -> Sa(value(TangentBubbleTag, dual_partials(StateTag, out_a[d], 1))), Val(D))
+    bx = ntuple(
+        d -> Sa(dual_partials(TangentBubbleTag, dual_partials(StateTag, out_a[d], 1), 1)),
+        Val(D))
+    Φb = ntuple(d -> Sb(value(StateTag, out_b[d])), Val(D))
+    wb = ntuple(d -> Sb(dual_partials(StateTag, out_b[d], 1)), Val(D))
+    return Φa, wa, b, bx, Φb, wb
+end
+
+@inline function _slab_node_val(::Val{D}, a::ForwardDiffNestedAnsatz, psa, psb, xr, span,
+        embed::SpatialEmbeddings, xa_buf::Vector{Dual{StateTag, Ea, 1}},
+        xb_buf::Vector{Dual{StateTag, Sb, 1}}, r::Int, ::Type{Sa},
+        ::Type{Sb}) where {D, Sa, Sb, Ea}
+    out_a, B, B′ = _cached_bubble_fd_node(a, psa, embed, xa_buf, r, StateTag)
+    out_b, _, _ = _cached_bubble_fd_node(a, psb, embed, xb_buf, r, StateTag)
+    bnd = a.x_boundary
+    ua = ntuple(d -> _embedded_scale(bnd, B, value(StateTag, out_a[d])), Val(D))
+    wa_e = ntuple(
+        d -> embedded_slope(bnd, B, B′, value(StateTag, out_a[d]),
+            dual_partials(StateTag, out_a[d], 1)), Val(D))
+    Φa = ntuple(d -> Sa(value(TangentBubbleTag, ua[d])), Val(D))
+    b = ntuple(d -> Sa(dual_partials(TangentBubbleTag, ua[d], 1)), Val(D))
+    wa = ntuple(d -> Sa(value(TangentBubbleTag, wa_e[d])), Val(D))
+    bx = ntuple(d -> Sa(dual_partials(TangentBubbleTag, wa_e[d], 1)), Val(D))
+    Φb = ntuple(d -> Sb(_embedded_scale(bnd, B, value(StateTag, out_b[d]))), Val(D))
+    wb = ntuple(
+        d -> Sb(embedded_slope(bnd, B, B′, value(StateTag, out_b[d]),
+            dual_partials(StateTag, out_b[d], 1))), Val(D))
+    return Φa, wa, b, bx, Φb, wb
+end
+
+@inline function _slab_node_val(::Val{D}, a::KernelNestedAnsatz, psa, psb, xr, span,
+        embed::Union{Nothing, SpatialEmbeddings}, ::Nothing, ::Nothing, r::Int, ::Type{Sa},
+        ::Type{Sb}) where {D, Sa, Sb}
+    bnd = a.x_boundary
+    if embed === nothing
+        input, slope, B, B′ = nested_embedding(a, xr, span)
+    else
+        input = @inbounds view(embed.input, :, r)
+        slope = @inbounds view(embed.slope, :, r)
+        B = @inbounds embed.B[r]
+        B′ = @inbounds embed.B′[r]
+    end
+    ca = a.kernels.value(input, psa)
+    cxa = a.kernels.slope(input, psa)
+    cb = a.kernels.value(input, psb)
+    cxb = a.kernels.slope(input, psb)
+    ua = ntuple(d -> _embedded_scale(bnd, B, ca[d]), Val(D))
+    wa_e = ntuple(d -> embedded_slope(bnd, B, B′, ca[d], _row_dot(cxa, d, slope)), Val(D))
+    Φa = ntuple(d -> Sa(value(TangentBubbleTag, ua[d])), Val(D))
+    b = ntuple(d -> Sa(dual_partials(TangentBubbleTag, ua[d], 1)), Val(D))
+    wa = ntuple(d -> Sa(value(TangentBubbleTag, wa_e[d])), Val(D))
+    bx = ntuple(d -> Sa(dual_partials(TangentBubbleTag, wa_e[d], 1)), Val(D))
+    Φb = ntuple(d -> Sb(_embedded_scale(bnd, B, cb[d])), Val(D))
+    wb = ntuple(d -> Sb(embedded_slope(bnd, B, B′, cb[d], _row_dot(cxb, d, slope))), Val(D))
+    return Φa, wa, b, bx, Φb, wb
+end
+
+# In-place node evaluation into preallocated `D`-element buffers for `D > 3`.
+function _slab_node_vec!(Φa::Vector{Sa}, wa::Vector{Sa}, b::Vector{Sa}, bx::Vector{Sa},
+        Φb::Vector{Sb}, wb::Vector{Sb}, a::ForwardDiffNestedAnsatz, psa, psb, xr, span,
+        embed::Union{Nothing, SpatialEmbeddings}, xa_buf, xb_buf, r::Int) where {Sa, Sb}
+    Ea = Dual{TangentBubbleTag, Sa, 1}
+    if embed === nothing
+        out_a = nested_field(a, psa, Dual{StateTag}(Ea(Sa(xr)), one(Ea)), span)
+        out_b = nested_field(a, psb, Dual{StateTag}(Sb(xr), one(Sb)), span)
+        @inbounds for d in eachindex(Φa)
+            oa = value(StateTag, out_a[d])
+            oxa = dual_partials(StateTag, out_a[d], 1)
+            Φa[d] = Sa(value(TangentBubbleTag, oa))
+            b[d] = Sa(dual_partials(TangentBubbleTag, oa, 1))
+            wa[d] = Sa(value(TangentBubbleTag, oxa))
+            bx[d] = Sa(dual_partials(TangentBubbleTag, oxa, 1))
+            Φb[d] = Sb(value(StateTag, out_b[d]))
+            wb[d] = Sb(dual_partials(StateTag, out_b[d], 1))
+        end
+    else
+        out_a, B, B′ = _cached_bubble_fd_node(a, psa, embed, xa_buf, r, StateTag)
+        out_b, _, _ = _cached_bubble_fd_node(a, psb, embed, xb_buf, r, StateTag)
+        bnd = a.x_boundary
+        @inbounds for d in eachindex(Φa)
+            ca = value(StateTag, out_a[d])
+            ua = _embedded_scale(bnd, B, ca)
+            wa_e = embedded_slope(bnd, B, B′, ca, dual_partials(StateTag, out_a[d], 1))
+            Φa[d] = Sa(value(TangentBubbleTag, ua))
+            b[d] = Sa(dual_partials(TangentBubbleTag, ua, 1))
+            wa[d] = Sa(value(TangentBubbleTag, wa_e))
+            bx[d] = Sa(dual_partials(TangentBubbleTag, wa_e, 1))
+            cb = value(StateTag, out_b[d])
+            Φb[d] = Sb(_embedded_scale(bnd, B, cb))
+            wb[d] = Sb(embedded_slope(bnd, B, B′, cb, dual_partials(StateTag, out_b[d], 1)))
+        end
+    end
+    return Φa, wa, b, bx, Φb, wb
+end
+
+function _slab_node_vec!(Φa::Vector{Sa}, wa::Vector{Sa}, b::Vector{Sa}, bx::Vector{Sa},
+        Φb::Vector{Sb}, wb::Vector{Sb}, a::KernelNestedAnsatz, psa, psb, xr, span,
+        embed::Union{Nothing, SpatialEmbeddings}, ::Nothing, ::Nothing, r::Int) where {
+        Sa, Sb}
+    bnd = a.x_boundary
+    if embed === nothing
+        input, slope, B, B′ = nested_embedding(a, xr, span)
+    else
+        input = @inbounds view(embed.input, :, r)
+        slope = @inbounds view(embed.slope, :, r)
+        B = @inbounds embed.B[r]
+        B′ = @inbounds embed.B′[r]
+    end
+    ca = a.kernels.value(input, psa)
+    cxa = a.kernels.slope(input, psa)
+    cb = a.kernels.value(input, psb)
+    cxb = a.kernels.slope(input, psb)
+    @inbounds for d in eachindex(Φa)
+        ua = _embedded_scale(bnd, B, ca[d])
+        wa_e = embedded_slope(bnd, B, B′, ca[d], _row_dot(cxa, d, slope))
+        Φa[d] = Sa(value(TangentBubbleTag, ua))
+        b[d] = Sa(dual_partials(TangentBubbleTag, ua, 1))
+        wa[d] = Sa(value(TangentBubbleTag, wa_e))
+        bx[d] = Sa(dual_partials(TangentBubbleTag, wa_e, 1))
+        Φb[d] = Sb(_embedded_scale(bnd, B, cb[d]))
+        wb[d] = Sb(embedded_slope(bnd, B, B′, cb[d], _row_dot(cxb, d, slope)))
+    end
+    return Φa, wa, b, bx, Φb, wb
+end
+
+# The state `(u, v, w)` of the slab at `τ` from the parts of a node: `NTuple` for `D ≤ 3`,
+# in-place buffers for `D > 3`.
+@inline function slab_state(Φa::NTuple{D}, wa::NTuple{D}, b::NTuple{D}, bx::NTuple{D},
+        Φb::NTuple{D}, wb::NTuple{D}, τ, h) where {D}
     e = τ * (1 - τ)
-    u = [(1 - τ) * Φa[d] + τ * Φb[d] + e * b[d] for d in eachindex(Φa)]
-    v = [(Φb[d] - Φa[d] + (1 - 2τ) * b[d]) / h for d in eachindex(Φa)]
-    w = [(1 - τ) * wa[d] + τ * wb[d] + e * bx[d] for d in eachindex(Φa)]
+    one_m_τ = 1 - τ
+    one_m_2τ = 1 - 2τ
+    u = ntuple(d -> one_m_τ * Φa[d] + τ * Φb[d] + e * b[d], Val(D))
+    v = ntuple(d -> (Φb[d] - Φa[d] + one_m_2τ * b[d]) / h, Val(D))
+    w = ntuple(d -> one_m_τ * wa[d] + τ * wb[d] + e * bx[d], Val(D))
+    return u, v, w
+end
+
+@inline function slab_state!(u::Vector, v::Vector, w::Vector, Φa, wa, b, bx, Φb, wb, τ, h)
+    e = τ * (1 - τ)
+    one_m_τ = 1 - τ
+    one_m_2τ = 1 - 2τ
+    @inbounds for d in eachindex(u)
+        u[d] = one_m_τ * Φa[d] + τ * Φb[d] + e * b[d]
+        v[d] = (Φb[d] - Φa[d] + one_m_2τ * b[d]) / h
+        w[d] = one_m_τ * wa[d] + τ * wb[d] + e * bx[d]
+    end
     return u, v, w
 end
 
 # The state at the end of the step, τ = 1: `u` and `w` of θₙ₊₁ and `v = [Φₙ₊₁ − Φₙ − b]/h`.
-@inline function end_state(Φa, wa, b, bx, Φb, wb, h)
-    return Φb, [(Φb[d] - Φa[d] - b[d]) / h for d in eachindex(Φb)], wb
+@inline function end_state(Φa::NTuple{D}, wa::NTuple{D}, b::NTuple{D}, bx::NTuple{D},
+        Φb::NTuple{D}, wb::NTuple{D}, h) where {D}
+    return Φb, ntuple(d -> (Φb[d] - Φa[d] - b[d]) / h, Val(D)), wb
+end
+
+@inline function end_state!(u::Vector, v::Vector, w::Vector, Φa, wa, b, bx, Φb, wb, h)
+    @inbounds for d in eachindex(u)
+        u[d] = Φb[d]
+        v[d] = (Φb[d] - Φa[d] - b[d]) / h
+        w[d] = wb[d]
+    end
+    return u, v, w
 end
 
 # The kinetic anchor's energy `½ μ Σ_{j∈J} θ̇ⱼ(τ)²` over the nonlinear block, with
@@ -165,6 +360,68 @@ function slab_anchor(method::TangentBubbleMethod, μ, θa, θb, a, τ, h)
         total += θ̇^2
     end
     return μ * total / 2
+end
+
+function _slab_field_integral_val(
+        ::Val{D}, an, problem::LagrangianPDEProblem, nodes, weights,
+        psa, psb, τs, Ws, h, tn, embed, ::Type{Sa}, ::Type{Sb}) where {D, Sa, Sb}
+    S = promote_type(Sa, Sb)
+    Ea = Dual{TangentBubbleTag, Sa, 1}
+    span = xspan(problem)
+    xa_buf = _make_bubble_x_buf(an, embed, Ea, StateTag)
+    xb_buf = _make_bubble_x_buf(an, embed, Sb, StateTag)
+    field = zero(S)
+    for r in eachindex(nodes)
+        xr = nodes[r]
+        parts = _slab_node_val(Val(D), an, psa, psb, xr, span, embed, xa_buf, xb_buf, r,
+            Sa, Sb)
+        params = point_parameters(problem.params, xr)
+        for q in eachindex(τs)
+            u, v, w = slab_state(parts..., τs[q], h)
+            density = node_lagrangian(problem.density, u, v, w, params)
+            if problem.forcing !== nothing
+                f = forcing_value(problem, tn + h * τs[q], xr)
+                for d in 1:D
+                    density += forcing_component(problem, f, d) * u[d]
+                end
+            end
+            field += Ws[q] * weights[r] * density
+        end
+    end
+    return field
+end
+
+function _slab_field_integral_vec(
+        D::Int, an, problem::LagrangianPDEProblem, nodes, weights,
+        psa, psb, τs, Ws, h, tn, embed, ::Type{Sa}, ::Type{Sb}) where {Sa, Sb}
+    S = promote_type(Sa, Sb)
+    Ea = Dual{TangentBubbleTag, Sa, 1}
+    span = xspan(problem)
+    xa_buf = _make_bubble_x_buf(an, embed, Ea, StateTag)
+    xb_buf = _make_bubble_x_buf(an, embed, Sb, StateTag)
+    Φa, wa, b, bx = Vector{Sa}(undef, D), Vector{Sa}(undef, D), Vector{Sa}(undef, D),
+    Vector{Sa}(undef, D)
+    Φb, wb = Vector{Sb}(undef, D), Vector{Sb}(undef, D)
+    u, v, w = Vector{S}(undef, D), Vector{S}(undef, D), Vector{S}(undef, D)
+    field = zero(S)
+    for r in eachindex(nodes)
+        xr = nodes[r]
+        _slab_node_vec!(Φa, wa, b, bx, Φb, wb, an, psa, psb, xr, span, embed, xa_buf,
+            xb_buf, r)
+        params = point_parameters(problem.params, xr)
+        for q in eachindex(τs)
+            slab_state!(u, v, w, Φa, wa, b, bx, Φb, wb, τs[q], h)
+            density = node_lagrangian(problem.density, u, v, w, params)
+            if problem.forcing !== nothing
+                f = forcing_value(problem, tn + h * τs[q], xr)
+                for d in 1:D
+                    density += forcing_component(problem, f, d) * u[d]
+                end
+            end
+            field += Ws[q] * weights[r] * density
+        end
+    end
+    return field
 end
 
 """
@@ -180,38 +437,41 @@ kinetic anchor on `θ̇(τ)`. It throws an `ArgumentError` for amplitudes `a` of
 function slab_action(method::TangentBubbleMethod, problem::LagrangianPDEProblem, θa, θb, a,
         tn)
     nodes, weights = nested_quadrature(ansatz(method), problem)
-    return slab_action(method, problem, nodes, weights, θa, θb, a, tn)
+    return slab_action(method, problem, nodes, weights, θa, θb, a, tn, nothing)
+end
+
+function slab_action(method::TangentBubbleMethod, problem::LagrangianPDEProblem, nodes,
+        weights, θa, θb, a, tn)
+    return slab_action(method, problem, nodes, weights, θa, θb, a, tn, nothing)
 end
 
 function slab_action(method::TangentBubbleMethod, problem::LagrangianPDEProblem{T}, nodes,
-        weights, θa, θb, a, tn) where {T}
+        weights, θa, θb, a, tn, embed::Union{Nothing, SpatialEmbeddings}) where {T}
     length(a) == length(θa) ||
         throw(ArgumentError("the amplitudes must have one entry per parameter, " *
                             "$(length(θa)), got $(length(a))"))
-    S = promote_type(eltype(θa), eltype(θb), eltype(a), T)
-    E = Dual{TangentBubbleTag, S, 1}
     an = ansatz(method)
-    span = xspan(problem)
+    _check_embeddings(embed, an, length(nodes))
+    Sa = promote_type(eltype(θa), eltype(a), T)
+    Sb = promote_type(eltype(θb), T)
+    S = promote_type(Sa, Sb)
     D = components(problem)
     h = timestep(problem)
     τs, Ws = gauss_legendre(2, T)
-    psa = bubble_seeded_parameters(method, θa, a, S)
-    psb = bubble_seeded_parameters(method, θb, zeros(S, length(θb)), S)
-    field = zero(S)
-    for r in eachindex(nodes)
-        parts = slab_node(an, psa, psb, E(S(nodes[r])), span, D)
-        params = point_parameters(problem.params, nodes[r])
-        for q in eachindex(τs)
-            u, v, w = slab_state(parts..., τs[q], h)
-            density = node_lagrangian(problem.density, u, v, w, params)
-            if problem.forcing !== nothing
-                f = forcing_value(problem, tn + h * τs[q], nodes[r])
-                for d in eachindex(u)
-                    density += forcing_component(problem, f, d) * u[d]
-                end
-            end
-            field += Ws[q] * weights[r] * density
-        end
+    psa = _bubble_seeded_a(an, method.lines.layout, θa, a, Sa)
+    psb = _bubble_seeded_b(an, method.lines.layout, θb, Sb)
+    field = if D == 1
+        _slab_field_integral_val(Val(1), an, problem, nodes, weights, psa, psb, τs, Ws, h,
+            tn, embed, Sa, Sb)
+    elseif D == 2
+        _slab_field_integral_val(Val(2), an, problem, nodes, weights, psa, psb, τs, Ws, h,
+            tn, embed, Sa, Sb)
+    elseif D == 3
+        _slab_field_integral_val(Val(3), an, problem, nodes, weights, psa, psb, τs, Ws, h,
+            tn, embed, Sa, Sb)
+    else
+        _slab_field_integral_vec(D, an, problem, nodes, weights, psa, psb, τs, Ws, h,
+            tn, embed, Sa, Sb)
     end
     μ = T(method.lines.μ)
     anchor = zero(S)
@@ -221,48 +481,138 @@ function slab_action(method::TangentBubbleMethod, problem::LagrangianPDEProblem{
     return h * (field + anchor)
 end
 
-# The gradient of the slab action with respect to `θₙ` for `side = Val(1)`, to `θₙ₊₁` for
-# `Val(2)` and to `a` for `Val(3)`, into `g`: one forward-mode pass of one partial per entry.
-function slab_gradient!(g::AbstractVector, method::TangentBubbleMethod,
+function _slab_gradient_chunk!(g::AbstractVector, method::TangentBubbleMethod,
         problem::LagrangianPDEProblem{T}, nodes, weights, θa, θb, a, tn,
-        ::Val{side}) where {T, side}
+        ::Val{side}, embed, offset::Int, ::Val{C}) where {T, side, C}
     S = promote_type(eltype(θa), eltype(θb), eltype(a), T)
     TT = GradientTag
     y = side == 1 ? θa : side == 2 ? θb : a
-    seeded = [Dual{TT}(S(y[j]), zero(S)) for j in eachindex(y)]
-    for i in eachindex(seeded)
-        i > 1 && (seeded[i - 1] = Dual{TT}(value(TT, seeded[i - 1]), zero(S)))
-        seeded[i] = Dual{TT}(value(TT, seeded[i]), one(S))
-        action = side == 1 ?
-                 slab_action(method, problem, nodes, weights, seeded, θb, a, tn) :
-                 side == 2 ?
-                 slab_action(method, problem, nodes, weights, θa, seeded, a, tn) :
-                 slab_action(method, problem, nodes, weights, θa, θb, seeded, tn)
-        g[i] = dual_partials(TT, action, 1)
+    nθ = length(y)
+    SG = Dual{TT, S, C}
+    seeded = Vector{SG}(undef, nθ)
+    @inbounds for j in 1:nθ
+        seeded[j] = _chunk_dual(TT, Val(C), S(y[j]), j, offset, one(S))
+    end
+    action = side == 1 ?
+             slab_action(method, problem, nodes, weights, seeded, θb, a, tn, embed) :
+             side == 2 ?
+             slab_action(method, problem, nodes, weights, θa, seeded, a, tn, embed) :
+             slab_action(method, problem, nodes, weights, θa, θb, seeded, tn, embed)
+    @inbounds for k in 1:C
+        g[offset + k] = dual_partials(TT, action, k)
+    end
+    return nothing
+end
+
+function _slab_gradient_chunks!(g::AbstractVector, method::TangentBubbleMethod,
+        problem::LagrangianPDEProblem{T}, nodes, weights, θa, θb, a, tn,
+        ::Val{side}, embed, cap::Val) where {T, side}
+    nθ = side == 1 ? length(θa) : side == 2 ? length(θb) : length(a)
+    _run_chunks!(nθ, cap) do offset, vc
+        _slab_gradient_chunk!(g, method, problem, nodes, weights, θa, θb, a, tn,
+            Val(side), embed, offset, vc)
     end
     return g
 end
 
-# The state of the slab at `points` from `state`, `slab_state` at one `τ` or `end_state`, into
-# `u`, `v` and `w`, component-major.
-function bubble_field!(state::F, u::AbstractVector, v::AbstractVector, w::AbstractVector,
-        method::TangentBubbleMethod, problem::LagrangianPDEProblem{T}, points, θa, θb,
-        a) where {F, T}
-    E = Dual{TangentBubbleTag, T, 1}
-    psa = bubble_seeded_parameters(method, θa, a, T)
-    psb = bubble_seeded_parameters(method, θb, zeros(T, length(θb)), T)
-    an = ansatz(method)
-    span = xspan(problem)
-    D = components(problem)
+# The gradient of the slab action with respect to `θₙ` for `side = Val(1)`, to `θₙ₊₁` for
+# `Val(2)` and to `a` for `Val(3)`, into `g`: chunked forward-mode passes of up to
+# `MOL_CHUNK_SIZE` partials (width 1 for nested `Dual` or `RunningError` inputs).
+function slab_gradient!(g::AbstractVector, method::TangentBubbleMethod,
+        problem::LagrangianPDEProblem{T}, nodes, weights, θa, θb, a, tn,
+        ::Val{side}) where {T, side}
+    return slab_gradient!(g, method, problem, nodes, weights, θa, θb, a, tn, Val(side),
+        nothing)
+end
+
+function slab_gradient!(g::AbstractVector, method::TangentBubbleMethod,
+        problem::LagrangianPDEProblem{T}, nodes, weights, θa, θb, a, tn,
+        ::Val{side}, embed::Union{Nothing, SpatialEmbeddings}) where {T, side}
+    Base.require_one_based_indexing(g, nodes, weights, θa, θb, a)
+    nθ = length(θa)
+    length(g) == nθ || throw(DimensionMismatch(
+        "slab_gradient!: g has length $(length(g)), expected $(nθ)"))
+    length(θb) == nθ || throw(DimensionMismatch(
+        "slab_gradient!: θb has length $(length(θb)), expected $(nθ)"))
+    length(a) == nθ || throw(DimensionMismatch(
+        "slab_gradient!: a has length $(length(a)), expected $(nθ)"))
+    length(nodes) == length(weights) || throw(DimensionMismatch(
+        "slab_gradient!: nodes has length $(length(nodes)), weights $(length(weights))"))
+    _check_embeddings(embed, ansatz(method), length(nodes))
+    nθ == 0 && return g
+    S = promote_type(eltype(θa), eltype(θb), eltype(a), T)
+    cap = _action_chunk_cap(S)
+    if nθ > 1 && (_might_alias(g, θa) || _might_alias(g, θb) || _might_alias(g, a))
+        return _slab_gradient_chunks!(g, method, problem, nodes, weights,
+            copy(θa), copy(θb), copy(a), tn, Val(side), embed, cap)
+    end
+    return _slab_gradient_chunks!(g, method, problem, nodes, weights, θa, θb, a, tn,
+        Val(side), embed, cap)
+end
+
+function _bubble_field_val!(::Val{D}, state::F, u::AbstractVector, v::AbstractVector,
+        w::AbstractVector, an, psa, psb, points, span, embed, ::Type{T}) where {D, F, T}
+    Ea = Dual{TangentBubbleTag, T, 1}
+    xa_buf = _make_bubble_x_buf(an, embed, Ea, StateTag)
+    xb_buf = _make_bubble_x_buf(an, embed, T, StateTag)
     n = length(points)
-    for i in 1:n
-        ui, vi, wi = state(slab_node(an, psa, psb, E(T(points[i])), span, D)...)
-        for d in eachindex(ui)
+    @inbounds for i in 1:n
+        ui, vi, wi = state(_slab_node_val(Val(D), an, psa, psb, T(points[i]), span, embed,
+            xa_buf, xb_buf, i, T, T)...)
+        for d in 1:D
             k = (d - 1) * n + i
             u[k] = ui[d]
             v[k] = vi[d]
             w[k] = wi[d]
         end
+    end
+    return nothing
+end
+
+function _bubble_field_vec!(D::Int, state!::F, u::AbstractVector, v::AbstractVector,
+        w::AbstractVector, an, psa, psb, points, span, embed, ::Type{T}) where {F, T}
+    Ea = Dual{TangentBubbleTag, T, 1}
+    xa_buf = _make_bubble_x_buf(an, embed, Ea, StateTag)
+    xb_buf = _make_bubble_x_buf(an, embed, T, StateTag)
+    Φa, wa, b, bx = Vector{T}(undef, D), Vector{T}(undef, D), Vector{T}(undef, D),
+    Vector{T}(undef, D)
+    Φb, wb = Vector{T}(undef, D), Vector{T}(undef, D)
+    ui, vi, wi = Vector{T}(undef, D), Vector{T}(undef, D), Vector{T}(undef, D)
+    n = length(points)
+    @inbounds for i in 1:n
+        _slab_node_vec!(Φa, wa, b, bx, Φb, wb, an, psa, psb, T(points[i]), span, embed,
+            xa_buf, xb_buf, i)
+        state!(ui, vi, wi, Φa, wa, b, bx, Φb, wb)
+        for d in 1:D
+            k = (d - 1) * n + i
+            u[k] = ui[d]
+            v[k] = vi[d]
+            w[k] = wi[d]
+        end
+    end
+    return nothing
+end
+
+# The state of the slab at `points` from `state` (`slab_state` at one `τ` or `end_state`), into
+# `u`, `v` and `w`, component-major.
+function bubble_field!(state::F, state!::G, u::AbstractVector, v::AbstractVector,
+        w::AbstractVector, method::TangentBubbleMethod, problem::LagrangianPDEProblem{T},
+        points, θa, θb, a,
+        embed::Union{Nothing, SpatialEmbeddings} = nothing) where {F, G, T}
+    an = ansatz(method)
+    _check_embeddings(embed, an, length(points))
+    psa = _bubble_seeded_a(an, method.lines.layout, θa, a, T)
+    psb = _bubble_seeded_b(an, method.lines.layout, θb, T)
+    span = xspan(problem)
+    D = components(problem)
+    if D == 1
+        _bubble_field_val!(Val(1), state, u, v, w, an, psa, psb, points, span, embed, T)
+    elseif D == 2
+        _bubble_field_val!(Val(2), state, u, v, w, an, psa, psb, points, span, embed, T)
+    elseif D == 3
+        _bubble_field_val!(Val(3), state, u, v, w, an, psa, psb, points, span, embed, T)
+    else
+        _bubble_field_vec!(D, state!, u, v, w, an, psa, psb, points, span, embed, T)
     end
     return nothing
 end
@@ -304,6 +654,8 @@ mutable struct TangentBubbleCache{ST} <: ParameterStepCache{ST}
     steps::Int
     roundoff_x::Vector{ST}
     roundoff_b::Vector{ST}
+    node_embeddings::SpatialEmbeddings{ST}
+    grid_embeddings::SpatialEmbeddings{ST}
 end
 
 # The cache of the method of lines runs the checks and gives the start; its vectors are the cache's
@@ -316,7 +668,8 @@ function Cache{ST}(problem::LagrangianPDEProblem, method::TangentBubbleMethod;
     return TangentBubbleCache{ST}(start.nodes, start.weights, start.grid, start.θ0,
         start.θ̇0, start.p0, start.θ, start.p, start.previous, zeros(ST, P),
         [start.x; zeros(ST, P)], zeros(ST, n), zeros(ST, n), zeros(ST, n), zeros(ST, P),
-        zeros(ST, P), zero(ST), Int[], ST[], ST[], ST[], Bool[], 0, ST[], ST[])
+        zeros(ST, P), zero(ST), Int[], ST[], ST[], ST[], Bool[], 0, ST[], ST[],
+        start.node_embeddings, start.grid_embeddings)
 end
 
 CacheType(ST, problem::LagrangianPDEProblem, ::TangentBubbleMethod) = TangentBubbleCache{ST}
@@ -370,8 +723,10 @@ function residual!(b::AbstractVector{ST}, x::AbstractVector{ST}, sol, params,
     θb = view(x, 1:P)
     a = view(x, (P + 1):(2P))
     tn = step_start(p, sol)
-    slab_gradient!(view(b, 1:P), m, p, c.nodes, c.weights, c.θ, θb, a, tn, Val(1))
-    slab_gradient!(view(b, (P + 1):(2P)), m, p, c.nodes, c.weights, c.θ, θb, a, tn, Val(3))
+    embed = _is_running_error(ST) ? nothing : c.node_embeddings
+    slab_gradient!(view(b, 1:P), m, p, c.nodes, c.weights, c.θ, θb, a, tn, Val(1), embed)
+    slab_gradient!(view(b, (P + 1):(2P)), m, p, c.nodes, c.weights, c.θ, θb, a, tn, Val(3),
+        embed)
     for i in 1:P
         b[i] += c.p[i]
     end
@@ -419,15 +774,17 @@ function update!(sol, params, x::AbstractVector,
     a = x[(P + 1):(2P)]
     momentum = similar(c.p)
     slab_gradient!(momentum, m, p, c.nodes, c.weights, c.θ, θb, a, step_start(p, sol),
-        Val(2))
+        Val(2), c.node_embeddings)
     half = T(1) / 2
-    bubble_field!((parts...) -> slab_state(parts..., half, h), c.trace_u, c.trace_v,
-        c.trace_w, m, p, c.nodes, c.θ, θb, a)
+    bubble_field!((parts...) -> slab_state(parts..., half, h),
+        (u, v, w, parts...) -> slab_state!(u, v, w, parts..., half, h),
+        c.trace_u, c.trace_v, c.trace_w, m, p, c.nodes, c.θ, θb, a, c.node_embeddings)
     c.trace_θ .= (c.θ .+ θb) ./ 2
     copyto!(c.trace_a, a)
     c.anchor = slab_anchor(m, T(m.lines.μ), c.θ, θb, a, half, h)
-    bubble_field!((parts...) -> end_state(parts..., h), sol.u, sol.v, sol.w, m, p, c.grid,
-        c.θ, θb, a)
+    bubble_field!((parts...) -> end_state(parts..., h),
+        (u, v, w, parts...) -> end_state!(u, v, w, parts..., h),
+        sol.u, sol.v, sol.w, m, p, c.grid, c.θ, θb, a, c.grid_embeddings)
     copyto!(c.previous, c.θ)
     copyto!(c.θ, θb)
     copyto!(c.a, a)

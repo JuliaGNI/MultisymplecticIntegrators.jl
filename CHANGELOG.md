@@ -1690,6 +1690,23 @@ keeping.
 
 ### Changed
 
+- **Preallocated `ZoomModel` pullback workspace, analytical `zoom_mass_matrix`, chunked and
+  embedding-cached `TangentBubbleMethod`, and direct standard problem densities.**
+  - `ZoomModel` defines `_ZoomScratch` for `_vftt_lagrangian_scratch` and `_vftt_lagrangian`,
+    hoists axis warp constants out of node loops, uses stride-1 in-place tensor contractions, and
+    assembles `_vftt_mass_matrix` / `zoom_mass_matrix` analytically via 1D basis Gram matrices and
+    separable warp projections rather than `ForwardDiff.hessian` of kinetic energy.
+  - `TangentBubbleCache` stores precomputed `SpatialEmbeddings` (empty for `RunningError`),
+    `slab_action` and `bubble_field!` use `NTuple` node states for `D ≤ 3` and preallocated buffers
+    for `D > 3`, skip `TangentBubbleTag` on `θₙ₊₁` and unused `a.kernels.gradient` calls, and
+    `slab_gradient!` runs chunked forward-mode passes via `_run_chunks!` and `_action_chunk_cap`.
+  - `Wave.density`, `SineGordon.density`, and `LinearLayer.density` construct `LagrangianDensity`
+    directly with module-level functions and typed callables instead of re-invoking
+    `Symbolics.build_function` on every call.
+  - Test suites hoist precision-independent symbolic ansätze out of `Float64`/`Float32` loops,
+    reuse `vftt_stepper` across the `ZoomComposedAnsatz` symplecticity finite differences, and pass
+    `ForwardDiff.Chunk{1}()` to `slab_hessian`.
+
 - **Expanded `JET` and `@inferred` quality coverage, added CI size-scaling allocation checks, and
   added `scripts/work_precision_scaling.jl`.**
   - `test/helpers/quality_cases.jl`, `test/quality/jet.jl`, and `test/quality/inference.jl` now

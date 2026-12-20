@@ -121,9 +121,11 @@ function slab_hessian(problem, method, trace)
     P = length(c.θ0)
     θ1 = 2 .* trace.θ .- c.θ0
     t0 = first(problem.timespan)
+    y0 = [θ1; trace.a]
+    f = y -> MSI.slab_action(method, problem, c.nodes, c.weights, c.θ0, y[1:P],
+        y[(P + 1):end], t0, c.node_embeddings)
     return ForwardDiff.hessian(
-        y -> MSI.slab_action(method, problem, c.θ0, y[1:P], y[(P + 1):end], t0),
-        [θ1; trace.a])
+        f, y0, ForwardDiff.HessianConfig(f, y0, ForwardDiff.Chunk{1}()))
 end
 
 # A refusal with its exception type and a message matched from its start.
@@ -479,46 +481,52 @@ end
     @test named.solution.u[end] != named.solution.u[0]
 end
 
-@testset "The derivatives follow the ansatz's selection, T = $T" for T in (Float64, Float32)
-    a = PeriodicVectorWave.default_parameters().a
-    cases = (
-        ("rotating wave", PeriodicVectorWave.problem(T = T, timestep = T(0.05)),
-            d -> periodic_ansatz(; derivatives = d), [a, 0, 0, a, 0, 0, 0, 0], (;)),
-        ("Airy layer",
-            LinearLayer.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05)),
-            d -> airy_ansatz(; derivatives = d), [-1.2, 2.2, 1, 1, 1], (μ = 5e-2,)))
-    @testset "$name" for (name, problem, make, θ⁰, kwargs) in cases
-        methods = map(d -> TangentBubbleMethod(make(d), θ⁰; kwargs...),
-            (:forwarddiff, :symbolic))
-        ints = map(m -> GeometricIntegrator(problem, m), methods)
-        fd = cache(ints[1])
-        P = length(fd.θ0)
-        signs = [isodd(i) ? one(T) : -one(T) for i in 1:P]
-        x = [fd.θ0 .+ problem.timestep .* fd.θ̇0 .+ T(1e-3) .* signs; T(1e-3) .* signs]
-        (bfd, βfd), (bsym, βsym) = map(ints) do int
-            sol = current(solutionstep(int, GeometricSolution(problem)[0]))
-            ps = parameters(gproblem(int))
-            b = similar(x)
-            MSI.residual!(b, x, sol, ps, int)
-            (b, MSI.roundoff_bound(x, sol, ps, int))
+@testset "The derivatives follow the ansatz's selection" begin
+    periodic_ansätze = Dict(
+        d => periodic_ansatz(; derivatives = d) for d in (:forwarddiff, :symbolic))
+    airy_ansätze = Dict(
+        d => airy_ansatz(; derivatives = d) for d in (:forwarddiff, :symbolic))
+    @testset "T = $T" for T in (Float64, Float32)
+        a = PeriodicVectorWave.default_parameters().a
+        cases = (
+            ("rotating wave", PeriodicVectorWave.problem(T = T, timestep = T(0.05)),
+                periodic_ansätze, [a, 0, 0, a, 0, 0, 0, 0], (;)),
+            ("Airy layer",
+                LinearLayer.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05)),
+                airy_ansätze, [-1.2, 2.2, 1, 1, 1], (μ = 5e-2,)))
+        @testset "$name" for (name, problem, ansätze, θ⁰, kwargs) in cases
+            methods = map(d -> TangentBubbleMethod(ansätze[d], θ⁰; kwargs...),
+                (:forwarddiff, :symbolic))
+            ints = map(m -> GeometricIntegrator(problem, m), methods)
+            fd = cache(ints[1])
+            P = length(fd.θ0)
+            signs = [isodd(i) ? one(T) : -one(T) for i in 1:P]
+            x = [fd.θ0 .+ problem.timestep .* fd.θ̇0 .+ T(1e-3) .* signs; T(1e-3) .* signs]
+            (bfd, βfd), (bsym, βsym) = map(ints) do int
+                sol = current(solutionstep(int, GeometricSolution(problem)[0]))
+                ps = parameters(gproblem(int))
+                b = similar(x)
+                MSI.residual!(b, x, sol, ps, int)
+                (b, MSI.roundoff_bound(x, sol, ps, int))
+            end
+            # each residual lies within its own bound u m of the exact one
+            @test maximum(abs, bsym .- bfd) ≤ βfd + βsym
+            @test βfd > 0 && βsym > 0
+            assert_no_upcast(bsym, T)
+            assert_no_upcast(βsym, T)
         end
-        # each residual lies within its own bound u m of the exact one
-        @test maximum(abs, bsym .- bfd) ≤ βfd + βsym
-        @test βfd > 0 && βsym > 0
-        assert_no_upcast(bsym, T)
-        assert_no_upcast(βsym, T)
+        method = TangentBubbleMethod(periodic_ansätze[:symbolic],
+            [a, 0, 0, a, 0, 0, 0, 0])
+        problem = PeriodicVectorWave.problem(T = T, timestep = T(0.05))
+        result = integrate(problem, method)
+        @test all(result.stats.converged)
+        @test relative_error(problem, result) < (T === Float64 ? 2.5e-8 : 1e-5)
+        J = angular_momenta(momentum_history(problem, method))
+        @test maximum(abs, J .- J[1]) ≤ (T === Float64 ? 1e-12 : 5e-6) * abs(J[1])
+        assert_no_upcast(J, T)
+        assert_no_upcast(result.solution.u[end], T)
+        assert_no_upcast(result.traces[end], T)
     end
-    method = TangentBubbleMethod(periodic_ansatz(; derivatives = :symbolic),
-        [a, 0, 0, a, 0, 0, 0, 0])
-    problem = PeriodicVectorWave.problem(T = T, timestep = T(0.05))
-    result = integrate(problem, method)
-    @test all(result.stats.converged)
-    @test relative_error(problem, result) < (T === Float64 ? 2.5e-8 : 1e-5)
-    J = angular_momenta(momentum_history(problem, method))
-    @test maximum(abs, J .- J[1]) ≤ (T === Float64 ? 1e-12 : 5e-6) * abs(J[1])
-    assert_no_upcast(J, T)
-    assert_no_upcast(result.solution.u[end], T)
-    assert_no_upcast(result.traces[end], T)
 end
 
 @testset "Guards" begin

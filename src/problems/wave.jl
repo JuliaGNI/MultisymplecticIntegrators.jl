@@ -22,12 +22,43 @@ module Wave
 export default_parameters, density, problem, solution_u, solution_v, solution_w,
        initial_data, side_data
 
-using Symbolics
 using MultisymplecticIntegrators
 
 const DEFAULT_PARAMETERS = (c = 0.5, A1 = 0.8, A2 = 0.0, B1 = 0.8, B2 = 0.0, l = 1.0)
 
 default_parameters() = DEFAULT_PARAMETERS
+
+_wave_L(u, v, w, c) = v^2 / 2 - c^2 * w^2 / 2
+_wave_du(u, v, w, c) = 0
+_wave_dv(u, v, w, c) = v
+_wave_dw(u, v, w, c) = -c^2 * w
+
+struct _WavePotentialL{T}
+    m²::T
+    β::T
+end
+
+function (f::_WavePotentialL)(u, v, w, c)
+    L = v^2 / 2 - c^2 * w^2 / 2
+    iszero(f.m²) || (L -= f.m² * u^2 / 2)
+    iszero(f.β) || (L -= f.β * u^4 / 4)
+    return L
+end
+
+struct _WavePotentialDu{T}
+    m²::T
+    β::T
+end
+
+function (f::_WavePotentialDu)(u, v, w, c)
+    if iszero(f.m²)
+        return -f.β * u^3
+    elseif iszero(f.β)
+        return -f.m² * u
+    else
+        return -f.m² * u - f.β * u^3
+    end
+end
 
 """
     density(; params = default_parameters(), m = 0.0, β = 0.0)
@@ -40,14 +71,14 @@ function density(; params = default_parameters(), m = 0.0, β = 0.0)
     T = float(typeof(params.c))
     mT = convert(T, m)
     βT = convert(T, β)
-    u = Symbolics.variable(:u)
-    v = Symbolics.variable(:v)
-    w = Symbolics.variable(:w)
-    c = Symbolics.variable(:c)
-    L = v^2 / 2 - c^2 * w^2 / 2
-    iszero(mT) || (L -= mT^2 * u^2 / 2)
-    iszero(βT) || (L -= βT * u^4 / 4)
-    return LagrangianDensity(L, u, v, w; params = (c = params.c,))
+    p = (c = params.c,)
+    if iszero(mT) && iszero(βT)
+        return LagrangianDensity(_wave_L, _wave_du, _wave_dv, _wave_dw, (:c,), p, true)
+    end
+    m² = mT^2
+    return LagrangianDensity(
+        _WavePotentialL{T}(m², βT), _WavePotentialDu{T}(m², βT), _wave_dv, _wave_dw,
+        (:c,), p, iszero(βT))
 end
 
 function solution_u(t, x, params = default_parameters())
