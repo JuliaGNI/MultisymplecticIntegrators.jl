@@ -1056,10 +1056,11 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 
 - location: `src/couplings/fixed_boundary.jl` `data.mu = a.mu_anchor * max(one(T), m₀ / L)`
 - evidence: the Wave case of `test/couplings/fixed_boundary_steps.jl` ("B2 the scale of the
-  data") with its initial and boundary data multiplied by `1e8` ends `MaxIters` after 225
-  iterations in `Float64` and `Stalled` after 152 in `Float32`; the residual stays at its initial
-  value, about `3e7`. The scale rule `μ_eff = μ_anchor max(1, m₀)` is the decided form, and the
-  clause "the scale of the data" measures it on `1e-4` to `1e4` only.
+  data") with its initial and boundary data multiplied by `1e8` ends its first step `MaxIters`
+  after 225 iterations, 75 per rung, in `Float64`, and `Stalled` in `Float32`, after 138 and 152
+  iterations in two runs; the largest entry of the residual at the end is about `2.3e7` in both.
+  The scale rule `μ_eff = μ_anchor max(1, m₀)` is the decided form, and the clause "the scale of
+  the data" measures it on `1e-4` to `1e4` only.
 - kind: found late
 - found: 2026-12-20, the critic of the fixed-boundary network's rebuild, outside the clause "the
   scale of the data"
