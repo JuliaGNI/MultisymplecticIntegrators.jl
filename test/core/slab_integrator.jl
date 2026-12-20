@@ -2,7 +2,6 @@ using ForwardDiff: ForwardDiff
 using GeometricBase
 using GeometricIntegratorsBase
 using GeometricSolutions
-using GeometricSolvers: BlockEliminated
 import GeometricSolvers as GS
 using MultisymplecticIntegrators
 using Random
@@ -374,40 +373,6 @@ _cache_at(int, ::Val{T}) where {T} = cache(int, T)
             Jbad = @inferred M.jacobian_of(sample_residual!, xbad, 3)
             @test eltype(Jbad) === T
             @test any(!isfinite, Jbad)
-        end
-
-        # initsolver(::LevenbergMarquardt, ...) preallocates JacobianConfig and writes Jm in place
-        lm_prob = wave_problem(T; timespan = (zero(T), T(0.05)), timestep = T(0.05),
-            xstep = T(0.25))
-        lm_int = GeometricIntegrator(lm_prob,
-            SpaceTimeGalerkin(wave_ansatz(T; ncells = (1, 4)), CoefficientRestriction());
-            solver = LevenbergMarquardt())
-        lm_s = GeometricIntegratorsBase.solver(lm_int)
-        lm_x = copy(cache(lm_int).x)
-        lm_Jm = Matrix{T}(undef, length(lm_x), length(lm_x))
-        lm_s.prob.J(lm_Jm, lm_x, lm_s.p)
-        lm_ref = M.jacobian_of((b, y) -> M.residual!(b, y, lm_s.p), lm_x, length(lm_x))
-        @test isapprox(lm_Jm, lm_ref; rtol = 8 * eps(T))
-        @test any(!iszero, lm_Jm)
-        if Base.JLOptions().check_bounds != 1
-            @test _core_allocations(lm_s.prob.J, lm_Jm, lm_x, lm_s.p) ≤ 64
-        end
-
-        # Projected LevenbergMarquardt(variable_projection = true) shares the same preallocated J!
-        vp_a = FixedBoundaryNetwork(Sx = 4, St = 4, xspan = (zero(T), one(T)),
-            ncells = 4, D = 1)
-        vp_int = GeometricIntegrator(lm_prob, SpaceTimeGalerkin(vp_a, FixedBoundary());
-            solver = LevenbergMarquardt(variable_projection = true))
-        vp_s = GeometricIntegratorsBase.solver(vp_int)
-        @test vp_s.prob isa BlockEliminated
-        vp_x = copy(cache(vp_int).x)
-        vp_Jm = Matrix{T}(undef, length(vp_x), length(vp_x))
-        vp_s.prob.prob.J(vp_Jm, vp_x, vp_s.p)
-        vp_ref = M.jacobian_of((b, y) -> M.residual!(b, y, vp_s.p), vp_x, length(vp_x))
-        @test isapprox(vp_Jm, vp_ref; rtol = 8 * eps(T))
-        @test any(!iszero, vp_Jm)
-        if Base.JLOptions().check_bounds != 1
-            @test _core_allocations(vp_s.prob.prob.J, vp_Jm, vp_x, vp_s.p) ≤ 64
         end
     end
 

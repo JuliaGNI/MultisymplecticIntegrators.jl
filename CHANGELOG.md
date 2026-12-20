@@ -16,6 +16,23 @@ keeping.
 
 ### Breaking Changes
 
+- **The live branch of `FixedBoundaryNetwork` and the package's own Levenberg–Marquardt solver
+  are removed: `BubbleGreedy`, `Predictor`, `bubble_atoms` and `LevenbergMarquardt` are no longer
+  exported or defined.** A fixed-boundary network takes the `Continuation()` guess alone, and
+  `GeometricIntegrator` refuses `FitTo` of any target on it with
+  `ArgumentError: a FixedBoundaryNetwork takes the Continuation() guess alone, got FitTo`. The
+  greedy bubble fit, the Störmer–Verlet predictor and the projected variant
+  (`variable_projection = true`) go with them, together with the fit's workspace
+  `FixedBoundaryFit` and the network's `top_sample`. A caller who wants a Levenberg–Marquardt
+  step names `GeometricSolvers.Newton(; globalization = GeometricSolvers.LevenbergMarquardt(T))`;
+  the fit of a run's first datum keeps its Levenberg–Marquardt least-squares solve. The dead code
+  that K184 recorded goes too: the held-parameter test of the direct linear solve and the leading
+  entries of the lifting's scratch. The registry's fixed-boundary matrix keeps its dead-branch
+  rows alone, six of thirty. `KNOWN_ISSUES.md` loses K50, K94, K95, K184 and K190, which were
+  about the removed code, and K96, which no longer held before this change: under GeometricSolvers
+  0.1.10, the `[compat]` floor, `least_squares!` infers its return type, and a new `@inferred` test
+  checks it. K51, K52, K53, K84, K125 and K126 lose their references to the removed names.
+
 - **The multiplier network and its families are removed: `NetworkAnsatz`, `trace_basis`,
   `OrthogonalGreedy`, `TrainedHiddenLayer` and `PINNTraining` are no longer exported or defined.**
   The method declined each of these families, as K38, K39, K44 and K47 recorded. The ELM family

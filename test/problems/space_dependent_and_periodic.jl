@@ -120,7 +120,7 @@ include("../helpers/testsetup.jl")
         @test maximum(err_box) < T(5e-2)
         @test maximum(eerr_box) < T(1e-2)
 
-        # BoxScheme and FixedBoundary Predictor refuse spatially varying λ(x) or c²(x)
+        # BoxScheme refuses spatially varying λ(x) or c²(x)
         u_s, v_s, w_s, x_s = Symbolics.variable.((:u, :v, :w, :x))
         cvar_density = LagrangianDensity((v_s^2 - (1 + x_s) * w_s^2) / 2, u_s, v_s, w_s;
             params = (x = zero(T),))
@@ -130,12 +130,8 @@ include("../helpers/testsetup.jl")
             xspan = prob.xspan, xstep = prob.xstep, params = prob.params)
         @test_throws r"^ArgumentError: the box scheme integrates a density with spatially constant λc²;" integrate(
             cvar_prob, BoxScheme())
-        mvar_density = LagrangianDensity(((1 + x_s) * v_s^2 - w_s^2) / 2, u_s, v_s, w_s;
-            params = (x = zero(T),))
-        @test_throws r"^ArgumentError: Predictor\(\) needs one constant ∂L/∂v / v" MultisymplecticIntegrators.predictor_mass(
-            mvar_density, (x = zero(T),), T, 1, (zero(T), one(T)))
         # λ(x) = 1 + (x − 3/2)² on [0, 3] is 2 at the box centres x = 1/2 and 5/2 and 1 at x = 3/2,
-        # and it varies over the predictor's grid, so both refuse it
+        # so the box scheme refuses it
         sym_density = LagrangianDensity(
             (1 + (x_s - 3 // 2)^2) * (v_s^2 - w_s^2 - u_s^2) / 2, u_s, v_s, w_s;
             params = (x = zero(T),))
@@ -145,8 +141,6 @@ include("../helpers/testsetup.jl")
             xspan = (zero(T), T(3)), xstep = one(T), params = prob.params)
         @test_throws r"^ArgumentError: the box scheme integrates a density with spatially constant λ;" integrate(
             sym_prob, BoxScheme())
-        @test_throws r"^ArgumentError: Predictor\(\) needs one constant ∂L/∂v / v" MultisymplecticIntegrators.predictor_mass(
-            sym_density, (x = zero(T),), T, 1, (zero(T), T(3)))
         # the scale s of a density is free: a constant λ = s and c² = 1 with a potential that varies
         # with x is accepted at every scale, and λ or λc² that move by s between the box centres
         # x = 1/2 and 3/2 are refused at every scale, s = eps(T) included
@@ -177,9 +171,6 @@ include("../helpers/testsetup.jl")
             xspan = (zero(T), T(2)), xstep = one(T), params = prob.params)
         @test_throws r"^ArgumentError: the box scheme integrates a density whose ∂L/∂v does not move with u or w; .* at x = 1\.5$" integrate(
             mixed_prob, BoxScheme())
-        # a space-dependent potential with a constant mass keeps its predictor
-        @test MultisymplecticIntegrators.predictor_mass(
-            prob.density, prob.params, T, 1, (zero(T), one(T))) == [one(T)]
 
         # Temporal 2nd-order refinement on degree-1 time slab (Float64)
         if T === Float64

@@ -24,9 +24,8 @@ include("../helpers/fixed_boundary_setup.jl")
 @testset "FB2 the Jacobian is the derivative of the residual" begin
     rng = Xoshiro(11)
     drng = Xoshiro(12)
-    # The Jacobian of the residual is read by `jacobian_of`, the Jacobian that the problem of the
-    # Levenberg–Marquardt solver hands GeometricSolvers, on the slab of the family's default solver,
-    # with the same residual and the same block.
+    # The Jacobian of the residual is read by `jacobian_of` on the slab of the family's default
+    # solver, with the same residual and the same block.
     #
     # N5's and N18's second check: the legs are `Wave`, `SineGordon` and all 24 seeded entries, in
     # both forms and both modes, at 16 vectors each, and at both element types. Each vector's `J` is

@@ -97,9 +97,8 @@ scheme, a method of lines and a tangent bubble method, and with the truncated SV
 `√eps(T)` for the first and at [`fixed_boundary_qr_cut`](@ref) for the second. It globalises the
 Newton step by the dogleg trust region of `GeometricSolvers.DogLeg`, and for a method of lines and
 a tangent bubble method by the line search of `GeometricSolvers.Backtracking`. A step records the
-solve's `iterations`, its `fnorm` as the residual (the whole system's norm at the returned iterate
-for a block-eliminating solve, which [`step_residual`](@ref) computes), and the norm of the
-residual at the step's guess as `r₀`. For a slab and the box scheme the residual rule above
+solve's `iterations`, its `fnorm` as the residual (see [`step_residual`](@ref)), and the norm of
+the residual at the step's guess as `r₀`. For a slab and the box scheme the residual rule above
 decides convergence, whatever GeometricSolvers' return code; for a method of lines and a tangent
 bubble method the returned code does. The solve of a step of a slab, the box scheme, a method of
 lines and a tangent bubble method raises its `f_abstol` by `β` (see [`solve_bounded!`](@ref)).
@@ -118,11 +117,11 @@ bubble method solve at `min_iterations = 1`, `f_abstol = 8 eps(T)`, `f_reltol = 
 `x_reltol = 4 eps(T)` and the max norm, with their round-off bound in that norm. At `BigFloat` a
 step of the truncated SVD throws a `MethodError` (K104 in `KNOWN_ISSUES.md`).
 
-The keyword `solver` takes another GeometricSolvers method, or the [`LevenbergMarquardt`](@ref)
-method of a fixed-boundary network. A `GeometricSolvers.Newton` that a caller names gets the same
-cut where its linear solve is an `SVDFactorization` with no cut of its own, and keeps any other
-linear solve: `GeometricSolvers.Newton()` solves with its `LUFactorization`, which can end a run
-of the symbolic ansatz with `SINGULAR` (K99 in `KNOWN_ISSUES.md`).
+The keyword `solver` takes another GeometricSolvers method. A `GeometricSolvers.Newton` that a
+caller names gets the same cut where its linear solve is an `SVDFactorization` with no cut of its
+own, and keeps any other linear solve: `GeometricSolvers.Newton()` solves with its
+`LUFactorization`, which can end a run of the symbolic ansatz with `SINGULAR` (K99 in
+`KNOWN_ISSUES.md`).
 The option `linear_solver_method` replaces the linear solve of a `GeometricSolvers.Newton`, before
 the cut, and must be a linear method of GeometricSolvers, or the integrator's constructor raises an
 `ArgumentError`. An option that GeometricIntegratorsBase 0.8 removed, such as

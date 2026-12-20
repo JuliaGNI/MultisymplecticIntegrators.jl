@@ -83,10 +83,8 @@ element type `T`.
 `start` is the physical time of the slab's bottom, so that a side value is read at `start + h t̂`,
 and it moves with the slab; the datum's two arrays and the side table move with it too.
 
-`work` is laid out in three parts:
+`work` is laid out in two parts:
 
-  - `6D + 6D · nf` entries, with `nf` the free rows, that no transform reads or writes (K184 in
-    `KNOWN_ISSUES.md`);
   - the space nodes of the datum, one per row of `bottom_u`;
   - the traces of the basis of a coefficient ansatz at the three boundary parts: the space
     functions at the two ends of `xspan`, `2 · Nx` entries, and the time functions at the slab's
@@ -121,36 +119,28 @@ end
 # The coupling fixes no row of the coefficient array.
 bottom_datum(::HardConstraintLiftingData) = nothing
 
-# The number of entries the block's scratch holds behind its unused leading entries: the datum's
-# nodes, and, for a coefficient ansatz, the traces of its basis at the three boundary parts.
+# The number of entries the block's scratch holds: the datum's nodes, and the traces of the
+# coefficient ansatz's basis at the three boundary parts.
 function lifting_tail_count(ansatz::TensorBSplineAnsatz, nx::Integer)
     return nx + 2 * nspace_functions(ansatz) + ntime_functions(ansatz)
 end
 
-# The nodes of the datum, and, for a coefficient ansatz, the traces of its basis at the three
-# boundary parts — everything the transform reads. They lie in the block's scratch from `offset`,
-# behind its unused leading entries.
-function lifting_nodes!(data, ansatz::SpaceTimeAnsatz, offset::Integer,
-        ::Type{ST}) where {ST}
+# The nodes of the datum, at the start of the block's scratch.
+function lifting_nodes!(data, ansatz::SpaceTimeAnsatz, ::Type{ST}) where {ST}
     for (i, node) in enumerate(lifting_space_nodes(ansatz))
-        data.work[offset + i] = convert(ST, node)
+        data.work[i] = convert(ST, node)
     end
     return nothing
 end
 
-function lifting_tables!(data, ansatz::SpaceTimeAnsatz, offset::Integer,
-        ::Type{ST}) where {ST}
-    lifting_nodes!(data, ansatz, offset, ST)
-    return nothing
-end
-
-function lifting_tables!(data, ansatz::TensorBSplineAnsatz{T}, offset::Integer,
-        ::Type{ST}) where {T, ST}
-    lifting_nodes!(data, ansatz, offset, ST)
+# The nodes of the datum, and behind them the traces of the coefficient ansatz's basis at the three
+# boundary parts — everything the transform reads.
+function lifting_tables!(data, ansatz::TensorBSplineAnsatz{T}, ::Type{ST}) where {T, ST}
+    lifting_nodes!(data, ansatz, ST)
     tb, xb = bases(basis(ansatz))
     nt, nb = nbasis(tb), nbasis(xb)
     xa, xb_end = xspan(ansatz)
-    o = offset + length(lifting_space_nodes(ansatz))
+    o = length(lifting_space_nodes(ansatz))
     for j in 1:nb
         data.work[o + j] = evaluate(xb, j, convert(T, xa))
         data.work[o + nb + j] = evaluate(xb, j, convert(T, xb_end))
@@ -223,7 +213,6 @@ end
 function lifting_reduction_sizes(a::TensorBSplineAnsatz, nx::Integer, D::Integer)
     (ntime_functions(a), nx, D)
 end
-lifting_reduction_sizes(::SpaceTimeAnsatz, ::Integer, ::Integer) = (0, 0, 0)
 
 """
     coupling_data(c::HardConstraintLifting, ansatz, problem::LagrangianPDEProblem{T}, ST)
@@ -246,17 +235,15 @@ function coupling_data(c::HardConstraintLifting, ansatz::SpaceTimeAnsatz,
     ST === T && lifting_corner_check(problem)
     nx = length(lifting_space_nodes(ansatz))
     D = components(problem)
-    nf = free_rows(c, ansatz)
-    tables = 6D + 6D * nf
     nt_r, nx_r, D_r = lifting_reduction_sizes(ansatz, nx, D)
     data = HardConstraintLiftingData{ST, T, typeof(c)}(
         c, convert(ST, timespan(problem)[1]),
         zeros(ST, nx, D), zeros(ST, nx, D),
-        zeros(ST, tables + lifting_tail_count(ansatz, nx)),
+        zeros(ST, lifting_tail_count(ansatz, nx)),
         zeros(ST, nt_r, D_r), zeros(ST, nt_r, D_r), zeros(ST, D_r), zeros(ST, D_r),
         zeros(ST, nx_r, D_r), zeros(ST, nx_r, D_r),
         SideTable{T}(lifting_time_nodes(ansatz), D))
-    lifting_tables!(data, ansatz, tables, ST)
+    lifting_tables!(data, ansatz, ST)
     tabulate_sides!(data.sides, problem, timespan(problem)[1])
     return data
 end
@@ -485,9 +472,8 @@ function transform_field!(
     nn = size(data.bottom_u, 1)
     # the datum's nodes, and behind them the basis traces at the three boundary parts, both of which
     # the integrator tabulated once
-    o = 6D + 6D * nt
-    nodes = view(work, (o + 1):(o + nn))
-    o += nn
+    nodes = view(work, 1:nn)
+    o = nn
     ψa = view(work, (o + 1):(o + nb))
     ψb = view(work, (o + nb + 1):(o + 2nb))
     o += 2nb

@@ -42,31 +42,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-10-28; one issue with K21
 
-### K50 · No live-branch variant of the fixed-boundary network converges, and its `:last_layer` affine control has no solution under `FitTo(Predictor())`.
-
-- location: `src/couplings/fixed_boundary.jl`, `src/core/levenberg_marquardt.jl`,
-  `scripts/experiments.jl`
-- evidence: the family's live branch is `FitTo(Predictor())` with Levenberg–Marquardt, in both
-  bubble forms and with and without the projected solve, and the matrix's thirty rows for it are
-  built by `scripts/experiments.jl` without being run. A two-step run at `max_iterations = 3` on
-  `Wave` at `h = 0.05`, `Sx = 8`, `St = 10`, `ncells = 20` and `nq = (6, 4)` fails the convergence
-  rule at both steps in all four combinations, at final residuals of `9.26e-4` and `1.78e-4` (joint,
-  `:abg`), `0.200` and `4.60e-3` (projected, `:abg`), `1.03e-4` and `1.03e-4` (joint, `:tsr`) and
-  `0.234` and `4.14e-3` (projected, `:tsr`), from initial residuals of `6.82e-3` (`:abg`) and
-  `6.83e-3` (`:tsr`) at the first step, and `0.0766`, `0.335`, `5.74e-3` and `0.335` at the second;
-  while the dead branch — `Continuation()` with `Newton()` on a pivoted QR cut at `1e-12` —
-  converges 20 of 20 steps at a worst ratio of `2.96e-10` and an error of `6.6156e-4` at `t = 1`.
-  The affine control under this guess has no solution at all: `FitTo(Predictor())` moves level 1's
-  hidden layer away from level 0's by `35.7` on a quadratic entry, and the Jacobian keeps four null
-  directions at `D = 1` and two at `D = 2` in the `c₁` columns and `c₀` rows, so that entry leaves
-  `0.302` of `r₀` unreachable by any step — an LU solve leaves `1.8e-2`. The family's own affine
-  control is therefore `Continuation()`, which holds the spatial hidden layer at `φ₀`'s fit. The
-  non-convergence is a measured result of the method and not a defect of its solve: the matrix
-  compares it, a row's `converged` is recorded and never asserted, and a fix would be a different
-  solve rather than a different tolerance.
-- kind: defect
-- found: 2026-11-09
-
 ### K51 · `integrate!` applies a method's initial guess twice, so a guess that reads state it writes starts the step from its own output.
 
 - location: `src/core/integrate.jl` `solve!(init(solution, integrator, 1, ntime(solution)`,
@@ -78,10 +53,10 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   and target read the block's parameter vector measures its own first output on the second
   application. Measured on `Wave` over two steps, step 2's datum `φ₀` differs from step 1's solved
   `φ₁` by `5.90` at `Sx = St = 4` and by `0.427` at `Sx = 8`, `St = 10`, and by `0` through
-  `integrate_step!` alone. The double call is the base's; the family keeps its datum, its momentum
-  and its top velocity in the copies `coupling_update!` writes (`phi_next`, `p_next`, `v_top`), and
-  its fits read the level the fit builds, so that a second application of its guess cannot move the
-  level, the momentum or the velocity the next slab reads.
+  `integrate_step!` alone. The double call is the base's; the family keeps its datum and its
+  momentum in the copies `coupling_update!` writes (`phi_next`, `p_next`), so that a second
+  application of its `Continuation()` guess cannot move the level or the momentum the next slab
+  reads.
 - kind: upstream
 - found: 2026-11-09
 
@@ -96,32 +71,31 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `0.746, 5.34e-3, 6.94e-5, 7.24e-7, 5.93e-9, 3.7e-17 … 3.6e-25` under `:abg`. A projected step
   from that guess therefore eliminates, by its inner solve, an `a*(z)` that a perturbation of a
   hidden entry breaks, and its reduced Jacobian is not the derivative of `z ↦ F_o(z, a*(z))`. The
-  testset "FB5 variable projection" takes its measurements from `FitTo(Predictor())`, whose `J_aa`
-  is full rank, and no test asserts a projected solve from `Continuation()`. A `bubble_start`
-  without the pairing would be a different guess for every run of the family, and the guess is what
-  the matrix compares.
+  package builds no projected solve, and no test asserts a projected solve from `Continuation()`.
+  A `bubble_start` without the pairing would be a different guess for every run of the family, and
+  the guess is what the matrix compares.
 - kind: defect
 - found: 2026-11-10
 
 ### K53 · The plateau probe's extended-precision entry cannot run, because the fit of the first datum takes an SVD that GeometricSolvers does not provide at `BigFloat`.
 
-- location: `scripts/experiments.jl` (the `BigFloat` plateau entry); GeometricSolvers 0.1.0's
+- location: `scripts/experiments.jl` (the `BigFloat` plateau entry); GeometricSolvers 0.1.10's
   `SVDFactorization`, which factorises only LAPACK element types, called from
   `src/core/levenberg_marquardt.jl` `function least_squares!(`, reached from
   `src/couplings/fixed_boundary.jl` `function first_datum!(`
 - evidence: `integrate` of a `BigFloat` `Wave` with
-  `FixedBoundaryNetwork(Sx = 4, St = 4, ncells = 3, nq = (6, 4))`, `solver =
-  LevenbergMarquardt()` and `f_reltol = big"1e-30"` raises `MethodError: no method matching
+  `FixedBoundaryNetwork(Sx = 4, St = 4, ncells = 3, nq = (6, 4))`, the family's default solver and
+  `f_reltol = big"1e-30"` raises `MethodError: no method matching
   factorize!!(::GeometricSolvers.DenseSVD{Matrix{BigFloat}, …},
   ::GeometricSolvers.SVDFactorization{Nothing, BigFloat}, ::Matrix{BigFloat})` in
   `least_squares!`, which `first_datum!` calls from `slab_bottom!` before the first slab is solved
-  (Julia 1.13.4, GeometricSolvers 0.1.0, the package's own test environment).
+  (Julia 1.13.5, GeometricSolvers 0.1.10, the package's own test environment).
   `GeometricSolution(problem)` builds at `BigFloat`. The entry names its own `f_reltol =
   big"1e-8"`, because the family measures no tolerance at `BigFloat` and refuses a caller there
   that names none, and `fixed_boundary_solver_keywords` hands the entry's value to the solver, so
-  an integrator that names `LevenbergMarquardt()` builds, as "FB18" builds it, and so does one on
-  the family's default GeometricSolvers `Newton` (FB8). The entry stays in the registry and in the build-only testset "FB18", which builds it and
-  never runs it. GeometricSolvers 0.1.0 defines the dense SVD's `factorize!!` for a
+  an integrator on the family's default GeometricSolvers `Newton` builds, as "FB18" and "FB8" build
+  it. The entry stays in the registry and in the build-only testset "FB18", which builds it and
+  never runs it. GeometricSolvers 0.1.10 defines the dense SVD's `factorize!!` for a
   `StridedMatrix{<:BlasFloat}` only (`src/linear/dense.jl:330`).
 - kind: defect
 - found: 2026-11-10
@@ -267,10 +241,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - evidence: nonlinear `Newton` solves on `TensorBSplineAnsatz`, `CoMovingSplineAnsatz`, and
   `BoxScheme` assemble colored sparse Jacobians (`AutoSparse` + `KnownJacobianSparsityDetector` in
   `src/core/sparsity.jl`), whereas `linear_solver = true` still builds a dense Jacobian via
-  `jacobian_of` and factorises it in a dense `GeometricSolvers.LinearSolver`. The fixed-boundary
-  network's `LevenbergMarquardt` builds a dense `ForwardDiff` Jacobian in place with a preallocated
-  `JacobianConfig` (`src/core/levenberg_marquardt.jl` `function _lm_residual_jacobian(`), which
-  matches its dense ansatz. Sparse assembly and factorisation for `linear_solver = true` on
+  `jacobian_of` and factorises it in a dense `GeometricSolvers.LinearSolver`. Sparse assembly and
+  factorisation for `linear_solver = true` on
   B-spline slabs remain deferred.
 - kind: defect
 - found: 2026-10-31
@@ -307,75 +279,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `f_abstol` would be a change of the rule.
 - kind: defect
 - found: 2026-11-23
-
-### K94 · On the coarse quadrature of `ncells = 3`, the Newton solvers stall at the cap where Levenberg–Marquardt reduces the residual by six orders.
-
-- location: `src/couplings/fixed_boundary.jl`
-  `function default_solver(::SpaceTimeGalerkin{<:FixedBoundaryNetwork})`
-- evidence: `Wave` at `h = 0.05` over two steps, with
-  `FixedBoundaryNetwork(Sx = 8, St = 10, ncells = 3, nq = (6, 4))`, `Continuation()` and the
-  family's default options, in `Float64` (Julia 1.13.4, SimpleSolvers 0.14.4). Under SimpleSolvers'
-  `Newton()` both steps stop at the cap of 300 iterations, in both forms: from `r₀ = [0.4689,
-  0.0544]` to `r = [0.4559, 0.0317]`. Under the default GeometricSolvers `Newton` both steps stop
-  at the cap too, in its own record: from `r₀ = [0.5072, 0.3143]` to `r = [1.01e-3, 2.20e-3]`
-  (`:abg`) and from `r₀ = [0.5072, 0.3035]` to `r = [9.54e-4, 7.23e-3]` (`:tsr`), GeometricSolvers
-  0.1.4. Under `LevenbergMarquardt()` both steps also stop at 300
-  iterations, at `r = [1.18e-7, 1.37e-7]` (`:abg`) and `[6.96e-7, 6.07e-7]` (`:tsr`) from
-  `r₀ = [0.4689, 0.398]`, so their ratios are above `f_reltol = 1e-8` as well. Every measurement behind the
-  default is on `ncells = 20`, and the default's docstring is limited to it. `fixed_ansatz` in
-  `test/helpers/fixed_boundary_setup.jl` builds this quadrature, and FB10, which solves one slab of
-  it, names `LevenbergMarquardt()`.
-- kind: defect
-- found: #91
-
-### K95 · The projected Levenberg–Marquardt solve evaluates the Jacobian of the whole slab at every inner Newton step.
-
-- location: `src/core/levenberg_marquardt.jl` `function lm_problem(` (the `BlockEliminated` problem);
-  GeometricSolvers 0.1.0's `BlockEliminated`, which calls the problem's `J` for the whole system
-- evidence: `LevenbergMarquardt(variable_projection = true)` eliminates the bubble's output block
-  by `BlockEliminated` on the square problem whose `J` is `_lm_residual_jacobian`, the in-place
-  `ForwardDiff` Jacobian of the whole slab residual (`src/core/levenberg_marquardt.jl`
-  `function _lm_residual_jacobian(`). `BlockEliminated` solves the block again at every outer
-  trial and evaluates that Jacobian at every inner Newton step. Its inner stop is the larger of
-  `10 eps ‖F_y⁰‖` and `‖F_o‖² / 2` of the outer residual. Late in a solve the second falls below
-  the first, which a slab residual does not reach, and the inner loop then runs to its cap of 50
-  steps: GeometricSolvers 0.1.0 takes a step that does not lower the inner residual and goes on.
-  Under the profiler, 88 % of a projected run (`Wave`, `:tsr`, `Continuation()`, cap 3, two
-  steps) is in the whole-slab `ForwardDiff` Jacobian, 85 % from the inner Newton loop (profile of
-  2026-11-30, with `J` built by `jacobian_of`). The two projected runs from
-  `Continuation()`, the guess of K52 (`Wave`, `h = 0.05`, two steps, cap 20; Julia 1.13.4, aarch64
-  macOS, one run each), take 7.2 s (`:abg`) and 108.3 s (`:tsr`), where the hand-written solve
-  took 3.0 s and 0.5 s. A copy of the inner loop that stops at the first step that does not lower
-  the inner residual takes 5.4 s and 15.0 s, with the same residuals and solution errors to three
-  digits. The inner `Newton` here truncates its SVD on a rank-deficient block and projects at
-  almost every step, so the stop must apply also after a projection.
-  JuliaGNI/GeometricSolvers.jl#164, released in 0.1.1, starts such a step from the residual at the
-  projected iterate and stops at every step: at its head 23c81f7, the two runs make 1268 and 2176
-  slab Jacobians, against 1323 and 4715 on 0.1.0, in 5.8 s and 32.0 s (load average 6 to 9). The `:tsr`
-  solution errors agree to four digits; the `:abg` step-2 error is 1.82e-4, against 2.40e-4. The
-  compat bound `"0.1"` admits both releases. A Jacobian of
-  the eliminated block alone needs `BlockEliminated` to take one.
-- kind: upstream
-- found: 2026-11-30; a limit of the chosen form: the projected variant is
-  `BlockEliminated(NonlinearProblem(f!, J), projected; …)` with the package's Jacobian as `J`
-
-### K96 · `least_squares!` infers `Any`, because two GeometricSolvers constructors infer a non-concrete type.
-
-- location: `src/core/levenberg_marquardt.jl` `function lm_method(`, `function lm_problem(`;
-  GeometricSolvers 0.1.0's `LevenbergMarquardt(R; …)` and `BlockEliminated(…)`
-- evidence: `LevenbergMarquardt(T; μ₀, …)` with a runtime `μ₀` infers
-  `LevenbergMarquardt{T, Val{_A}}`, because it returns `Val(scaling)` from a runtime `Symbol`, and
-  `BlockEliminated(…)` leaves its `linear_inner` type parameter as `_A`. In a fresh process,
-  `Base.return_types(least_squares!, (Vector{Float64}, typeof(fit!), Int))` gives `Any`. On
-  concrete inputs
-  `GeometricSolvers.solve` infers `iterations::Int32`, and every value is right. The cost is one
-  dynamic dispatch per solve: on a 3×1 fit at a cap of 50 (Julia 1.13.4), 3.4 µs and 4048 B with
-  a typed method against 5.0 µs and 4896 B. The fix is in the two constructors; the change that
-  takes it adds an `@inferred` test on `least_squares!`.
-- kind: upstream
-- found: 2026-12-01; a limit of the chosen form: the change that brings in GeometricSolvers
-  builds `LevenbergMarquardt(T; μ₀, …)` and `BlockEliminated(…)` from the caller's values and
-  leaves GeometricSolvers unchanged
 
 ### K97 · A step that a GeometricSolvers method ends at `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` warns twice.
 
@@ -639,8 +542,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   pair. On `Wave` at
   `h = xstep = 0.05`, `FixedBoundaryNetwork(Sx = 8, St = 10, ncells = 3, nq = (6, 4), D = 1)`,
   `solver(GeometricIntegrator(problem, method; f_reltol = nothing)).options` is, for the default
-  `Newton`, `GeometricSolvers.Newton()`, `GeometricSolvers.Picard()` and `LevenbergMarquardt()`
-  alike (Julia 1.13.5, GeometricIntegratorsBase 0.8.1, GeometricSolvers 0.1.9):
+  `Newton`, `GeometricSolvers.Newton()` and `GeometricSolvers.Picard()` alike (Julia 1.13.5,
+  GeometricIntegratorsBase 0.8.1, GeometricSolvers 0.1.9):
 
   ```
   Float64 f_reltol=nothing: f_abstol=0.0 f_reltol=1.0e-8
@@ -659,8 +562,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `FixedBoundaryNetwork(Sx = 8, St = 10, ncells = 3, nq = (6, 4), D = 1)` and `FixedBoundary()`
   in `Float32`, `integrate(GeometricIntegrator(problem, method; solver = s))` ends with no step
   recorded for `s = GeometricSolvers.Newton()`, whose linear solve is `LUFactorization()`, and for
-  `s = GeometricSolvers.Picard()`; the family's default `Newton`, with the truncated SVD, and
-  `LevenbergMarquardt()` end `Success`. The same on the package at `903f829`, so the failure does
+  `s = GeometricSolvers.Picard()`; the family's default `Newton`, with the truncated SVD, ends
+  `Success`. The same on the package at `903f829`, so the failure does
   not depend on the default tolerances (Julia 1.13.5, GeometricIntegratorsBase 0.8.1,
   GeometricSolvers 0.1.9):
 
@@ -1116,20 +1019,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-14
 
-### K184 · The held-parameter test of the direct linear solve and the leading entries of the lifting's scratch have no user.
-
-- location: `src/core/slab_integrator.jl` `held_parameters(block) = 1:0`
-- evidence: `held_parameters` has one method, the default `1:0` (`julia-methods.jl . held_parameters`
-  lists one definition), so the test `held != c.linear_held` in `integrate_step!` never fires and
-  the cache field `linear_held` is always empty; `has_affine_step` is an alias of
-  `is_linear_in_coefficients`. In `src/couplings/hard_constraint_lifting.jl`
-  `tables = 6D + 6D * nf`, the block's `work` reserves `6D + 6D · nf` leading entries that no
-  method reads or writes, and the fallbacks `lifting_tables!(data, ansatz::SpaceTimeAnsatz, …)` and
-  `lifting_reduction_sizes(::SpaceTimeAnsatz, …)` are unreachable, because `check_coupling` refuses
-  every ansatz other than a `TensorBSplineAnsatz` before the block is built.
-- kind: dead code
-- found: #146
-
 ### K185 · `_kvh_residual!` corrupts its output when `r` and `z1` are overlapping views.
 
 - location: `src/ansatz/rational_chebyshev_kvh.jl`
@@ -1207,26 +1096,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: missing test
 - found: 2026-12-18, the critic (non-blocking)
 
-### K190 · `fit_bubble!` accepts a non-finite sample without throwing `ArgumentError`: it returns zero bubble weights on `NaN` and a non-finite weight on `Inf`.
-
-- location: `src/couplings/fixed_boundary.jl` `function fit_bubble!(`
-- evidence: when `sample` contains `NaN`, every correlation `c_id = abs(f.correlations[i, d])` is
-  `NaN`, so `c_id > best` is `false`, the greedy loop breaks on `iszero(best)` with `taken = 0`,
-  and `fit_bubble!` zeroes the bubble weights instead of throwing `ArgumentError`. When `sample`
-  is filled with `T(Inf)`, the loop takes one atom and writes a non-finite weight. On
-  `Wave.problem` (`xspan = (0, 1)`, `ncells = 4`, `Sx = St = 4`) with
-  `BubbleGreedy(nα = 3, nβ = 3, nγ = 3)`, in `Float64` and `Float32`, Julia 1.13.5:
-
-  | sample | this branch | `main` at `fcf71c7` |
-  |:--|:--|:--|
-  | `fill(T(NaN), qt, qx, 1)` | `n_taken = 0`, bubble weights `[0, 0, 0, 0]` | the same |
-  | `fill(T(Inf), qt, qx, 1)` | `n_taken = 1`, bubble weights `[-Inf, 0, 0, 0]` | `n_taken = 1`, bubble weights `[NaN, 0, 0, 0]` |
-
-  The residual is non-finite in all four runs. The refusal of a non-finite sample is missing on
-  `main` too; only the value of the weight on `Inf` differs.
-- kind: defect
-- found: #150
-
 ### K195 · `Sparspak 0.3.15` returns `NaN` on unsymmetric and saddle-point `Float32` and `BigFloat` sparse linear systems.
 
 - location: `src/core/slab_integrator.jl` `function with_sparse_solver(`,
@@ -1282,3 +1151,25 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   not the round-off of the error norm: in the RK4 testset that floor is far above round-off.
 - kind: missing test
 - found: #153
+
+### K200 · The allocation bound of the periodic guess in `test/ansatz/nested_symbolic.jl` fails on Windows.
+
+- location: `test/ansatz/nested_symbolic.jl` `@test guess_alloc(x_g, nothing, ps_g, int_g) ≤`
+- evidence: the test asserts that the guess allocates at most 32 bytes more than one residual
+  evaluation, `guess_alloc(…) ≤ res_alloc(…) + 32`. The job "Julia 1 - windows-latest" failed
+  this assertion as `15781 ≤ 15765` in CI run 50333362029 on `main` and in CI run 50523547387 on a
+  branch that does not touch the file: the difference is 48 bytes. Windows quantises allocation
+  figures by 16 bytes, and the tolerance of 32 bytes is not derived from the two figures.
+- kind: found late
+- found: 2026-12-19
+
+### K201 · FB16 asserts the warnings of step 2 after a failed step 1.
+
+- location: `test/couplings/fixed_boundary_steps.jl` `@testset "FB16 a failed step is carried and its record kept"`
+- evidence: the testset runs two steps of the fixed-boundary network at `max_iterations = 1` and
+  asserts with `@test_logs` that step 2 warns `GeometricSolvers returned MAXITERS at timestep n=2`.
+  Step 2 starts from the state that the failed step 1 leaves, and a state after a failed Newton
+  solve can differ across runners. The status of step 2 is not injected through a seam of the
+  integration loop. The assertion holds at a cap of one iteration in every run so far.
+- kind: found late
+- found: 2026-12-19

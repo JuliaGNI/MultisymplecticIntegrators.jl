@@ -591,20 +591,18 @@ end
         @test_throws r"^MethodError: no method matching GeometricSolvers\.Options\(.*\bnot_an_option::" GeometricIntegrator(
             prob, m_lin; solver = newton, not_an_option = 1)
 
-        # Levenberg–Marquardt holds its solver in the direct mode too
-        int_lm = GeometricIntegrator(prob, m_lin; solver = LevenbergMarquardt())
+        # a Newton under the Levenberg–Marquardt globalization holds its solver in the direct mode
+        # too
+        lm = GeometricSolvers.Newton(;
+            globalization = GeometricSolvers.LevenbergMarquardt(T))
+        int_lm = GeometricIntegrator(prob, m_lin; solver = lm)
         @test solver(int_lm) isa GeometricSolvers.NonlinearSolver
         @test solver(int_lm).method.globalization isa GeometricSolvers.LevenbergMarquardt
         @test integrate(int_lm).stats.converged == [true, true]
-        # and refuses the projected variant on an ansatz that names no block, in both modes
-        for m in (m_lin, m_nl)
-            @test_throws r"^ArgumentError: variable_projection = true needs a method whose ansatz names the block it eliminates; SpaceTimeGalerkin names none$" GeometricIntegrator(
-                prob, m; solver = LevenbergMarquardt(variable_projection = true))
-        end
 
         # an option that GeometricIntegratorsBase 0.8 removed is refused in both modes, by every
         # method
-        for s in (newton, LevenbergMarquardt(), GeometricSolvers.Picard()),
+        for s in (newton, lm, GeometricSolvers.Picard()),
             k in (:linesearch, :jacobian), m in (m_lin, m_nl)
             @test_throws Regex("^ArgumentError: $(k) is a \\w+ option, removed in GeometricIntegratorsBase 0\\.8") GeometricIntegrator(
                 prob, m; solver = s, (k => missing,)...)

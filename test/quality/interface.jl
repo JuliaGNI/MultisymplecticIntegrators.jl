@@ -2,8 +2,6 @@
 # the package: `interface_violations` lists no entry for any of them. Every method of
 # `QUALITY_METHODS` at `T = Float64` and `D = 1`, the direct linear solve, and `T()` of each owned
 # type that has a constructor of no argument. The methods are built and never run.
-# `LevenbergMarquardt` is a `GeometricSolvers.NonlinearMethod`, not an `AbstractMethod`, and has no
-# entry.
 
 using MultisymplecticIntegrators
 using GeometricBase: AbstractMethod, interface_violations

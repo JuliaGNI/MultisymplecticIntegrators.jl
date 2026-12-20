@@ -238,13 +238,13 @@ solve (`linear_solver = true`) on an ansatz whose step is not affine in its unkn
 that is not linear, and what the ansatz's [`check_ansatz`](@ref) and the coupling's
 [`check_coupling`](@ref) refuse.
 
-The direct linear solve is offered to an ansatz whose step is affine in its unknowns, which
-[`has_affine_step`](@ref) reports.
+The direct linear solve is offered to an ansatz whose step is affine in its unknowns: an ansatz
+linear in its coefficients, which `is_linear_in_coefficients` reports.
 """
 function check_method(problem::LagrangianPDEProblem, method::SpaceTimeGalerkin)
     a = ansatz(method)
     if method.linear_solver
-        has_affine_step(a) ||
+        is_linear_in_coefficients(a) ||
             throw(ArgumentError("linear_solver = true needs an ansatz whose step is affine in its " *
                                 "unknowns; $(nameof(typeof(a))) is not"))
         is_linear_density(problem.density) ||
@@ -402,23 +402,6 @@ leaves its hidden layers in the block, which the block of another element type d
 copy_ansatz_data!(cache_data, data) = nothing
 
 """
-    has_affine_step(ansatz)
-
-Whether the ansatz's step is affine in its unknowns, which the direct linear solve
-(`linear_solver = true`) needs. An ansatz linear in its coefficients has one.
-"""
-has_affine_step(a) = is_linear_in_coefficients(a)
-
-"""
-    held_parameters(block)
-
-The parameters the block's step holds fixed: the ones it reads and never frees, on which the step's
-Jacobian therefore depends. An ansatz whose every unknown is a row of the solver's vector holds
-none, and the default is the empty range.
-"""
-held_parameters(block) = 1:0
-
-"""
     bottom_datum(data)
 
 The bottom row of the coefficient array that the coupling fixes, of size `(Nx, D)`, or `nothing`
@@ -533,7 +516,6 @@ mutable struct SpaceTimeGalerkinCache{ST, AD, CD <: CouplingData, LS} <: Integra
     converged::Vector{Bool}
     steps::Int
     factorisations::Int
-    linear_held::Vector{ST}
     linear_rhs::Vector{ST}
     linear_zero::Vector{ST}
     residual_scratch::Vector{ST}
@@ -562,7 +544,6 @@ function Cache{ST}(problem::LagrangianPDEProblem,
     D = components(problem)
     nfree = total_free_coefficients(method, problem)
     nlin = method.linear_solver ? nfree : 0
-    nheld = method.linear_solver ? length(held_parameters(slab)) : 0
     nscratch = ST === datatype(problem) ? nfree : 0
     LS = linear_solver_type(a, problem, ST)
     return SpaceTimeGalerkinCache{ST, typeof(slab),
@@ -584,7 +565,6 @@ function Cache{ST}(problem::LagrangianPDEProblem,
         Bool[],
         0,
         0,
-        zeros(ST, nheld),
         zeros(ST, nlin),
         zeros(ST, nlin),
         zeros(ST, nscratch),
@@ -916,8 +896,7 @@ end
 
 The norm of a step's residual at its guess `x`, evaluated before the solve, because the solver's
 status reports the residual norm at the iterate it returns and none at the guess: the residual is
-evaluated once at `x`, and its Euclidean norm `‖F(x)‖₂` returned. [`step_residual`](@ref) calls it
-at the iterate of a solve that eliminates a block.
+evaluated once at `x`, and its Euclidean norm `‖F(x)‖₂` returned.
 """
 function guess_residual(x, sol, params, int)
     b = _residual_scratch(cache(int), x)
@@ -929,18 +908,10 @@ end
     step_residual(prob, status, x, sol, params, int)
 
 The norm `‖F(x)‖₂` of the whole system's residual at the iterate `x` that a solve of the problem
-`prob` returns with `status`. Where `prob` is the whole system, that norm is the status's `fnorm`.
-A `GeometricSolvers.BlockEliminated`, the problem of `LevenbergMarquardt(variable_projection =
-true)`, reports in `fnorm` the norm of its outer equations alone, so for it the residual is
-evaluated once at `x`.
+`prob` returns with `status`: the status's `fnorm`, because `prob` is the whole system.
 """
 function step_residual(prob, status::GeometricSolvers.SolverStatus, x, sol, params, int)
     return status.fnorm
-end
-
-function step_residual(::GeometricSolvers.BlockEliminated, ::GeometricSolvers.SolverStatus,
-        x, sol, params, int)
-    return guess_residual(x, sol, params, int)
 end
 
 """
@@ -1048,14 +1019,12 @@ function integrate_step!(sol, history, params,
     r₀, β = step_residual_and_bound(x, sol, params, int)
     if m.linear_solver
         options = solver(int).options
-        held = held_parameters(c.ansatz)
-        if c.factorisations == 0 || held != c.linear_held
+        if c.factorisations == 0
             J = jacobian_of((b, z) -> residual!(b, z, sol, params, int), c.linear_zero,
                 length(c.linear_zero))
             c.linear_solver = factorise_held(
                 c.linear_solver, J, direct_method(ansatz(m), eltype(x)))
             c.factorisations += 1
-            copyto!(c.linear_held, held)
         end
         residual!(c.linear_rhs, c.linear_zero, sol, params, int)
         fill!(x, zero(eltype(x)))
