@@ -323,15 +323,24 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - found: 2026-12-04; a limit of the chosen form: the direct step's Jacobian comes from `jacobian_of`
   by the decision of the direct mode's port to GeometricSolvers
 
-### K104 · A Newton step at `BigFloat` on the default of the fixed-boundary slab throws, because GeometricSolvers' dense SVD takes only LAPACK element types.
+### K104 · A Newton step at `BigFloat` on the default of the fixed-boundary, the co-moving spline and the warped spline slab throws, because GeometricSolvers' dense SVD takes only LAPACK element types.
 
 - location: `src/couplings/fixed_boundary.jl`
-  `function default_solver(::SpaceTimeGalerkin{<:FixedBoundaryNetwork})`; GeometricSolvers' dense
+  `function default_solver(::SpaceTimeGalerkin{<:FixedBoundaryNetwork})`,
+  `src/ansatz/comoving_spline.jl`
+  `function default_solver(::SpaceTimeGalerkin{<:CoMovingSplineAnsatz})`,
+  `src/ansatz/warped_spline.jl`
+  `function default_solver(::SpaceTimeGalerkin{<:WarpedSplineAnsatz})`; GeometricSolvers' dense
   SVD
 - evidence: on `Wave.problem(T = BigFloat, timestep = 0.05)` over one step, the default builds
   for every family. A fixed-boundary slab (`Sx = St = 4`, `ncells = 3`, `xstep = 0.05`,
   `f_reltol = big"1e-30"`) throws `MethodError: no method matching
-  factorize!!(::GeometricSolvers.DenseSVD{Matrix{BigFloat}, …}` at the first step. The B-spline
+  factorize!!(::GeometricSolvers.DenseSVD{Matrix{BigFloat}, …}` at the first step. A co-moving
+  spline slab (`degree = 2`, `ncells = (1, 4)`) and a warped spline slab (`degree = (1, 3)`,
+  `ncells = (1, 4)`), each on `xspan = (0, 1)` with `CoefficientRestriction()` and
+  `xstep = 0.25`, build with `SVDFactorization{Nothing, BigFloat}` and throw the same
+  `MethodError` at the first step (Julia 1.13.5, GeometricSolvers 0.1.10,
+  GeometricIntegratorsBase 0.8.4). The B-spline
   slab (`degree = 2`, `ncells = (2, 4)`, `n = 3`, `x_boundary = Dirichlet()`,
   `CoefficientRestriction()`, `xstep = 0.25`) and the box scheme converge on the default in one
   iteration, and on SimpleSolvers' `Newton()` in two (Julia 1.13.4, GeometricSolvers 0.1.5,

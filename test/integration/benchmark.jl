@@ -601,12 +601,13 @@ Base.include(FamilyDriver, joinpath(@__DIR__, "..", "..", "scripts", "run_family
     end
 
     @testset "the one driver archives the entry" begin
-        # `run_family.jl` runs the run-only family's default entry and archives it under the
-        # directory it is given, with the keys of the solution schema and the stem it added.
+        # `run_family.jl` runs the run-only family's default entry, its smallest, and archives it
+        # under the directory it is given, with the keys of the solution schema and the stem it
+        # added. The stem is the literal one, so a wrong default entry fails here.
         directory = mktempdir()
         try
             @test FamilyDriver.main(["spline", "--runs-dir", directory]) == 0
-            stem = FamilyDriver.default_entry(:spline).stem
+            stem = "wave-spline-h0.2"
             path = joinpath(directory, stem * ".jld2")
             @test isfile(path)
             data = load(path)

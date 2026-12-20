@@ -45,7 +45,8 @@ keeping.
   tested on a `CoMovingSplineAnsatz`; the registry check of a run-only family reads `:spline`; and
   the run of `scripts/run_family.jl` that archives a family's default entry, in
   `test/integration/benchmark.jl`, runs `:spline`. `KNOWN_ISSUES.md` loses K99 and K109, and K83
-  and K104 lose their symbolic clauses.
+  and K104 lose their symbolic clauses; K104 now also names the co-moving and the warped spline
+  slab, whose default solver throws the same `MethodError` at `BigFloat`.
 
 - **The live branch of `FixedBoundaryNetwork` and the package's own Levenberg–Marquardt solver
   are removed: `BubbleGreedy`, `Predictor`, `bubble_atoms` and `LevenbergMarquardt` are no longer
