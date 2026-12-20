@@ -86,8 +86,7 @@ end
     default_tolerances(method, problem)
 
 The `(f_abstol, f_reltol)` that the solver of `method` on `problem` holds when the caller names
-neither: those of [`default_options`](@ref). A family whose defaults hand a tolerance on as
-`nothing`, for its `initsolver` to resolve, overrides this method with the resolved value.
+neither: those of [`default_options`](@ref).
 """
 function default_tolerances(method::SpaceTimeMethod, problem::GeometricProblem)
     defaults = default_options(method, problem)

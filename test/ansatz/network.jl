@@ -121,6 +121,20 @@ end
         @test_throws r"^ArgumentError: the initial data of a FixedBoundaryNetwork must be finite" integrate(
             problem, method)
     end
+    # and so is boundary data that holds one at the initial time
+    for T in (Float32, Float64), bad in (T(NaN), T(Inf))
+
+        wave = fb_problem(:wave, T)
+        bcs = (t, p) -> (b = wave.bcs_function(t, p);
+            (left = (u = b.left.u .+ bad, v = b.left.v, w = b.left.w), right = b.right))
+        problem = M.LagrangianPDEProblem(wave.density; D = wave.D,
+            ics_function = wave.ics_function, bcs_function = bcs, solutions = wave.solutions,
+            timespan = wave.timespan, timestep = wave.timestep, xspan = wave.xspan,
+            xstep = wave.xstep, params = wave.params, forcing = wave.forcing)
+        method = SpaceTimeGalerkin(fb_network(problem), FixedBoundary())
+        @test_throws r"^ArgumentError: the boundary data of a FixedBoundaryNetwork must be finite" integrate(
+            problem, method)
+    end
     # a problem of another element type, span or component count
     problem = fb_problem(:wave, Float64)
     @test_throws r"^ArgumentError: the ansatz element type Float32 does not match the problem's Float64" GeometricIntegrator(

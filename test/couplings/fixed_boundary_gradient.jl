@@ -65,18 +65,25 @@ end
     # derivatives in `η` and `τc`: the entries of the Hessian of `c σ(η (τ − τc))` in `(c, η, τc)`
     # and of its slope. Each is a product of `σ`, `σ'` or `σ''` and the parameters, rounded a few
     # times: `16 eps` of its scale.
+    # `σ` is the closed form of the activation's name, not the network's function, and its
+    # `σ'(0)` and `σ''(0)` are those that AbstractNeuralNetworks 0.11 gives.
     T = Float64
     problem = fb_problem(:wave, T)
+    derivatives_at_zero = Dict(:silu => (0.5, 0.5), :swish => (0.5, 1.0),
+        :mish => (0.6, 0.64), :snake => (1.0, 1.6), :rational => (1.0, 1.0),
+        :tanh => (1.0, 0.0))
     for activation in M.FIXED_BOUNDARY_ACTIVATIONS
         a = fb_network(problem; St = 1, activation = activation)
-        σ = a.σ
+        σ = oracle_activation(activation, T)
         σ1(z) = ForwardDiff.derivative(σ, z)
         σ2(z) = ForwardDiff.derivative(σ1, z)
+        d1, d2 = derivatives_at_zero[activation]
+        @test abs(σ1(0.0) - d1) ≤ 16 * eps(T) && abs(σ2(0.0) - d2) ≤ 16 * eps(T)
         # the second derivative at the two zeros agrees, and so do the values of the package's own
         for z in (0.0, -0.0)
-            v, s, c = M.unit_derivatives(σ, z)
+            v, s, c = M.unit_derivatives(a.σ, z)
             @test !isnan(v) && !isnan(s) && !isnan(c)
-            @test (v, s, c) == M.unit_derivatives(σ, -z)
+            @test (v, s, c) == M.unit_derivatives(a.σ, -z)
             @test abs(c - σ2(0.0)) ≤ 16 * eps(T) * max(1, abs(σ2(0.0)))
             @test abs(s - σ1(0.0)) ≤ 16 * eps(T) * max(1, abs(σ1(0.0)))
         end

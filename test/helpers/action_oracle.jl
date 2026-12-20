@@ -583,19 +583,41 @@ with `u_d = ℓ_d + Σ_j c_{j,d}(τ) Φ_j`, `c(τ) = (1 − τ) q₀ + τ q₁ +
 oracle computes itself by the Golub–Welsch eigenvalues in `Float64` and rounds, and the seeds
 `η⁰_k = 1.2 + 0.7 (k − 1)`, `τ⁰_{c,k} = 0.22 + 0.56 (k − 1) / St`. `μ` is `mu_anchor · max(1, m₀)`
 with `m₀` the mean square of the problem's initial datum on the basis' space rule. `σ` is the
-network's activation, whose derivative the oracle takes with ForwardDiff.
+closed form of the network's `activation`, [`oracle_activation`](@ref), not the network's own
+function; the oracle takes its derivative with ForwardDiff.
 """
-struct FixedBoundaryOracle{T, P, A}
+struct FixedBoundaryOracle{T, P, A, F}
     problem::P
     ansatz::A
+    σ::F
     h::T
     μ::T
     tnode::Vector{T}
     tweight::Vector{T}
 end
 
+"""
+    oracle_activation(activation, T)
+
+The activation of the name `activation` in the closed form that AbstractNeuralNetworks documents:
+SiLU `x / (1 + e^{-x})`, Swish `x / (1 + e^{-2x})` (`β = 2`), Mish `x tanh(log(1 + eˣ))`, Snake
+`x + (4/5) sin²x` (`α = 4/5` in `T`), Rational `(x + x²/2 + x³/4) / (1 + x²/2)` and `tanh`.
+AbstractNeuralNetworks evaluates SiLU, Swish and Rational in other, overflow-free forms, which
+agree with these to round-off on the moderate arguments of the tests.
+"""
+function oracle_activation(activation::Symbol, ::Type{T}) where {T}
+    activation === :silu && return x -> x / (1 + exp(-x))
+    activation === :swish && return x -> x / (1 + exp(-2x))
+    activation === :mish && return x -> x * tanh(log1p(exp(x)))
+    activation === :snake && return x -> x + T(4 // 5) * sin(x)^2
+    activation === :rational && return x -> (x + x^2 / 2 + x^3 / 4) / (1 + x^2 / 2)
+    activation === :tanh && return tanh
+    throw(ArgumentError("the oracle has no closed form of the activation $(repr(activation))"))
+end
+
 function FixedBoundaryOracle(problem::LagrangianPDEProblem, a::FixedBoundaryNetwork)
     T = eltype(timespan(problem))
+    σ = oracle_activation(a.activation, T)
     nt = max(6, 2 * a.St + 2)
     β = [k / sqrt(4k^2 - 1) for k in 1:(nt - 1)]
     E = eigen(SymTridiagonal(zeros(nt), β))
@@ -603,7 +625,7 @@ function FixedBoundaryOracle(problem::LagrangianPDEProblem, a::FixedBoundaryNetw
     xa, xb = MultisymplecticIntegrators.xspan(a)
     m₀ = sum(a.weights .* sum(abs2, u₀; dims = 2)[:, 1]) / (xb - xa)
     μ = T(a.mu_anchor) * max(one(T), T(m₀))
-    return FixedBoundaryOracle{T, typeof(problem), typeof(a)}(problem, a,
+    return FixedBoundaryOracle{T, typeof(problem), typeof(a), typeof(σ)}(problem, a, σ,
         T(timestep(problem)), μ, T.((E.values .+ 1) ./ 2), T.(E.vectors[1, :] .^ 2))
 end
 
@@ -636,8 +658,8 @@ function fixed_boundary_action(o::FixedBoundaryOracle{T}, start, z::AbstractVect
     p = parameters(o.problem)
     action = zero(R)
     for (q, τ) in enumerate(o.tnode)
-        ψ = [a.σ(η[k] * (τ - τc[k])) for k in 1:St]
-        ψτ = [ForwardDiff.derivative(a.σ, η[k] * (τ - τc[k])) * η[k] for k in 1:St]
+        ψ = [o.σ(η[k] * (τ - τc[k])) for k in 1:St]
+        ψτ = [ForwardDiff.derivative(o.σ, η[k] * (τ - τc[k])) * η[k] for k in 1:St]
         B = a1 .+ a2 .* (2τ - 1) .+ cnl * ψ
         dB = 2 .* a2 .+ cnl * ψτ
         c = (1 - τ) .* q0 .+ τ .* q1 .+ τ * (1 - τ) .* B

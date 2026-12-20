@@ -75,7 +75,8 @@ end
 
 The negative control (b): the slabs of `a` on `problem` solved in the test from the gradient of
 [`fixed_boundary_action`](@ref) with the prefix `a₁ = a₂ = 0` held, by Newton's method on its
-Hessian, from the guess of the network. Returns the datum and the `(q, p)` of each step.
+Hessian, from the guess of the network, for at most 40 iterations. Returns the datum and, for each
+step, its `(q, p)` and whether its residual reached `100 eps(T)` times the gradient's largest entry.
 """
 function no_prefix_run(problem, a)
     T = eltype(timespan(problem))
@@ -93,16 +94,18 @@ function no_prefix_run(problem, a)
         start = timespan(problem)[1] + (n - 1) * h
         z = vcat(q, q .+ h .* p ./ fb_ckin(problem), zeros(T, (2 + St) * N), a.η0, a.τc0)
         S(y) = fixed_boundary_action(o, start, y)
+        converged = false
         for _ in 1:40
             g = ForwardDiff.gradient(S, z)
             r = vcat(g[1:N] .+ p, g[(4N + 1):end])
-            norm(r, Inf) ≤ 100 * eps(T) * max(1, norm(g, Inf)) && break
+            converged = norm(r, Inf) ≤ 100 * eps(T) * max(1, norm(g, Inf))
+            converged && break
             H = ForwardDiff.hessian(S, z)
             z[free] .-= H[rows, free] \ r
         end
         g = ForwardDiff.gradient(S, z)
         q, p = z[(N + 1):(2N)], g[(N + 1):(2N)]
-        push!(steps, (; q = copy(q), p = copy(p)))
+        push!(steps, (; q = copy(q), p = copy(p), converged))
     end
     return (; datum, steps)
 end
@@ -112,7 +115,7 @@ end
 
 The field's derivative in time at the top of a slab of a periodic network, at the nodes of its
 space rule, written out from `c'(1) = q₁ − q₀ − (a₁ + a₂ + Σ_k c^nl_k σ(η_k (1 − τ_{c,k})))` and
-the basis, component after component.
+the basis, component after component, with `σ` the closed form of the network's activation.
 """
 function top_velocity(a, q0, x, h)
     S, D, St = size(a.Φ, 2), a.D, a.St
@@ -120,7 +123,8 @@ function top_velocity(a, q0, x, h)
     q1, a1, a2 = x[1:N], x[(N + 1):(2N)], x[(2N + 1):(3N)]
     cnl = reshape(x[(3N + 1):((3 + St) * N)], N, St)
     η, τc = x[((3 + St) * N + 1):((3 + St) * N + St)], x[((3 + St) * N + St + 1):end]
-    cτ = q1 .- q0 .- (a1 .+ a2 .+ cnl * [a.σ(η[k] * (1 - τc[k])) for k in 1:St])
+    σ = oracle_activation(a.activation, eltype(x))
+    cτ = q1 .- q0 .- (a1 .+ a2 .+ cnl * [σ(η[k] * (1 - τc[k])) for k in 1:St])
     return vcat([a.Φ * cτ[((d - 1) * S + 1):(d * S)] for d in 1:D]...) ./ h
 end
 
@@ -246,6 +250,7 @@ end
         a = fb_network(problem; mu_anchor = 1e-3)
         run = fb_steps(problem, a)
         @test all(s.code == SUCCESS for s in run.steps)
+        @test all(s.converged for s in run.steps)
         J₀ = discrete_charge(problem, a, run.datum.q, run.datum.p)
         # the datum's charge is the charge of the problem's initial data on the space rule, up to
         # the projection on the basis (measured `2.6e-5` relative); a momentum of one component
@@ -309,7 +314,9 @@ end
         # the bound of the Wave run in its precision
         problem = fb_problem(:wave, T)
         a = fb_network(problem)
-        @test energy_drift(problem, a, no_prefix_run(problem, a)) ≥ 1e-3
+        no_prefix = no_prefix_run(problem, a)
+        @test all(s.converged for s in no_prefix.steps)
+        @test energy_drift(problem, a, no_prefix) ≥ 1e-3
         @test energy_drift(problem, a, fb_steps(problem, a)) ≤ (T === Float64 ? 1e-7 : 1e-5)
     end
 end
@@ -343,7 +350,7 @@ end
         run = fb_steps(problem, a)
         off = M.hidden_offset(a)
         for s in run.steps
-            @test s.code == SUCCESS
+            @test s.code == SUCCESS && s.converged
             @test all(iszero, s.x[1:off])
             @test s.x[(off + 1):end] == vcat(a.η0, a.τc0)
         end
@@ -358,7 +365,7 @@ end
         for s in (1e-4, 1e-2, 1e2, 1e4)
             scaled = fb_problem(:wave, T; scale = s)
             run = fb_steps(scaled, a)
-            @test all(step.code == SUCCESS for step in run.steps)
+            @test all(step.code == SUCCESS && step.converged for step in run.steps)
             @test all(step.iterations ≤ 60 for step in run.steps)
             @test energy_drift(scaled, a, run) ≤ 10 * reference
         end

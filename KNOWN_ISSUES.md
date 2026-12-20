@@ -1051,3 +1051,27 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   figures by 16 bytes, and the tolerance of 32 bytes is not derived from the two figures.
 - kind: found late
 - found: 2026-12-19
+
+### K202 · `FixedBoundaryNetwork` does not converge on `Wave` data scaled by `1e8`, beyond the scale rule's measured range `1e-4` to `1e4`.
+
+- location: `src/couplings/fixed_boundary.jl` `data.mu = a.mu_anchor * max(one(T), m₀ / L)`
+- evidence: the Wave case of `test/couplings/fixed_boundary_steps.jl` ("B2 the scale of the
+  data") with its initial and boundary data multiplied by `1e8` ends `MaxIters` after 225
+  iterations in `Float64` and `Stalled` after 152 in `Float32`; the residual stays at its initial
+  value, about `3e7`. The scale rule `μ_eff = μ_anchor max(1, m₀)` is the decided form, and the
+  clause "the scale of the data" measures it on `1e-4` to `1e4` only.
+- kind: found late
+- found: 2026-12-20, the critic of the fixed-boundary network's rebuild, outside the clause "the
+  scale of the data"
+
+### K203 · A Snake unit of `FixedBoundaryNetwork` throws `DomainError` at a non-finite argument, where the other five activations return `NaN`.
+
+- location: `src/ansatz/network.jl` `@inline function unit_derivatives(`
+- evidence: `M.unit_derivatives(M._activation(:snake, Float64), Inf)` throws
+  `DomainError with Inf: sincos(x) is only defined for finite x.`, from `sin` in
+  AbstractNeuralNetworks 0.11.1's `SnakeActivation`; SiLU, Swish, Mish and Rational return a
+  `NaN` in the value or a derivative, and `tanh` returns `(1.0, 0.0, 0.0)`. A solver iterate whose
+  hidden parameter `η` diverges to `±Inf` under `activation = :snake` therefore throws instead of
+  ending the step as failed. No clause's run reaches a non-finite iterate.
+- kind: upstream
+- found: 2026-12-20, the critic of the fixed-boundary network's rebuild
