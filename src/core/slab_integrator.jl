@@ -12,8 +12,8 @@ method is built.
 One step of the integrator solves one slab. The unknown of a [`TensorBSplineAnsatz`](@ref) is its
 coefficient array, `(Nt, Nx)` per component. For the coefficient array, a coupling that fixes the
 bottom row of the time direction supplies it as a datum — the initial condition at the first step
-and the previous slab's top row after it — and the remaining `Nt - 1` rows are determined by the interior
-weak Euler–Lagrange form of the slab, tested against the basis functions that vanish at the top of
+and the previous slab's top row after it — and the remaining `Nt - 1` rows are determined by the
+interior weak Euler–Lagrange form of the slab, tested against the basis functions that vanish at the top of
 the slab. The `v` term of that form leaves one boundary term at the bottom of the slab, the
 momentum flux, which the coupling supplies as well; the top of the slab is free, so its flux is not
 imposed but measured, and handed on as the next slab's bottom flux.
@@ -22,10 +22,9 @@ The unknown count is the coupling's: the free rows of each space function and ea
 the coupling's own unknowns behind them. A [`CoefficientRestriction`](@ref) fixes the bottom row, so
 it leaves `(Nt - 1) * Nx * D` free coefficients; a weak-multiplier coupling imposes the initial
 condition with multipliers of its own, so all `Nt` rows are free and the multipliers follow them.
-A step is a nonlinear system of
-[`total_free_coefficients`](@ref)`(method, problem)` equations, which the [`default_solver`](@ref),
-GeometricSolvers' `Newton` with the dogleg trust region of `GeometricSolvers.DogLeg`, solves with
-an LU as its linear solve for a tensor B-spline ansatz. With
+A step is a nonlinear system of [`total_free_coefficients`](@ref)`(method, problem)` equations,
+which the [`default_solver`](@ref), GeometricSolvers' `Newton` with the dogleg trust region of
+`GeometricSolvers.DogLeg`, solves with an LU as its linear solve for a tensor B-spline ansatz. With
 `linear_solver = true`, for an ansatz whose step is affine in its unknowns and a linear density, one
 linear solve replaces Newton's iterations: the step's equations are the slab's weak-form rows, with
 the Jacobian of the whole system, and a solution is read from zero and then refined once with the

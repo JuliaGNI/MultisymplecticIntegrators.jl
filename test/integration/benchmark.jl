@@ -519,7 +519,7 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
             build = (fixed_boundary_problem, fixed_boundary_method))
         families = (; fixed_boundary_matrix)
         @test allunique(row.entry.stem for row in rows)
-        # Every family's rows of one problem end at one time: every row of these families ends at
+        # The rows of one problem end at one time: every row of the fixed-boundary family ends at
         # `t = 0.2`.
         final_times = Dict{Symbol, Set{Float64}}()
         for (name, family) in pairs(families)

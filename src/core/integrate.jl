@@ -94,9 +94,9 @@ The default solver of every method is GeometricSolvers' `Newton`: with the LU of
 `GeometricSolvers.LUFactorization` as its linear solve for a tensor B-spline ansatz, the box
 scheme, a method of lines and a tangent bubble method, and with the truncated SVD of
 `GeometricSolvers.SVDFactorization` for a fixed-boundary network ansatz, cut at
-[`fixed_boundary_qr_cut`](@ref). It globalises the
-Newton step by the dogleg trust region of `GeometricSolvers.DogLeg`, and for a method of lines and
-a tangent bubble method by the line search of `GeometricSolvers.Backtracking`. A step records the
+[`fixed_boundary_qr_cut`](@ref). It globalises the Newton step by the dogleg trust region of
+`GeometricSolvers.DogLeg`, and for a method of lines and a tangent bubble method by the line search
+of `GeometricSolvers.Backtracking`. A step records the
 solve's `iterations`, its `fnorm` as the residual (see [`step_residual`](@ref)), and the norm of
 the residual at the step's guess as `r₀`. For a slab and the box scheme the residual rule above
 decides convergence, whatever GeometricSolvers' return code; for a method of lines and a tangent

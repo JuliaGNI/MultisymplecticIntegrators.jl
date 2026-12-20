@@ -33,8 +33,8 @@ keeping.
   slab in `test/integration/geometric_solvers.jl`; the step at `SINGULAR` in
   `test/integration/step_outcome.jl` runs on a `CoMovingSplineAnsatz` slab from the zero field,
   whose shift column of the Jacobian is exactly zero; the refusal of `HardConstraintLifting` is
-  tested on a `CoMovingSplineAnsatz`; and the registry check of a run-only family reads `:spline`. `KNOWN_ISSUES.md` loses K99 and K109, and K83 and K104 lose their
-  symbolic clauses.
+  tested on a `CoMovingSplineAnsatz`; and the registry check of a run-only family reads `:spline`.
+  `KNOWN_ISSUES.md` loses K99 and K109, and K83 and K104 lose their symbolic clauses.
 
 - **The live branch of `FixedBoundaryNetwork` and the package's own Levenberg–Marquardt solver
   are removed: `BubbleGreedy`, `Predictor`, `bubble_atoms` and `LevenbergMarquardt` are no longer
