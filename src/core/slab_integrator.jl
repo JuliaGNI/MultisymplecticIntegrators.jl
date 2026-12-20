@@ -13,8 +13,8 @@ One step of the integrator solves one slab. The unknown of a [`TensorBSplineAnsa
 coefficient array, `(Nt, Nx)` per component. For the coefficient array, a coupling that fixes the
 bottom row of the time direction supplies it as a datum — the initial condition at the first step
 and the previous slab's top row after it — and the remaining `Nt - 1` rows are determined by the
-interior weak Euler–Lagrange form of the slab, tested against the basis functions that vanish at the top of
-the slab. The `v` term of that form leaves one boundary term at the bottom of the slab, the
+interior weak Euler–Lagrange form of the slab, tested against the basis functions that vanish at
+the top of the slab. The `v` term of that form leaves one boundary term at the bottom of the slab, the
 momentum flux, which the coupling supplies as well; the top of the slab is free, so its flux is not
 imposed but measured, and handed on as the next slab's bottom flux.
 
@@ -94,8 +94,8 @@ initial_guess(method::SpaceTimeGalerkin) = method.initial_guess
 
 The nonlinear solver of a slab: GeometricSolvers' `Newton`, globalised by the dogleg trust region
 of `GeometricSolvers.DogLeg`, with the LU of `GeometricSolvers.LUFactorization` as its linear solve
-for a tensor B-spline ansatz. The fixed-boundary and the co-moving spline families give it a
-truncated SVD instead.
+for a tensor B-spline ansatz. The fixed-boundary, the co-moving spline and the warped spline
+families give it a truncated SVD instead.
 """
 function default_solver(::SpaceTimeGalerkin)
     return GeometricSolvers.Newton(; linsolve = GeometricSolvers.LUFactorization(),
