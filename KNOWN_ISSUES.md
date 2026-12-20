@@ -125,24 +125,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: dead code
 - found: #59
 
-### K62 · The B-spline slab integrator on the wave equation is stable only up to about `c·h/Δx = 1`.
-
-- location: `src/core/weak_form.jl`
-- evidence: above the bound the high space modes grow by a factor `ρ` per step from round-off. The
-  spectral radius of the one-step map of `Wave` (`c = 0.5`) under `CoefficientRestriction` on
-  `2f916a2`, Julia 1.13.4, is `1` to round-off at every ratio measured up to `c·h/Δx = 1`, and
-  `ρ ≈ 3` at `c·h/Δx = 2` and `3.7` at 16 for degree 1, `1.13` at 2 and `5.7` at 16 for degree 2;
-  bisected at `nx = 40`, the bound is `1.0022` at degree 1 and `0.99988` at degree 2. At degree 1
-  the step is the Newmark scheme with `β = 1/6`, `γ = 1/2`, whose spectral radius equals the
-  measured one to about `1e-14`. Every step converges, so a short run looks right:
-  `test/verification/long_time_energy.jl` runs the three couplings at `c·h/Δx = 0.9` for 80 steps
-  under a largest `L²` error of `1e-2`, and records the largest error of 40 steps at `c·h/Δx = 4`
-  without a bound. The first rung of the self-difference ladder of
-  `test/verification/manufactured.jl`, `h = 0.1` at `nx = 20`, runs at `c·h/Δx = 1`, at the bound.
-  A stable time rule is not part of the package; it is planned as separate work.
-- kind: defect
-- found: 2026-11-14
-
 ### K66 · No forced run has a space span other than `[0, 1]` or a time span that starts away from `t = 0`.
 
 - location: `test/helpers/manufactured.jl:65`

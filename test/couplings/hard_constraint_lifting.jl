@@ -465,4 +465,61 @@ finite_states(x) = all(n -> all(isfinite, x[n]), eachindex(x))
               nothing
         @test any(isnan, b_nan)
     end
+
+    @testset "HardConstraintLifting with default reduced time rule, $T" for T in (
+        Float64, Float32)
+        allocations(f::F, a...) where {F} = (f(a...); @allocated f(a...))
+        xa, xb = zero(T), one(T)
+        h = T(0.05)
+        bc_calls = Ref(0)
+        ga(t) = T(0.5) + T(2) * t
+        gb(t) = T(-0.3) + sin(T(3) * t)
+        td_ics(x, p) = (
+            u = reshape(T[(one(T) - xi) * ga(zero(T)) + xi * gb(zero(T)) for xi in x], :, 1),
+            v = zeros(T, length(x), 1),
+            w = fill(gb(zero(T)) - ga(zero(T)), length(x), 1))
+        td_bcs(t, p) = begin
+            bc_calls[] += 1
+            (left = (u = [ga(t)], v = [T(2)], w = [gb(t) - ga(t)]),
+                right = (u = [gb(t)], v = [T(3) * cos(T(3) * t)], w = [gb(t) - ga(t)]))
+        end
+        td_prob = LagrangianPDEProblem(Wave.density(; params = (c = T(0.5),));
+            D = 1, ics_function = td_ics, bcs_function = td_bcs,
+            timespan = (zero(T), T(0.1)), timestep = h, xspan = (xa, xb), xstep = T(0.2),
+            params = (c = T(0.5),))
+
+        for p in (1, 2), nt_cells in (1, 2)
+
+            ansatz = TensorBSplineAnsatz(degree = p, ncells = (nt_cells, 5), xspan = (
+                xa, xb))
+            # lifting_time_nodes aligns directly with interior time_quadrature_nodes
+            @test M.lifting_time_nodes(ansatz) == M.time_quadrature_nodes(ansatz)
+            @test length(M.lifting_time_nodes(ansatz)) == nt_cells * p
+            @test eltype(M.lifting_time_nodes(ansatz)) === T
+
+            int = GeometricIntegrator(td_prob, SpaceTimeGalerkin(ansatz, HardConstraintLifting()))
+            c = cache(int)
+            @test c.ansatz.tabulation.time.node == M.time_quadrature_nodes(ansatz)
+            @test c.coupling.sides.t == [zero(T); M.time_quadrature_nodes(ansatz); one(T)]
+
+            sol = GeometricSolution(td_prob)
+            ss = solutionstep(int, sol[0])
+            reset!(ss, timesteps(sol)[1])
+            M.slab_bottom!(c, c.coupling, td_prob, ansatz, current(ss))
+            θ = T[2 * rand(Xoshiro(20261221 + p + nt_cells)) - 1
+                  for _ in 1:length(nlsolution(c))]
+            b = zeros(T, length(θ))
+            bc_calls[] = 0
+            M.residual!(b, θ, nothing, parameters(td_prob), int)
+            # SideTable hits every interior time node directly with zero bcs_function fallback calls
+            @test bc_calls[] == 0
+            @test all(isfinite, b)
+            assert_no_upcast(b, T)
+            assert_no_upcast(c.u, T)
+            if Base.JLOptions().check_bounds != 1
+                @test allocations(collect, θ) > 0
+                @test allocations(M.residual!, b, θ, nothing, parameters(td_prob), int) == 0
+            end
+        end
+    end
 end

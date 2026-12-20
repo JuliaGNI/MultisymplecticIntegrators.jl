@@ -16,6 +16,19 @@ keeping.
 
 ### Breaking Changes
 
+- **`TensorBSplineAnsatz` now defaults its interior time quadrature to `n_t = p` Gauss–Legendre
+  nodes per time cell (`degree[1]`), making one-cell B-spline slabs unconditionally stable on the
+  wave equation at degrees 1 and 2 across all three couplings, and closing K62.** Previously the
+  default used `p + 1` time nodes per cell, which gave Newmark `β = 1/6, γ = 1/2` at degree 1 and a
+  `c·h/Δx ≤ 1` stability bound. `quadrature(ansatz)` retains `max(n_t, degree[1] + 1)` time nodes
+  per cell so `SimpleSplines.l2_projection`, `FitTo(..., Projection())`, and the side-face
+  multipliers of `WeakInitialAndBoundaryConditions` stay full-rank, while `HardConstraintLifting`
+  tabulates side data at the interior time nodes. Callers who need legacy full-rank interior parity
+  (such as degree-1 FEM / Newmark `β = 1/6`) can pass `n = (p + 1, p + 1)` explicitly. Invalid `n`
+  inputs (`Bool`, non-integers, wrong-length tuples, and values `< 1`) now throw `ArgumentError`
+  naming `n` before quadrature construction. `CoMovingSplineAnsatz` and `WarpedSplineAnsatz` keep
+  their `p + 1` defaults. `KNOWN_ISSUES.md` loses K62.
+
 - **The live branch of `FixedBoundaryNetwork` and the package's own Levenberg–Marquardt solver
   are removed: `BubbleGreedy`, `Predictor`, `bubble_atoms` and `LevenbergMarquardt` are no longer
   exported or defined.** A fixed-boundary network takes the `Continuation()` guess alone, and

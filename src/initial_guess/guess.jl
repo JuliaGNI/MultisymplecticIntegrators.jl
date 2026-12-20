@@ -72,8 +72,9 @@ evaluate!(sample, target, cache, ansatz, problem, sol)
 ```
 
 filling `sample`, of size `(Qt, Qx, D)`, with the target's value at the quadrature points of the
-slab. The guess reuses `cache.u` as `sample` and allocates only the fitted coefficients once per
-step.
+slab. The guess reuses `cache.u` as `sample` when its time dimension matches the fit's quadrature
+(allocating a full-rank `sample` for `Projection()` under reduced interior time quadrature) and
+allocates the fitted coefficients once per step.
 """
 struct FitTo{T <: SlabTarget, M <: Union{Nothing, SlabFitMethod}} <: SlabInitialGuess
     target::T
@@ -138,16 +139,33 @@ function apply_guess!(c::SpaceTimeGalerkinCache{ST}, guess::FitTo,
     nt = ntime_functions(ansatz)
     nx = nspace_functions(ansatz)
     D = components(problem)
-    sample = c.u
-    fill!(sample, zero(ST))
+    method = fit_method(guess, ansatz)
+    qt_full = nquadrature(boundary_time_tabulation(c.ansatz))
+    if method isa Projection && size(c.u, 1) != qt_full
+        sample = zeros(ST, qt_full, size(c.u, 2), D)
+    else
+        sample = c.u
+        fill!(sample, zero(ST))
+    end
     fit = zeros(ST, nt, nx, D)
     evaluate!(sample, guess.target, c, ansatz, problem, sol)
-    fit!(fit, fit_method(guess, ansatz), ansatz, sample, c)
+    fit!(fit, method, ansatz, sample, c)
     nf = free_rows(coupling(c.coupling), ansatz)
     for d in 1:D, j in 1:nx, a in 1:nf
         c.x[free_index(a, j, d, nf, nx)] = fit[a + nt - nf, j, d]
     end
     return nothing
+end
+
+# Match `sample`'s time row count to the interior or full-rank time tabulation without allocating.
+function _sample_time_tabulation(s::TensorBSplineSlab, sample::AbstractArray{<:Any, 3})
+    qt = size(sample, 1)
+    t_int = s.tabulation.time
+    qt == nquadrature(t_int) && return t_int
+    t_bnd = boundary_time_tabulation(s)
+    qt == nquadrature(t_bnd) && return t_bnd
+    throw(DimensionMismatch(
+        "sample has $qt time rows, expected $(nquadrature(t_int)) or $(nquadrature(t_bnd))"))
 end
 
 # The problem's initial condition at the nodes of the space quadrature, per component.
@@ -196,9 +214,13 @@ function evaluate!(sample::AbstractArray{ST, 3}, ::PreviousSlab,
         end
         deriv[j, d, k + 1] = coefficient
     end
-    t = c.ansatz.tabulation.time
+    t = _sample_time_tabulation(c.ansatz, sample)
     x = c.ansatz.tabulation.space
     qt, qx = nquadrature(t), nquadrature(x)
+    size(sample, 2) == qx || throw(DimensionMismatch(
+        "sample has $(size(sample, 2)) space columns, expected $qx"))
+    size(sample, 3) == D || throw(DimensionMismatch(
+        "sample has $(size(sample, 3)) components, expected $D"))
     # Nested Horner evaluation of Σ_{k=0}^{order} (S_k(r, d) / k!) δ_q^k via
     # y_k = S_k + y_{k+1} * (δ_q / (k + 1)), hoisting S_k(r, d) out of the time loop.
     for k in order:-1:0
@@ -235,8 +257,13 @@ returns a vector gives component `d` its `d`-th entry.
 """
 function target_values!(sample::AbstractArray{ST, 3}, f, tabulation::SlabTabulation,
         ansatz::TensorBSplineAnsatz, problem::LagrangianPDEProblem, sol) where {ST}
-    t = tabulation.time
-    x = tabulation.space
+    return target_values!(
+        sample, f, tabulation.time, tabulation.space, ansatz, problem, sol)
+end
+
+function target_values!(sample::AbstractArray{ST, 3}, f, t::AxisTabulation,
+        x::AxisTabulation, ansatz::TensorBSplineAnsatz,
+        problem::LagrangianPDEProblem, sol) where {ST}
     t0 = slab_start(problem, sol)
     h = timestep(problem)
     for q in 1:nquadrature(t), r in 1:nquadrature(x)
@@ -253,14 +280,17 @@ end
 function evaluate!(sample::AbstractArray{ST, 3}, target::TargetFunction,
         c::SpaceTimeGalerkinCache, ansatz::TensorBSplineAnsatz,
         problem::LagrangianPDEProblem, sol) where {ST}
-    return target_values!(sample, target.f, c.ansatz.tabulation, ansatz, problem, sol)
+    t = _sample_time_tabulation(c.ansatz, sample)
+    return target_values!(
+        sample, target.f, t, c.ansatz.tabulation.space, ansatz, problem, sol)
 end
 
 function evaluate!(sample::AbstractArray{ST, 3}, ::ExactSolution,
         c::SpaceTimeGalerkinCache, ansatz::TensorBSplineAnsatz,
         problem::LagrangianPDEProblem, sol) where {ST}
+    t = _sample_time_tabulation(c.ansatz, sample)
     return target_values!(
-        sample, problem.solutions.u, c.ansatz.tabulation, ansatz, problem, sol)
+        sample, problem.solutions.u, t, c.ansatz.tabulation.space, ansatz, problem, sol)
 end
 
 # A symbolic ansatz has no coefficient array: its slab is the parameter vector, which the first

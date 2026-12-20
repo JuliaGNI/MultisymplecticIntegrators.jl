@@ -618,4 +618,147 @@ end
                 ode, m; keywords...)
         end
     end
+
+    @testset "Default time quadrature and n validation" begin
+        @testset "default n sets interior time order p and keeps quadrature full-rank, $T, p = $p" for T in (
+                Float64, Float32, BigFloat),
+            p in (1, 2)
+
+            a = TensorBSplineAnsatz(degree = p, ncells = (1, 10), xspan = (zero(T), one(T)))
+            @test M.time_quadrature_order(a) == p
+            q = quadrature(a)
+            qt_full, qx_full = SimpleSplines.quadratures(q)
+            @test length(SimpleSplines.quadrature_nodes(qt_full)) == p + 1
+            @test length(SimpleSplines.quadrature_nodes(qx_full)) == 10 * (p + 1)
+
+            prob = Wave.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+                xstep = T(0.1))
+            int = GeometricIntegrator(prob, SpaceTimeGalerkin(a, CoefficientRestriction()))
+            c = cache(int)
+            t_tab = c.ansatz.tabulation.time
+            b_tab = M.boundary_time_tabulation(c.ansatz)
+            @test M.nquadrature(t_tab) == p
+            @test M.nquadrature(b_tab) == p + 1
+            @test b_tab !== t_tab
+            @test eltype(t_tab.node) === T && eltype(t_tab.weight) === T
+            @test eltype(t_tab.value) === T && eltype(t_tab.slope) === T
+            @test isapprox(sum(t_tab.weight), one(T); atol = 8 * eps(T), rtol = 8 * eps(T))
+            @test all(x -> zero(T) < x < one(T), t_tab.node)
+            @test all(w -> w > zero(T), t_tab.weight)
+            @test M.time_quadrature_nodes(a) == t_tab.node
+
+            # quadrature(a) remains positive definite for L2 projection
+            poly(t, x) = t^p * x * (one(T) - x)
+            proj = SimpleSplines.l2_projection(q, pt -> poly(pt[1], pt[2]))
+            @test eltype(proj) === T
+            @test all(isfinite, proj)
+
+            # Explicit n = (p, p + 1) and legacy n = (p + 1, p + 1) both succeed
+            a_red = TensorBSplineAnsatz(degree = p, ncells = (1, 10),
+                xspan = (zero(T), one(T)), n = (p, p + 1))
+            @test M.time_quadrature_order(a_red) == p
+            a_full = TensorBSplineAnsatz(degree = p, ncells = (1, 10),
+                xspan = (zero(T), one(T)), n = (p + 1, p + 1))
+            @test M.time_quadrature_order(a_full) == p + 1
+            @test M.time_quadrature_nodes(a_full) ===
+                  SimpleSplines.quadrature_nodes(SimpleSplines.quadratures(quadrature(a_full))[1])
+            c_full = cache(GeometricIntegrator(
+                prob, SpaceTimeGalerkin(a_full, CoefficientRestriction())))
+            @test c_full.ansatz.tabulation.time ===
+                  M.boundary_time_tabulation(c_full.ansatz)
+            @test M.nquadrature(c_full.ansatz.tabulation.time) == p + 1
+
+            # Direct AxisTabulation(basis, nq) matches SplineQuadrature at nq = p + 1
+            tb = M.time_basis(a)
+            direct_tab = M.AxisTabulation(tb, p + 1)
+            sq_tab = M.AxisTabulation(qt_full)
+            @test direct_tab.nbasis == sq_tab.nbasis
+            @test direct_tab.index == sq_tab.index
+            @test maximum(abs, direct_tab.node .- sq_tab.node) ≤ 8 * eps(T)
+            @test maximum(abs, direct_tab.weight .- sq_tab.weight) ≤ 8 * eps(T)
+            @test maximum(abs, direct_tab.value .- sq_tab.value) ≤
+                  8 * eps(T) * max(one(T), maximum(abs, sq_tab.value))
+            @test maximum(abs, direct_tab.slope .- sq_tab.slope) ≤
+                  8 * eps(T) * max(one(T), maximum(abs, sq_tab.slope))
+
+            # Multi-cell time slab and reduced n_t = 1 at p = 2
+            a_mc = TensorBSplineAnsatz(degree = p, ncells = (2, 10),
+                xspan = (zero(T), one(T)))
+            c_mc = cache(GeometricIntegrator(
+                prob, SpaceTimeGalerkin(a_mc, CoefficientRestriction())))
+            @test M.nquadrature(c_mc.ansatz.tabulation.time) == 2 * p
+            @test isapprox(sum(c_mc.ansatz.tabulation.time.weight), one(T);
+                atol = 8 * eps(T), rtol = 8 * eps(T))
+            if p == 2
+                a_one = TensorBSplineAnsatz(degree = p, ncells = (1, 10),
+                    xspan = (zero(T), one(T)), n = (1, p + 1))
+                @test M.time_quadrature_order(a_one) == 1
+                c_one = cache(GeometricIntegrator(
+                    prob, SpaceTimeGalerkin(a_one, CoefficientRestriction())))
+                @test M.nquadrature(c_one.ansatz.tabulation.time) == 1
+            end
+
+            # Zero-allocation and @inferred residual! under default n_t = p
+            if T !== BigFloat
+                b = similar(c.x)
+                x = copy(c.x)
+                pr = parameters(prob)
+                res(y) = M.residual!(b, y, nothing, pr, int)
+                @test (@inferred M.residual!(b, x, nothing, pr, int)) === nothing
+                allocs(f::F, v::V) where {F, V} = (f(v); @allocated f(v))
+                if Base.JLOptions().check_bounds != 1
+                    @test allocs(collect, x) > 0
+                    @test allocs(res, x) == 0
+                end
+            end
+        end
+
+        @testset "other integer types, extreme scales, and unaffected sibling ansätze" begin
+            for T in (Float64, Float32)
+                a32 = TensorBSplineAnsatz(degree = 2, ncells = (1, 4),
+                    xspan = (zero(T), one(T)), n = (Int32(2), Int32(3)))
+                @test M.time_quadrature_order(a32) == 2
+                a_sc = TensorBSplineAnsatz(degree = 2, ncells = (1, 4),
+                    xspan = (zero(T), one(T)), n = Int32(3))
+                @test M.time_quadrature_order(a_sc) == 3
+
+                for span in ((zero(T), T(1e8)), (zero(T), T(1e-8)), (-T(0.3), T(1.7)))
+                    a_ext = TensorBSplineAnsatz(degree = 2, ncells = (1, 4), xspan = span)
+                    tb_ext = M.AxisTabulation(M.time_basis(a_ext), 2)
+                    @test eltype(tb_ext.node) === T
+                    @test all(isfinite, tb_ext.value) && all(isfinite, tb_ext.slope)
+                end
+
+                # CoMovingSplineAnsatz and WarpedSplineAnsatz keep p + 1 time quadrature
+                cm = CoMovingSplineAnsatz(degree = 2, ncells = (1, 8),
+                    xspan = (zero(T), one(T)))
+                @test length(SimpleSplines.quadrature_nodes(
+                    SimpleSplines.quadratures(quadrature(cm))[1])) == 3
+                ws = WarpedSplineAnsatz(degree = 2, ncells = (1, 8),
+                    xspan = (zero(T), one(T)))
+                @test length(SimpleSplines.quadrature_nodes(
+                    SimpleSplines.quadratures(quadrature(ws))[1])) == 3
+            end
+        end
+
+        @testset "invalid n edges are refused cleanly, $T" for T in (Float64, Float32)
+            bad_n = (0, -1, (0, 2), (1, 0), (-1, 2), (2, -1), true, false,
+                (true, 2), (2, false), (true, 3), (2, true), 1.5, (1.5, 2), (1.0, 2),
+                :bad, (:a, :b), (1,), (1, 2, 3), ())
+            for p_deg in (1, 2), val in bad_n
+
+                @test_throws r"^ArgumentError: n\b" TensorBSplineAnsatz(
+                    degree = p_deg, ncells = (1, 4), xspan = (zero(T), one(T)), n = val)
+            end
+            # Singular space mass matrix still throws ArgumentError from SimpleSplines
+            @test_throws r"^ArgumentError: (?!n\b)" TensorBSplineAnsatz(
+                degree = (1, 2), ncells = (1, 1), xspan = (zero(T), one(T)),
+                x_boundary = Free(), n = (2, 1))
+            # Direct AxisTabulation refuses invalid nq
+            tb = M.time_basis(TensorBSplineAnsatz(
+                degree = 2, ncells = (1, 4), xspan = (zero(T), one(T))))
+            @test_throws r"^ArgumentError: nq\b" M.AxisTabulation(tb, 0)
+            @test_throws r"^ArgumentError: nq\b" M.AxisTabulation(tb, true)
+        end
+    end
 end

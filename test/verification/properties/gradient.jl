@@ -53,3 +53,48 @@ end
         compare_gradient(b, oracle_residual(oracle, next_datum(oracle, datum, solved), θ₂), T)
     end
 end
+
+@testset "Default reduced time rule residual equals ActionOracle gradient, $T" for T in (
+    Float64, Float32)
+    entries = generate_problems(T; rng = Xoshiro(SEED))
+    rng = Xoshiro(SEED + 101)
+    # Pick general nonlinear entries (D = 1 and D = 2, non-dyadic spans, time-dependent side data)
+    sample_entries = (entries[21], entries[22])
+    @testset "entry $k, p = $p, $(nameof(typeof(coupling)))" for (k, entry) in enumerate(
+            sample_entries),
+        p in (1, 2),
+        coupling in COUPLINGS
+        xb = coupling isa CoefficientRestriction ? entry.x_boundary :
+             coupling isa WeakInitialCondition ? Dirichlet() : Free()
+        # Construct with default n = nothing so interior time rule uses n_t = p
+        a = TensorBSplineAnsatz(degree = p, ncells = (1, 5),
+            xspan = xspan(entry.problem), x_boundary = xb)
+        method = SpaceTimeGalerkin(a, coupling)
+        int = GeometricIntegrator(entry.problem, method)
+        solution = GeometricSolution(entry.problem)
+        solstep = solutionstep(int, solution[0])
+        slab = (; problem = entry.problem, method, int, solution, solstep)
+        next_slab!(slab, 1)
+
+        oracle = ActionOracle(entry.problem, method)
+        @test length(oracle.t̂) == p
+        @test length(oracle.t̂_b) == p + 1
+        c = cache(int)
+        params = parameters(entry.problem)
+        N = length(c.x)
+        @test N == unknown_count(oracle)
+        b = zeros(T, N)
+        # First slab at a random vector away from the solution
+        θ₁ = T[2 * rand(rng) - 1 for _ in 1:N]
+        M.residual!(b, θ₁, nothing, params, int)
+        datum = first_datum(oracle)
+        compare_gradient(b, oracle_residual(oracle, datum, θ₁), T)
+        # Second slab carrying solved datum forward
+        integrate!(solstep, int)
+        solved = copy(c.x)
+        next_slab!(slab, 2)
+        θ₂ = T[2 * rand(rng) - 1 for _ in 1:N]
+        M.residual!(b, θ₂, nothing, params, int)
+        compare_gradient(b, oracle_residual(oracle, next_datum(oracle, datum, solved), θ₂), T)
+    end
+end

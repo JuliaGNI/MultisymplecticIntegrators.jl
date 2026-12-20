@@ -42,6 +42,50 @@ function AxisTabulation(axis::SplineQuadrature{T}) where {T}
     return AxisTabulation{T}(n, index, value, slope, node, weight)
 end
 
+function _composite_gauss_nodes_weights(basis::BSplineBasis{T}, nq::Integer) where {T}
+    !(nq isa Bool) && nq ≥ 1 ||
+        throw(ArgumentError("nq must be an integer ≥ 1, got $nq"))
+    ref_nodes, ref_weights = gauss_legendre(nq, T)
+    bps = breakpoints(basis)
+    nc = length(bps) - 1
+    q = nc * nq
+    node = Vector{T}(undef, q)
+    weight = Vector{T}(undef, q)
+    for cell in 1:nc
+        a = bps[cell]
+        Δ = bps[cell + 1] - a
+        for j in 1:nq
+            k = (cell - 1) * nq + j
+            node[k] = a + Δ * ref_nodes[j]
+            weight[k] = Δ * ref_weights[j]
+        end
+    end
+    return node, weight
+end
+
+function AxisTabulation(basis::BSplineBasis{T}, nq::Integer) where {T}
+    node, weight = _composite_gauss_nodes_weights(basis, nq)
+    q = length(node)
+    width = degree(basis) + 1
+    n = nbasis(basis)
+    index = zeros(Int, q, width)
+    value = zeros(T, q, width)
+    slope = zeros(T, q, width)
+    vals = Vector{T}(undef, width)
+    dvals = Vector{T}(undef, width)
+    for k in 1:q
+        x = node[k]
+        i0 = evaluate_all!(vals, basis, x, 0)
+        evaluate_all!(dvals, basis, x, 1)
+        for l in 1:width
+            index[k, l] = i0 + l - 1
+            value[k, l] = vals[l]
+            slope[k, l] = dvals[l]
+        end
+    end
+    return AxisTabulation{T}(n, index, value, slope, node, weight)
+end
+
 """The number of Gauss points of the axis."""
 nquadrature(axis::AxisTabulation) = size(axis.index, 1)
 

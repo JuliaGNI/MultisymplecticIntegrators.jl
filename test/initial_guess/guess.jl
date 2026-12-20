@@ -299,4 +299,69 @@ end
             @test extrapolation_allocations(sample, c, ansatz, problem) == 0
         end
     end
+
+    @testset "FitTo(target, Projection()) under default reduced time rule" begin
+        for T in (Float64, Float32), p in (1, 2), nt_cells in (1, 2)
+            problem = Wave.problem(
+                T = T, timespan = (zero(T), T(0.15)), timestep = T(0.05),
+                xstep = T(0.1))
+            ansatz = TensorBSplineAnsatz(degree = p, ncells = (nt_cells, 10),
+                xspan = (zero(T), one(T)))
+            @test M.time_quadrature_order(ansatz) == p
+            options = (
+                Continuation(),
+                FitTo(InitialCondition(); method = Projection()),
+                FitTo(PreviousSlab(); method = Projection()),
+                FitTo(ExactSolution(); method = Projection()),
+                FitTo(TargetFunction((t, x, pr) -> Wave.solution_u(t, x, pr));
+                    method = Projection()))
+            sols = Vector{Vector{T}}()
+            for opt in options
+                int = GeometricIntegrator(
+                    problem, SpaceTimeGalerkin(ansatz, CoefficientRestriction();
+                        initial_guess = opt))
+                result = integrate(int)
+                @test all(result.stats.converged)
+                @test datatype(result.solution) === T
+                assert_no_upcast(result.solution.u, T)
+                push!(sols, collect(result.solution.u[end]))
+            end
+            for sol in sols[2:end]
+                @test maximum(abs, sol .- sols[1]) ≤
+                      T(100) * newton_tolerance(T, SOLVER_OPTIONS)
+            end
+
+            # evaluate!(sample, PreviousSlab(), ...) works allocation-free for both interior and full-rank sizes
+            c = cache(GeometricIntegrator(problem,
+                SpaceTimeGalerkin(ansatz, CoefficientRestriction();
+                    initial_guess = FitTo(PreviousSlab()))))
+            c.ansatz.coeffs .= reshape(
+                T.(range(-1, 1; length = length(c.ansatz.coeffs))),
+                size(c.ansatz.coeffs))
+            c.steps = 1
+            qx = M.nquadrature(c.ansatz.tabulation.space)
+            qt_int = M.nquadrature(c.ansatz.tabulation.time)
+            qt_full = M.nquadrature(M.boundary_time_tabulation(c.ansatz))
+            @test qt_int == nt_cells * p
+            @test qt_full == nt_cells * (p + 1)
+            for (qt_sz, t_ax) in (
+                (qt_int, c.ansatz.tabulation.time),
+                (qt_full, M.boundary_time_tabulation(c.ansatz)))
+                sample = fill(T(NaN), qt_sz, qx, 1)
+                M.evaluate!(sample, PreviousSlab(), c, ansatz, problem, nothing)
+                @test all(isfinite, sample) && any(!iszero, sample)
+                assert_no_upcast(sample, T)
+                if Base.JLOptions().check_bounds != 1
+                    @test extrapolation_allocations(sample, c, ansatz, problem) ≤ 64
+                end
+            end
+            # Wrong row, column, or component count throws DimensionMismatch
+            @test_throws r"^DimensionMismatch: sample has \d+ time rows" M.evaluate!(
+                zeros(T, qt_full + 1, qx, 1), PreviousSlab(), c, ansatz, problem, nothing)
+            @test_throws r"^DimensionMismatch: sample has \d+ space columns" M.evaluate!(
+                zeros(T, qt_full, qx + 1, 1), PreviousSlab(), c, ansatz, problem, nothing)
+            @test_throws r"^DimensionMismatch: sample has \d+ components" M.evaluate!(
+                zeros(T, qt_full, qx, 2), PreviousSlab(), c, ansatz, problem, nothing)
+        end
+    end
 end

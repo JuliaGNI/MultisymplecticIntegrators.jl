@@ -159,7 +159,7 @@ function slab_sparsity_pattern(
     if nμ > 0
         left_x = [j for j in 1:nx if !iszero(tr.left_space[j])]
         right_x = [j for j in 1:nx if !iszero(tr.right_space[j])]
-        μ_adj = _multiplier_overlap(data.boundary_basis, tab.time)
+        μ_adj = _multiplier_overlap(data.boundary_basis, boundary_time_tabulation(c.ansatz))
         for d in 1:D, p in 1:nμ
 
             t_list = μ_adj[p]

@@ -28,10 +28,13 @@ homogeneous `Dirichlet` value in `x` only; an inhomogeneous value is a coupling'
 The constructor raises `ArgumentError` for [`InflowOutflow()`](@ref InflowOutflow), which only
 [`SpatialELMAnsatz`](@ref) takes.
 
-`n` is the number of Gauss–Legendre nodes per cell in each direction, again a number or a
-`(time, space)` tuple; the default integrates the products of the basis functions and of their first
-derivatives exactly, which is `p + 1` nodes for degree `p`, the count the products of the basis
-functions need.
+`n` is the number of Gauss–Legendre nodes per cell in each direction, given as an integer or a
+`(time, space)` 2-tuple of integers `≥ 1`. By default the interior slab uses `p` Gauss–Legendre
+nodes per time cell (`degree[1]`), which makes one-cell time slabs unconditionally stable at degrees
+1 and 2, and `p + 1` nodes per space cell (`_default_quadrature_order(degree[2])`). The tensor
+quadrature stored in `quadrature(ansatz)` keeps `max(n_t, degree[1] + 1)` nodes per time cell so
+that `L²` projections and side-face boundary constraints remain full-rank; passing
+`n = (p + 1, p + 1)` uses the full-rank rule in the interior as well.
 
 Both degrees are at least 1. The slab core reads the space gradient `∂ₓu` from the same space basis,
 and a piecewise-constant degree-0 basis carries none, so a lower degree raises `ArgumentError`.
@@ -52,6 +55,7 @@ struct TensorBSplineAnsatz{
     x_boundary::BC
     basis::BT
     quadrature::QB
+    time_quadrature_order::Int
 end
 
 function TensorBSplineAnsatz(; degree, ncells = nothing, xspan = nothing,
@@ -109,14 +113,30 @@ function TensorBSplineAnsatz(; degree, ncells = nothing, xspan = nothing,
         all(>=(1), c) || throw(ArgumentError("ncells must be ≥ 1, got $c"))
         mesh_x = xmesh
     end
+    order = n === nothing ? (d[1], _default_quadrature_order(d[2])) :
+            _parse_quadrature_order(n)
     tbasis = BSplineBasis(UniformMesh(c[1], zero(T) .. one(T)), d[1])
     xbasis = BSplineBasis(mesh_x, d[2], x_boundary)
     basis = TensorProductBasis(tbasis, xbasis)
-    order = n === nothing ? map(_default_quadrature_order, d) : _per_axis(n, :n)
-    all(>=(1), order) || throw(ArgumentError("n must be ≥ 1, got $order"))
-    quadrature = TensorProductQuadrature(basis; nq = order)
+    full_t = max(order[1], _default_quadrature_order(d[1]))
+    quadrature = TensorProductQuadrature(basis; nq = (full_t, order[2]))
     return TensorBSplineAnsatz{T, typeof(basis), typeof(quadrature), typeof(x_boundary)}(
-        d, c, xsp, x_boundary, basis, quadrature)
+        d, c, xsp, x_boundary, basis, quadrature, order[1])
+end
+
+function _parse_quadrature_order(n)
+    if n isa Bool
+        throw(ArgumentError("n must be an integer or a 2-tuple of integers ≥ 1, got $n"))
+    elseif n isa Integer
+        order = (Int(n), Int(n))
+    elseif n isa Tuple && length(n) == 2 &&
+           all(x -> x isa Integer && !(x isa Bool), n)
+        order = (Int(n[1]), Int(n[2]))
+    else
+        throw(ArgumentError("n must be an integer or a 2-tuple of integers ≥ 1, got $n"))
+    end
+    all(>=(1), order) || throw(ArgumentError("n must be ≥ 1, got $order"))
+    return order
 end
 
 # A basis of degree 0 is piecewise constant, and the slab core takes the space gradient `∂ₓu` from
@@ -176,6 +196,18 @@ ntime_functions(ansatz::TensorBSplineAnsatz) = nbasis(time_basis(ansatz))
 
 """The number of basis functions in the space direction."""
 nspace_functions(ansatz::TensorBSplineAnsatz) = nbasis(space_basis(ansatz))
+
+"""The number of Gauss–Legendre nodes per time cell used by the interior weak form."""
+time_quadrature_order(ansatz::TensorBSplineAnsatz) = ansatz.time_quadrature_order
+
+"""The normalised time nodes of the interior slab quadrature."""
+function time_quadrature_nodes(ansatz::TensorBSplineAnsatz{T}) where {T}
+    nt_order = time_quadrature_order(ansatz)
+    if nt_order ≥ _default_quadrature_order(degree(ansatz)[1])
+        return quadrature_nodes(quadratures(quadrature(ansatz))[1])
+    end
+    return first(_composite_gauss_nodes_weights(time_basis(ansatz), nt_order))
+end
 
 """The nodes of the space quadrature, the points the ansatz stores its trace at."""
 function space_quadrature_nodes(ansatz::TensorBSplineAnsatz{T}) where {T}
@@ -248,6 +280,9 @@ the time function `a` at the top of the slab, for `k` from 0 to the time degree,
 `top_expansion`, of size `(Nx, D, degree + 1)`, the buffer that the extrapolation of the previous
 slab expands the top time cell into. `sf_val` and `sf_slp` are `(qt × Nx)` sum-factorization
 scratch matrices reused by [`slab_values!`](@ref) and [`interior_weak_form!`](@ref).
+`boundary_time` is the full-rank time [`AxisTabulation`](@ref) used for side-face boundary
+constraints and `L²` projections; it aliases `tabulation.time` when the interior time order is at
+least `degree[1] + 1`.
 """
 struct TensorBSplineSlab{ST, T}
     coeffs::Array{ST, 3}
@@ -260,7 +295,21 @@ struct TensorBSplineSlab{ST, T}
     top_expansion::Array{ST, 3}
     sf_val::Matrix{ST}
     sf_slp::Matrix{ST}
+    boundary_time::AxisTabulation{T}
 end
+
+function TensorBSplineSlab{ST, T}(coeffs::Array{ST, 3}, residual::Array{ST, 3},
+        top::Matrix{ST}, tabulation::SlabTabulation{T}, output::PointEvaluation{T},
+        trace::PointEvaluation{T}, top_derivatives::Matrix{T},
+        top_expansion::Array{ST, 3}, sf_val::Matrix{ST},
+        sf_slp::Matrix{ST}) where {ST, T}
+    return TensorBSplineSlab{ST, T}(coeffs, residual, top, tabulation, output, trace,
+        top_derivatives, top_expansion, sf_val, sf_slp, tabulation.time)
+end
+
+"""The full-rank time tabulation of a slab, used for side-face constraints and projections."""
+boundary_time_tabulation(s::TensorBSplineSlab) = s.boundary_time
+boundary_time_tabulation(s) = s.tabulation.time
 
 """
     ansatz_data(ansatz, problem, ST)
@@ -274,7 +323,13 @@ function ansatz_data(a::TensorBSplineAnsatz{T}, problem::LagrangianPDEProblem,
     coeffs = zeros(ST, nt, nx, components(problem))
     xb = space_basis(a)
     tb = time_basis(a)
-    tab = SlabTabulation(quadrature(a))
+    rules = quadratures(quadrature(a))
+    full_time = AxisTabulation(rules[1])
+    x_tab = AxisTabulation(rules[2])
+    nt_order = time_quadrature_order(a)
+    t_tab = nt_order < _default_quadrature_order(degree(a)[1]) ?
+            AxisTabulation(tb, nt_order) : full_time
+    tab = SlabTabulation{T}(t_tab, x_tab)
     qt = nquadrature(tab.time)
     order = degree(tb)
     return TensorBSplineSlab{ST, T}(
@@ -283,7 +338,8 @@ function ansatz_data(a::TensorBSplineAnsatz{T}, problem::LagrangianPDEProblem,
         PointEvaluation(xb, space_quadrature_nodes(a)),
         [evaluate(tb, j, one(T), k) for j in 1:nt, k in 0:order],
         zeros(ST, nx, components(problem), order + 1),
-        zeros(ST, qt, nx), zeros(ST, qt, nx))
+        zeros(ST, qt, nx), zeros(ST, qt, nx),
+        full_time)
 end
 
 """

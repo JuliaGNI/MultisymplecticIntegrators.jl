@@ -14,7 +14,7 @@ join consecutive slabs:
 | [`WeakInitialCondition`](@ref) | the initial condition by multipliers | `Dirichlet()` | `Galerkin_Dirichlet_Bspline_Integrator` |
 | [`WeakInitialAndBoundaryConditions`](@ref) | the initial and the boundary conditions by multipliers | `Free()` | `Galerkin_Bspline_Integrator` |
 
-At degree 1 under `CoefficientRestriction` the step is the bilinear finite-element scheme of the
+At degree 1 with `n = (2, 2)` under `CoefficientRestriction` the step is the bilinear finite-element scheme of the
 old FEM integrator. The step is a one-step form, so it needs no start-up, and its velocity is the
 ansatz's own `∂u/∂t̂ / h`. The space basis' boundary condition is SimpleSplines' `Dirichlet()` or
 `Free()`, and SimpleSplines counts the **degree** of a basis, not its order.
@@ -88,11 +88,20 @@ result = integrate(problem,
 result.stats
 ```
 
-## The stability bound
+## Time quadrature and stability
 
-The B-spline slab integrator on the wave equation is stable only up to about `c·h/Δx ≤ 1`, with
-`c` the wave speed, `h` the time step and `Δx` the width of a space cell. Above the bound the high
-space modes grow from round-off, while every step still converges, so a short run looks right. At
-degree 1 the step is the Newmark scheme with `β = 1/6` and `γ = 1/2`. The examples above run
-`Wave` (`c = 0.5`) at `h = 0.1` and `Δx = 0.05`, which is `c·h/Δx = 1`, at the bound. The
-measurements are in K62 of `KNOWN_ISSUES.md`; the package has no stable time rule.
+By default `TensorBSplineAnsatz` uses `n_t = p` Gauss–Legendre nodes per time cell in the interior
+weak form (with `p + 1` nodes per space cell) while keeping a full-rank `(p + 1)`-node time rule in
+`quadrature(ansatz)` for `L²` projections and side-face boundary constraints. On a one-cell time
+slab (`ncells[1] = 1`), this `n_t = p` rule gives `p`-stage Gauss–Legendre collocation in time and
+is unconditionally stable on the wave equation at degrees `p = 1` and `p = 2` across all three
+couplings (`CoefficientRestriction`, `WeakInitialCondition`, and `WeakInitialAndBoundaryConditions`),
+preserving joint order `p + 1` and temporal order `2p`.
+
+Passing `n = (p + 1, p + 1)` explicitly selects the full-rank interior time rule, which at degree 1
+recovers the Newmark scheme with `β = 1/6` and `γ = 1/2` and carries the CFL bound `c·h/Δx ≤ 1`,
+with `c` the wave speed, `h` the time step and `Δx` the width of a space cell. Multi-cell time slabs
+with `ncells[1] > 1` are accepted by construction: at `p = 1` they remain unconditionally stable,
+whereas at `p ≥ 2` a `C^{p-1}` multi-cell time spline has `ncells[1] + p` basis functions rather
+than `ncells[1] * p + 1`, so `p` nodes per cell is not Gauss collocation there and carries a
+CFL bound.
