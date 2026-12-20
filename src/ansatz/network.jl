@@ -81,9 +81,10 @@ the problem's `D` components, and each component has its own coefficients.
 hidden parameters start at the seeds `η^0_k = 1.2 + 0.7 (k - 1)` and
 `τ^0_{c,k} = 0.22 + 0.56 (k - 1) / St`.
 
-The anchor `μ` removes the gauge of the hidden parameters, which the action alone leaves free: the
-Jacobian of a step is singular at `mu_anchor = 0`, which the network accepts as that gauge freedom,
-and its smallest singular value is of order `h μ` above it. The anchor scales with the data: a run
+The anchor `μ` removes the gauge of the hidden parameters, which the action alone leaves free, and
+the smallest singular value of the Jacobian of a step is of order `h μ`. `mu_anchor` must be finite
+and positive in the network's type: `0`, `-0.0` and a value that rounds to `0` raise an
+`ArgumentError`. The anchor scales with the data: a run
 uses `μ = mu_anchor · max(1, m₀)`, with `m₀ = ‖u₀‖²/(b - a)` the mean square of the initial datum on
 `xspan = (a, b)`, a constant of the run.
 
@@ -143,8 +144,8 @@ function FixedBoundaryNetwork(; xspan, nfeatures = 8, features = :silu,
     mu_anchor isa Real ||
         throw(ArgumentError("mu_anchor must be a real number, got $(repr(mu_anchor))"))
     μ = convert(T, mu_anchor)
-    (isfinite(μ) && μ ≥ zero(T)) ||
-        throw(ArgumentError("mu_anchor must be finite and ≥ 0, got $mu_anchor"))
+    (isfinite(μ) && μ > zero(T)) ||
+        throw(ArgumentError("mu_anchor must be finite and > 0 in $T, got $mu_anchor"))
     cut = rtol === nothing ? max(T(1e-10), 1000 * eps(T)) : _check_rtol(T, rtol)
     raw = ELMFeatures{T}(features, nf, _feature_draws(T, nf, sd)..., xsp)
     nodes, weights = _composite_gauss(xsp, nc, nn)

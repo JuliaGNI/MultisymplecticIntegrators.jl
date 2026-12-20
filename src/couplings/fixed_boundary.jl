@@ -160,8 +160,8 @@ end
 A fixed-boundary slab is solved by GeometricSolvers' `Fallback` of three `Newton` methods, each
 tried after the one before it fails: the LU with a backtracking line search and a step of iterative
 refinement, the LU with the dogleg trust region, and the SVD with the Levenberg–Marquardt
-globalisation, which solves a step whose Jacobian is singular. The `Fallback` is the integrator's
-method; it is never passed into a `BlockEliminated`.
+globalisation, which still gives a step where the Jacobian is singular. The `Fallback` is the
+integrator's method; it is never passed into a `BlockEliminated`.
 """
 function default_solver(::SpaceTimeGalerkin{<:FixedBoundaryNetwork})
     return GeometricSolvers.Fallback(

@@ -91,9 +91,11 @@ end
         ((xspan = (1.0, 1.0),), r"^ArgumentError: xspan must increase, got \(1\.0, 1\.0\)"),
         ((xspan = (0.0, Inf),), r"^ArgumentError: xspan must be finite, got \(0\.0, Inf\)"),
         ((mu_anchor = -1e-4,),
-            r"^ArgumentError: mu_anchor must be finite and ≥ 0, got -0\.0001"),
-        ((mu_anchor = NaN,), r"^ArgumentError: mu_anchor must be finite and ≥ 0, got NaN"),
-        ((mu_anchor = Inf,), r"^ArgumentError: mu_anchor must be finite and ≥ 0, got Inf"),
+            r"^ArgumentError: mu_anchor must be finite and > 0 in Float64, got -0\.0001$"),
+        ((mu_anchor = NaN,),
+            r"^ArgumentError: mu_anchor must be finite and > 0 in Float64, got NaN$"),
+        ((mu_anchor = Inf,),
+            r"^ArgumentError: mu_anchor must be finite and > 0 in Float64, got Inf$"),
         ((activation = :sin,), r"^ArgumentError: activation must be one of .*, got :sin$"),
         ((activation = :fourier,),
             r"^ArgumentError: activation must be one of .*, got :fourier$"),
@@ -106,12 +108,23 @@ end
     for (keywords, message) in cases
         @test_throws message FixedBoundaryNetwork(; xspan = span, keywords...)
     end
-    # the two edges that construct
-    @test FixedBoundaryNetwork(xspan = span, mu_anchor = 0).mu_anchor == 0
+    # a zero anchor leaves the gauge of the hidden parameters free, and its steps do not converge
+    # in `Float64`; it is refused in either type, as a signed zero and as a positive value that
+    # rounds to zero in `T`
+    for (T, refused) in ((Float64, (0, 0.0, -0.0, big"1e-400")),
+        (Float32, (0, 0.0f0, -0.0f0, -0.0, 1e-50)))
+        for μ in refused
+            message = Regex("^ArgumentError: mu_anchor must be finite and > 0 in $T, got \\Q$(μ)\\E\$")
+            @test_throws message FixedBoundaryNetwork(xspan = (zero(T), one(T)), mu_anchor = μ)
+        end
+        # the smallest anchor that is positive in `T` constructs
+        @test FixedBoundaryNetwork(xspan = (zero(T), one(T)),
+            mu_anchor = nextfloat(zero(T))).mu_anchor === nextfloat(zero(T))
+    end
+    # the last refused value of each type is positive and rounds to zero in it
+    @test big"1e-400" > 0 && Float64(big"1e-400") === 0.0
+    @test 1e-50 > 0 && Float32(1e-50) === 0.0f0
     @test FixedBoundaryNetwork(xspan = span, St = 1).St == 1
-    # a positive anchor that rounds to zero in `T` is zero
-    @test FixedBoundaryNetwork(xspan = (0.0f0, 1.0f0), mu_anchor = 1e-50).mu_anchor ===
-          0.0f0
     # an initial datum that holds a NaN or an Inf is refused before the first solve
     for bad in (NaN, Inf)
         problem = WF.problem(

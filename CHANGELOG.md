@@ -24,8 +24,10 @@ keeping.
   combination of the basis that `SpatialELMAnsatz` builds; on each slab the coefficients run from
   the previous level to the solved one with a bubble of a two-term Legendre prefix and `St`
   nonlinear units in time, whose hidden parameters an anchor of weight
-  `μ = mu_anchor · max(1, m₀)` holds near their seeds. The step solves the discrete
-  Euler–Lagrange equations of that anchored action and hands on the discrete momentum. The tests
+  `μ = mu_anchor · max(1, m₀)` holds near their seeds; `mu_anchor` must be finite and positive in
+  the network's element type, and `0` raises an `ArgumentError`, because without the anchor the
+  hidden parameters keep a gauge freedom and the steps of a `Wave` run end `MaxIters` in
+  `Float64`. The step solves the discrete Euler–Lagrange equations of that anchored action and hands on the discrete momentum. The tests
   bound the drift of the discrete energy of `(q, p)` on `Wave` by `1e-7` in `Float64`, and the
   drift of the discrete charge of the periodic vector wave by `1e-11`. `x_boundary = Periodic()`
   takes periodic problems, and the network takes `Float32` or `Float64` from `xspan`. The default

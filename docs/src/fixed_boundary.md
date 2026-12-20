@@ -30,8 +30,8 @@ a solved state. The anchor
 ```
 
 removes it, and the smallest singular value of the Jacobian is of order `h μ`. `mu_anchor`
-defaults to `1e-4`. `mu_anchor = 0` is accepted and leaves the gauge free: its Jacobian is singular
-to round-off. The seeds are `η^0_k = 1.2 + 0.7 (k − 1)` and `τ^0_{c,k} = 0.22 + 0.56 (k − 1) / St`, and
+defaults to `1e-4`, and must be finite and positive in the network's type: `0`, `-0.0` and a value
+that rounds to `0` raise an `ArgumentError`. The seeds are `η^0_k = 1.2 + 0.7 (k − 1)` and `τ^0_{c,k} = 0.22 + 0.56 (k − 1) / St`, and
 every slab starts its hidden parameters at them.
 
 The anchor scales with the data: a run uses `μ = mu_anchor · max(1, m₀)`, with
@@ -54,7 +54,8 @@ tried when the one before it fails:
    `GeometricSolvers.Backtracking()` and iterative refinement;
 2. the same LU with the dogleg trust region of `GeometricSolvers.DogLeg()`;
 3. the truncated SVD of `GeometricSolvers.SVDFactorization()` with the damping of
-   `GeometricSolvers.LevenbergMarquardt()`, which solves a step whose Jacobian is singular.
+   `GeometricSolvers.LevenbergMarquardt()`, which still gives a step where the Jacobian is
+   singular.
 
 A step solves at `f_reltol = 0`, `f_abstol = 8 eps(T)` and the round-off bound of its residual,
 with a cap of 75 iterations. The third rung's step at `BigFloat` throws (K104 in
