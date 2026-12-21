@@ -506,7 +506,7 @@ keeping.
   extends `multisymplectic_residual` (6-argument single-step, 8-argument explicit, and 5-argument
   `traces` forms) to `(::MultisymplecticPDEProblem, ::Union{BoxScheme, EulerBoxScheme}, ...)` in
   native precision `T` with power-of-two tangent rescaling. Verified in
-  `test/integrators/multisymplectic_box.jl` (registered in `"core"`),
+  `test/integrators/multisymplectic_box.jl` (registered in `"slow"`),
   `test/helpers/quality_cases.jl` (`QUALITY_SPECIALIZED_CASES`), and documented on the dedicated
   page `docs/src/multisymplectic_integrators.md`. `KNOWN_ISSUES.md` records K216–K218.
 

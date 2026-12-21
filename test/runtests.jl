@@ -29,7 +29,6 @@ const TESTS = [
         "Archives" => "integration/archives.jl",
         "Registry" => "integration/registry.jl",
         "Box scheme" => "baselines/box_scheme.jl",
-        "Multisymplectic box schemes" => "integrators/multisymplectic_box.jl",
         "Diagnostics" => "diagnostics.jl"
     ],
     "quality" => [
@@ -47,7 +46,8 @@ const TESTS = [
         "Benchmark matrix: failures" => "integration/benchmark_failures.jl",
         "Generating-function Vlasov 1D1V" => "problems/vlasov_genfun_1d1v.jl",
         "Generating-function Vlasov 2D2V" => "problems/vlasov_genfun_2d2v.jl",
-        "Generating-function Vlasov 3D3V" => "problems/vlasov_genfun_3d3v.jl"
+        "Generating-function Vlasov 3D3V" => "problems/vlasov_genfun_3d3v.jl",
+        "Multisymplectic box schemes" => "integrators/multisymplectic_box.jl"
     ],
     "ansatz" => [
         "Co-moving spline ansatz" => "ansatz/comoving_spline.jl",

@@ -51,12 +51,13 @@ end
 # Reuse a compiled problem's Hamiltonian/K/L on another grid, timestep, or forcing without
 # recompiling Symbolics `RuntimeGeneratedFunction`s.
 function _regrid_ms_problem(base::MultisymplecticPDEProblem{T};
-        timespan = base.timespan, timestep = base.timestep, xstep = base.xstep,
+        timespan = base.timespan, timestep = base.timestep,
+        xspan = base.xspan, xstep = base.xstep,
         ics_function = base.ics_function, forcing = base.forcing) where {T}
     return MultisymplecticPDEProblem(base.K, base.L, hamiltonian(base);
         D = base.D, bc = spatial_bc(base), ics_function = ics_function,
         bcs_function = base.bcs_function, solutions = base.solutions,
-        timespan = timespan, timestep = timestep, xspan = base.xspan, xstep = xstep,
+        timespan = timespan, timestep = timestep, xspan = xspan, xstep = xstep,
         params = parameters(base), forcing = forcing)
 end
 
@@ -735,11 +736,21 @@ end
                 wave_dir64, BoxScheme())
             @test_throws r"^ArgumentError: .*K" GeometricIntegrator(p_zk64, BoxScheme())
 
+            p_wave = fixtures[Float64].wave
+
             # Non-finite 2/dt guard
-            p_tiny_dt = _regrid_ms_problem(fixtures[Float64].wave;
-                timespan = (0.0, 10 * nextfloat(0.0)), timestep = nextfloat(0.0))
-            @test_throws r"^ArgumentError: .*not finite" GeometricIntegrator(
-                p_tiny_dt, BoxScheme())
+            p_dt = _regrid_ms_problem(p_wave;
+                timespan = (0.0, 5 * floatmin(Float64)),
+                timestep = floatmin(Float64) / 2)
+            @test_throws r"^ArgumentError: BoxScheme: 2 / timestep\(problem\) is not finite" GeometricIntegrator(
+                p_dt, BoxScheme())
+
+            # Non-finite 1/Δx guard
+            p_tiny_dx = _regrid_ms_problem(p_wave;
+                timespan = (0.0, 0.2), timestep = 0.1,
+                xspan = (0.0, floatmin(Float64)), xstep = floatmin(Float64) / 4)
+            @test_throws r"^ArgumentError: BoxScheme: 1 / Δx is not finite" GeometricIntegrator(
+                p_tiny_dx, BoxScheme())
 
             # Output/input aliasing guard in residual!
             int_box = GeometricIntegrator(fixtures[Float64].wave, BoxScheme())
@@ -1095,7 +1106,7 @@ end
                 p_zk64, EulerBoxScheme())
             p_tiny_dt = _regrid_ms_problem(p_wave;
                 timespan = (0.0, 10 * nextfloat(0.0)), timestep = nextfloat(0.0))
-            @test_throws r"^ArgumentError: .*not finite" GeometricIntegrator(
+            @test_throws r"^ArgumentError: EulerBoxScheme: 1 / timestep\(problem\) is not finite" GeometricIntegrator(
                 p_tiny_dt, EulerBoxScheme())
             int_eul = GeometricIntegrator(p_wave, EulerBoxScheme())
             x_alias = copy(nlsolution(cache(int_eul)))
@@ -1119,6 +1130,7 @@ end
                 m === :short && return (0.0, 0.0)
                 m === :long && return (0.0, 0.0, 0.0, 0.0)
                 m === :bool && return (true, 0.0, 0.0)
+                m === :dual && return (ForwardDiff.Dual(0.0, 1.0), 0.0, 0.0)
                 m === :complex && return (1.0im, 0.0, 0.0)
                 m === :scalar && return 1.0
                 return _MSZeroBasedVector([0.0, 0.0, 0.0])
@@ -1128,6 +1140,7 @@ end
                 (:short, r"^DimensionMismatch: .*forcing returned length"),
                 (:long, r"^DimensionMismatch: .*forcing returned length"),
                 (:bool, r"^ArgumentError: .*Bool"),
+                (:dual, r"^ArgumentError: residual!: forcing must not return Dual entries"),
                 (:complex, r"^ArgumentError: .*real"),
                 (:scalar, r"^ArgumentError: .*Tuple or AbstractVector"),
                 (:offset, r"^ArgumentError: offset arrays are not supported")

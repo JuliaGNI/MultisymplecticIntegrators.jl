@@ -123,6 +123,8 @@ end
         fi = fval[i]
         fi isa Bool && throw(ArgumentError(
             "residual!: forcing must not return Bool entries"))
+        fi isa Dual && throw(ArgumentError(
+            "residual!: forcing must not return Dual entries"))
         fi isa Real || throw(ArgumentError(
             "residual!: forcing must return real numeric entries, got $(typeof(fi))"))
         b[off + i] -= convert(ST, fi)
