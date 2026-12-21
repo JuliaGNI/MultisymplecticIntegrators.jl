@@ -6,8 +6,7 @@ using Random
 using SimpleSplines
 using Test
 
-import GeometricEquations: problem
-import GeometricIntegratorsBase: GeometricIntegrator, cache, method, solutionstep
+import GeometricIntegratorsBase: GeometricIntegrator, cache, solutionstep
 
 const M = MultisymplecticIntegrators
 
