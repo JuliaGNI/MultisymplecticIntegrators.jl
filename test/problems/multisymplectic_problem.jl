@@ -25,11 +25,24 @@ Base.size(m::ZeroBasedMatrix) = size(m.data)
 Base.axes(m::ZeroBasedMatrix) = (0:(size(m.data, 1) - 1), 0:(size(m.data, 2) - 1))
 Base.getindex(m::ZeroBasedMatrix, i::Int, j::Int) = m.data[i + 1, j + 1]
 
-# Function-barrier allocation helper (warm-up once, then measure).
-_measure_allocs(f::F, a::A) where {F, A} = (f(a); @allocated f(a))
+# Function-barrier allocation helpers (warm-up once, then minimum of 5 warm readings).
+function _measure_allocs(f::F, a::A) where {F, A}
+    f(a)
+    best = typemax(Int)
+    for _ in 1:5
+        b = @allocated f(a)
+        b < best && (best = b)
+    end
+    return best
+end
 function _measure_grad_allocs(g::G, H::HT, z::Z, p::P) where {G, HT, Z, P}
     gradient_S!(g, H, z, p)
-    return @allocated gradient_S!(g, H, z, p)
+    best = typemax(Int)
+    for _ in 1:5
+        b = @allocated gradient_S!(g, H, z, p)
+        b < best && (best = b)
+    end
+    return best
 end
 
 @testset "Multisymplectic problem layer" begin

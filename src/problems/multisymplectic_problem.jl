@@ -556,9 +556,9 @@ function MultisymplecticPDEProblem(K::AbstractMatrix, L::AbstractMatrix, hamilto
         T, D, bc, timespan, timestep, xspan, xstep)
     K_mat, L_mat, n = _validate_ms_matrices(T, K, L, hamiltonian)
 
-    _check_ms_dirichlet_present(bc, bcs_function)
     if bc === :dirichlet
-        _check_ms_bcs(T, bcs_function, tspan[1], params, n)
+        bcs_function === nothing && _check_ms_dirichlet_present(bc, bcs_function)
+        bcs_function === nothing || _check_ms_bcs(T, bcs_function, tspan[1], params, n)
     end
 
     ics_raw = ics_function(collect(grid), params)
