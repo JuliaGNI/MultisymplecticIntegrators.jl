@@ -365,6 +365,13 @@ function _check_skew_symmetric(M::Matrix{T}, name::AbstractString) where {T <:
     return nothing
 end
 
+function _grid_strictly_increasing(grid)
+    for i in 1:(length(grid) - 1)
+        grid[i + 1] > grid[i] || return false
+    end
+    return true
+end
+
 function _ms_xgrid(xsp::NTuple{2, T}, xh::T, bc::Symbol) where {T <: AbstractFloat}
     width = xsp[2] - xsp[1]
     intervals = round(width / xh)
@@ -376,14 +383,14 @@ function _ms_xgrid(xsp::NTuple{2, T}, xh::T, bc::Symbol) where {T <: AbstractFlo
             "MultisymplecticPDEProblem: xstep $xh is too large for periodic xspan $xsp (need at least 2 cells, got $nc)"))
         dx = width / nc
         grid = range(xsp[1]; step = dx, length = nc)
-        (all(>(zero(T)), diff(grid)) && last(grid) < xsp[2]) || throw(ArgumentError(
+        (_grid_strictly_increasing(grid) && last(grid) < xsp[2]) || throw(ArgumentError(
             "MultisymplecticPDEProblem: periodic grid has zero width cells on xspan $xsp with xstep $xh"))
         return grid
     else
         nc ≥ 1 || throw(ArgumentError(
             "MultisymplecticPDEProblem: xstep $xh is too large for dirichlet xspan $xsp (need at least 1 cell, got $nc)"))
         grid = range(xsp[1], xsp[2]; length = nc + 1)
-        all(>(zero(T)), diff(grid)) || throw(ArgumentError(
+        _grid_strictly_increasing(grid) || throw(ArgumentError(
             "MultisymplecticPDEProblem: dirichlet grid has zero width cells on xspan $xsp with xstep $xh"))
         return grid
     end
@@ -1064,9 +1071,21 @@ function multisymplectic_problem(prob::LagrangianPDEProblem{T}; bc = :dirichlet)
                 u_all = su(t, x, p)
                 v_all = sv(t, x, p)
                 w_all = sw(t, x, p)
-                RT = promote_type(T, eltype(u_all), eltype(v_all), eltype(w_all))
+                RT_base = promote_type(T, eltype(u_all), eltype(v_all), eltype(w_all))
+                nx == 0 && return Vector{RT_base}(undef, 0)
+                p1 = point_parameters(p, x[1])
+                u1 = ntuple(d -> u_all[(d - 1) * nx + 1], val_D)
+                v1 = ntuple(d -> v_all[(d - 1) * nx + 1], val_D)
+                w1 = ntuple(d -> w_all[(d - 1) * nx + 1], val_D)
+                pm1, πm1 = _lagrangian_momenta(dens, u1, v1, w1, p1, val_D)
+                RT = promote_type(RT_base, typeof(pm1[1]), typeof(πm1[1]))
                 out = Vector{RT}(undef, 3 * D * nx)
-                for j in 1:nx
+                for d in 1:D
+                    out[(d - 1) * nx + 1] = convert(RT, u1[d])
+                    out[(D + d - 1) * nx + 1] = convert(RT, pm1[d])
+                    out[(2 * D + d - 1) * nx + 1] = convert(RT, πm1[d])
+                end
+                for j in 2:nx
                     pj = point_parameters(p, x[j])
                     uj = ntuple(d -> u_all[(d - 1) * nx + j], val_D)
                     vj = ntuple(d -> v_all[(d - 1) * nx + j], val_D)

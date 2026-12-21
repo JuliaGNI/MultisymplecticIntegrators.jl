@@ -1935,6 +1935,15 @@ end
     return _ms_extract_partial(TT, f(Dual{TT}(x, one(x))))
 end
 
+@inline function _ms_point_parameters(params::NamedTuple{K}, x) where {K}
+    if :x in K
+        Tx = promote_type(typeof(getfield(params, :x)), typeof(x))
+        return merge(params, (; x = convert(Tx, x)))
+    end
+    return params
+end
+@inline _ms_point_parameters(params, x) = params
+
 function local_conservation_residuals(problem::MultisymplecticPDEProblem, z_fn, t, x;
         U_fn = nothing, V_fn = nothing, params = parameters(problem))
     Tt = _check_ms_diag_scalar("local_conservation_residuals", "t", t)
@@ -1951,7 +1960,7 @@ function local_conservation_residuals(problem::MultisymplecticPDEProblem, z_fn, 
     dE_dt = _ms_fd_derivative(
         τ -> multisymplectic_energy_density(problem,
             z_fn(τ, xT, params), z_x_at(τ, xT);
-            params = point_parameters(params, xT)),
+            params = _ms_point_parameters(params, xT)),
         tT)
     dF_dx = _ms_fd_derivative(
         ξ -> multisymplectic_energy_flux(problem,
@@ -1964,7 +1973,7 @@ function local_conservation_residuals(problem::MultisymplecticPDEProblem, z_fn, 
     dG_dx = _ms_fd_derivative(
         ξ -> multisymplectic_momentum_flux(problem,
             z_fn(tT, ξ, params), z_t_at(tT, ξ);
-            params = point_parameters(params, ξ)),
+            params = _ms_point_parameters(params, ξ)),
         xT)
 
     symp = if U_fn === nothing

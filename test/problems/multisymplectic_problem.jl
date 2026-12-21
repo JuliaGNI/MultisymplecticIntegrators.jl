@@ -47,11 +47,11 @@ end
                 (p^2 / c - πv^2) / 2 + 1 - cos(u), [u, p, πv]; params = (c = 4.0,))
             @test !is_linear_hamiltonian(H_sg)
 
-            # 3. Linear-in-z constant-gradient Hamiltonian: S = u (kills MU1)
+            # 3. Linear-in-z constant-gradient Hamiltonian: S = u
             H_const_grad = MultisymplecticHamiltonian(u, [u, p, πv])
             @test is_linear_hamiltonian(H_const_grad)
 
-            # 4. Constant integer-literal Hamiltonian: S = 0 (kills MU1)
+            # 4. Constant integer-literal Hamiltonian: S = 0
             H_zero = MultisymplecticHamiltonian(Symbolics.Num(0), [u, p, πv])
             @test is_linear_hamiltonian(H_zero)
 
@@ -243,7 +243,7 @@ end
 
             z3 = [0.3, -1.2, 0.8]
             g3 = zeros(3)
-            # Wrong lengths -> DimensionMismatch (kills MU2)
+            # Wrong lengths -> DimensionMismatch
             @test_throws r"^DimensionMismatch:.*z has length" H_wave([0.3, -1.2], (c = 0.5,))
             @test_throws r"^DimensionMismatch:.*z has length" gradient_S(
                 H_wave, [0.3, -1.2], (c = 0.5,))
@@ -264,7 +264,7 @@ end
             @test_throws r"^ArgumentError:.*offset arrays" gradient_S!(
                 g3, H_wave, ZeroBasedVector(copy(z3)), (c = 0.5,))
 
-            # Aliasing guard -> ArgumentError naming alias, leaving buffer untouched (kills MU2)
+            # Aliasing guard -> ArgumentError naming alias, leaving buffer untouched
             sentinel = [1.25, -2.5, 3.75]
             @test_throws r"^ArgumentError:.*alias" gradient_S!(
                 sentinel, H_wave, sentinel, (c = 0.5,))
@@ -368,7 +368,7 @@ end
             @test timestep(prob_p) == T(0.25)
             @test parameters(prob_p) == params
 
-            # Periodic xgrid must have nc distinct nodes and no duplicate right endpoint (kills MU4)
+            # Periodic xgrid must have nc distinct nodes and no duplicate right endpoint
             xg_p = xgrid(prob_p)
             @test length(xg_p) == 8
             @test first(xg_p) == zero(T)
@@ -427,7 +427,7 @@ end
                 timespan = tspan, timestep = dt, xspan = xspan, xstep = dx,
                 params = params, forcing = forcing)
 
-            # Non-skew K or L (kills MU3)
+            # Non-skew K or L
             @test_throws r"^ArgumentError:.*skew-symmetric" mk(K = [0.0 1.0 0.0;
                                                                     1.0 0.0 0.0;
                                                                     0.0 0.0 0.0])
@@ -488,7 +488,7 @@ end
             @test_throws r"^ArgumentError:.*Bool" mk(D = true)
             @test_throws r"^ArgumentError:.*D" mk(D = BigInt(10)^30)
 
-            # BC guards (kills MU5)
+            # BC guards
             @test_throws r"^ArgumentError:.*bc" mk(bc = :neumann)
             @test_throws r"^ArgumentError:.*bcs_function" mk(
                 bc = :dirichlet, bcs = nothing)
@@ -581,7 +581,7 @@ end
     @testset "Covariant Legendre transform and multisymplectic_problem" begin
         @testset "Converted S and ∇S match independent hand-written formulas" for T in (
             Float64, Float32, BigFloat)
-            # 1. Wave D = 1 and D = 2 with m and β (kills MU6)
+            # 1. Wave D = 1 and D = 2 with m and β
             c_w, m_w, β_w = T(0.5), T(0.5), T(0.3)
             dw = Wave.density(; params = (c = c_w,), m = m_w, β = β_w)
             for D in (1, 2)
@@ -692,6 +692,14 @@ end
             z_grid = ms_pvw.solutions(t_test, xg, ms_pvw.params)
             assert_no_upcast(z_grid, T)
             @test length(z_grid) == 6 * length(xg)
+            if T === Float32
+                wp_ms_f32 = Wave.multisymplectic_problem(; T = Float32, bc = :periodic,
+                    xstep = 0.25f0)
+                p_wide = merge(wp_ms_f32.params, (c = Float64(wp_ms_f32.params.c),))
+                xg_w = collect(xgrid(wp_ms_f32))
+                @test eltype(wp_ms_f32.solutions(t_test, x_test, p_wide)) === Float64
+                @test eltype(wp_ms_f32.solutions(t_test, xg_w, p_wide)) === Float64
+            end
             # PDE residual K z_t + L z_x - ∇S(z) = 0
             zt = ForwardDiff.derivative(
                 τ -> ms_pvw.solutions(τ, x_test, ms_pvw.params), t_test)
@@ -720,7 +728,7 @@ end
             @test f_val == T[-T(1.25), zero(T), zero(T)]
         end
 
-        @testset "Degenerate and non-affine densities refused (kills MU7)" begin
+        @testset "Degenerate and non-affine densities refused" begin
             u, v, w = Symbolics.variable(:u), Symbolics.variable(:v),
             Symbolics.variable(:w)
 
@@ -750,7 +758,7 @@ end
 
     @testset "Example module constructors (Wave, SineGordon, VectorWave, PeriodicVectorWave)" begin
         @testset "Precision T = $T" for T in (Float64, Float32, BigFloat)
-            # 1. Wave.periodic_problem and Wave.multisymplectic_problem (kills MU8)
+            # 1. Wave.periodic_problem and Wave.multisymplectic_problem
             p_wave = (c = T(0.7), A1 = T(0.8), A2 = T(0.3), B1 = T(0.5), B2 = T(0.2),
                 l = T(2.3))
             wp_lag = Wave.periodic_problem(;
@@ -909,7 +917,7 @@ end
             return [u1, u2, v1, v2, -c^2 * w1, -c^2 * w2]
         end
 
-        @testset "All three local laws at round-off in $T (kills MU9)" for T in (
+        @testset "All three local laws at round-off in $T" for T in (
             Float64, Float32, BigFloat)
             # 1. Wave periodic (non-unit parameters)
             pw = (c = T(0.7), A1 = T(0.8), A2 = T(0.3), B1 = T(0.5), B2 = T(0.2),
@@ -1121,6 +1129,39 @@ end
                 wp, wp.solutions, NaN, 0.3)
             @test_throws r"^ArgumentError:.*Bool" local_conservation_residuals(
                 wp, wp.solutions, true, 0.3)
+
+            # Spatially varying :x-dependent Hamiltonian: ∂_t E + ∂_x F = 0, ∂_t I + ∂_x G = ∂S/∂x
+            u_s, p_s, π_s, c_s, x_s = Symbolics.variable(:u), Symbolics.variable(:p),
+            Symbolics.variable(:π), Symbolics.variable(:c), Symbolics.variable(:x)
+            S_x = (p_s^2 - (1 + (3 // 10) * sin(2 * x_s)) * π_s^2 / c_s^2) / 2
+            H_x = MultisymplecticHamiltonian(S_x, [u_s, p_s, π_s]; params = (
+                c = 0.7, x = 0.0))
+            K_s = [0.0 -1.0 0.0; 1.0 0.0 0.0; 0.0 0.0 0.0]
+            L_s = [0.0 0.0 -1.0; 0.0 0.0 0.0; 1.0 0.0 0.0]
+            for T in (Float64, Float32)
+                cval = T(0.7)
+                π0 = T(0.6)
+                prob_x = MultisymplecticPDEProblem(T.(K_s), T.(L_s), H_x;
+                    D = 1,
+                    bc = :periodic,
+                    ics_function = (xg, pr) -> zeros(T, length(xg), 3),
+                    timespan = (zero(T), one(T)),
+                    timestep = T(0.25),
+                    xspan = (zero(T), one(T)),
+                    xstep = T(0.125),
+                    params = (c = cval, x = zero(T)))
+                # Stationary exact solution: u'(x) = -(1 + 0.3 sin(2x)) π0 / c^2, p = 0, π = π0
+                z_stat = (t, x, pr) -> [-(π0 / pr.c^2) * (x - T(3) / T(20) * cos(2 * x)),
+                    zero(x), oftype(x, π0)]
+                xpt = T(0.43)
+                res_x = local_conservation_residuals(prob_x, z_stat, T(0.2), xpt)
+                assert_no_upcast(res_x.energy, T)
+                assert_no_upcast(res_x.momentum, T)
+                dS_dx = -(T(3) / T(10)) * cos(2 * xpt) * π0^2 / cval^2
+                @test abs(res_x.energy) ≤ 16 * eps(T)
+                @test isapprox(res_x.momentum, dS_dx; rtol = 16 * eps(T), atol = 16 *
+                                                                                 eps(T))
+            end
         end
     end
 end

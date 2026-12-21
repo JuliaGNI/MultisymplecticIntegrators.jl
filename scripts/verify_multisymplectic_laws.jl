@@ -227,7 +227,7 @@ function verify_wrong_sign_controls()
         check_true(abs(dI_dt - dG_dx) > 1e-1,
             "$label: momentum wrong-sign control did not fail strongly: $(abs(dI_dt - dG_dx))")
 
-        # Wrong-sign E = S(z) + 1/2 zᵀ L z_x (MU9 control)
+        # Wrong-sign E = S(z) + 1/2 zᵀ L z_x control
         dE_bad_dt = ForwardDiff.derivative(
             τ -> begin
                 z = prob.solutions(τ, x_pt, pr)
