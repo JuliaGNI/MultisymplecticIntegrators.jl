@@ -282,8 +282,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   iteration, and on SimpleSolvers' `Newton()` in two (Julia 1.13.4, GeometricSolvers 0.1.5,
   GeometricIntegratorsBase 0.7.4, arm64 macOS).
 - kind: upstream
-- found: 2026-12-05, issue #98; a limit of the chosen form: GeometricSolvers' `Newton` is the
-  default of every family, with no fallback at `BigFloat`
+- found: 2026-12-05, issue #98; a limit of the chosen form: GeometricSolvers' `Newton` with a
+  dense SVD is the default of the co-moving and warped spline families, with no fallback at
+  `BigFloat`
 
 ### K108 · The default solver stops a linear B-spline slab after one Newton step, and in `Float32` that step leaves the error of A3a's finest mesh above the discretisation error.
 

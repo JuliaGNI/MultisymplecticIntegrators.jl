@@ -323,9 +323,9 @@ keeping.
   - `OGA2D` → removed with the multiplier network; nothing replaces it
   - `LSGD` → removed with the multiplier network; nothing replaces it
   - `PINN` → removed with the TrialNN family; nothing replaces it
-  - `RT` → the time entry of the `n` keyword of `TensorBSplineAnsatz` (Gauss nodes per cell), and
-    `nq[1]` of `FixedBoundaryNetwork`
-  - `RX` → the space entry of `n`, and `nq[2]` of `FixedBoundaryNetwork`
+  - `RT` → the time entry of the `n` keyword of `TensorBSplineAnsatz` (Gauss nodes per cell);
+    `FixedBoundaryNetwork` takes `max(6, 2 St + 2)` nodes in time and has no keyword for it
+  - `RX` → the space entry of `n`, and the `n` keyword of `FixedBoundaryNetwork`
   - `λ₀_x_coes`, `λ₁_x_coes`, `μ₀_t_coes`, `μ₁_t_coes` → the `initial_multiplier`,
     `top_multiplier` and `boundary_multiplier` fields of a weak coupling's block
   - the `λ` and `μ` multipliers → `initial_multiplier` and `top_multiplier` for `λ`, and
@@ -470,16 +470,15 @@ keeping.
 - **GeometricSolvers' `Newton` is the default solver of every family, so a run that names no
   `solver` gives a different result.** `default_solver` returns
   `GeometricSolvers.Newton(; linsolve = GeometricSolvers.LUFactorization(), globalization =
-  GeometricSolvers.DogLeg())` for a tensor B-spline slab and the box scheme, and
-  `GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization(), globalization =
-  GeometricSolvers.DogLeg())` for a fixed-boundary slab, where SimpleSolvers' `Newton()` took
-  LAPACK's LU on the first two and its pivoted QR on the last. The slab's `initsolver` cuts an
-  `SVDFactorization` that names no cut at `fixed_boundary_qr_cut(T)` on a fixed-boundary network,
-  the QR's cut there; a caller's `GeometricSolvers.Newton` gets the same cut, and keeps a
-  cut of its own, its SVD's factor type and any other linear solve. A SimpleSolvers method is no
-  solver of the release (the entry *The package runs on GeometricIntegratorsBase 0.8*).
+  GeometricSolvers.DogLeg())` for a tensor B-spline slab and the box scheme, where SimpleSolvers'
+  `Newton()` took LAPACK's LU; a fixed-boundary slab takes the `Fallback` of the entry on
+  `FixedBoundaryNetwork`. The slab's `initsolver` cuts an `SVDFactorization` that names no cut at
+  the family's `newton_cut`, where the family has one; a caller's `GeometricSolvers.Newton` gets
+  the same cut, and keeps a cut of its own, its SVD's factor type and any other linear solve. A
+  SimpleSolvers method is no solver of the release (the entry *The package runs on
+  GeometricIntegratorsBase 0.8*).
   - A solve is capped at 100 iterations, GeometricSolvers' cap, where SimpleSolvers' was 1000; a
-    fixed-boundary network keeps its 300.
+    fixed-boundary slab is capped at 75 for each method of its `Fallback`.
   - A step takes a dogleg trust region (`GeometricSolvers.DogLeg()`) where SimpleSolvers took a
     backtracking line search.
   - At `f_reltol = √eps(T)`, GeometricSolvers' own default, in `Float32` a step can end after one
