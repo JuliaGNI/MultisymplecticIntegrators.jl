@@ -1325,3 +1325,45 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   Adding those three assertions closes it.
 - kind: missing test
 - found: 2026-12-21, the critic
+
+### K216 · `step_residual_and_bound` evaluates the round-off bound `β₀` at the initial guess rather than at the converged solution, underestimating the round-off floor when the iterate grows sharply on step 1.
+
+- location: `src/core/slab_integrator.jl` `function step_residual_and_bound`
+- evidence: across slab integrators, `LagrangianPDEProblem` `BoxScheme`, and
+  `MultisymplecticPDEProblem` `BoxScheme`/`EulerBoxScheme`, `integrate_step!` computes `β₀` from
+  `roundoff_bound` at the initial guess `x₀` and tests convergence against
+  `f_abstol + f_reltol * r₀ + β₀`. When the step solution is much larger than `x₀` — for example
+  on even-`N` periodic `MultisymplecticPDEProblem` initial data with a nonzero Nyquist mode
+  (`SineGordon` at `N = 4` or `PeriodicVectorWave` at `N = 2` under `BoxScheme()`), where the
+  exact Preissmann `k Δx = π` Jordan block grows momentum by `4 |P_nyq(u⁰)| / Δt` on step 1 —
+  `β₀` stays near the initial-state scale while the true residual round-off at `x_end` scales with
+  `β_end ≫ β₀`. On `SineGordon` at `N = 4` (`Float64`, `dt = 0.05`) step 1 solves to
+  `4.3e-13 ≈ β_end` while `β₀` is smaller, and in `Float32` the DogLeg/line-search solver stops
+  with `LINESEARCH_FAILED` at residual `1.39e-4` on step 1; subsequent steps start from the larger
+  level and converge. Re-evaluating `roundoff_bound` at the converged iterate when `rf > β₀`
+  would close it repo-wide.
+- kind: defect
+- found: 2026-12-21, the critic (pre-existing repo-wide convention)
+
+### K217 · `image_basis` in `src/problems/multisymplectic_problem.jl` skips exponent clamping for `BigFloat`, overflowing `ldexp` to `Inf` on `nextfloat(zero(BigFloat))`.
+
+- location: `src/problems/multisymplectic_problem.jl`
+  `function image_basis(M::AbstractMatrix; rtol = nothing)`
+- evidence: `image_basis` clamps `exp_shift = -exponent(maxabs)` only when
+  `T === Float32 || T === Float64`. For `BigFloat`, `exponent(nextfloat(zero(BigFloat)))` is
+  `-1073741824` while MPFR `emax` is `1073741823`, so `ldexp(one(BigFloat), -exponent(maxabs))`
+  overflows to `Inf` and `A .* scale` produces `NaN`. Clamping against
+  `exponent(prevfloat(T(Inf)))` for all `AbstractFloat` (as `_ms_pow2_shift` in
+  `src/integrators/multisymplectic_box.jl` does) closes it.
+- kind: defect
+- found: 2026-12-21, the critic (pre-existing)
+
+### K218 · `convert(ST, fi)` in first-order multisymplectic box residuals narrows wide-precision forcing callback values into the problem's element type `T`.
+
+- location: `src/problems/multisymplectic_problem.jl` `function _check_ms_forcing`,
+  `src/integrators/multisymplectic_box.jl` `b[off + i] -= convert(ST, fi)`
+- evidence: a forcing callback returning `Float64` entries on a `Float32`
+  `MultisymplecticPDEProblem` is accepted by `_check_ms_forcing` and narrowed via
+  `convert(ST, fi)` in `residual!`, matching `box_residual!` in `src/baselines/box_scheme.jl`.
+- kind: found late
+- found: 2026-12-21, the critic (matches problem layer and `BoxScheme` baseline)

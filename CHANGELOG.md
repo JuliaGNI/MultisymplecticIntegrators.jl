@@ -484,26 +484,31 @@ keeping.
   on periodic `MultisymplecticPDEProblem` via the non-singular `im(K)`/`im(L)` cell-face Preissmann
   formulation (`MultisymplecticBoxCache`, `N * (n + r_L)` unknowns, order 2 in both `Δt` and `Δx`
   with exact Preissmann dispersion across even and odd `N ≥ 2` and no periodic checkerboard
-  nullspace), leaving the existing `LagrangianPDEProblem` `BoxScheme` path unchanged.
+  nullspace; on even `N ≥ 2` the alternating face sum enforces the exact `k Δx = π` Preissmann
+  pole `∑ (-1)^j Q_Lᵀ Z_j = 0`, see `KNOWN_ISSUES.md` K216), leaving the existing
+  `LagrangianPDEProblem` `BoxScheme` path unchanged.
   `EulerBoxScheme(; K_plus = nothing, L_plus = nothing) <: SpaceTimeMethod` implements the 1-step
   first-order Euler box scheme of Moore & Reich (2003, doi:10.1016/S0167-739X(02)00166-8)
   (`EulerBoxCache`, `N * n` unknowns), constructing nilpotent skew-symmetric splittings
   `K = K₊ - K₊ᵀ`, `L = L₊ - L₊ᵀ` (`K₊² = 0`, `L₊² = 0`) via `UpperTriangular` when canonical,
   real Schur Darboux blocks in `Float32`/`Float64`, and finite-step Householder skew-tridiagonal
-  bipartite splitting in generic `AbstractFloat` (`BigFloat`), and validating and copying
-  caller-supplied splitting matrices. Both schemes support `Float64`, `Float32`, and `BigFloat`
-  without silent upcast, forcing at `(t^{n+1/2}, x_j)`, and `:x`-dependent parameters, refuse
-  `:dirichlet` problems with `ArgumentError` naming `:periodic` and zero `K` with `ArgumentError`,
-  integrate via `integrate(::MultisymplecticPDEProblem, ::SpaceTimeMethod)` and
+  bipartite splitting in generic `AbstractFloat` (`BigFloat`), and validating concrete finite real
+  caller-supplied splitting matrices on both keyword and positional construction with copy
+  protection. Both schemes support `Float64`, `Float32`, and `BigFloat` without silent upcast,
+  validated forcing at `(t^{n+1/2}, x_j)`, and `:x`-dependent parameters, guard `mightalias(b, x)`
+  and finite inverse step sizes, refuse `:dirichlet` problems with `ArgumentError` naming
+  `:periodic` and zero `K` with `ArgumentError`, integrate via
+  `integrate(::MultisymplecticPDEProblem, ::SpaceTimeMethod)` and
   `integrate(::GeometricIntegrator{<:SpaceTimeMethod, <:MultisymplecticPDEProblem})`, register
   exact structural `slab_sparsity_pattern` matrices (`AutoSparse(AutoForwardDiff())` +
   `GreedyColoringAlgorithm()`, upgrading `Float64` `LUFactorization()` to `UMFPACKFactorization()`),
   and converge at the `RunningError` round-off bound (`has_roundoff_bound`). `src/diagnostics.jl`
   extends `multisymplectic_residual` (6-argument single-step, 8-argument explicit, and 5-argument
   `traces` forms) to `(::MultisymplecticPDEProblem, ::Union{BoxScheme, EulerBoxScheme}, ...)` in
-  native precision `T`. Verified in `test/integrators/multisymplectic_box.jl` (registered in
-  `"core"`), `test/helpers/quality_cases.jl` (`QUALITY_SPECIALIZED_CASES`), and documented on the
-  dedicated page `docs/src/multisymplectic_integrators.md`.
+  native precision `T` with power-of-two tangent rescaling. Verified in
+  `test/integrators/multisymplectic_box.jl` (registered in `"core"`),
+  `test/helpers/quality_cases.jl` (`QUALITY_SPECIALIZED_CASES`), and documented on the dedicated
+  page `docs/src/multisymplectic_integrators.md`. `KNOWN_ISSUES.md` records K216–K218.
 
 - **First-order multisymplectic PDE problem layer (`MultisymplecticEquation`,
   `MultisymplecticHamiltonian`, `MultisymplecticPDEProblem`), covariant Legendre-transform

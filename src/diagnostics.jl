@@ -762,23 +762,31 @@ function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
         _, Q_L, _, L_tilde = _ms_box_subspaces(problem, "multisymplectic_residual")
         z0 = _extract_ms_state(state0, "state0", T, ntotal)
         z1 = _extract_ms_state(state1, "state1", T, ntotal)
-        d1_0 = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
-        d2_0 = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        d1_raw = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
+        d2_raw = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        d1_0, e1, z1_zero = _ms_scale_vec(T, d1_raw)
+        d2_0, e2, z2_zero = _ms_scale_vec(T, d2_raw)
+        (z1_zero || z2_zero) && return zeros(T, N)
         d1_1, d2_1, db1, db2 = _ms_box_tangent_step(
             problem, Q_L, L_tilde, z0, z1, d1_0, d2_0)
         return _ms_box_form_residual!(
-            Vector{T}(undef, N), problem, L_tilde, d1_0, d1_1, d2_0, d2_1, db1, db2)
+            Vector{T}(undef, N), problem, L_tilde, d1_0, d1_1, d2_0, d2_1, db1, db2;
+            e1 = e1, e2 = e2)
     else
         _, _, L_plus, L_minus, V_plus = _resolve_euler_splittings(
             problem, method, "multisymplectic_residual")
         z0 = _extract_ms_state(state0, "state0", T, ntotal)
         z1 = _extract_ms_state(state1, "state1", T, ntotal)
-        d1_0 = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
-        d2_0 = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        d1_raw = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
+        d2_raw = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        d1_0, e1, z1_zero = _ms_scale_vec(T, d1_raw)
+        d2_0, e2, z2_zero = _ms_scale_vec(T, d2_raw)
+        (z1_zero || z2_zero) && return zeros(T, N)
         d1_1, d2_1 = _euler_box_tangent_step(
             problem, L_plus, L_minus, V_plus, z0, z1, d1_0, d2_0)
         return _euler_box_form_residual!(
-            Vector{T}(undef, N), problem, L_plus, V_plus, d1_0, d1_1, d2_0, d2_1)
+            Vector{T}(undef, N), problem, L_plus, V_plus, d1_0, d1_1, d2_0, d2_1;
+            e1 = e1, e2 = e2)
     end
 end
 
@@ -791,25 +799,33 @@ function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
         _, Q_L, _, L_tilde = _ms_box_subspaces(problem, "multisymplectic_residual")
         z0 = _extract_ms_state(state0, "state0", T, ntotal)
         z1 = _extract_ms_state(state1, "state1", T, ntotal)
-        d1_0 = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
-        d1_1 = _extract_ms_state(δz1_1, "δz1_1", T, ntotal)
-        d2_0 = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
-        d2_1 = _extract_ms_state(δz2_1, "δz2_1", T, ntotal)
+        d1_0r = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
+        d1_1r = _extract_ms_state(δz1_1, "δz1_1", T, ntotal)
+        d2_0r = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        d2_1r = _extract_ms_state(δz2_1, "δz2_1", T, ntotal)
+        d1_0, d1_1, e1, z1_zero = _ms_scale_pair(T, d1_0r, d1_1r)
+        d2_0, d2_1, e2, z2_zero = _ms_scale_pair(T, d2_0r, d2_1r)
+        (z1_zero || z2_zero) && return zeros(T, N)
         db1 = _ms_box_recover_face_tangents(problem, Q_L, L_tilde, z0, z1, d1_0, d1_1)
         db2 = _ms_box_recover_face_tangents(problem, Q_L, L_tilde, z0, z1, d2_0, d2_1)
         return _ms_box_form_residual!(
-            Vector{T}(undef, N), problem, L_tilde, d1_0, d1_1, d2_0, d2_1, db1, db2)
+            Vector{T}(undef, N), problem, L_tilde, d1_0, d1_1, d2_0, d2_1, db1, db2;
+            e1 = e1, e2 = e2)
     else
         _, _, L_plus, _, V_plus = _resolve_euler_splittings(
             problem, method, "multisymplectic_residual")
         _extract_ms_state(state0, "state0", T, ntotal)
         _extract_ms_state(state1, "state1", T, ntotal)
-        d1_0 = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
-        d1_1 = _extract_ms_state(δz1_1, "δz1_1", T, ntotal)
-        d2_0 = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
-        d2_1 = _extract_ms_state(δz2_1, "δz2_1", T, ntotal)
+        d1_0r = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
+        d1_1r = _extract_ms_state(δz1_1, "δz1_1", T, ntotal)
+        d2_0r = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        d2_1r = _extract_ms_state(δz2_1, "δz2_1", T, ntotal)
+        d1_0, d1_1, e1, z1_zero = _ms_scale_pair(T, d1_0r, d1_1r)
+        d2_0, d2_1, e2, z2_zero = _ms_scale_pair(T, d2_0r, d2_1r)
+        (z1_zero || z2_zero) && return zeros(T, N)
         return _euler_box_form_residual!(
-            Vector{T}(undef, N), problem, L_plus, V_plus, d1_0, d1_1, d2_0, d2_1)
+            Vector{T}(undef, N), problem, L_plus, V_plus, d1_0, d1_1, d2_0, d2_1;
+            e1 = e1, e2 = e2)
     end
 end
 
@@ -824,35 +840,49 @@ function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
     nsteps = length(traces) - 1
     if method isa BoxScheme
         _, Q_L, _, L_tilde = _ms_box_subspaces(problem, "multisymplectic_residual")
-        d1 = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
-        d2 = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        d1_raw = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
+        d2_raw = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
         zs = [_extract_ms_state(traces[k], "traces[$k]", T, ntotal)
               for k in eachindex(traces)]
-        out = Matrix{T}(undef, N, nsteps)
+        out = zeros(T, N, nsteps)
+        d1, e1_acc, z1_zero = _ms_scale_vec(T, d1_raw)
+        d2, e2_acc, z2_zero = _ms_scale_vec(T, d2_raw)
+        (z1_zero || z2_zero) && return out
         for step in 1:nsteps
             d1_next, d2_next, db1, db2 = _ms_box_tangent_step(
                 problem, Q_L, L_tilde, zs[step], zs[step + 1], d1, d2)
             _ms_box_form_residual!(
-                view(out, :, step), problem, L_tilde, d1, d1_next, d2, d2_next, db1, db2)
-            d1 = d1_next
-            d2 = d2_next
+                view(out, :, step), problem, L_tilde, d1, d1_next, d2, d2_next, db1, db2;
+                e1 = e1_acc, e2 = e2_acc)
+            d1, de1, z1_zero = _ms_scale_vec(T, d1_next)
+            d2, de2, z2_zero = _ms_scale_vec(T, d2_next)
+            (z1_zero || z2_zero) && break
+            e1_acc += de1
+            e2_acc += de2
         end
         return out
     else
         _, _, L_plus, L_minus, V_plus = _resolve_euler_splittings(
             problem, method, "multisymplectic_residual")
-        d1 = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
-        d2 = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        d1_raw = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
+        d2_raw = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
         zs = [_extract_ms_state(traces[k], "traces[$k]", T, ntotal)
               for k in eachindex(traces)]
-        out = Matrix{T}(undef, N, nsteps)
+        out = zeros(T, N, nsteps)
+        d1, e1_acc, z1_zero = _ms_scale_vec(T, d1_raw)
+        d2, e2_acc, z2_zero = _ms_scale_vec(T, d2_raw)
+        (z1_zero || z2_zero) && return out
         for step in 1:nsteps
             d1_next, d2_next = _euler_box_tangent_step(
                 problem, L_plus, L_minus, V_plus, zs[step], zs[step + 1], d1, d2)
             _euler_box_form_residual!(
-                view(out, :, step), problem, L_plus, V_plus, d1, d1_next, d2, d2_next)
-            d1 = d1_next
-            d2 = d2_next
+                view(out, :, step), problem, L_plus, V_plus, d1, d1_next, d2, d2_next;
+                e1 = e1_acc, e2 = e2_acc)
+            d1, de1, z1_zero = _ms_scale_vec(T, d1_next)
+            d2, de2, z2_zero = _ms_scale_vec(T, d2_next)
+            (z1_zero || z2_zero) && break
+            e1_acc += de1
+            e2_acc += de2
         end
         return out
     end

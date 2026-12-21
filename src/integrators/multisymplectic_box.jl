@@ -30,23 +30,104 @@ function _ms_box_subspaces(problem::MultisymplecticPDEProblem{T},
     return Q_K, Q_L, K_tilde, L_tilde
 end
 
+# Power-of-two shift exponent `e` such that `ldexp(maxabs, e) ∈ [1/2, 1)` (clamped to the
+# representable finite exponent range of `T`, including `BigFloat`). Returns `(0, true)` when
+# every entry is zero.
+function _ms_pow2_shift(::Type{T}, arrs...) where {T <: AbstractFloat}
+    maxabs = zero(T)
+    for arr in arrs
+        for x in arr
+            ax = abs(x)
+            if ax > maxabs
+                maxabs = ax
+            end
+        end
+    end
+    iszero(maxabs) && return 0, true
+    max_exp = exponent(prevfloat(T(Inf)))
+    exp_shift = clamp(-exponent(maxabs), -max_exp, max_exp)
+    return exp_shift, false
+end
+
 # Power-of-two rescaling factor for a matrix `M` so `scale * M` has largest absolute entry in
 # `[1/2, 1)`, avoiding overflow and underflow in squares and Frobenius norms.
 function _ms_pow2_scale(::Type{T}, M::AbstractMatrix{T}) where {T <: AbstractFloat}
-    maxabs = zero(T)
-    for x in M
-        ax = abs(x)
-        if ax > maxabs
-            maxabs = ax
-        end
-    end
-    iszero(maxabs) && return zero(T)
-    exp_shift = -exponent(maxabs)
-    if T === Float32 || T === Float64
-        max_exp = exponent(floatmax(T))
-        exp_shift = clamp(exp_shift, -max_exp, max_exp)
-    end
+    exp_shift, is_zero = _ms_pow2_shift(T, M)
+    is_zero && return zero(T)
     return ldexp(one(T), exp_shift)
+end
+
+# Unscale a bilinear quantity computed on tangents shifted by `2^e1` and `2^e2`, avoiding
+# intermediate overflow when opposing shifts cancel or sequential shifts stay finite.
+@inline function _ms_unscale_pair(val::T, e1::Int, e2::Int) where {T <: AbstractFloat}
+    iszero(val) && return zero(T)
+    if (e1 ≥ 0) == (e2 ≥ 0)
+        return ldexp(ldexp(val, -e1), -e2)
+    end
+    return ldexp(val, -(e1 + e2))
+end
+
+function _ms_scale_vec(::Type{T}, v::AbstractVector{T}) where {T <: AbstractFloat}
+    e, is_zero = _ms_pow2_shift(T, v)
+    is_zero && return zeros(T, length(v)), 0, true
+    s = ldexp(one(T), e)
+    out = Vector{T}(undef, length(v))
+    for i in eachindex(v)
+        out[i] = v[i] * s
+    end
+    return out, e, false
+end
+
+function _ms_scale_pair(::Type{T}, v0::AbstractVector{T},
+        v1::AbstractVector{T}) where {T <: AbstractFloat}
+    e, is_zero = _ms_pow2_shift(T, v0, v1)
+    if is_zero
+        return zeros(T, length(v0)), zeros(T, length(v1)), 0, true
+    end
+    s = ldexp(one(T), e)
+    o0 = Vector{T}(undef, length(v0))
+    o1 = Vector{T}(undef, length(v1))
+    for i in eachindex(v0)
+        o0[i] = v0[i] * s
+        o1[i] = v1[i] * s
+    end
+    return o0, o1, e, false
+end
+
+function _ms_step_inverses(problem::MultisymplecticPDEProblem{T},
+        label::AbstractString; need_two_inv_dt::Bool = false) where {T <: AbstractFloat}
+    N = length(xgrid(problem))
+    xsp = xspan(problem)
+    dt = timestep(problem)
+    dx = (xsp[2] - xsp[1]) / T(N)
+    inv_dt = one(T) / dt
+    two_inv_dt = need_two_inv_dt ? T(2) / dt : inv_dt
+    inv_dx = one(T) / dx
+    isfinite(inv_dt) || throw(ArgumentError(
+        "$label: 1 / timestep(problem) is not finite in $T (timestep = $dt)"))
+    (!need_two_inv_dt || isfinite(two_inv_dt)) || throw(ArgumentError(
+        "$label: 2 / timestep(problem) is not finite in $T (timestep = $dt)"))
+    isfinite(inv_dx) || throw(ArgumentError(
+        "$label: 1 / Δx is not finite in $T (Δx = $dx)"))
+    return inv_dt, two_inv_dt, inv_dx
+end
+
+@inline function _subtract_ms_forcing!(b::AbstractVector{ST}, off::Int,
+        fval, n::Int) where {ST}
+    fval isa Union{Tuple, AbstractVector} || throw(ArgumentError(
+        "residual!: forcing must return a Tuple or AbstractVector of length $n, got $(typeof(fval))"))
+    fval isa AbstractVector && Base.require_one_based_indexing(fval)
+    length(fval) == n || throw(DimensionMismatch(
+        "residual!: forcing returned length $(length(fval)), expected $n"))
+    for i in 1:n
+        fi = fval[i]
+        fi isa Bool && throw(ArgumentError(
+            "residual!: forcing must not return Bool entries"))
+        fi isa Real || throw(ArgumentError(
+            "residual!: forcing must return real numeric entries, got $(typeof(fi))"))
+        b[off + i] -= convert(ST, fi)
+    end
+    return nothing
 end
 
 # ---- BoxScheme on MultisymplecticPDEProblem ----------------------------------
@@ -73,6 +154,13 @@ system for cell-interleaved `(Z_j ∈ ℝⁿ, b_j ∈ ℝ^{r_L})`:
 with cyclic wrap `b_{N+1} = b_1`, followed by the time-face update
 `a_j^{n+1} = 2 Q_Kᵀ Z_j - a_j^n` and
 `z_j^{n+1} = Q_K a_j^{n+1} + (I - Q_K Q_Kᵀ)(2 Z_j - z_j^n)`.
+
+On even `N ≥ 2`, the step Jacobian stays non-singular while the alternating sum of the face
+continuity equations enforces `∑_{j=1}^N (-1)^j Q_Lᵀ Z_j = 0` (the exact `k Δx = π` Preissmann
+pole). Resolved modes (`|k| < N / 2`, or initial data with zero Nyquist projection in
+`im(K) ∩ im(L)`) advance without distortion, whereas initial data with a nonzero Nyquist mode in
+`im(K) ∩ im(L)` excite the exact defective `2 × 2` Jordan block `[-1 0; -4 c_p / Δt -1]` with
+linear secular growth `4 m c_p |P_nyq(u⁰)| / Δt` in the canonical momentum.
 """
 mutable struct MultisymplecticBoxCache{ST, T} <: IntegratorCache{ST}
     z::Matrix{ST}
@@ -119,10 +207,10 @@ function Cache{ST}(problem::MultisymplecticPDEProblem{T}, ::BoxScheme; kwargs...
     nscratch = ST === T ? nunk : 0
     QK_Kt_T = Q_K_T * K_tilde_T
     QL_Lt_T = Q_L_T * L_tilde_T
-    xsp = xspan(problem)
-    dx_T = (xsp[2] - xsp[1]) / T(N)
-    two_inv_dt = ST(2) / convert(ST, timestep(problem))
-    inv_dx = one(ST) / convert(ST, dx_T)
+    _, two_inv_dt_T, inv_dx_T = _ms_step_inverses(
+        problem, "BoxScheme"; need_two_inv_dt = true)
+    two_inv_dt = convert(ST, two_inv_dt_T)
+    inv_dx = convert(ST, inv_dx_T)
     return MultisymplecticBoxCache{ST, T}(
         zeros(ST, N, n),
         zeros(ST, r_K, N),
@@ -160,34 +248,7 @@ function CacheType(ST, ::MultisymplecticPDEProblem{T}, ::BoxScheme) where {T}
     return MultisymplecticBoxCache{ST, T}
 end
 
-function _residual_scratch(c::MultisymplecticBoxCache{T}, x::AbstractVector{T}) where {T}
-    return resize!(c.residual_scratch, length(x))
-end
-
-nlsolution(c::MultisymplecticBoxCache) = c.x
-
-function Base.show(io::IO, c::MultisymplecticBoxCache{ST}) where {ST}
-    print(io, "MultisymplecticBoxCache{$ST} with $(length(c.x)) unknowns")
-end
-
-function reset!(c::MultisymplecticBoxCache)
-    c.steps = 0
-    empty!(c.iterations)
-    empty!(c.residuals)
-    empty!(c.initial_residuals)
-    empty!(c.bounds)
-    empty!(c.converged)
-    return nothing
-end
-
-function solve_stats(c::MultisymplecticBoxCache)
-    return (; iterations = c.iterations, residuals = c.residuals,
-        initial_residuals = c.initial_residuals, bounds = c.bounds, converged = c.converged)
-end
-
-top_trace(c::MultisymplecticBoxCache) = (z = vec(c.z),)
-
-function _ms_box_read_initial_level!(c::MultisymplecticBoxCache{ST}, sol) where {ST}
+function _ms_read_initial_level!(c::MultisymplecticBoxCache{ST}, sol) where {ST}
     N, n, r_K = c.N, c.n, c.r_K
     Q_K = c.Q_K
     z = c.z
@@ -212,7 +273,7 @@ end
 function initial_guess!(sol, history, params,
         int::GeometricIntegrator{<:BoxScheme, <:MultisymplecticPDEProblem})
     c = cache(int)
-    c.steps == 0 && _ms_box_read_initial_level!(c, sol)
+    c.steps == 0 && _ms_read_initial_level!(c, sol)
     N, n, r_L = c.N, c.n, c.r_L
     bs = n + r_L
     Q_L = c.Q_L
@@ -238,6 +299,8 @@ end
 function _ms_box_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
         c::MultisymplecticBoxCache{ST, T}, problem::MultisymplecticPDEProblem{T},
         sol) where {ST, T}
+    mightalias(b, x) && throw(ArgumentError(
+        "residual!: output vector b must not alias input vector x"))
     N, n, r_K, r_L = c.N, c.n, c.r_K, c.r_L
     bs = n + r_L
     Q_K = c.Q_K
@@ -255,6 +318,10 @@ function _ms_box_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
     grid = c.grid
     H = problem.hamiltonian
     params = problem.params
+    if problem.forcing !== nothing && sol === nothing
+        throw(ArgumentError(
+            "residual!: forced MultisymplecticPDEProblem requires a solution state carrying sol.t"))
+    end
     tc = problem.forcing === nothing ? zero(T) :
          first(sol.t) - timestep(problem) / 2
 
@@ -299,9 +366,7 @@ function _ms_box_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
 
         if problem.forcing !== nothing
             fval = problem.forcing(tc, grid[j], params)
-            for i in 1:n
-                b[off + i] -= convert(ST, fval[i])
-            end
+            _subtract_ms_forcing!(b, off, fval, n)
         end
 
         # Spatial face continuity rows: ½(b_j + b_{j+1}) - Q_L^T Z_j = 0
@@ -379,20 +444,6 @@ function update!(sol, params, x::AbstractVector{ST},
     return nothing
 end
 
-function integrate_step!(sol, history, params,
-        int::GeometricIntegrator{<:BoxScheme, <:MultisymplecticPDEProblem})
-    c = cache(int)
-    c.steps == 0 && _ms_box_read_initial_level!(c, sol)
-    x = nlsolution(int)
-    r₀, β = step_residual_and_bound(x, sol, params, int)
-    status = solve_bounded!(int, sol, params, β)
-    ends_run(status) && return status
-    rf = step_residual(solver(int).prob, status, x, sol, params, int)
-    record_step!(c, status, rf, r₀, β, solver(int).options)
-    update!(sol, params, x, int)
-    return status
-end
-
 # ---- EulerBoxScheme on MultisymplecticPDEProblem -----------------------------
 
 function _copy_validated_splitting_arg(M, name::AbstractString)
@@ -405,9 +456,11 @@ function _copy_validated_splitting_arg(M, name::AbstractString)
         "EulerBoxScheme: $name must be square, got size $(size(M))"))
     m ≥ 1 || throw(ArgumentError(
         "EulerBoxScheme: $name must be non-empty"))
+    isconcretetype(eltype(M)) || throw(ArgumentError(
+        "EulerBoxScheme: $name must have a concrete real element type, got $(eltype(M))"))
     R = _audit_raw_eltype("EulerBoxScheme", M)
-    (isconcretetype(R) && R <: Real) || throw(ArgumentError(
-        "EulerBoxScheme: $name must have concrete real numeric entries, got $R"))
+    R <: Dual && throw(ArgumentError(
+        "EulerBoxScheme: $name must not contain Dual entries, got $R"))
     out = Matrix{R}(undef, m, n)
     for j in 1:n, i in 1:m
 
@@ -445,12 +498,15 @@ K_+ \\frac{z_j^{n+1} - z_j^n}{\\Delta t}
 struct EulerBoxScheme{KP, LP} <: SpaceTimeMethod
     K_plus::KP
     L_plus::LP
+    function EulerBoxScheme(K_plus, L_plus)
+        kp = _copy_validated_splitting_arg(K_plus, "K_plus")
+        lp = _copy_validated_splitting_arg(L_plus, "L_plus")
+        return new{typeof(kp), typeof(lp)}(kp, lp)
+    end
 end
 
 function EulerBoxScheme(; K_plus = nothing, L_plus = nothing)
-    kp = _copy_validated_splitting_arg(K_plus, "K_plus")
-    lp = _copy_validated_splitting_arg(L_plus, "L_plus")
-    return EulerBoxScheme{typeof(kp), typeof(lp)}(kp, lp)
+    return EulerBoxScheme(K_plus, L_plus)
 end
 
 function Base.:(==)(a::EulerBoxScheme, b::EulerBoxScheme)
@@ -478,7 +534,7 @@ function _darboux_nilpotent_splitting(::Type{T}, A::Matrix{T}) where {T <: Union
     S = F.T
     Z = F.Z
     S_plus = zeros(T, n, n)
-    tol = T(64) * eps(T) * max(norm(A), one(T))
+    tol = eps(T) * norm(A)
     i = 1
     while i ≤ n
         if i < n && abs(S[i + 1, i]) > tol
@@ -690,10 +746,9 @@ function Cache{ST}(problem::MultisymplecticPDEProblem{T}, method::EulerBoxScheme
     r_Vp = size(Vp_T, 2)
     nunk = N * n
     nscratch = ST === T ? nunk : 0
-    xsp = xspan(problem)
-    dx_T = (xsp[2] - xsp[1]) / T(N)
-    inv_dt = one(ST) / convert(ST, timestep(problem))
-    inv_dx = one(ST) / convert(ST, dx_T)
+    inv_dt_T, _, inv_dx_T = _ms_step_inverses(problem, "EulerBoxScheme")
+    inv_dt = convert(ST, inv_dt_T)
+    inv_dx = convert(ST, inv_dx_T)
     return EulerBoxCache{ST, T}(
         zeros(ST, N, n),
         zeros(ST, N, n),
@@ -728,17 +783,19 @@ function CacheType(ST, ::MultisymplecticPDEProblem{T}, ::EulerBoxScheme) where {
     return EulerBoxCache{ST, T}
 end
 
-function _residual_scratch(c::EulerBoxCache{T}, x::AbstractVector{T}) where {T}
+const _MSBoxCache{ST, T} = Union{MultisymplecticBoxCache{ST, T}, EulerBoxCache{ST, T}}
+
+function _residual_scratch(c::_MSBoxCache{T}, x::AbstractVector{T}) where {T}
     return resize!(c.residual_scratch, length(x))
 end
 
-nlsolution(c::EulerBoxCache) = c.x
+nlsolution(c::_MSBoxCache) = c.x
 
-function Base.show(io::IO, c::EulerBoxCache{ST}) where {ST}
-    print(io, "EulerBoxCache{$ST} with $(length(c.x)) unknowns")
+function Base.show(io::IO, c::_MSBoxCache{ST}) where {ST}
+    print(io, "$(nameof(typeof(c))){$ST} with $(length(c.x)) unknowns")
 end
 
-function reset!(c::EulerBoxCache)
+function reset!(c::_MSBoxCache)
     c.steps = 0
     empty!(c.iterations)
     empty!(c.residuals)
@@ -748,14 +805,14 @@ function reset!(c::EulerBoxCache)
     return nothing
 end
 
-function solve_stats(c::EulerBoxCache)
+function solve_stats(c::_MSBoxCache)
     return (; iterations = c.iterations, residuals = c.residuals,
         initial_residuals = c.initial_residuals, bounds = c.bounds, converged = c.converged)
 end
 
-top_trace(c::EulerBoxCache) = (z = vec(c.z),)
+top_trace(c::_MSBoxCache) = (z = vec(c.z),)
 
-function _euler_box_read_initial_level!(c::EulerBoxCache, sol)
+function _ms_read_initial_level!(c::EulerBoxCache, sol)
     N, n = c.N, c.n
     z = c.z
     sz = sol.z
@@ -769,7 +826,7 @@ end
 function initial_guess!(sol, history, params,
         int::GeometricIntegrator{<:EulerBoxScheme, <:MultisymplecticPDEProblem})
     c = cache(int)
-    c.steps == 0 && _euler_box_read_initial_level!(c, sol)
+    c.steps == 0 && _ms_read_initial_level!(c, sol)
     N, n = c.N, c.n
     z = c.z
     x = c.x
@@ -785,6 +842,8 @@ end
 function _euler_box_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
         c::EulerBoxCache{ST, T}, problem::MultisymplecticPDEProblem{T},
         sol) where {ST, T}
+    mightalias(b, x) && throw(ArgumentError(
+        "residual!: output vector b must not alias input vector x"))
     N, n, r_Vp = c.N, c.n, c.r_Vp
     z = c.z
     Z = c.Z
@@ -802,6 +861,10 @@ function _euler_box_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
     grid = c.grid
     H = problem.hamiltonian
     params = problem.params
+    if problem.forcing !== nothing && sol === nothing
+        throw(ArgumentError(
+            "residual!: forced MultisymplecticPDEProblem requires a solution state carrying sol.t"))
+    end
     tc = problem.forcing === nothing ? zero(T) :
          first(sol.t) - timestep(problem) / 2
 
@@ -856,9 +919,7 @@ function _euler_box_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
 
         if problem.forcing !== nothing
             fval = problem.forcing(tc, grid[j], params)
-            for i in 1:n
-                b[off + i] -= convert(ST, fval[i])
-            end
+            _subtract_ms_forcing!(b, off, fval, n)
         end
     end
     return nothing
@@ -894,9 +955,10 @@ function update!(sol, params, x::AbstractVector{ST},
 end
 
 function integrate_step!(sol, history, params,
-        int::GeometricIntegrator{<:EulerBoxScheme, <:MultisymplecticPDEProblem})
+        int::GeometricIntegrator{
+            <:Union{BoxScheme, EulerBoxScheme}, <:MultisymplecticPDEProblem})
     c = cache(int)
-    c.steps == 0 && _euler_box_read_initial_level!(c, sol)
+    c.steps == 0 && _ms_read_initial_level!(c, sol)
     x = nlsolution(int)
     r₀, β = step_residual_and_bound(x, sol, params, int)
     status = solve_bounded!(int, sol, params, β)
@@ -969,10 +1031,8 @@ function _ms_box_tangent_step(problem::MultisymplecticPDEProblem{T},
     r_L = size(Q_L, 2)
     bs = n + r_L
     nunk = N * bs
-    dt = timestep(problem)
-    dx = (xspan(problem)[2] - xspan(problem)[1]) / T(N)
-    two_inv_dt = T(2) / dt
-    inv_dx = inv(dx)
+    _, two_inv_dt, inv_dx = _ms_step_inverses(
+        problem, "multisymplectic_residual"; need_two_inv_dt = true)
     half = inv(T(2))
 
     K_mat = problem.K
@@ -1095,15 +1155,13 @@ function _ms_box_form_residual!(out::AbstractVector{T},
         problem::MultisymplecticPDEProblem{T}, L_tilde::Matrix{T},
         δz1_0::AbstractVector{T}, δz1_1::AbstractVector{T},
         δz2_0::AbstractVector{T}, δz2_1::AbstractVector{T},
-        δb1::Matrix{T}, δb2::Matrix{T}) where {T <: AbstractFloat}
+        δb1::Matrix{T}, δb2::Matrix{T};
+        e1::Int = 0, e2::Int = 0) where {T <: AbstractFloat}
     N = length(out)
     n = state_dim(problem)
     r_L = size(L_tilde, 1)
     K_mat = problem.K
-    dt = timestep(problem)
-    dx = (xspan(problem)[2] - xspan(problem)[1]) / T(N)
-    inv_dt = inv(dt)
-    inv_dx = inv(dx)
+    inv_dt, _, inv_dx = _ms_step_inverses(problem, "multisymplectic_residual")
 
     κ = Vector{T}(undef, N)
     for j in 1:N
@@ -1139,6 +1197,9 @@ function _ms_box_form_residual!(out::AbstractVector{T},
         end
         j_next = j == N ? 1 : j + 1
         out[j] = (ω1 - ω0) * inv_dt + (κ[j_next] - κ[j]) * inv_dx
+        if e1 != 0 || e2 != 0
+            out[j] = _ms_unscale_pair(out[j], e1, e2)
+        end
     end
     return out
 end
@@ -1156,9 +1217,8 @@ function _ms_box_recover_face_tangents(problem::MultisymplecticPDEProblem{T},
     n = state_dim(problem)
     r_L = size(L_tilde, 1)
     r_L == 0 && return Matrix{T}(undef, 0, N)
-    dt = timestep(problem)
+    inv_dt, _, _ = _ms_step_inverses(problem, "multisymplectic_residual")
     dx = (xspan(problem)[2] - xspan(problem)[1]) / T(N)
-    inv_dt = inv(dt)
     half = inv(T(2))
     half_dx = half * dx
 
@@ -1234,10 +1294,7 @@ function _euler_box_tangent_step(problem::MultisymplecticPDEProblem{T},
     N = length(grid)
     n = state_dim(problem)
     nunk = N * n
-    dt = timestep(problem)
-    dx = (xspan(problem)[2] - xspan(problem)[1]) / T(N)
-    inv_dt = inv(dt)
-    inv_dx = inv(dx)
+    inv_dt, _, inv_dx = _ms_step_inverses(problem, "multisymplectic_residual")
 
     K_mat = problem.K
     P_plus = V_plus * transpose(V_plus)
@@ -1366,14 +1423,12 @@ end
 function _euler_box_form_residual!(out::AbstractVector{T},
         problem::MultisymplecticPDEProblem{T}, L_plus::Matrix{T}, V_plus::Matrix{T},
         δz1_0::AbstractVector{T}, δz1_1::AbstractVector{T},
-        δz2_0::AbstractVector{T}, δz2_1::AbstractVector{T}) where {T <: AbstractFloat}
+        δz2_0::AbstractVector{T}, δz2_1::AbstractVector{T};
+        e1::Int = 0, e2::Int = 0) where {T <: AbstractFloat}
     N = length(out)
     n = state_dim(problem)
     K_mat = problem.K
-    dt = timestep(problem)
-    dx = (xspan(problem)[2] - xspan(problem)[1]) / T(N)
-    inv_dt = inv(dt)
-    inv_dx = inv(dx)
+    inv_dt, _, inv_dx = _ms_step_inverses(problem, "multisymplectic_residual")
 
     P_plus = V_plus * transpose(V_plus)
     Q_plus = Matrix{T}(I, n, n) - P_plus
@@ -1432,6 +1487,9 @@ function _euler_box_form_residual!(out::AbstractVector{T},
         end
         j_prev = j == 1 ? N : j - 1
         out[j] = (ω1 - ω0) * inv_dt + (κ_face[j] - κ_face[j_prev]) * inv_dx
+        if e1 != 0 || e2 != 0
+            out[j] = _ms_unscale_pair(out[j], e1, e2)
+        end
     end
     return out
 end
