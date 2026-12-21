@@ -1,5 +1,6 @@
 # Exact structural Jacobian sparsity patterns `P::SparseMatrixCSC{Bool, Int}` for the
-# space-time Galerkin B-spline / co-moving spline families and the Preissmann box scheme.
+# space-time Galerkin B-spline / co-moving spline families, the Preissmann box scheme
+# (`LagrangianPDEProblem` and `MultisymplecticPDEProblem`), and `EulerBoxScheme`.
 # Dense ansätze (symbolic, network, spatial ELM, fixed-boundary network) fall back to `nothing`
 # so `initsolver` leaves their dense forward-mode Jacobian unchanged.
 
@@ -275,8 +276,54 @@ function slab_sparsity_pattern(
     return sparse(rows, cols, trues(length(rows)), n, n, |)
 end
 
+function _ms_box_sparsity_pattern(c::MultisymplecticBoxCache)
+    N, n, r_L = c.N, c.n, c.r_L
+    bs = n + r_L
+    nunk = N * bs
+    nnz_est = N * (n * n + 3 * n * r_L + 2 * r_L)
+    rows = Int[]
+    cols = Int[]
+    sizehint!(rows, nnz_est)
+    sizehint!(cols, nnz_est)
+    for j in 1:N
+        off = (j - 1) * bs
+        j_next = mod1(j + 1, N)
+        off_next = (j_next - 1) * bs
+        # Cell PDE rows vs Z_j
+        for col in 1:n, row in 1:n
+
+            push!(rows, off + row)
+            push!(cols, off + col)
+        end
+        # Cell PDE rows vs b_j and b_{j+1}
+        for m in 1:r_L, row in 1:n
+
+            push!(rows, off + row)
+            push!(cols, off + n + m)
+            push!(rows, off + row)
+            push!(cols, off_next + n + m)
+        end
+        # Spatial face continuity rows vs Z_j, b_j, and b_{j+1}
+        for m in 1:r_L
+            r_face = off + n + m
+            for col in 1:n
+                push!(rows, r_face)
+                push!(cols, off + col)
+            end
+            push!(rows, r_face)
+            push!(cols, off + n + m)
+            push!(rows, r_face)
+            push!(cols, off_next + n + m)
+        end
+    end
+    return sparse(rows, cols, trues(length(rows)), nunk, nunk, |)
+end
+
 function slab_sparsity_pattern(::BoxScheme, caches::CacheDict)
     prob = caches.problem
+    if prob isa MultisymplecticPDEProblem
+        return _ms_box_sparsity_pattern(caches.cache)
+    end
     prob isa LagrangianPDEProblem || return nothing
     bg = box_grid(prob)
     nx, D, nunk = bg.nx, bg.D, bg.unknowns
@@ -341,6 +388,39 @@ function slab_sparsity_pattern(::BoxScheme, caches::CacheDict)
             push!(cols, box_w_index(d, j, nx))
             push!(rows, r3)
             push!(cols, box_w_index(d, j + 1, nx))
+        end
+    end
+    return sparse(rows, cols, trues(length(rows)), nunk, nunk, |)
+end
+
+function slab_sparsity_pattern(::EulerBoxScheme, caches::CacheDict)
+    prob = caches.problem
+    prob isa MultisymplecticPDEProblem || return nothing
+    c = caches.cache
+    N, n = c.N, c.n
+    nunk = N * n
+    has_L = any(!iszero, prob.L)
+    nnz_est = (has_L ? 3 : 1) * N * n * n
+    rows = Int[]
+    cols = Int[]
+    sizehint!(rows, nnz_est)
+    sizehint!(cols, nnz_est)
+    for j in 1:N
+        off = (j - 1) * n
+        j_prev = mod1(j - 1, N)
+        j_next = mod1(j + 1, N)
+        off_prev = (j_prev - 1) * n
+        off_next = (j_next - 1) * n
+        for col in 1:n, row in 1:n
+
+            push!(rows, off + row)
+            push!(cols, off + col)
+            if has_L
+                push!(rows, off + row)
+                push!(cols, off_prev + col)
+                push!(rows, off + row)
+                push!(cols, off_next + col)
+            end
         end
     end
     return sparse(rows, cols, trues(length(rows)), nunk, nunk, |)

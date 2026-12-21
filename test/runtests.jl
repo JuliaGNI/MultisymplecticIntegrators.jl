@@ -29,6 +29,7 @@ const TESTS = [
         "Archives" => "integration/archives.jl",
         "Registry" => "integration/registry.jl",
         "Box scheme" => "baselines/box_scheme.jl",
+        "Multisymplectic box schemes" => "integrators/multisymplectic_box.jl",
         "Diagnostics" => "diagnostics.jl"
     ],
     "quality" => [

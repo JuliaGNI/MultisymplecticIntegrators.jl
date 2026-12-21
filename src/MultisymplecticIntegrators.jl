@@ -6,7 +6,7 @@ using GeometricIntegratorsBase
 using GeometricSolutions
 using LinearAlgebra: Diagonal, I, Symmetric, UpperTriangular, axpy!,
                      bunchkaufman, cholesky, dot, eigen, eigvals, ldiv!, lu,
-                     mul!, norm, qr, svd!, svdvals!
+                     mul!, norm, qr, schur, svd!, svdvals!
 using LinearAlgebra.LAPACK: gbtrf!, gbtrs!
 using SimpleSplines
 import GeometricSolvers
@@ -219,6 +219,10 @@ export integrate, top_trace, solve_stats
 # the baselines, which the diagnostics report on like any other method
 include("baselines/box_scheme.jl")
 export BoxScheme, box_grid, box_quadrature_weights
+
+# first-order multisymplectic box integrators on `MultisymplecticPDEProblem`
+include("integrators/multisymplectic_box.jl")
+export EulerBoxScheme
 
 # exact structural Jacobian sparsity patterns for sparse AD and sparse direct LU
 include("core/sparsity.jl")

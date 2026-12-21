@@ -700,6 +700,164 @@ function multisymplectic_residual(problem::LagrangianPDEProblem{T}, ::BoxScheme,
     return out
 end
 
+function _extract_ms_state(state, label::AbstractString, ::Type{T},
+        ntotal::Integer) where {T <: AbstractFloat}
+    arr = if state isa NamedTuple
+        hasfield(typeof(state), :z) || throw(ArgumentError(
+            "multisymplectic_residual: $label must carry field z"))
+        getfield(state, :z)
+    elseif state isa AbstractVector
+        state
+    else
+        throw(ArgumentError(
+            "multisymplectic_residual: $label must be an AbstractVector or NamedTuple with field z, got $(typeof(state))"))
+    end
+    arr isa AbstractVector || throw(ArgumentError(
+        "multisymplectic_residual: $label.z must be an AbstractVector, got $(typeof(arr))"))
+    Base.require_one_based_indexing(arr)
+    _audit_raw_eltype("multisymplectic_residual", arr)
+    isconcretetype(eltype(arr)) || throw(ArgumentError(
+        "multisymplectic_residual: $label must have a concrete real element type, got $(eltype(arr))"))
+    eltype(arr) === T || throw(ArgumentError(
+        "multisymplectic_residual: $label has element type $(eltype(arr)), expected $T"))
+    length(arr) == ntotal || throw(DimensionMismatch(
+        "multisymplectic_residual: $label has length $(length(arr)), expected $ntotal"))
+    all(isfinite, arr) || throw(ArgumentError(
+        "multisymplectic_residual: $label contains non-finite values"))
+    return arr
+end
+
+"""
+    multisymplectic_residual(problem::MultisymplecticPDEProblem, method::Union{BoxScheme, EulerBoxScheme}, state0, state1, δz1_0, δz2_0) -> Vector
+    multisymplectic_residual(problem::MultisymplecticPDEProblem, method::Union{BoxScheme, EulerBoxScheme}, state0, state1, δz1_0, δz1_1, δz2_0, δz2_1) -> Vector
+    multisymplectic_residual(problem::MultisymplecticPDEProblem, method::Union{BoxScheme, EulerBoxScheme}, traces::AbstractVector, δz1_0, δz2_0) -> Matrix
+
+The cellwise discrete multisymplectic 2-form conservation-law residual
+
+```math
+r_j = \\frac{\\omega_j^{n+1} - \\omega_j^n}{\\Delta t}
+    + \\frac{\\kappa_{j+1}^{n+1/2} - \\kappa_j^{n+1/2}}{\\Delta x},
+\\qquad j = 1, \\dots, N,
+```
+
+for [`BoxScheme`](@ref) or [`EulerBoxScheme`](@ref) on a periodic
+[`MultisymplecticPDEProblem`](@ref) of element type `T`.
+
+Each state or tangent input may be either a `(; z)` `NamedTuple` trace or a plain
+`AbstractVector{T}` of length `N * state_dim(problem)` in column-major `(N, n)` layout. In the
+6-argument and 5-argument (`traces`) forms, `(δz1_0, δz2_0)` are propagated through the exact
+linearised step Jacobian in native precision `T`. In the 8-argument form, both bottom and top
+tangents are supplied explicitly.
+
+Throws `ArgumentError` if `problem` is not periodic, if `K` is zero, if an [`EulerBoxScheme`](@ref)
+splitting is invalid, if fewer than two traces are given, or if any input has non-1-based indexing,
+non-real/`Bool`/mismatched element type, or non-finite entries; throws `DimensionMismatch` on wrong
+vector lengths.
+"""
+function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
+        method::Union{BoxScheme, EulerBoxScheme}, state0, state1, δz1_0, δz2_0) where {T}
+    N = length(xgrid(problem))
+    ntotal = N * state_dim(problem)
+    if method isa BoxScheme
+        _, Q_L, _, L_tilde = _ms_box_subspaces(problem, "multisymplectic_residual")
+        z0 = _extract_ms_state(state0, "state0", T, ntotal)
+        z1 = _extract_ms_state(state1, "state1", T, ntotal)
+        d1_0 = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
+        d2_0 = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        d1_1, d2_1, db1, db2 = _ms_box_tangent_step(
+            problem, Q_L, L_tilde, z0, z1, d1_0, d2_0)
+        return _ms_box_form_residual!(
+            Vector{T}(undef, N), problem, L_tilde, d1_0, d1_1, d2_0, d2_1, db1, db2)
+    else
+        _, _, L_plus, L_minus, V_plus = _resolve_euler_splittings(
+            problem, method, "multisymplectic_residual")
+        z0 = _extract_ms_state(state0, "state0", T, ntotal)
+        z1 = _extract_ms_state(state1, "state1", T, ntotal)
+        d1_0 = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
+        d2_0 = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        d1_1, d2_1 = _euler_box_tangent_step(
+            problem, L_plus, L_minus, V_plus, z0, z1, d1_0, d2_0)
+        return _euler_box_form_residual!(
+            Vector{T}(undef, N), problem, L_plus, V_plus, d1_0, d1_1, d2_0, d2_1)
+    end
+end
+
+function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
+        method::Union{BoxScheme, EulerBoxScheme}, state0, state1,
+        δz1_0, δz1_1, δz2_0, δz2_1) where {T}
+    N = length(xgrid(problem))
+    ntotal = N * state_dim(problem)
+    if method isa BoxScheme
+        _, Q_L, _, L_tilde = _ms_box_subspaces(problem, "multisymplectic_residual")
+        z0 = _extract_ms_state(state0, "state0", T, ntotal)
+        z1 = _extract_ms_state(state1, "state1", T, ntotal)
+        d1_0 = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
+        d1_1 = _extract_ms_state(δz1_1, "δz1_1", T, ntotal)
+        d2_0 = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        d2_1 = _extract_ms_state(δz2_1, "δz2_1", T, ntotal)
+        db1 = _ms_box_recover_face_tangents(problem, Q_L, L_tilde, z0, z1, d1_0, d1_1)
+        db2 = _ms_box_recover_face_tangents(problem, Q_L, L_tilde, z0, z1, d2_0, d2_1)
+        return _ms_box_form_residual!(
+            Vector{T}(undef, N), problem, L_tilde, d1_0, d1_1, d2_0, d2_1, db1, db2)
+    else
+        _, _, L_plus, _, V_plus = _resolve_euler_splittings(
+            problem, method, "multisymplectic_residual")
+        _extract_ms_state(state0, "state0", T, ntotal)
+        _extract_ms_state(state1, "state1", T, ntotal)
+        d1_0 = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
+        d1_1 = _extract_ms_state(δz1_1, "δz1_1", T, ntotal)
+        d2_0 = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        d2_1 = _extract_ms_state(δz2_1, "δz2_1", T, ntotal)
+        return _euler_box_form_residual!(
+            Vector{T}(undef, N), problem, L_plus, V_plus, d1_0, d1_1, d2_0, d2_1)
+    end
+end
+
+function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
+        method::Union{BoxScheme, EulerBoxScheme}, traces::AbstractVector,
+        δz1_0, δz2_0) where {T}
+    Base.require_one_based_indexing(traces)
+    length(traces) ≥ 2 || throw(ArgumentError(
+        "multisymplectic_residual: needs at least 2 traces, got $(length(traces))"))
+    N = length(xgrid(problem))
+    ntotal = N * state_dim(problem)
+    nsteps = length(traces) - 1
+    if method isa BoxScheme
+        _, Q_L, _, L_tilde = _ms_box_subspaces(problem, "multisymplectic_residual")
+        d1 = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
+        d2 = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        zs = [_extract_ms_state(traces[k], "traces[$k]", T, ntotal)
+              for k in eachindex(traces)]
+        out = Matrix{T}(undef, N, nsteps)
+        for step in 1:nsteps
+            d1_next, d2_next, db1, db2 = _ms_box_tangent_step(
+                problem, Q_L, L_tilde, zs[step], zs[step + 1], d1, d2)
+            _ms_box_form_residual!(
+                view(out, :, step), problem, L_tilde, d1, d1_next, d2, d2_next, db1, db2)
+            d1 = d1_next
+            d2 = d2_next
+        end
+        return out
+    else
+        _, _, L_plus, L_minus, V_plus = _resolve_euler_splittings(
+            problem, method, "multisymplectic_residual")
+        d1 = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
+        d2 = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        zs = [_extract_ms_state(traces[k], "traces[$k]", T, ntotal)
+              for k in eachindex(traces)]
+        out = Matrix{T}(undef, N, nsteps)
+        for step in 1:nsteps
+            d1_next, d2_next = _euler_box_tangent_step(
+                problem, L_plus, L_minus, V_plus, zs[step], zs[step + 1], d1, d2)
+            _euler_box_form_residual!(
+                view(out, :, step), problem, L_plus, V_plus, d1, d1_next, d2, d2_next)
+            d1 = d1_next
+            d2 = d2_next
+        end
+        return out
+    end
+end
+
 # ---- structural diagnostic audits --------------------------------------------
 
 @inline function _audit_raw_eltype(fn::AbstractString, A::AbstractArray{E}) where {E}
