@@ -27,8 +27,8 @@ problem = PeriodicVectorWave.problem(timespan = (0.0, 2.0), timestep = 0.05)
 """
 module PeriodicVectorWave
 
-export default_parameters, density, frequency, problem, prototype_problem, solution_u,
-       solution_v, solution_w
+export default_parameters, density, frequency, problem, prototype_problem,
+       multisymplectic_problem, solution_u, solution_v, solution_w
 
 using MultisymplecticIntegrators
 import ..VectorWave
@@ -164,6 +164,23 @@ function prototype_problem(; T::Type = Float64, params = default_parameters(),
         return (ics = ics, bcs = bcs, solutions = nothing)
     end
     return periodic_problem(prototype, T, params, timespan, timestep, xstep)
+end
+
+"""
+    multisymplectic_problem(; T = Float64, params = default_parameters(),
+                            timespan = (0.0, 2.0), timestep = 0.05, xstep = 2π/64)
+
+A periodic first-order [`MultisymplecticPDEProblem`](@ref) of the two-component nonlinear rotating
+wave on `x ∈ [0, 2π]`, obtained via [`covariant_legendre_transform`](@ref). Validates that `k` is
+an integer and `c²k² + m² + βa² > 0`. Every parameter is converted to `T`.
+"""
+function multisymplectic_problem(; T::Type = Float64, params = default_parameters(),
+        timespan = (zero(T), T(2)), timestep = T(0.05), xstep = 2 * T(π) / 64)
+    check_wave_number(params)
+    frequency(params)
+    lag = problem(; T = T, params = params, timespan = timespan, timestep = timestep,
+        xstep = xstep)
+    return MultisymplecticIntegrators.multisymplectic_problem(lag; bc = :periodic)
 end
 
 end

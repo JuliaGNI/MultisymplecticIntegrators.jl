@@ -1676,3 +1676,310 @@ function pareto_frontier_summary(records::AbstractVector)
     T = _pareto_dynamic_float_type(records)
     return _pareto_summary_typed(T, records)
 end
+
+# ---- First-order multisymplectic local conservation-law diagnostics ----------
+
+function _check_ms_diag_vector(
+        fn::AbstractString, name::AbstractString, v::AbstractVector, n::Int)
+    Base.require_one_based_indexing(v)
+    T = _audit_raw_eltype(fn, v)
+    length(v) == n || throw(DimensionMismatch(
+        "$fn: $name has length $(length(v)), expected $n"))
+    for x in v
+        isfinite(x) || throw(ArgumentError(
+            "$fn: $name must contain only finite entries"))
+    end
+    return T === Union{} ? Float64 : float(T)
+end
+
+function _check_ms_diag_scalar(fn::AbstractString, name::AbstractString, x)
+    x isa Bool && throw(ArgumentError("$fn: $name must not be Bool"))
+    x isa Real || throw(ArgumentError("$fn: $name must be a real number, got $(typeof(x))"))
+    isfinite(x) || throw(ArgumentError("$fn: $name must be finite, got $x"))
+    return float(typeof(x))
+end
+
+function _ms_bilinear_form(
+        ::Type{T}, M::AbstractMatrix, u::AbstractVector, v::AbstractVector) where {T}
+    n = size(M, 1)
+    s = zero(T)
+    for j in 1:n
+        vj = convert(T, v[j])
+        acc = zero(T)
+        for i in 1:n
+            acc += convert(T, u[i]) * convert(T, M[i, j])
+        end
+        s += acc * vj
+    end
+    return s
+end
+
+"""
+    multisymplectic_two_forms(problem::MultisymplecticPDEProblem, U, V) -> (; ω, κ)
+
+Evaluate the multisymplectic pre-symplectic 2-forms on two tangent state vectors `U, V ∈ ℝⁿ`:
+
+```math
+\\omega(U, V) = U^\\top K V, \\qquad \\kappa(U, V) = U^\\top L V.
+```
+
+For solutions `U, V` of the variational equation `K U_t + L U_x = ∇²S(z) U`, these satisfy the
+local multisymplectic conservation law `∂_t ω + ∂_x κ = 0`. Preserves element type (`Float32`,
+`Float64`, `BigFloat`, `ForwardDiff.Dual`).
+
+Throws `DimensionMismatch` if `length(U) != state_dim(problem)` or `length(V) != state_dim(problem)`,
+and `ArgumentError` on non-1-based indexing or `Bool`, non-real, or non-finite entries.
+"""
+function multisymplectic_two_forms(problem::MultisymplecticPDEProblem{TP},
+        U::AbstractVector, V::AbstractVector) where {TP}
+    n = state_dim(problem)
+    Tu = _check_ms_diag_vector("multisymplectic_two_forms", "U", U, n)
+    Tv = _check_ms_diag_vector("multisymplectic_two_forms", "V", V, n)
+    T = promote_type(TP, Tu, Tv)
+    ω = _ms_bilinear_form(T, problem.K, U, V)
+    κ = _ms_bilinear_form(T, problem.L, U, V)
+    return (ω = ω, κ = κ)
+end
+
+"""
+    multisymplectic_energy_density(problem::MultisymplecticPDEProblem, z, z_x;
+                                   params = parameters(problem))
+
+Evaluate the local multisymplectic energy density
+
+```math
+E(z, z_x) = S(z) - \\tfrac{1}{2} z^\\top L z_x,
+```
+
+which satisfies the local energy conservation law `∂_t E + ∂_x F = 0` together with
+[`multisymplectic_energy_flux`](@ref). On a periodic domain, `∫ E dx` equals the Lagrangian total
+energy `∫ (v ⋅ ∂L/∂v - L) dx` after integration by parts.
+
+Throws `DimensionMismatch` on wrong vector lengths and `ArgumentError` on non-1-based indexing or
+`Bool`, non-real, or non-finite entries.
+"""
+function multisymplectic_energy_density(problem::MultisymplecticPDEProblem{TP},
+        z::AbstractVector, z_x::AbstractVector;
+        params = parameters(problem)) where {TP}
+    n = state_dim(problem)
+    Tz = _check_ms_diag_vector("multisymplectic_energy_density", "z", z, n)
+    Tzx = _check_ms_diag_vector("multisymplectic_energy_density", "z_x", z_x, n)
+    S_val = problem.hamiltonian(z, params)
+    T = promote_type(TP, Tz, Tzx, typeof(S_val))
+    return convert(T, S_val) - _ms_bilinear_form(T, problem.L, z, z_x) / 2
+end
+
+"""
+    multisymplectic_energy_flux(problem::MultisymplecticPDEProblem, z, z_t)
+
+Evaluate the local multisymplectic energy flux
+
+```math
+F(z, z_t) = \\tfrac{1}{2} z^\\top L z_t,
+```
+
+which satisfies the local energy conservation law `∂_t E + ∂_x F = 0` together with
+[`multisymplectic_energy_density`](@ref).
+
+Throws `DimensionMismatch` on wrong vector lengths and `ArgumentError` on non-1-based indexing or
+`Bool`, non-real, or non-finite entries.
+"""
+function multisymplectic_energy_flux(problem::MultisymplecticPDEProblem{TP},
+        z::AbstractVector, z_t::AbstractVector) where {TP}
+    n = state_dim(problem)
+    Tz = _check_ms_diag_vector("multisymplectic_energy_flux", "z", z, n)
+    Tzt = _check_ms_diag_vector("multisymplectic_energy_flux", "z_t", z_t, n)
+    T = promote_type(TP, Tz, Tzt)
+    return _ms_bilinear_form(T, problem.L, z, z_t) / 2
+end
+
+"""
+    multisymplectic_momentum_density(problem::MultisymplecticPDEProblem, z, z_x)
+
+Evaluate the local multisymplectic momentum density
+
+```math
+I(z, z_x) = \\tfrac{1}{2} z^\\top K z_x,
+```
+
+which satisfies the local momentum conservation law `∂_t I + ∂_x G = 0` together with
+[`multisymplectic_momentum_flux`](@ref) whenever `S(z)` is spatially autonomous (`∂S/∂x = 0`).
+
+Throws `DimensionMismatch` on wrong vector lengths and `ArgumentError` on non-1-based indexing or
+`Bool`, non-real, or non-finite entries.
+"""
+function multisymplectic_momentum_density(problem::MultisymplecticPDEProblem{TP},
+        z::AbstractVector, z_x::AbstractVector) where {TP}
+    n = state_dim(problem)
+    Tz = _check_ms_diag_vector("multisymplectic_momentum_density", "z", z, n)
+    Tzx = _check_ms_diag_vector("multisymplectic_momentum_density", "z_x", z_x, n)
+    T = promote_type(TP, Tz, Tzx)
+    return _ms_bilinear_form(T, problem.K, z, z_x) / 2
+end
+
+"""
+    multisymplectic_momentum_flux(problem::MultisymplecticPDEProblem, z, z_t;
+                                  params = parameters(problem))
+
+Evaluate the local multisymplectic momentum flux
+
+```math
+G(z, z_t) = S(z) - \\tfrac{1}{2} z^\\top K z_t,
+```
+
+which satisfies the local momentum conservation law `∂_t I + ∂_x G = 0` together with
+[`multisymplectic_momentum_density`](@ref) whenever `S(z)` is spatially autonomous (`∂S/∂x = 0`).
+
+Throws `DimensionMismatch` on wrong vector lengths and `ArgumentError` on non-1-based indexing or
+`Bool`, non-real, or non-finite entries.
+"""
+function multisymplectic_momentum_flux(problem::MultisymplecticPDEProblem{TP},
+        z::AbstractVector, z_t::AbstractVector;
+        params = parameters(problem)) where {TP}
+    n = state_dim(problem)
+    Tz = _check_ms_diag_vector("multisymplectic_momentum_flux", "z", z, n)
+    Tzt = _check_ms_diag_vector("multisymplectic_momentum_flux", "z_t", z_t, n)
+    S_val = problem.hamiltonian(z, params)
+    T = promote_type(TP, Tz, Tzt, typeof(S_val))
+    return convert(T, S_val) - _ms_bilinear_form(T, problem.K, z, z_t) / 2
+end
+
+"""
+    local_conservation_residuals(problem::MultisymplecticPDEProblem, z_fn, t, x;
+                                 U_fn = nothing, V_fn = nothing,
+                                 params = parameters(problem)) -> (; energy, momentum, symplectic)
+    local_conservation_residuals(problem::MultisymplecticPDEProblem, z, z_t, z_x, z_tx;
+                                 U = nothing, U_t = nothing, U_x = nothing,
+                                 V = nothing, V_t = nothing, V_x = nothing,
+                                 params = parameters(problem)) -> (; energy, momentum, symplectic)
+
+Evaluate the three local multisymplectic conservation-law residuals at a space-time point:
+
+- `energy = ∂_t E + ∂_x F` (local energy law),
+- `momentum = ∂_t I + ∂_x G` (local momentum law; holds for spatially autonomous `S(z)` with
+  `∂S/∂x = 0`),
+- `symplectic = ∂_t ω + ∂_x κ` (local multisymplectic 2-form law, or `nothing` when no tangent
+  pair `(U, V)` is provided).
+
+Differentiates [`multisymplectic_energy_density`](@ref), [`multisymplectic_energy_flux`](@ref),
+[`multisymplectic_momentum_density`](@ref), [`multisymplectic_momentum_flux`](@ref), and
+[`multisymplectic_two_forms`](@ref) directly using forward-mode automatic differentiation so that
+all element types (`Float32`, `Float64`, `BigFloat`) are preserved without silent upcast.
+
+Throws `ArgumentError` if only one of the tangent arguments is provided or if any input is `Bool`,
+non-real, non-finite, or non-1-based, and `DimensionMismatch` on wrong state lengths.
+"""
+function local_conservation_residuals(problem::MultisymplecticPDEProblem,
+        z::AbstractVector, z_t::AbstractVector, z_x::AbstractVector,
+        z_tx::AbstractVector;
+        U = nothing, U_t = nothing, U_x = nothing,
+        V = nothing, V_t = nothing, V_x = nothing,
+        params = parameters(problem))
+    n = state_dim(problem)
+    Tz = _check_ms_diag_vector("local_conservation_residuals", "z", z, n)
+    Tzt = _check_ms_diag_vector("local_conservation_residuals", "z_t", z_t, n)
+    Tzx = _check_ms_diag_vector("local_conservation_residuals", "z_x", z_x, n)
+    Tztx = _check_ms_diag_vector("local_conservation_residuals", "z_tx", z_tx, n)
+    T = promote_type(datatype(problem), Tz, Tzt, Tzx, Tztx)
+
+    zt_dual = [Dual(convert(T, z[i]), convert(T, z_t[i])) for i in 1:n]
+    zx_t_dual = [Dual(convert(T, z_x[i]), convert(T, z_tx[i])) for i in 1:n]
+    zx_dual = [Dual(convert(T, z[i]), convert(T, z_x[i])) for i in 1:n]
+    zt_x_dual = [Dual(convert(T, z_t[i]), convert(T, z_tx[i])) for i in 1:n]
+
+    dE_dt = dual_partials(
+        multisymplectic_energy_density(problem, zt_dual, zx_t_dual; params = params), 1)
+    dF_dx = dual_partials(
+        multisymplectic_energy_flux(problem, zx_dual, zt_x_dual), 1)
+    dI_dt = dual_partials(
+        multisymplectic_momentum_density(problem, zt_dual, zx_t_dual), 1)
+    dG_dx = dual_partials(
+        multisymplectic_momentum_flux(problem, zx_dual, zt_x_dual; params = params), 1)
+
+    has_u = (U !== nothing) || (U_t !== nothing) || (U_x !== nothing)
+    has_v = (V !== nothing) || (V_t !== nothing) || (V_x !== nothing)
+    symp = if !has_u && !has_v
+        nothing
+    else
+        (U !== nothing && U_t !== nothing && U_x !== nothing &&
+         V !== nothing && V_t !== nothing && V_x !== nothing) || throw(ArgumentError(
+            "local_conservation_residuals: provide both full tangent tuples (U, U_t, U_x) and (V, V_t, V_x), or neither"))
+        Tu = _check_ms_diag_vector("local_conservation_residuals", "U", U, n)
+        Tut = _check_ms_diag_vector("local_conservation_residuals", "U_t", U_t, n)
+        Tux = _check_ms_diag_vector("local_conservation_residuals", "U_x", U_x, n)
+        Tv = _check_ms_diag_vector("local_conservation_residuals", "V", V, n)
+        Tvt = _check_ms_diag_vector("local_conservation_residuals", "V_t", V_t, n)
+        Tvx = _check_ms_diag_vector("local_conservation_residuals", "V_x", V_x, n)
+        Ts = promote_type(T, Tu, Tut, Tux, Tv, Tvt, Tvx)
+        Ut_dual = [Dual(convert(Ts, U[i]), convert(Ts, U_t[i])) for i in 1:n]
+        Vt_dual = [Dual(convert(Ts, V[i]), convert(Ts, V_t[i])) for i in 1:n]
+        Ux_dual = [Dual(convert(Ts, U[i]), convert(Ts, U_x[i])) for i in 1:n]
+        Vx_dual = [Dual(convert(Ts, V[i]), convert(Ts, V_x[i])) for i in 1:n]
+        dω_dt = dual_partials(
+            multisymplectic_two_forms(problem, Ut_dual, Vt_dual).ω, 1)
+        dκ_dx = dual_partials(
+            multisymplectic_two_forms(problem, Ux_dual, Vx_dual).κ, 1)
+        dω_dt + dκ_dx
+    end
+
+    return (energy = dE_dt + dF_dx, momentum = dI_dt + dG_dx, symplectic = symp)
+end
+
+@inline _ms_extract_partial(::Type{TT}, y::Real) where {TT} = dual_partials(TT, y, 1)
+@inline function _ms_extract_partial(::Type{TT}, y::AbstractVector) where {TT}
+    return [dual_partials(TT, yi, 1) for yi in y]
+end
+
+@inline function _ms_fd_derivative(f::F, x::X) where {F, X}
+    TT = typeof(Tag(f, X))
+    return _ms_extract_partial(TT, f(Dual{TT}(x, one(x))))
+end
+
+function local_conservation_residuals(problem::MultisymplecticPDEProblem, z_fn, t, x;
+        U_fn = nothing, V_fn = nothing, params = parameters(problem))
+    Tt = _check_ms_diag_scalar("local_conservation_residuals", "t", t)
+    Tx = _check_ms_diag_scalar("local_conservation_residuals", "x", x)
+    (U_fn === nothing) == (V_fn === nothing) || throw(ArgumentError(
+        "local_conservation_residuals: provide both U_fn and V_fn, or neither"))
+    T = promote_type(datatype(problem), Tt, Tx)
+    tT = convert(T, t)
+    xT = convert(T, x)
+
+    z_x_at = (τ, ξ) -> _ms_fd_derivative(s -> z_fn(τ, s, params), ξ)
+    z_t_at = (τ, ξ) -> _ms_fd_derivative(s -> z_fn(s, ξ, params), τ)
+
+    dE_dt = _ms_fd_derivative(
+        τ -> multisymplectic_energy_density(problem,
+            z_fn(τ, xT, params), z_x_at(τ, xT);
+            params = point_parameters(params, xT)),
+        tT)
+    dF_dx = _ms_fd_derivative(
+        ξ -> multisymplectic_energy_flux(problem,
+            z_fn(tT, ξ, params), z_t_at(tT, ξ)),
+        xT)
+    dI_dt = _ms_fd_derivative(
+        τ -> multisymplectic_momentum_density(problem,
+            z_fn(τ, xT, params), z_x_at(τ, xT)),
+        tT)
+    dG_dx = _ms_fd_derivative(
+        ξ -> multisymplectic_momentum_flux(problem,
+            z_fn(tT, ξ, params), z_t_at(tT, ξ);
+            params = point_parameters(params, ξ)),
+        xT)
+
+    symp = if U_fn === nothing
+        nothing
+    else
+        dω_dt = _ms_fd_derivative(
+            τ -> multisymplectic_two_forms(problem,
+                U_fn(τ, xT, params), V_fn(τ, xT, params)).ω,
+            tT)
+        dκ_dx = _ms_fd_derivative(
+            ξ -> multisymplectic_two_forms(problem,
+                U_fn(tT, ξ, params), V_fn(tT, ξ, params)).κ,
+            xT)
+        dω_dt + dκ_dx
+    end
+
+    return (energy = dE_dt + dF_dx, momentum = dI_dt + dG_dx, symplectic = symp)
+end

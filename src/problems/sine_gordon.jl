@@ -20,8 +20,8 @@ problem = SineGordon.problem(timespan = (0.0, 10.0), timestep = 1.0, xstep = 0.0
 """
 module SineGordon
 
-export default_parameters, density, problem, solution_u, solution_v, solution_w,
-       lorentz_factor
+export default_parameters, density, problem, periodic_problem, multisymplectic_problem,
+       solution_u, solution_v, solution_w, lorentz_factor
 
 using Symbolics
 using MultisymplecticIntegrators
@@ -117,6 +117,73 @@ function problem(; T::Type = Float64, D::Integer = 1, params = default_parameter
         xspan = xsp,
         xstep = T(xstep),
         params = params)
+end
+
+"""
+    periodic_problem(; T = Float64, D = 1, params = default_parameters(),
+                     timespan = (0.0, 10.0), timestep = 1.0, xspan = (0.0, 1.0),
+                     xstep = 0.01)
+
+A [`LagrangianPDEProblem`](@ref) of the sine-Gordon equation on `xspan = (a, b)` with smooth
+`(b - a)`-periodic initial data and `solutions = nothing`. Does not require `lorentz_factor` (so
+`params` need only carry `c`). Every parameter is converted to `T`.
+"""
+function periodic_problem(; T::Type = Float64, D::Integer = 1,
+        params = default_parameters(), timespan = (zero(T), T(10)), timestep = T(1.0),
+        xspan = (zero(T), one(T)), xstep = T(0.01))
+    params = map(T, params)
+    d = density(; params = params)
+    tspan = (T(timespan[1]), T(timespan[2]))
+    xsp = (T(xspan[1]), T(xspan[2]))
+    a, b = xsp
+    l = b - a
+    k₁ = 2 * T(π) / l
+    ics = function (x, p)
+        u_col = [T(0.5) * sin(k₁ * (xi - a)) + T(0.25) * cos(2 * k₁ * (xi - a)) for xi in x]
+        v_col = [T(0.3) * cos(k₁ * (xi - a)) for xi in x]
+        w_col = [T(0.5) * k₁ * cos(k₁ * (xi - a)) - T(0.5) * k₁ * sin(2 * k₁ * (xi - a))
+                 for xi in x]
+        u_mat = repeat(u_col, 1, D)
+        v_mat = repeat(v_col, 1, D)
+        w_mat = repeat(w_col, 1, D)
+        return (u = u_mat, v = v_mat, w = w_mat)
+    end
+    bcs = (t, p) -> throw(ArgumentError(
+        "SineGordon.periodic_problem has periodic data and no side data; couple it periodically"))
+    return LagrangianPDEProblem(d;
+        D = D,
+        ics_function = ics,
+        bcs_function = bcs,
+        solutions = nothing,
+        timespan = tspan,
+        timestep = T(timestep),
+        xspan = xsp,
+        xstep = T(xstep),
+        params = params)
+end
+
+"""
+    multisymplectic_problem(; T = Float64, D = 1, bc = :periodic,
+                            params = default_parameters(), timespan = (0.0, 10.0),
+                            timestep = 1.0, xspan = (0.0, 1.0), xstep = 0.01)
+
+A first-order [`MultisymplecticPDEProblem`](@ref) of the sine-Gordon equation obtained via
+[`covariant_legendre_transform`](@ref). With `bc = :periodic`, builds smooth periodic initial data
+with `solutions = nothing` without requiring `lorentz_factor`. With `bc = :dirichlet`, validates
+`lorentz_factor(params)` and carries the travelling-kink exact solution.
+"""
+function multisymplectic_problem(; T::Type = Float64, D::Integer = 1,
+        bc::Symbol = :periodic, params = default_parameters(),
+        timespan = (zero(T), T(10)), timestep = T(1.0), xspan = (zero(T), one(T)),
+        xstep = T(0.01))
+    (bc === :periodic || bc === :dirichlet) || throw(ArgumentError(
+        "SineGordon.multisymplectic_problem: bc must be :periodic or :dirichlet, got $bc"))
+    lag = bc === :periodic ?
+          periodic_problem(; T = T, D = D, params = params, timespan = timespan,
+        timestep = timestep, xspan = xspan, xstep = xstep) :
+          problem(; T = T, D = D, params = params, timespan = timespan,
+        timestep = timestep, xspan = xspan, xstep = xstep)
+    return MultisymplecticIntegrators.multisymplectic_problem(lag; bc = bc)
 end
 
 end
