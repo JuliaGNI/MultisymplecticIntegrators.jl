@@ -1714,29 +1714,81 @@ function _ms_bilinear_form(
     return s
 end
 
-@inline _ms_half_val(x::AbstractFloat) = ldexp(x, -1)
-@inline _ms_half_val(x) = x / 2
+@inline _ms_elem_mag(x::AbstractFloat) = abs(x)
+@inline _ms_elem_mag(x::Real) = abs(float(x))
+@inline function _ms_elem_mag(d::Dual)
+    m = _ms_elem_mag(value(d))
+    for p in dual_partials(d).values
+        mp = _ms_elem_mag(p)
+        if mp > m || !isfinite(mp)
+            m = mp
+        end
+    end
+    return m
+end
+
+@inline _ms_ldexp(x::AbstractFloat, k::Int) = ldexp(x, k)
+@inline _ms_ldexp(x::Real, k::Int) = ldexp(float(x), k)
+@inline function _ms_ldexp(d::Dual{Tg}, k::Int) where {Tg}
+    return Dual{Tg}(_ms_ldexp(value(d), k),
+        map(p -> _ms_ldexp(p, k), dual_partials(d).values)...)
+end
+
+@inline function _ms_scale_exp(m::F) where {F <: AbstractFloat}
+    e = -exponent(m)
+    if F === Float32 || F === Float64
+        return clamp(e, exponent(floatmin(F)), exponent(floatmax(F)))
+    end
+    return e
+end
 
 function _ms_half_bilinear_form(
         ::Type{T}, M::AbstractMatrix, u::AbstractVector, v::AbstractVector) where {T}
     n = size(M, 1)
+    n == 0 && return zero(T)
+    F = typeof(_ms_elem_mag(zero(T)))
+    su = zero(F)
+    sv = zero(F)
+    sM = zero(F)
+    for i in 1:n
+        mu = _ms_elem_mag(convert(T, u[i]))
+        if mu > su || !isfinite(mu)
+            su = mu
+        end
+        mv = _ms_elem_mag(convert(T, v[i]))
+        if mv > sv || !isfinite(mv)
+            sv = mv
+        end
+    end
+    for j in 1:n, i in 1:n
+
+        mM = _ms_elem_mag(convert(T, M[i, j]))
+        if mM > sM || !isfinite(mM)
+            sM = mM
+        end
+    end
+    if !isfinite(su) || !isfinite(sM) || !isfinite(sv)
+        return _ms_ldexp(_ms_bilinear_form(T, M, u, v), -1)
+    end
+    if iszero(su) || iszero(sM) || iszero(sv)
+        return zero(T)
+    end
+    ku = _ms_scale_exp(su)
+    kM = _ms_scale_exp(sM)
+    kv = _ms_scale_exp(sv)
+    scale_u = ldexp(one(F), ku)
+    scale_M = ldexp(one(F), kM)
+    scale_v = ldexp(one(F), kv)
     s = zero(T)
     for j in 1:n
-        vj = convert(T, v[j])
+        vj = convert(T, v[j]) * scale_v
         acc = zero(T)
         for i in 1:n
-            acc += convert(T, u[i]) * convert(T, M[i, j])
+            acc += (convert(T, u[i]) * scale_u) * (convert(T, M[i, j]) * scale_M)
         end
-        a_mag = abs(value(acc))
-        v_mag = abs(value(vj))
-        term = if a_mag ≥ v_mag
-            a_mag > one(a_mag) ? _ms_half_val(acc) * vj : _ms_half_val(acc * vj)
-        else
-            v_mag > one(v_mag) ? acc * _ms_half_val(vj) : _ms_half_val(acc * vj)
-        end
-        s += term
+        s += acc * vj
     end
-    return s
+    return _ms_ldexp(s, -(ku + kM + kv) - 1)
 end
 
 """
@@ -1959,15 +2011,6 @@ end
     TT = typeof(Tag(f, X))
     return _ms_extract_partial(TT, f(Dual{TT}(x, one(x))))
 end
-
-@inline function _ms_point_parameters(params::NamedTuple{K}, x) where {K}
-    if :x in K
-        Tx = promote_type(typeof(getfield(params, :x)), typeof(x))
-        return merge(params, (; x = convert(Tx, x)))
-    end
-    return params
-end
-@inline _ms_point_parameters(params, x) = params
 
 function local_conservation_residuals(problem::MultisymplecticPDEProblem, z_fn, t, x;
         U_fn = nothing, V_fn = nothing, params = parameters(problem))

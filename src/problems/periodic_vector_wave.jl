@@ -31,6 +31,7 @@ export default_parameters, density, frequency, problem, prototype_problem,
        multisymplectic_problem, solution_u, solution_v, solution_w
 
 using MultisymplecticIntegrators
+import MultisymplecticIntegrators: _check_real_finite_params
 import ..VectorWave
 
 const DEFAULT_PARAMETERS = (c = 0.5, m = 0.5, β = 1.0, a = 0.5, k = 1)
@@ -176,6 +177,7 @@ an integer and `c²k² + m² + βa² > 0`. Every parameter is converted to `T`.
 """
 function multisymplectic_problem(; T::Type = Float64, params = default_parameters(),
         timespan = (zero(T), T(2)), timestep = T(0.05), xstep = 2 * T(π) / 64)
+    _check_real_finite_params(T, "PeriodicVectorWave.multisymplectic_problem", params)
     check_wave_number(params)
     frequency(params)
     lag = problem(; T = T, params = params, timespan = timespan, timestep = timestep,

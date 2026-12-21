@@ -316,10 +316,14 @@ struct MultisymplecticPDEProblem{T <: AbstractFloat, PT, HT, ICT, BCT, SOT, FT} 
             T, D, bc, timespan, timestep, xspan, xstep)
         K_mat, L_mat, n = _validate_ms_matrices(T, K, L, hamiltonian)
         _check_ms_dirichlet_present(bc, bcs_function)
+        if bc === :dirichlet
+            _check_ms_bcs(T, bcs_function, tspan[1], params, n)
+        end
         Base.require_one_based_indexing(ics)
         size(ics) == (length(grid), n) || throw(DimensionMismatch(
             "MultisymplecticPDEProblem: ics has size $(size(ics)), expected ($(length(grid)), $n)"))
         ics_mat = _copy_finite_real_matrix(T, "MultisymplecticPDEProblem", "ics", ics)
+        forcing === nothing || _check_ms_forcing(T, forcing, tspan[1], xsp[1], params, n)
         return new{T, PT, HT, ICT, BCT, SOT, FT}(
             K_mat, L_mat, hamiltonian, params, D_int, bc, ics_function, bcs_function,
             solutions, ics_mat, tspan, h, xsp, xh, forcing)
@@ -346,7 +350,7 @@ function _ms_interval(::Type{T}, span, name::Symbol) where {T <: AbstractFloat}
     for v in (a_raw, b_raw)
         v isa Bool && throw(ArgumentError(
             "MultisymplecticPDEProblem: $name must not contain Bool entries"))
-        v isa Real || throw(ArgumentError(
+        (v isa Real && !(v isa Dual)) || throw(ArgumentError(
             "MultisymplecticPDEProblem: $name must contain real numbers, got $(typeof(v))"))
     end
     a, b = convert(T, a_raw), convert(T, b_raw)
@@ -360,7 +364,7 @@ end
 function _ms_step(::Type{T}, step_raw, name::Symbol) where {T <: AbstractFloat}
     step_raw isa Bool && throw(ArgumentError(
         "MultisymplecticPDEProblem: $name must not be Bool"))
-    step_raw isa Real || throw(ArgumentError(
+    (step_raw isa Real && !(step_raw isa Dual)) || throw(ArgumentError(
         "MultisymplecticPDEProblem: $name must be a real number, got $(typeof(step_raw))"))
     h = convert(T, step_raw)
     (isfinite(h) && h > zero(T)) || throw(ArgumentError(
@@ -379,7 +383,7 @@ function _copy_finite_real_matrix(
 
         x = M[i, j]
         x isa Bool && throw(ArgumentError("$fn: $name must not contain Bool entries"))
-        x isa Real || throw(ArgumentError(
+        (x isa Real && !(x isa Dual)) || throw(ArgumentError(
             "$fn: $name must contain real numeric entries, got $(typeof(x))"))
         val = convert(T, x)
         isfinite(val) || throw(ArgumentError("$fn: $name must contain only finite entries"))
@@ -450,7 +454,7 @@ function _check_ms_finite_real_collection(
     for x in v
         x isa Bool && throw(ArgumentError(
             "MultisymplecticPDEProblem: $label must not contain Bool entries"))
-        x isa Real || throw(ArgumentError(
+        (x isa Real && !(x isa Dual)) || throw(ArgumentError(
             "MultisymplecticPDEProblem: $label must contain real numbers, got $(typeof(x))"))
         val = convert(T, x)
         isfinite(val) || throw(ArgumentError(
@@ -661,7 +665,7 @@ end
 function _image_basis_rtol(::Type{T}, rtol, dim_max::Int) where {T <: AbstractFloat}
     rtol === nothing && return T(max(1, dim_max)) * eps(T)
     rtol isa Bool && throw(ArgumentError("image_basis: rtol must not be Bool"))
-    rtol isa Real || throw(ArgumentError(
+    (rtol isa Real && !(rtol isa Dual)) || throw(ArgumentError(
         "image_basis: rtol must be a real number, got $(typeof(rtol))"))
     val = convert(T, rtol)
     (isfinite(val) && val ≥ zero(T)) || throw(ArgumentError(
@@ -756,6 +760,8 @@ Throws `ArgumentError` on non-1-based indexing, `Bool`/non-real or non-finite en
 function image_basis(M::AbstractMatrix; rtol = nothing)
     Base.require_one_based_indexing(M)
     T = _image_basis_eltype(M)
+    T <: AbstractFloat || throw(ArgumentError(
+        "image_basis: M must contain real numeric entries, got element type $T"))
     T === Float16 && throw(ArgumentError("image_basis: Float16 matrices are not supported"))
     m, n = size(M)
     tol_rel = _image_basis_rtol(T, rtol, max(m, n))
@@ -974,6 +980,10 @@ function covariant_legendre_transform(density, D::Integer = _default_density_dim
     end
     p_used = NamedTuple{p_names}(p_all)
     _check_real_params("covariant Legendre transform", values(p_used))
+    for v in values(p_used)
+        v isa Dual && throw(ArgumentError(
+            "covariant Legendre transform: parameter values must not be Dual, got $(typeof(v))"))
+    end
 
     T_mat = T === nothing ? _infer_param_float_type(p_used) : T
     (T_mat isa Type && T_mat <: AbstractFloat) || throw(ArgumentError(
@@ -1048,9 +1058,62 @@ function _lagrangian_momenta(density, u, v, w, params, ::Val{D}) where {D}
     return derivs.v, derivs.w
 end
 
+@inline function _ms_point_parameters(params::NamedTuple{K}, x) where {K}
+    if :x in K
+        Tx = promote_type(typeof(getfield(params, :x)), typeof(x))
+        return merge(params, (; x = convert(Tx, x)))
+    end
+    return params
+end
+@inline _ms_point_parameters(params, x) = params
+
+function _check_real_finite_scalar(
+        ::Type{T}, fn::AbstractString, label::AbstractString, x) where {T}
+    x isa Bool && throw(ArgumentError("$fn: $label must not be Bool"))
+    (x isa Real && !(x isa Dual)) || throw(ArgumentError(
+        "$fn: $label must be a real number, got $(typeof(x))"))
+    xT = convert(T, x)
+    isfinite(xT) || throw(ArgumentError("$fn: $label must be finite in $T, got $x"))
+    return xT
+end
+
+function _check_real_finite_params(::Type{T}, fn::AbstractString, params) where {T}
+    for (k, val) in pairs(params)
+        if val isa Tuple || val isa AbstractVector
+            for x in val
+                _check_real_finite_scalar(T, fn, "parameter :$k", x)
+            end
+        else
+            _check_real_finite_scalar(T, fn, "parameter :$k", val)
+        end
+    end
+    return nothing
+end
+
+@inline _promoted_entry_type(::Tuple{}) = Union{}
+@inline function _promoted_entry_type(t::Tuple)
+    return promote_type(typeof(first(t)), _promoted_entry_type(Base.tail(t)))
+end
+@inline function _promoted_entry_type(v::AbstractArray{E}) where {E}
+    isconcretetype(E) && return E
+    T = Union{}
+    for x in v
+        T = promote_type(T, typeof(x))
+    end
+    return T
+end
+@inline function _promoted_entry_type(v)
+    T = Union{}
+    for x in v
+        T = promote_type(T, typeof(x))
+    end
+    return T
+end
+
 function _map_uvw_point(::Type{T}, density, u, v, w, params, ::Val{D}) where {T, D}
     p, πv = _lagrangian_momenta(density, u, v, w, params, Val(D))
-    RT = promote_type(T, eltype(u), eltype(v), eltype(w), typeof(p[1]), typeof(πv[1]))
+    RT = promote_type(T, _promoted_entry_type(u), _promoted_entry_type(v),
+        _promoted_entry_type(w), _promoted_entry_type(p), _promoted_entry_type(πv))
     z = Vector{RT}(undef, 3 * D)
     for d in 1:D
         z[d] = convert(RT, u[d])
@@ -1084,7 +1147,7 @@ function multisymplectic_problem(prob::LagrangianPDEProblem{T}; bc = :dirichlet)
         nx = length(x)
         Z = Matrix{T}(undef, nx, 3 * D)
         for j in 1:nx
-            pj = point_parameters(p, x[j])
+            pj = _ms_point_parameters(p, x[j])
             uj = ntuple(d -> raw.u[j, d], val_D)
             vj = ntuple(d -> raw.v[j, d], val_D)
             wj = ntuple(d -> raw.w[j, d], val_D)
@@ -1104,9 +1167,9 @@ function multisymplectic_problem(prob::LagrangianPDEProblem{T}; bc = :dirichlet)
         function (t, p)
             sides = lag_bcs(t, p)
             zl = _map_uvw_point(T, dens, sides.left.u, sides.left.v, sides.left.w,
-                point_parameters(p, xa), val_D)
+                _ms_point_parameters(p, xa), val_D)
             zr = _map_uvw_point(T, dens, sides.right.u, sides.right.v, sides.right.w,
-                point_parameters(p, xb), val_D)
+                _ms_point_parameters(p, xb), val_D)
             return (left = zl, right = zr)
         end
     else
@@ -1123,17 +1186,19 @@ function multisymplectic_problem(prob::LagrangianPDEProblem{T}; bc = :dirichlet)
                 u_all = su(t, x, p)
                 v_all = sv(t, x, p)
                 w_all = sw(t, x, p)
-                RT_base = promote_type(T, eltype(u_all), eltype(v_all), eltype(w_all))
+                RT_base = promote_type(T, _promoted_entry_type(u_all),
+                    _promoted_entry_type(v_all), _promoted_entry_type(w_all))
                 nx == 0 && return Vector{RT_base}(undef, 0)
                 RT = Union{}
                 out = Vector{RT_base}(undef, 0)
                 for j in 1:nx
-                    pj = point_parameters(p, x[j])
+                    pj = _ms_point_parameters(p, x[j])
                     uj = ntuple(d -> u_all[(d - 1) * nx + j], val_D)
                     vj = ntuple(d -> v_all[(d - 1) * nx + j], val_D)
                     wj = ntuple(d -> w_all[(d - 1) * nx + j], val_D)
                     pm, πm = _lagrangian_momenta(dens, uj, vj, wj, pj, val_D)
-                    RT_j = promote_type(RT_base, typeof(pm[1]), typeof(πm[1]))
+                    RT_j = promote_type(
+                        RT_base, _promoted_entry_type(pm), _promoted_entry_type(πm))
                     if j == 1
                         RT = RT_j
                         out = Vector{RT}(undef, 3 * D * nx)
@@ -1152,7 +1217,8 @@ function multisymplectic_problem(prob::LagrangianPDEProblem{T}; bc = :dirichlet)
             u_pt = su(t, x, p)
             v_pt = sv(t, x, p)
             w_pt = sw(t, x, p)
-            return _map_uvw_point(T, dens, u_pt, v_pt, w_pt, point_parameters(p, x), val_D)
+            return _map_uvw_point(
+                T, dens, u_pt, v_pt, w_pt, _ms_point_parameters(p, x), val_D)
         end
     end
 

@@ -2,7 +2,7 @@
 CurrentModule = MultisymplecticIntegrators
 ```
 
-# Example problems and diagnostics
+# Example problems and figures
 
 The problem layer: the Lagrangian density, the Lagrangian and first-order multisymplectic problem
 types, and the data a slab of a problem hands out. Then the eight example problems, each of which

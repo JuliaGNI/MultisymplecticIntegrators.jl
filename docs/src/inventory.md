@@ -10,8 +10,8 @@ names the pull request that removed it.
 
 | # | feature at `294f023` | test file | testset | page |
 |--:|:--|:--|:--|:--|
-| 1 | `Wave`, `SineGordon`, `LinearTransport` problems, with exact solutions and energies | `test/problems/lagrangian_problem.jl` | "the wave functions see the problem's parameters", "the sine-Gordon functions see the problem's parameters" and "the transport functions see the problem's parameters" for the exact solutions; "S2a the energy density is the density's Hamiltonian" of `test/diagnostics.jl` for the wave energy | [Example problems and diagnostics](problems.md) and [Diagnostics](diagnostics.md) |
-| 2 | Lagrangians as Symbolics expressions, derivatives generated | `test/problems/lagrangian_density.jl` | "the wave density against its closed form" | [Example problems and diagnostics](problems.md) |
+| 1 | `Wave`, `SineGordon`, `LinearTransport` problems, with exact solutions and energies | `test/problems/lagrangian_problem.jl` | "the wave functions see the problem's parameters", "the sine-Gordon functions see the problem's parameters" and "the transport functions see the problem's parameters" for the exact solutions; "S2a the energy density is the density's Hamiltonian" of `test/diagnostics.jl` for the wave energy | [Example problems and figures](problems.md) and [Diagnostics](diagnostics.md) |
+| 2 | Lagrangians as Symbolics expressions, derivatives generated | `test/problems/lagrangian_density.jl` | "the wave density against its closed form" | [Example problems and figures](problems.md) |
 | 3 | Full-multiplier spline Galerkin (`Galerkin_Bspline_Integrator`), with `multiplier_stride` | `test/couplings/weak_multipliers.jl` | "A2a the plane wave" | [The B-spline family](bspline.md) |
 | 4 | Dirichlet spline Galerkin with an initial multiplier (`Galerkin_Dirichlet_Bspline_Integrator`) | `test/couplings/weak_multipliers.jl` | "A1a the Dirichlet reference" | [The B-spline family](bspline.md) |
 | 5 | Full-restriction spline Galerkin (`Galerkin_Full_Restriction_Bspline_Integrator`) | `test/couplings/coefficient_restriction.jl` | "A1c the full-restriction reference" | [The B-spline family](bspline.md) |
@@ -29,7 +29,7 @@ names the pull request that removed it.
 | 17 | Orthogonal greedy seed `OGA2D` | — | — | **retired**: removed with the multiplier network, as `CHANGELOG.md` records |
 | 18 | Exact-solution initial guesses | `test/initial_guess/guess.jl` | "A4a every option converges to the same solution" | [The initial guess](guess.md) |
 | 19 | Momentum carry between slabs; the hard-constraint lifting has none, on purpose | `test/couplings/weak_multipliers.jl` | "A1c the momentum carry" | [The B-spline family](bspline.md) |
-| 26 | Vector-valued fields, `D > 1` | `test/problems/vector_wave.jl` | "each component carries its own standing wave, component-major" | [Example problems and diagnostics](problems.md) |
+| 26 | Vector-valued fields, `D > 1` | `test/problems/vector_wave.jl` | "each component carries its own standing wave, component-major" | [Example problems and figures](problems.md) |
 | 20 | `show_status` error reports against the exact solution | `test/diagnostics.jl` | "the error of a run against the exact solution" | [Diagnostics](diagnostics.md) |
 | 21 | Quadrature values per step returned by `integrate!` | `test/integration/integrator_shell.jl` | "the trace of every step, at the quadrature nodes" | [Library](library.md) |
 | 22 | The scripts' scans: energy, phase drift, regularisation, profiling, parallel sweeps | `test/integration/benchmark.jl` | "the drift and the charge a run archives" | [Verification](verification.md#The-scans-and-the-benchmark-matrix); the parallel sweeps `scripts/parallel_run.sh` and `scripts/parallel_run_sindy.sh` were a loop over registry entries and were removed by #34; the regularisation scan was the multiplier network's and is retired with it, as `CHANGELOG.md` records |

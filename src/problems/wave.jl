@@ -24,6 +24,7 @@ export default_parameters, density, problem, periodic_problem, multisymplectic_p
 
 using Symbolics
 using MultisymplecticIntegrators
+import MultisymplecticIntegrators: _check_real_finite_params
 
 const DEFAULT_PARAMETERS = (c = 0.5, A1 = 0.8, A2 = 0.0, B1 = 0.8, B2 = 0.0, l = 1.0)
 
@@ -181,17 +182,6 @@ function periodic_solution_w(t, x, params = default_parameters())
            cos(4 * T(π) * x / p.l)
 end
 
-function _check_wave_params(::Type{T}, fn::AbstractString, params) where {T}
-    for (k, v) in pairs(params)
-        v isa Bool && throw(ArgumentError("$fn: parameter :$k must not be Bool"))
-        v isa Real || throw(ArgumentError(
-            "$fn: parameter :$k must be a real number, got $(typeof(v))"))
-        isfinite(convert(T, v)) || throw(ArgumentError(
-            "$fn: parameter :$k must be finite in $T, got $v"))
-    end
-    return nothing
-end
-
 function periodic_solutions(D::Integer = 1)
     return (u = field_exact(periodic_solution_u, D),
         v = field_exact(periodic_solution_v, D),
@@ -209,12 +199,12 @@ converted to `T`.
 """
 function periodic_problem(; T::Type = Float64, D::Integer = 1,
         params = default_parameters(), timespan = (zero(T), T(3)), timestep = T(0.3),
-        xspan = (zero(T), T(params.l)), xstep = T(0.01))
-    _check_wave_params(T, "Wave.periodic_problem", params)
+        xspan = nothing, xstep = T(0.01))
+    _check_real_finite_params(T, "Wave.periodic_problem", params)
     params = map(T, params)
     d = density(; params = params)
     tspan = (T(timespan[1]), T(timespan[2]))
-    xsp = (T(xspan[1]), T(xspan[2]))
+    xsp = xspan === nothing ? (zero(T), params.l) : (T(xspan[1]), T(xspan[2]))
     s = periodic_solutions(D)
     ics = (x, p) -> field_initial_data(s, x, p, D, tspan[1])
     bcs = (t, p) -> field_side_data(s, t, p, D, xsp)
@@ -242,15 +232,16 @@ A first-order [`MultisymplecticPDEProblem`](@ref) of the wave equation obtained 
 function multisymplectic_problem(; T::Type = Float64, D::Integer = 1,
         bc::Symbol = :periodic, params = default_parameters(),
         timespan = (zero(T), T(3)), timestep = T(0.3),
-        xspan = (zero(T), T(params.l)), xstep = T(0.01))
+        xspan = nothing, xstep = T(0.01))
     (bc === :periodic || bc === :dirichlet) || throw(ArgumentError(
         "Wave.multisymplectic_problem: bc must be :periodic or :dirichlet, got $bc"))
-    _check_wave_params(T, "Wave.multisymplectic_problem", params)
+    _check_real_finite_params(T, "Wave.multisymplectic_problem", params)
+    xsp = xspan === nothing ? (zero(T), T(params.l)) : xspan
     lag = bc === :periodic ?
           periodic_problem(; T = T, D = D, params = params, timespan = timespan,
-        timestep = timestep, xspan = xspan, xstep = xstep) :
+        timestep = timestep, xspan = xsp, xstep = xstep) :
           problem(; T = T, D = D, params = params, timespan = timespan,
-        timestep = timestep, xspan = xspan, xstep = xstep)
+        timestep = timestep, xspan = xsp, xstep = xstep)
     return MultisymplecticIntegrators.multisymplectic_problem(lag; bc = bc)
 end
 
@@ -283,7 +274,8 @@ export default_parameters, component_parameters, density, vector_density, proble
        multisymplectic_problem, angular_momentum
 
 using MultisymplecticIntegrators
-import MultisymplecticIntegrators: derivatives
+import MultisymplecticIntegrators: derivatives, _check_real_finite_params,
+                                   _check_real_finite_scalar
 import ..Wave
 
 const DEFAULT_PARAMETERS = (
@@ -446,15 +438,6 @@ function _vector_side_data(fu, fv, fw, t, xa, xb, p, D::Int)
     return (left = (u = lu, v = lv, w = lw), right = (u = ru, v = rv, w = rw))
 end
 
-function _check_vector_scalar(::Type{T}, fn::AbstractString, name::AbstractString,
-        x) where {T}
-    x isa Bool && throw(ArgumentError("$fn: $name must not be Bool"))
-    x isa Real || throw(ArgumentError("$fn: $name must be a real number, got $(typeof(x))"))
-    xT = convert(T, x)
-    isfinite(xT) || throw(ArgumentError("$fn: $name must be finite in $T, got $x"))
-    return xT
-end
-
 """
     problem(; T = Float64, params = default_parameters(), timespan = (0.0, 3.0),
             timestep = 0.3, xspan = (0.0, 1.0), xstep = 0.01)
@@ -510,27 +493,19 @@ uncoupled massless case.
 function multisymplectic_problem(; T::Type = Float64, bc::Symbol = :dirichlet,
         params = default_parameters(), m = zero(T), β = zero(T),
         timespan = (zero(T), T(3)), timestep = T(0.3),
-        xspan = (zero(T), T(params.l)), xstep = T(0.01))
+        xspan = nothing, xstep = T(0.01))
     (bc === :periodic || bc === :dirichlet) || throw(ArgumentError(
         "VectorWave.multisymplectic_problem: bc must be :periodic or :dirichlet, got $bc"))
     D = length(params.A1)
     D ≥ 1 || throw(ArgumentError("VectorWave.multisymplectic_problem: need D ≥ 1"))
     all(name -> length(getfield(params, name)) == D, (:A2, :B1, :B2)) ||
         throw(ArgumentError("A1, A2, B1 and B2 must hold one amplitude per component"))
-    for (k, val) in pairs(params)
-        if val isa Tuple || val isa AbstractVector
-            for x in val
-                _check_vector_scalar(T, "VectorWave.multisymplectic_problem", string(k), x)
-            end
-        else
-            _check_vector_scalar(T, "VectorWave.multisymplectic_problem", string(k), val)
-        end
-    end
+    _check_real_finite_params(T, "VectorWave.multisymplectic_problem", params)
     params = map(value -> T.(value), params)
-    mT = _check_vector_scalar(T, "VectorWave.multisymplectic_problem", "m", m)
-    βT = _check_vector_scalar(T, "VectorWave.multisymplectic_problem", "β", β)
+    mT = _check_real_finite_scalar(T, "VectorWave.multisymplectic_problem", "m", m)
+    βT = _check_real_finite_scalar(T, "VectorWave.multisymplectic_problem", "β", β)
     tspan = (T(timespan[1]), T(timespan[2]))
-    xsp = (T(xspan[1]), T(xspan[2]))
+    xsp = xspan === nothing ? (zero(T), params.l) : (T(xspan[1]), T(xspan[2]))
     sol_u_fn = bc === :periodic ? Wave.periodic_solution_u : Wave.solution_u
     sol_v_fn = bc === :periodic ? Wave.periodic_solution_v : Wave.solution_v
     sol_w_fn = bc === :periodic ? Wave.periodic_solution_w : Wave.solution_w
