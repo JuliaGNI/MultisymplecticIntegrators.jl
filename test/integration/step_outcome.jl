@@ -19,13 +19,12 @@ function sine_gordon_slab(::Type{T}) where {T}
     return problem, method
 end
 
-# A fixed-boundary network on a short wave, on the coarse rule of the family's tests.
+# A fixed-boundary network on a short wave.
 function fixed_boundary_slab(::Type{T}; steps = 2) where {T}
     problem = Wave.problem(
         T = T, timespan = (zero(T), T(0.05) * steps), timestep = T(0.05),
         xstep = T(0.05), xspan = (zero(T), one(T)))
-    ansatz = FixedBoundaryNetwork(Sx = 8, St = 10, xspan = (zero(T), one(T)), ncells = 3,
-        nq = (6, 4), D = 1)
+    ansatz = FixedBoundaryNetwork(xspan = (zero(T), one(T)))
     return problem, SpaceTimeGalerkin(ansatz, FixedBoundary())
 end
 
@@ -152,16 +151,17 @@ end
         fb_problem, fb = fixed_boundary_slab(T)
         @test M.has_roundoff_bound(fb)
         bounded(; kw...) = M.roundoff_bounded(GeometricIntegrator(fb_problem, fb; kw...))
-        # its defaults hand `f_reltol` on as `nothing` outside `Float32`, resolved to the measured
-        # value; a caller's `f_reltol` of another value turns the bound off
-        @test M.default_tolerances(fb, fb_problem) ==
-              (zero(T), T === Float32 ? zero(T) : M.fixed_boundary_f_reltol(T))
+        # its defaults are the round-off family's, with its own cap on the iterations; a caller's
+        # tolerance of another value turns the bound off
+        @test M.default_tolerances(fb, fb_problem) == (8 * eps(T), zero(T))
+        o = solver(GeometricIntegrator(fb_problem, fb)).options
+        @test o isa GeometricSolvers.Options{T}
+        @test o.min_iterations == 1
+        @test o.max_iterations == 75
         @test bounded()
         @test !bounded(f_reltol = T(1e-3))
         @test !bounded(f_abstol = T(1e-5))
-        # at an element type the family has not measured the default is `nothing`, which no
-        # tolerance equals
-        @test M.measured_f_reltol(BigFloat) === nothing
+        @test bounded(f_abstol = 8 * eps(T), f_reltol = zero(T))
     end
     @testset "a method outside the families" begin
         method = comoving_slab(T)

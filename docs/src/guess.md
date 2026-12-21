@@ -10,7 +10,9 @@ Each slab starts its solve from a guess, the `initial_guess` keyword of
 - [`Continuation`](@ref), **the default**: the previous slab's solution, carried into the new slab.
   At the first slab there is nothing to carry: a B-spline ansatz falls back to
   `FitTo(InitialCondition())` with the ansatz's [`default_fit`](@ref), and a fixed-boundary
-  network starts at the slab's datum.
+  network starts each component `d` of every slab at `q_n + h p_n / c_kin,d` when its kinetic
+  coefficient `c_kin,d != 0`, or at `q_n` when `c_kin,d == 0`, with its bubble at zero and its
+  hidden parameters at their seeds.
 - [`FitTo`](@ref)`(target; method)`: fit the ansatz to a target on the slab with a fit method. An
   unnamed method resolves through `default_fit(ansatz)`.
 

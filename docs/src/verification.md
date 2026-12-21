@@ -50,8 +50,8 @@ Only the B-spline family and the box scheme have a convergence table; every othe
 none. One of them is the fixed-boundary network, [`FixedBoundaryNetwork`](@ref). Its accuracy is
 set by the network, not by the time step `h` and the space step `Δx`, so a table of orders in `h`
 and `Δx` would not measure it. Its tests check the implementation instead: the residual against
-the gradient of an independent discrete action, the Jacobian against central differences, and an
-affine control.
+the gradient of the anchored action written out in the test, the drift of the discrete energy and
+of the discrete charge of the step's `(q, p)`, and the symplecticity of the step map.
 
 ## The scans and the benchmark matrix
 

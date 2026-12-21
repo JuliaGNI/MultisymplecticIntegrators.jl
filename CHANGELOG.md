@@ -29,6 +29,32 @@ keeping.
   throw `ArgumentError` naming `n` before quadrature construction. `CoMovingSplineAnsatz` and
   `WarpedSplineAnsatz` keep their `p + 1` defaults. `KNOWN_ISSUES.md` loses K62.
 
+- **`FixedBoundaryNetwork` is rebuilt on a fixed orthonormal spatial basis, and its keywords
+  change: `FixedBoundaryNetwork(; xspan, nfeatures = 8, features = :silu, x_boundary = Dirichlet(),
+  St = 2, activation = :silu, mu_anchor = 1e-4, ncells = 32, n = 4, seed = 1234, rtol = nothing,
+  D = 1)`.** `Sx`, `bubble_form`, `mode` and `nq` are gone, and `fixed_boundary_f_reltol` is no
+  longer exported or defined. The field of a time level is the lift of the side data plus a
+  combination of the basis that `SpatialELMAnsatz` builds; on each slab the coefficients run from
+  the previous level to the solved one with a bubble of a two-term Legendre prefix and `St`
+  nonlinear units in time, whose hidden parameters an anchor of weight
+  `μ = mu_anchor · max(1, m₀)` holds near their seeds; `mu_anchor` must be finite and positive in
+  the network's element type, and `0` raises an `ArgumentError`, because without the anchor the
+  hidden parameters keep a gauge freedom and the steps of a `Wave` run end `MaxIters` in
+  `Float64`. The step solves the discrete Euler–Lagrange equations of that anchored action and hands on the discrete momentum. The tests
+  bound the drift of the discrete energy of `(q, p)` on `Wave` by `1e-7` in `Float64`, and the
+  drift of the discrete charge of the periodic vector wave by `1e-11`. `x_boundary = Periodic()`
+  takes periodic problems, and the network takes `Float32` or `Float64` from `xspan`. The default
+  solver is a GeometricSolvers `Fallback` of a Newton step on the LU with a line search, the same
+  with a dogleg, and the truncated SVD with Levenberg–Marquardt damping, at `f_reltol = 0`,
+  `f_abstol = 8 eps(T)` and 75 iterations per fallback method (up to 225 iterations across the
+  three methods). The first datum is the projection of the initial data
+  on the basis, so `src/core/levenberg_marquardt.jl` and its least-squares fit go, and
+  `scripts/fb8_floor.jl` with them. The registry's
+  fixed-boundary rows and run name the network's width and run at its default solver; the
+  `BigFloat` plateau entry goes. `KNOWN_ISSUES.md` loses K52, K53, K91, K125, K126 and K201, whose
+  code or tests are gone; K104 no longer names the fixed-boundary slab, because the network
+  refuses a `BigFloat` `xspan` when it is built.
+
 - **The symbolic ansatz with weak multipliers is removed: `SymbolicAnsatz` is no longer exported
   or defined.** Its slab Jacobian is rank deficient at a zero-amplitude start, and its registry
   entry's first `Float64` step does not converge on the default solver, as K99 and K109 recorded.
@@ -51,15 +77,15 @@ keeping.
   `sym-*` cases of `tolerance_floors.jl` and `roundoff_bound.jl`, the symbolic row of the table of
   `default_options`, and `Symbolics` in the docs environment go too; the package keeps `Symbolics`
   and `SymbolicNeuralNetworks`. Six tests move to kept fixtures: the cut of a caller's
-  `GeometricSolvers.Newton` (`A4c`) and the caller's other fields now run on the fixed-boundary
-  slab in `test/integration/geometric_solvers.jl`; the step at `SINGULAR` in
+  `GeometricSolvers.Newton` (`A4c`) and the caller's other fields now run on a co-moving spline
+  slab in `test/integration/geometric_solvers.jl`, whose family's cut is `√eps(T)`; the step at `SINGULAR` in
   `test/integration/step_outcome.jl` runs on a `CoMovingSplineAnsatz` slab from the zero field,
   whose shift column of the Jacobian is exactly zero; the refusal of `HardConstraintLifting` is
   tested on a `CoMovingSplineAnsatz`; the registry check of a run-only family reads `:spline`; and
   the run of `scripts/run_family.jl` that archives a family's default entry, in
   `test/integration/benchmark.jl`, runs `:spline`. `KNOWN_ISSUES.md` loses K99 and K109, and K83
-  and K104 lose their symbolic clauses; K104 now also names the co-moving and the warped spline
-  slab, whose default solver throws the same `MethodError` at `BigFloat`.
+  and K104 lose their symbolic clauses; K104 now names the co-moving and the warped spline slab,
+  whose default solver throws the same `MethodError` at `BigFloat`.
 
 - **The live branch of `FixedBoundaryNetwork` and the package's own Levenberg–Marquardt solver
   are removed: `BubbleGreedy`, `Predictor`, `bubble_atoms` and `LevenbergMarquardt` are no longer
@@ -70,13 +96,12 @@ keeping.
   (`variable_projection = true`) go with them, together with the fit's workspace
   `FixedBoundaryFit` and the network's `top_sample`. A caller who wants a Levenberg–Marquardt
   step names `GeometricSolvers.Newton(; globalization = GeometricSolvers.LevenbergMarquardt(T))`;
-  the fit of a run's first datum keeps its Levenberg–Marquardt least-squares solve. The dead code
+  the rebuilt network above replaces the fit of a run's first datum. The dead code
   that K184 recorded goes too: the held-parameter test of the direct linear solve and the leading
-  entries of the lifting's scratch. The registry's fixed-boundary matrix keeps its dead-branch
-  rows alone, six of thirty. `KNOWN_ISSUES.md` loses K50, K94, K95, K184 and K190, which were
+  entries of the lifting's scratch. `KNOWN_ISSUES.md` loses K50, K94, K95, K184 and K190, which were
   about the removed code, and K96, which no longer held before this change: under GeometricSolvers
-  0.1.10, the `[compat]` floor, `least_squares!` infers its return type, and a new `@inferred` test
-  checks it. K51, K52, K53, K84, K125 and K126 lose their references to the removed names.
+  0.1.10, the `[compat]` floor, `least_squares!` infers its return type, and the rebuilt network
+  above removes the function. K51 and K84 lose their references to the removed names.
 
 - **The multiplier network and its families are removed: `NetworkAnsatz`, `trace_basis`,
   `OrthogonalGreedy`, `TrainedHiddenLayer` and `PINNTraining` are no longer exported or defined.**
@@ -106,8 +131,9 @@ keeping.
   - `trace_basis` has no replacement: it returned the `TensorBSplineAnsatz` inside a network, and a
     `TensorBSplineAnsatz` is built directly.
   - `OrthogonalGreedy` and its internals `NetworkFit`, `greedy_atoms` and `fit_network!` have no
-    replacement. The fit methods that remain are `Projection` and, for a `FixedBoundaryNetwork`,
-    `BubbleGreedy`.
+    replacement. `Projection` is the only `SlabFitMethod` that remains (`BubbleGreedy` is removed
+    above); `FixedBoundaryNetwork` takes `Continuation()` alone and refuses `FitTo` (including
+    `Projection()`).
   - `TrainedHiddenLayer` has no replacement. `SpatialELMAnsatz` expands the field in a fixed
     spatial basis of features that it builds once, when it is constructed, and trains nothing.
   - `PINNTraining` has no replacement.
@@ -312,9 +338,9 @@ keeping.
   - `OGA2D` → removed with the multiplier network; nothing replaces it
   - `LSGD` → removed with the multiplier network; nothing replaces it
   - `PINN` → removed with the TrialNN family; nothing replaces it
-  - `RT` → the time entry of the `n` keyword of `TensorBSplineAnsatz` (Gauss nodes per cell), and
-    `nq[1]` of `FixedBoundaryNetwork`
-  - `RX` → the space entry of `n`, and `nq[2]` of `FixedBoundaryNetwork`
+  - `RT` → the time entry of the `n` keyword of `TensorBSplineAnsatz` (Gauss nodes per cell);
+    `FixedBoundaryNetwork` takes `max(6, 2 St + 2)` nodes in time and has no keyword for it
+  - `RX` → the space entry of `n`, and the `n` keyword of `FixedBoundaryNetwork`
   - `λ₀_x_coes`, `λ₁_x_coes`, `μ₀_t_coes`, `μ₁_t_coes` → the `initial_multiplier`,
     `top_multiplier` and `boundary_multiplier` fields of a weak coupling's block
   - the `λ` and `μ` multipliers → `initial_multiplier` and `top_multiplier` for `λ`, and
@@ -409,9 +435,12 @@ keeping.
   rows, long runs and a 119-step screen of a problem with a position-dependent density parameter,
   where Levenberg–Marquardt as the default converged at 44 of the 119 steps of the screen, with
   errors of the same size. The three steps that fail are K91, K92 and K93 in `KNOWN_ISSUES.md`. On
-  the coarser `ncells = 3` quadrature the default stalls at its 300-iteration cap where
-  Levenberg–Marquardt reduces the residual by six orders (K94). Pass
-  `solver = LevenbergMarquardt()` for the previous behaviour.
+  the coarser `ncells = 3` quadrature that default stalled at its 300-iteration cap where
+  Levenberg–Marquardt reduced the residual by six orders (the former K94). `LevenbergMarquardt` is
+  removed above; the rebuilt `FixedBoundaryNetwork` defaults to `GeometricSolvers.Fallback` (LU with
+  `Backtracking`, LU with `DogLeg`, and truncated SVD with `GeometricSolvers.LevenbergMarquardt()`
+  globalization, where `GeometricSolvers.LevenbergMarquardt()` is a globalization of
+  `GeometricSolvers.Newton` rather than a top-level solver).
 - **Levenberg–Marquardt solves with `GeometricSolvers`, and the Julia floor rises to
   `julia = "1.13"`.** `GeometricSolvers = "0.1"` is a new dependency, and `GeometricSolvers` needs
   Julia 1.13, so the floor moves from 1.12 to `julia = "1.13"`, which supersedes the 1.12 floor
@@ -459,16 +488,15 @@ keeping.
 - **GeometricSolvers' `Newton` is the default solver of every family, so a run that names no
   `solver` gives a different result.** `default_solver` returns
   `GeometricSolvers.Newton(; linsolve = GeometricSolvers.LUFactorization(), globalization =
-  GeometricSolvers.DogLeg())` for a tensor B-spline slab and the box scheme, and
-  `GeometricSolvers.Newton(; linsolve = GeometricSolvers.SVDFactorization(), globalization =
-  GeometricSolvers.DogLeg())` for a fixed-boundary slab, where SimpleSolvers' `Newton()` took
-  LAPACK's LU on the first two and its pivoted QR on the last. The slab's `initsolver` cuts an
-  `SVDFactorization` that names no cut at `fixed_boundary_qr_cut(T)` on a fixed-boundary network,
-  the QR's cut there; a caller's `GeometricSolvers.Newton` gets the same cut, and keeps a
-  cut of its own, its SVD's factor type and any other linear solve. A SimpleSolvers method is no
-  solver of the release (the entry *The package runs on GeometricIntegratorsBase 0.8*).
+  GeometricSolvers.DogLeg())` for a tensor B-spline slab and the box scheme, where SimpleSolvers'
+  `Newton()` took LAPACK's LU; a fixed-boundary slab takes the `Fallback` of the entry on
+  `FixedBoundaryNetwork`. The slab's `initsolver` cuts an `SVDFactorization` that names no cut at
+  the family's `newton_cut`, where the family has one; a caller's `GeometricSolvers.Newton` gets
+  the same cut, and keeps a cut of its own, its SVD's factor type and any other linear solve. A
+  SimpleSolvers method is no solver of the release (the entry *The package runs on
+  GeometricIntegratorsBase 0.8*).
   - A solve is capped at 100 iterations, GeometricSolvers' cap, where SimpleSolvers' was 1000; a
-    fixed-boundary network keeps its 300.
+    fixed-boundary slab is capped at 75 for each method of its `Fallback`.
   - A step takes a dogleg trust region (`GeometricSolvers.DogLeg()`) where SimpleSolvers took a
     backtracking line search.
   - At `f_reltol = √eps(T)`, GeometricSolvers' own default, in `Float32` a step can end after one

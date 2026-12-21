@@ -12,7 +12,7 @@
 # keys of `CASES` below.
 #
 # The round-off families (`tbs-*`, `box-*`, `direct-*` and `fb-*`) converge at their
-# round-off bound. The measured ratios are in the docstring of `default_options`.
+# round-off bound. The measured ratios of all but `fb-*` are in the docstring of `default_options`.
 using MultisymplecticIntegrators, GeometricIntegratorsBase, SimpleSplines
 using Logging, Printf
 
@@ -37,9 +37,7 @@ end
 
 function fb(T, problem)
     SpaceTimeGalerkin(
-        FixedBoundaryNetwork(
-            Sx = 8, St = 10, bubble_form = :abg, xspan = (zero(T), one(T)),
-            ncells = 20, nq = (6, 4)), FixedBoundary())
+        FixedBoundaryNetwork(xspan = (zero(T), one(T))), FixedBoundary())
 end
 
 function box(T, P)

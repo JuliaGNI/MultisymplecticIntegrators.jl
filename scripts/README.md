@@ -62,10 +62,9 @@ julia --project=scripts scripts/profile_residual.jl --steps 0.05,0.025
 
 With no stem named, the driver runs the cheapest entry of the family: the largest time step, which
 is what answers "does this family run at all" in the least time. A family whose cheapest entry is
-not the one to run names its `default` stem in `register_family!`, as the fixed-boundary family's
-plateau runs do, and `default_entry` reads it. A run that throws is reported on
-stderr with its stem and its backtrace, archives nothing, and makes the driver exit 1, so a failed
-family is distinguishable from a family that ran.
+not the one to run names its `default` stem in `register_family!`, and `default_entry` reads it. A
+run that throws is reported on stderr with its stem and its backtrace, archives nothing, and makes
+the driver exit 1, so a failed family is distinguishable from a family that ran.
 
 **The solves and the figures are separate stages, with `runs/` between them.** A figure can be
 restyled without paying for the solves again, and a missing figure stays distinguishable from a
@@ -74,7 +73,7 @@ failed run.
 | file | does |
 |:--|:--|
 | `archives.jl` | where output goes, `atomic_write`, the archive's writer and its reader, the option parser, the printing helpers. Depends on `JLD2` and `Printf` alone, so a renderer loads it cheaply. No work at top level. |
-| `experiments.jl` | the registry: `register_family!`, `family_entries`, `family_run`, and the selection rules `smallest_entry`, `entry_by_stem` and `default_entry`, plus the ladders of the two scans, and the map from a row's problem to its builder and its display name, `matrix_problem` and `matrix_problem_label`, which every matrix family's rows use. Of the families it holds only the fixed-boundary network's, the plateau runs `FIXED_BOUNDARY` and the matrix rows `FIXED_BOUNDARY_MATRIX`, and it integrates nothing on `include`. |
+| `experiments.jl` | the registry: `register_family!`, `family_entries`, `family_run`, and the selection rules `smallest_entry`, `entry_by_stem` and `default_entry`, plus the ladders of the two scans, and the map from a row's problem to its builder and its display name, `matrix_problem` and `matrix_problem_label`, which every matrix family's rows use. Of the families it holds only the fixed-boundary network's, the run `FIXED_BOUNDARY` and the matrix rows `FIXED_BOUNDARY_MATRIX`, and it integrates nothing on `include`. |
 | `spline_model.jl` | the spline family: its registry entries, the problem and the method of one of them, one run timed, the archive of a run, and the error of a run against the exact solution at its last stored step. It ends by registering `:spline`. |
 | `run_family.jl` | the one driver: it includes every `*_model.jl` file here in sorted order, takes the family name and the stems of its entries, archives each run under `runs/`, and exits non-zero if one failed. |
 | `benchmark.jl` | the matrix's row runner: `benchmark_run`, the record of one row and its per-step series, the reference comparison of a problem's runs against its finest one, and the Markdown tables of a selection. It holds no work at top level, so a test includes it beside the archive layer and the registry. |

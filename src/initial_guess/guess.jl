@@ -106,8 +106,10 @@ Fill the nonlinear solver's vector of the slab from the method's initial guess, 
 coupling's own unknowns from the guess the coupling defines for them.
 
 An ansatz whose unknowns are not coefficients supplies its own hook: a fixed-boundary network's is
-`apply_guess!(c, guess::Continuation, ansatz::FixedBoundaryNetwork, …)`, which carries its previous
-parameters.
+`apply_guess!(c, guess::Continuation, ansatz::FixedBoundaryNetwork, …)`, which starts each
+component `d` of the solved level at `q₀ + h p₀ / c_kin,d` when its kinetic coefficient
+`c_kin,d != 0`, or at `q₀` when `c_kin,d == 0`, the bubble at zero and the hidden parameters at
+their seeds.
 """
 function initial_guess!(sol, history, params,
         int::GeometricIntegrator{<:SpaceTimeGalerkin, <:LagrangianPDEProblem})
