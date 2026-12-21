@@ -1715,7 +1715,7 @@ keeping.
   with owner-annotated `ignore` lists and to cover `MultisymplecticIntegratorsPlots`.**
   `test_explicit_imports` now checks both `MultisymplecticIntegrators` and its `Makie` extension
   (loaded via `CairoMakie`) with both public-access checks enabled and explicit `ignore` tuples for
-  non-public upstream symbols.
+  non-public upstream and internal symbols.
 
 - **Preallocated `ZoomModel` pullback workspace, analytical `zoom_mass_matrix`, chunked and
   embedding-cached `TangentBubbleMethod`, and direct standard problem densities.**
