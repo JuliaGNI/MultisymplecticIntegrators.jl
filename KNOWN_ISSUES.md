@@ -86,24 +86,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: dead code
 - found: #59
 
-### K62 · The B-spline slab integrator on the wave equation is stable only up to about `c·h/Δx = 1`.
-
-- location: `src/core/weak_form.jl`
-- evidence: above the bound the high space modes grow by a factor `ρ` per step from round-off. The
-  spectral radius of the one-step map of `Wave` (`c = 0.5`) under `CoefficientRestriction` on
-  `2f916a2`, Julia 1.13.4, is `1` to round-off at every ratio measured up to `c·h/Δx = 1`, and
-  `ρ ≈ 3` at `c·h/Δx = 2` and `3.7` at 16 for degree 1, `1.13` at 2 and `5.7` at 16 for degree 2;
-  bisected at `nx = 40`, the bound is `1.0022` at degree 1 and `0.99988` at degree 2. At degree 1
-  the step is the Newmark scheme with `β = 1/6`, `γ = 1/2`, whose spectral radius equals the
-  measured one to about `1e-14`. Every step converges, so a short run looks right:
-  `test/verification/long_time_energy.jl` runs the three couplings at `c·h/Δx = 0.9` for 80 steps
-  under a largest `L²` error of `1e-2`, and records the largest error of 40 steps at `c·h/Δx = 4`
-  without a bound. The first rung of the self-difference ladder of
-  `test/verification/manufactured.jl`, `h = 0.1` at `nx = 20`, runs at `c·h/Δx = 1`, at the bound.
-  A stable time rule is not part of the package; it is planned as separate work.
-- kind: defect
-- found: 2026-11-14
-
 ### K66 · No forced run has a space span other than `[0, 1]` or a time span that starts away from `t = 0`.
 
 - location: `test/helpers/manufactured.jl:65`
@@ -1030,3 +1012,62 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: 2026-12-20, the critic of the fixed-boundary network's rebuild, outside the clause "the
   scale of the data"
+
+### K203 · `_coordinate_type` promotes a `Bool` bound of `xspan` to `Float64`.
+
+- location: `src/ansatz/tensor_bspline.jl` `function _coordinate_type(xspan)`
+- evidence: `_coordinate_type((true, 2))` returns `Float64` instead of throwing an
+  `ArgumentError`, because `float(promote_type(Bool, Int))` yields `Float64` and no guard refuses
+  `Bool` bounds (Julia 1.13.5, pre-existing on `33a0291`). Refusing `any(x -> x isa Bool, xspan)`
+  closes it.
+- kind: found late
+- found: 2026-12-21, the critic (pre-existing)
+
+### K204 · `AxisTabulation` produces non-finite `value` and `slope` on subnormal-width spans.
+
+- location: `src/core/weak_form.jl`
+  `function AxisTabulation(axis::SplineQuadrature{T}) where {T}`,
+  `function AxisTabulation(basis::BSplineBasis{T}, nq::Integer) where {T}`
+- evidence: on a 4-cell degree-2 `BSplineBasis` over the subnormal-width span `(0.0, 4.94e-322)`
+  in `Float64` (cell width `1.24e-322`), both `AxisTabulation(basis, 2)` and
+  `AxisTabulation(SplineQuadrature(basis; nq = 3))` return non-finite entries in `value` and
+  `slope` (`all(isfinite, value) == false`, `all(isfinite, slope) == false`; same on
+  `(0f0, 1.4f-43)` in `Float32`, Julia 1.13.5). `TensorBSplineAnsatz` only calls
+  `AxisTabulation(basis, nq)` on the normalised `[0, 1]` time basis. Refusing subnormal cell
+  widths at entry closes it.
+- kind: found late
+- found: 2026-12-21, the critic
+
+### K205 · `scripts/nonvlasov_benchmark.jl` still cites the closed known issue for the old B-spline CFL bound in its `"wave-k62-gauss2-w1"` benchmark entry.
+
+- location: `scripts/nonvlasov_benchmark.jl` `add!("wave-k62-gauss2-w1"`
+- evidence: the entry stem, label, and leading comment describe the legacy `n = (3, 3)` large-CFL
+  run by citing the removed `KNOWN_ISSUES.md` entry for the old `c·h/Δx ≤ 1` bound. Updating the
+  comment and label in `scripts/nonvlasov_benchmark.jl` closes it.
+- kind: docs
+- found: 2026-12-21, the critic
+
+### K206 · `uniform` in `test/helpers/problem_generator.jl` draws typed random numbers `rand(rng, T)`.
+
+- location: `test/helpers/problem_generator.jl`
+  `function uniform(rng::AbstractRNG, ::Type{T}, lo, hi) where {T}`
+- evidence: `uniform` computes `T(lo) + (T(hi) - T(lo)) * rand(rng, T)`, so `Float32` and
+  `Float64` problem-generator runs take different random streams rather than rounding one untyped
+  `rand(rng)` draw to `T` (pre-existing on `33a0291`). Replacing `rand(rng, T)` with
+  `T(rand(rng))` closes it.
+- kind: defect
+- found: 2026-12-21, the critic (pre-existing)
+
+### K207 · `evaluate!(sample, ::InitialCondition, ...)` omits 1-based indexing and size validation.
+
+- location: `src/initial_guess/guess.jl`
+  `function evaluate!(sample::AbstractArray{ST, 3}, ::InitialCondition,`
+- evidence: when `c.steps == 0`, `evaluate!(sample, PreviousSlab(), ...)` delegates to
+  `evaluate!(sample, InitialCondition(), ...)` before calling
+  `Base.require_one_based_indexing(sample)` or checking `size(sample)`, so both `InitialCondition()`
+  and step-0 `PreviousSlab()` raise `BoundsError` on zero-based or oversized `sample` arrays rather
+  than `ArgumentError` or `DimensionMismatch` (Julia 1.13.5, pre-existing on `33a0291`). Adding
+  `Base.require_one_based_indexing(sample)` and a size check to
+  `evaluate!(sample, ::InitialCondition, ...)` closes it.
+- kind: found late
+- found: 2026-12-21, the critic (pre-existing)

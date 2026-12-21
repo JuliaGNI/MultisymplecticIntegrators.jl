@@ -33,12 +33,16 @@ Markdown.parse(read(pkgdir(MultisymplecticIntegrators, "docs/src/assets/long_tim
     String))
 ```
 
-## The stability bound
+## Stability
 
-The B-spline slab integrator on the wave equation is stable only up to about `c·h/Δx ≤ 1`, with
-`c` the wave speed, `h` the time step and `Δx` the width of a space cell; K62 of `KNOWN_ISSUES.md`
-records the measurements. The long-time run above is at `c·h/Δx = 0.5`, and the first rung of the
-B-spline self-difference ladder, `h = 0.1` at `nx = 20`, is at `c·h/Δx = 1`, at the bound.
+With its default interior time quadrature `n_t = p` on one time cell (`ncells[1] = 1`), the
+B-spline slab integrator is unconditionally stable on `Wave` at degrees `p = 1` and `p = 2` under
+all three couplings (`CoefficientRestriction`, `WeakInitialCondition`, and
+`WeakInitialAndBoundaryConditions`). `test/verification/long_time_energy.jl` checks that the
+one-step spectral radius stays at most `1` to round-off up to `c·h/Δx = 16` and that a 40-step run
+at `c·h/Δx = 4` remains bounded, while the explicit full-rank rule `n = (p + 1, p + 1)` is
+unstable at `c·h/Δx = 4` as a negative control. Multi-cell time slabs (`ncells[1] > 1`) at `p ≥ 2`
+carry a CFL bound; see *The B-spline family*.
 
 ## The families with no table
 

@@ -2,6 +2,7 @@ using ForwardDiff
 using GeometricBase
 using GeometricIntegratorsBase
 using GeometricSolutions
+import GeometricSolvers
 using JET
 using LinearAlgebra: rank, svdvals
 using MultisymplecticIntegrators
@@ -808,7 +809,7 @@ end
                 nfree = nf * nx * D
                 data = c.coupling
                 w, tr = data.work, data.traces
-                tq, xq = c.ansatz.tabulation.time, c.ansatz.tabulation.space
+                tq, xq = M.boundary_time_tabulation(c.ansatz), c.ansatz.tabulation.space
                 qt, qx = M.nquadrature(tq), M.nquadrature(xq)
                 nλ, nμ = size(data.initial_multiplier, 1), size(data.boundary_basis, 1)
                 M.free_residual!(b_ref, c.ansatz, nf)
@@ -946,7 +947,7 @@ end
 
             # Direct check of target_proj and boundary_target_proj against step-2 targets
             w = c.coupling.work
-            tq, xq = c.ansatz.tabulation.time, c.ansatz.tabulation.space
+            tq, xq = M.boundary_time_tabulation(c.ansatz), c.ansatz.tabulation.space
             qt = M.nquadrature(tq)
             nμ = size(c.coupling.boundary_basis, 1)
             @test maximum(abs,
@@ -1334,6 +1335,118 @@ end
             res_bf = integrate(p_bf, SpaceTimeGalerkin(a_bf, coup))
             @test res_bf.stats.converged == [true]
             @test eltype(res_bf.solution.u[end]) === BigFloat
+        end
+    end
+
+    @testset "Reduced default time rule with full-rank side-face multipliers" begin
+        for T in (Float64, Float32), p in (1, 2), basis_sym in (:bspline, :lagrange)
+            coup = WeakInitialAndBoundaryConditions(; multiplier_basis = basis_sym)
+            # Wave (linear) and SineGordon (nonlinear with inhomogeneous time-dependent side data)
+            for (label, prob) in (
+                ("Wave",
+                Wave.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+                    xstep = T(0.1))),
+                ("SineGordon",
+                SineGordon.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+                    xstep = T(0.1))))
+                a = TensorBSplineAnsatz(degree = p, ncells = (1, 10),
+                    xspan = xspan(prob), x_boundary = Free())
+                m = SpaceTimeGalerkin(a, coup)
+                int = GeometricIntegrator(prob, m)
+                c = cache(int)
+                t_int = c.ansatz.tabulation.time
+                t_bnd = M.boundary_time_tabulation(c.ansatz)
+                @test M.nquadrature(t_int) == p
+                @test M.nquadrature(t_bnd) == p + 1
+                @test t_bnd !== t_int
+
+                # slab_bottom! populates all 2 * qt_full entries of boundary_target at t_bnd.node
+                sol = GeometricSolution(prob)
+                ss = solutionstep(int, sol[0])
+                reset!(ss, timesteps(sol)[1])
+                M.slab_bottom!(c, c.coupling, prob, a, current(ss))
+                qt_full = M.nquadrature(t_bnd)
+                t0 = M.slab_start(prob, current(ss))
+                h = timestep(prob)
+                for rt in 1:qt_full
+                    bcs = prob.bcs_function(t0 + h * t_bnd.node[rt], parameters(prob))
+                    @test c.coupling.work.boundary_target[rt, 1] ≈ T(bcs.left.u[1]) rtol = 8 *
+                                                                                           eps(T)
+                    @test c.coupling.work.boundary_target[qt_full + rt, 1] ≈
+                          T(bcs.right.u[1]) rtol = 8 * eps(T)
+                end
+
+                # edge_flux! populates all qt_full entries of traces.t_load at t_bnd.node on both edges
+                rng = Xoshiro(20261220 + p)
+                c.ansatz.coeffs .= T.(2 .* rand(rng, size(c.ansatz.coeffs)...) .- 1)
+                nx = M.nspace_functions(a)
+                nt = M.ntime_functions(a)
+                M.end_coefficients!(c.coupling, c.ansatz.coeffs, nx, nt, 1)
+                M.end_slopes!(c.coupling, c.ansatz.coeffs, nx, nt, 1)
+                xb_s = M.space_basis(a)
+                tb_s = M.time_basis(a)
+                t_last = t_bnd.node[qt_full]
+                for (edge, x_end) in ((1, xspan(prob)[1]), (2, xspan(prob)[2]))
+                    fill!(c.coupling.traces.t_load, T(NaN))
+                    M.edge_flux!(c.coupling, c, prob, edge, h)
+                    @test all(isfinite, c.coupling.traces.t_load)
+                    @test size(c.coupling.traces.t_load, 1) == qt_full
+                    # Verify last row (index qt_full > qt_int) matches direct evaluation at t_bnd.node[qt_full]
+                    u_e = zero(T)
+                    v_e = zero(T)
+                    w_e = zero(T)
+                    for ai in 1:nt, j in 1:nx
+
+                        cij = c.ansatz.coeffs[ai, j, 1]
+                        u_e += cij * evaluate(tb_s, ai, t_last) * evaluate(xb_s, j, x_end)
+                        v_e += cij * evaluate(tb_s, ai, t_last, 1) *
+                               evaluate(xb_s, j, x_end) / h
+                        w_e += cij * evaluate(tb_s, ai, t_last) *
+                               evaluate(xb_s, j, x_end, 1)
+                    end
+                    dw_ref = M.derivative_w(prob.density, u_e, v_e, w_e, parameters(prob))
+                    @test abs(c.coupling.traces.t_load[qt_full, 1] - dw_ref) ≤
+                          16 * eps(T) * max(one(T), abs(dw_ref))
+                end
+
+                # slab_sparsity_pattern succeeds and covers every nonzero of dense Jacobian
+                P = M.slab_sparsity_pattern(m, int.caches)
+                n_unk = length(c.x)
+                @test P isa SparseMatrixCSC{Bool, Int}
+                @test size(P) == (n_unk, n_unk)
+                x_probe = T[2 * rand(rng) - 1 for _ in 1:n_unk]
+                J_dense = ForwardDiff.jacobian(
+                    z -> begin
+                        out = similar(z)
+                        M.residual!(out, z, nothing, parameters(prob), int)
+                        out
+                    end, x_probe)
+                @test eltype(J_dense) === T
+                @test all(j -> all(i -> iszero(J_dense[i, j]) || P[i, j], 1:n_unk), 1:n_unk)
+
+                # Integration converges without upcast, and solver Jacobian matches dense Jacobian at x_probe
+                res = integrate(int)
+                @test all(res.stats.converged)
+                assert_no_upcast(res.solution.u, T)
+                s = GeometricIntegratorsBase.solver(int)
+                J_solver = Matrix(GeometricSolvers.jacobian!!(
+                    copy(s.state.J), s.state.jacprep, s.prob, x_probe, s.p))
+                J_dense_post = ForwardDiff.jacobian(
+                    z -> begin
+                        out = similar(z)
+                        M.residual!(out, z, nothing, parameters(prob), int)
+                        out
+                    end, x_probe)
+                @test maximum(abs, J_solver .- J_dense_post) ≤
+                      16 * eps(T) * max(one(T), maximum(abs, J_dense_post))
+                if label == "SineGordon"
+                    # SineGordon inhomogeneous side data: solution matches exact kink
+                    grid = collect(xgrid(prob))
+                    exact = [SineGordon.solution_u(T(0.1), xi, prob.params) for xi in grid]
+                    @test maximum(abs, res.solution.u[end] .- exact) ≤
+                          (p == 1 ? T(2e-2) : T(2e-3))
+                end
+            end
         end
     end
 end

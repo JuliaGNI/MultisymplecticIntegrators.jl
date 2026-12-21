@@ -115,6 +115,7 @@ end
 function lifting_time_nodes(ansatz::SpaceTimeAnsatz)
     return quadrature_nodes(quadratures(quadrature(ansatz))[1])
 end
+lifting_time_nodes(ansatz::TensorBSplineAnsatz) = time_quadrature_nodes(ansatz)
 
 # The coupling fixes no row of the coefficient array.
 bottom_datum(::HardConstraintLiftingData) = nothing

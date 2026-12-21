@@ -50,10 +50,13 @@ struct ActionOracle{T, P, C, F}
     h::T
     ωt::Vector{T}
     t̂::Vector{T}
+    ωt_b::Vector{T}
+    t̂_b::Vector{T}
     ωx::Vector{T}
     x::Vector{T}
     φ::Matrix{T}
     φ′::Matrix{T}
+    φ_b::Matrix{T}
     ψ::Matrix{T}
     ψ′::Matrix{T}
     φ₀::Vector{T}
@@ -66,6 +69,45 @@ struct ActionOracle{T, P, C, F}
     interpolation::Matrix{T}
 end
 
+# Independent Gauss–Legendre rule on `[0, 1]` mapped over the breakpoints of `tb`, so the oracle
+# builds reduced interior time rules without reading the package's tabulation.
+function _oracle_composite_gauss(tb, nq::Integer, ::Type{T}) where {T}
+    ref_n = Vector{T}(undef, nq)
+    ref_w = Vector{T}(undef, nq)
+    for i in 1:div(nq + 1, 2)
+        z = cos(T(π) * (T(i) - T(1) / 4) / (T(nq) + T(1) / 2))
+        dp = zero(T)
+        for _ in 1:100
+            p1, p2 = one(T), zero(T)
+            for k in 1:nq
+                p3 = p2
+                p2 = p1
+                p1 = ((2k - 1) * z * p2 - (k - 1) * p3) / k
+            end
+            dp = nq * (z * p1 - p2) / (z * z - 1)
+            step = p1 / dp
+            z -= step
+            abs(step) ≤ eps(T) * max(one(T), abs(z)) && break
+        end
+        ref_n[i], ref_n[nq + 1 - i] = (1 - z) / 2, (1 + z) / 2
+        ref_w[i] = ref_w[nq + 1 - i] = one(T) / ((1 - z * z) * dp * dp)
+    end
+    bps = SimpleSplines.breakpoints(tb)
+    nc = length(bps) - 1
+    nodes = Vector{T}(undef, nc * nq)
+    weights = Vector{T}(undef, nc * nq)
+    for cell in 1:nc
+        a = convert(T, bps[cell])
+        Δ = convert(T, bps[cell + 1]) - a
+        for j in 1:nq
+            k = (cell - 1) * nq + j
+            nodes[k] = a + Δ * ref_n[j]
+            weights[k] = Δ * ref_w[j]
+        end
+    end
+    return nodes, weights
+end
+
 function ActionOracle(problem, method;
         restricted::Bool = coupling(method) isa CoefficientRestriction, lift = nothing)
     T = eltype(timespan(problem))
@@ -73,7 +115,14 @@ function ActionOracle(problem, method;
     c = coupling(method)
     tb, xb = SimpleSplines.bases(SimpleSplines.basis(a))
     qt, qx = SimpleSplines.quadratures(MultisymplecticIntegrators.quadrature(a))
-    t̂ = collect(T, SimpleSplines.quadrature_nodes(qt))
+    t̂_b = collect(T, SimpleSplines.quadrature_nodes(qt))
+    ωt_b = collect(T, SimpleSplines.quadrature_weights(qt))
+    nt_order = MultisymplecticIntegrators.time_quadrature_order(a)
+    if nt_order < SimpleSplines.degree(tb) + 1
+        t̂, ωt = _oracle_composite_gauss(tb, nt_order, T)
+    else
+        t̂, ωt = t̂_b, ωt_b
+    end
     x = collect(T, SimpleSplines.quadrature_nodes(qx))
     nt = SimpleSplines.nbasis(tb)
     nx = SimpleSplines.nbasis(xb)
@@ -81,6 +130,7 @@ function ActionOracle(problem, method;
     table(basis, points, n, order) = T[SimpleSplines.evaluate(basis, j, p, order)
                                        for p in points, j in 1:n]
     ψ = table(xb, x, nx, 0)
+    φ_b = table(tb, t̂_b, nt, 0)
     corners = c isa WeakInitialAndBoundaryConditions
     λindices = corners ? (2:(nx - 1)) : (1:nx)
     nodes = collect(T, SimpleSplines.nodes(xb))
@@ -88,12 +138,12 @@ function ActionOracle(problem, method;
         problem, c, restricted, lift, nt, nx, components(problem),
         restricted ? 0 : length(λindices), corners ? nt : 0,
         T(timestep(problem)),
-        collect(T, SimpleSplines.quadrature_weights(qt)), t̂,
+        ωt, t̂, ωt_b, t̂_b,
         collect(T, SimpleSplines.quadrature_weights(qx)), x,
-        table(tb, t̂, nt, 0), table(tb, t̂, nt, 1), ψ, table(xb, x, nx, 1),
+        table(tb, t̂, nt, 0), table(tb, t̂, nt, 1), φ_b, ψ, table(xb, x, nx, 1),
         vec(table(tb, [zero(T)], nt, 0)), vec(table(tb, [one(T)], nt, 0)),
         vec(table(xb, [xa], nx, 0)), vec(table(xb, [xb_end], nx, 0)),
-        ψ[:, λindices], table(tb, t̂, nt, 0), nodes, table(xb, nodes, nx, 0))
+        ψ[:, λindices], φ_b, nodes, table(xb, nodes, nx, 0))
 end
 
 restricted(o::ActionOracle) = o.restricted
@@ -239,12 +289,12 @@ function slab_action(o::ActionOracle, datum::SlabDatum, ĉ, λ₀, λ, μa, μb)
                        outgoing[r] * top[r])
         end
         o.nμ == 0 && continue
-        left = o.φ * (ĉ[:, :, d] * o.ψa)
-        right = o.φ * (ĉ[:, :, d] * o.ψb)
+        left = o.φ_b * (ĉ[:, :, d] * o.ψa)
+        right = o.φ_b * (ĉ[:, :, d] * o.ψb)
         ma = o.χ * μa[:, d]
         mb = o.χ * μb[:, d]
-        for q in eachindex(o.t̂)
-            action += o.h * o.ωt[q] *
+        for q in eachindex(o.t̂_b)
+            action += o.h * o.ωt_b[q] *
                       (ma[q] * (left[q] - datum.ga[q, d]) -
                        mb[q] * (right[q] - datum.gb[q, d]))
         end
@@ -306,11 +356,11 @@ end
 # The side data at the nodes of the time rule of the slab that starts at `start`: entry `d` of a
 # side datum is component `d`'s value at that end.
 function side_values(o::ActionOracle{T}, start::T) where {T}
-    ga = zeros(T, length(o.t̂), o.D)
-    gb = zeros(T, length(o.t̂), o.D)
+    ga = zeros(T, length(o.t̂_b), o.D)
+    gb = zeros(T, length(o.t̂_b), o.D)
     o.nμ == 0 && return ga, gb
-    for q in eachindex(o.t̂)
-        values = o.problem.bcs_function(start + o.h * o.t̂[q], parameters(o.problem))
+    for q in eachindex(o.t̂_b)
+        values = o.problem.bcs_function(start + o.h * o.t̂_b[q], parameters(o.problem))
         for d in 1:o.D
             ga[q, d] = values.left.u[d]
             gb[q, d] = values.right.u[d]

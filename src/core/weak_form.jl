@@ -42,6 +42,56 @@ function AxisTabulation(axis::SplineQuadrature{T}) where {T}
     return AxisTabulation{T}(n, index, value, slope, node, weight)
 end
 
+function _composite_gauss_nodes_weights(basis::BSplineBasis{T}, nq::Integer) where {T}
+    !(nq isa Bool) && nq ≥ 1 ||
+        throw(ArgumentError("nq must be an integer ≥ 1, got $nq"))
+    bps = breakpoints(basis)
+    nc = length(bps) - 1
+    max_nq = (typemax(Int) ÷ max(sizeof(T), 1)) ÷ max(nc, 1)
+    nq ≤ max_nq ||
+        throw(ArgumentError("nq is too large for $nc cells of $T, got $nq"))
+    nq_int = Int(nq)
+    q = nc * nq_int
+    ref_nodes, ref_weights = gauss_legendre(nq_int, T)
+    node = Vector{T}(undef, q)
+    weight = Vector{T}(undef, q)
+    for cell in 1:nc
+        a = bps[cell]
+        Δ = bps[cell + 1] - a
+        for j in 1:nq_int
+            k = (cell - 1) * nq_int + j
+            node[k] = a + Δ * ref_nodes[j]
+            weight[k] = Δ * ref_weights[j]
+        end
+    end
+    return node, weight
+end
+
+# Direct composite Gauss–Legendre tabulation on a `BSplineBasis` with non-subnormal cell widths
+# (used for the normalised `[0, 1]` time basis without assembling a `SimpleSplines` mass matrix).
+function AxisTabulation(basis::BSplineBasis{T}, nq::Integer) where {T}
+    node, weight = _composite_gauss_nodes_weights(basis, nq)
+    q = length(node)
+    width = degree(basis) + 1
+    n = nbasis(basis)
+    index = zeros(Int, q, width)
+    value = zeros(T, q, width)
+    slope = zeros(T, q, width)
+    vals = Vector{T}(undef, width)
+    dvals = Vector{T}(undef, width)
+    for k in 1:q
+        x = node[k]
+        i0 = evaluate_all!(vals, basis, x, 0)
+        evaluate_all!(dvals, basis, x, 1)
+        for l in 1:width
+            index[k, l] = i0 + l - 1
+            value[k, l] = vals[l]
+            slope[k, l] = dvals[l]
+        end
+    end
+    return AxisTabulation{T}(n, index, value, slope, node, weight)
+end
+
 """The number of Gauss points of the axis."""
 nquadrature(axis::AxisTabulation) = size(axis.index, 1)
 

@@ -16,6 +16,19 @@ keeping.
 
 ### Breaking Changes
 
+- **`TensorBSplineAnsatz` now defaults its interior time quadrature to `n_t = p` Gauss–Legendre
+  nodes per time cell (`degree[1]`), making one-cell B-spline slabs unconditionally stable on the
+  wave equation at degrees 1 and 2 across all three couplings, and closing K62.** Previously the
+  default used `p + 1` time nodes per cell, which gave Newmark `β = 1/6, γ = 1/2` at degree 1 and a
+  `c·h/Δx ≤ 1` stability bound. `quadrature(ansatz)` retains `max(n_t, degree[1] + 1)` time nodes
+  per cell so `SimpleSplines.l2_projection`, `FitTo(..., Projection())`, and the side-face
+  multipliers of `WeakInitialAndBoundaryConditions` stay full-rank, while `HardConstraintLifting`
+  tabulates side data at the interior time nodes. Callers who need legacy full-rank interior parity
+  (such as degree-1 FEM / Newmark `β = 1/6`) can pass `n = (p + 1, p + 1)` explicitly. Invalid `n`
+  inputs (`Bool`, non-integers, wrong-length tuples, values `< 1`, and integers outside `Int`) now
+  throw `ArgumentError` naming `n` before quadrature construction. `CoMovingSplineAnsatz` and
+  `WarpedSplineAnsatz` keep their `p + 1` defaults. `KNOWN_ISSUES.md` loses K62.
+
 - **`FixedBoundaryNetwork` is rebuilt on a fixed orthonormal spatial basis, and its keywords
   change: `FixedBoundaryNetwork(; xspan, nfeatures = 8, features = :silu, x_boundary = Dirichlet(),
   St = 2, activation = :silu, mu_anchor = 1e-4, ncells = 32, n = 4, seed = 1234, rtol = nothing,

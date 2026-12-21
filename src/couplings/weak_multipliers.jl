@@ -472,7 +472,7 @@ function end_slopes!(data::MultiplierData{ST}, coeffs::Array{ST, 3},
 end
 function edge_flux!(data::MultiplierData{ST}, c::SpaceTimeGalerkinCache{ST},
         problem::LagrangianPDEProblem, edge::Integer, h) where {ST}
-    tq, tr = c.ansatz.tabulation.time, data.traces
+    tq, tr = boundary_time_tabulation(c.ansatz), data.traces
     qt, D, hh = nquadrature(tq), size(tr.t_u, 2), convert(ST, h)
     vals = edge == 1 ? data.work.left_coefficients : data.work.right_coefficients
     slps = edge == 1 ? data.work.left_slopes : data.work.right_slopes
@@ -595,7 +595,7 @@ function slab_bottom!(c::SpaceTimeGalerkinCache{ST}, data::MultiplierData{ST},
     bottom_multiplier!(data, c, ansatz)
     nμ = size(data.boundary_basis, 1)
     nμ == 0 && return nothing
-    tq, h = c.ansatz.tabulation.time, timestep(problem)
+    tq, h = boundary_time_tabulation(c.ansatz), timestep(problem)
     qt, D, t₀ = nquadrature(tq), size(w.boundary_target, 2), slab_start(problem, sol)
     for rt in 1:qt
         bcs = problem.bcs_function(t₀ + h * tq.node[rt], parameters(problem))
