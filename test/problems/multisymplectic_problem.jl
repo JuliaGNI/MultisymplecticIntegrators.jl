@@ -949,8 +949,22 @@ end
                 Wave.density(; params = (c = 0.5,)); T = AbstractFloat)
             @test_throws r"^ArgumentError: covariant Legendre transform:.*Bool" covariant_legendre_transform(
                 Wave.density(; params = (c = 0.5,)); params = (c = true,))
-            @test_throws r"^ArgumentError: covariant Legendre transform:.*finite" covariant_legendre_transform(
+            @test_throws r"^ArgumentError: covariant Legendre transform: parameter values must be finite in Float64, got NaN$" covariant_legendre_transform(
                 Wave.density(; params = (c = 0.5,)); params = (c = NaN,))
+
+            # Density with c-independent (v, w) Hessian so _check_numeric_hessian_invertible
+            # cannot shadow the parameter finiteness check (NaN, Inf, Float32 overflow)
+            c_s = Symbolics.variable(:c)
+            d_const_hess = LagrangianDensity(
+                v^2 / 2 - w^2 / 2 + c_s * u^2 / 2, u, v, w; params = (c = 0.5,))
+            lt_const = covariant_legendre_transform(d_const_hess; params = (c = 0.5,))
+            @test lt_const.hamiltonian.params == (c = 0.5,)
+            @test_throws r"^ArgumentError: covariant Legendre transform: parameter values must be finite in Float64, got NaN$" covariant_legendre_transform(
+                d_const_hess; params = (c = NaN,))
+            @test_throws r"^ArgumentError: covariant Legendre transform: parameter values must be finite in Float64, got Inf$" covariant_legendre_transform(
+                d_const_hess; params = (c = Inf,))
+            @test_throws r"^ArgumentError: covariant Legendre transform: parameter values must be finite in Float32, got 1\.0e40$" covariant_legendre_transform(
+                d_const_hess; params = (c = 1e40,), T = Float32)
             lt32 = covariant_legendre_transform(Wave.density(; params = (c = 0.5,)), 1; T = Float32)
             @test eltype(lt32.K) === Float32
             @test typeof(lt32.hamiltonian.params.c) === Float32
