@@ -1289,3 +1289,25 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `convert(ST, fi)` in `residual!`, matching `box_residual!` in `src/baselines/box_scheme.jl`.
 - kind: found late
 - found: 2026-12-21, the critic (matches problem layer and `BoxScheme` baseline)
+
+### K219 · `_subtract_ms_forcing!` validates entries and subtracts into `b` in the same loop, leaving earlier entries mutated when a later entry throws.
+
+- location: `src/integrators/multisymplectic_box.jl` `@inline function _subtract_ms_forcing!`
+- evidence: `_subtract_ms_forcing!` checks `fi isa Bool`, `fi isa Dual`, and `fi isa Real` inside
+  the `for i in 1:n` loop that writes `b[off + i] -= convert(ST, fi)`. A mixed forcing return such
+  as `(1.5, ForwardDiff.Dual(0.0, 1.0), 0.0)` therefore mutates `b[off + 1]` before entry `2`
+  throws `ArgumentError: residual!: forcing must not return Dual entries`. Validating all entries
+  in a first pass before mutating `b` closes it.
+- kind: found late
+- found: 2026-12-21, the critic
+
+### K220 · The runtime `:dual` forcing test in `test/integrators/multisymplectic_box.jl` exercises `ST = Float64` only, not `ST <: ForwardDiff.Dual`.
+
+- location: `test/integrators/multisymplectic_box.jl`
+  `@testset "Runtime forcing validation at t > t0 (both BoxScheme and EulerBoxScheme)"`
+- evidence: the `:dual` case in that testset calls `residual!(b, x, sol_late, parameters(p_bad),
+  int_b)` with `b::Vector{Float64}` (`ST = Float64`) rather than directly under
+  `ForwardDiff.jacobian` or with `b::Vector{<:ForwardDiff.Dual}`. Adding a `ForwardDiff.jacobian`
+  or `Vector{Dual}` check on the `:dual` case closes it.
+- kind: missing test
+- found: 2026-12-21, the critic

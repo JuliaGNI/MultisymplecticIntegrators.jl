@@ -508,7 +508,7 @@ keeping.
   native precision `T` with power-of-two tangent rescaling. Verified in
   `test/integrators/multisymplectic_box.jl` (registered in `"slow"`),
   `test/helpers/quality_cases.jl` (`QUALITY_SPECIALIZED_CASES`), and documented on the dedicated
-  page `docs/src/multisymplectic_integrators.md`. `KNOWN_ISSUES.md` records K216–K218.
+  page `docs/src/multisymplectic_integrators.md`. `KNOWN_ISSUES.md` records K216–K220.
 
 - **First-order multisymplectic PDE problem layer (`MultisymplecticEquation`,
   `MultisymplecticHamiltonian`, `MultisymplecticPDEProblem`), covariant Legendre-transform
