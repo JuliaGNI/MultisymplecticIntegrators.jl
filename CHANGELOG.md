@@ -33,7 +33,8 @@ keeping.
   takes periodic problems, and the network takes `Float32` or `Float64` from `xspan`. The default
   solver is a GeometricSolvers `Fallback` of a Newton step on the LU with a line search, the same
   with a dogleg, and the truncated SVD with Levenberg–Marquardt damping, at `f_reltol = 0`,
-  `f_abstol = 8 eps(T)` and 75 iterations. The first datum is the projection of the initial data
+  `f_abstol = 8 eps(T)` and 75 iterations per fallback method (up to 225 iterations across the
+  three methods). The first datum is the projection of the initial data
   on the basis, so `src/core/levenberg_marquardt.jl` and its least-squares fit go, and
   `scripts/fb8_floor.jl` with them. The registry's
   fixed-boundary rows and run name the network's width and run at its default solver; the
@@ -117,8 +118,9 @@ keeping.
   - `trace_basis` has no replacement: it returned the `TensorBSplineAnsatz` inside a network, and a
     `TensorBSplineAnsatz` is built directly.
   - `OrthogonalGreedy` and its internals `NetworkFit`, `greedy_atoms` and `fit_network!` have no
-    replacement. The fit methods that remain are `Projection` and, for a `FixedBoundaryNetwork`,
-    `BubbleGreedy`.
+    replacement. `Projection` is the only `SlabFitMethod` that remains (`BubbleGreedy` is removed
+    above); `FixedBoundaryNetwork` takes `Continuation()` alone and refuses `FitTo` (including
+    `Projection()`).
   - `TrainedHiddenLayer` has no replacement. `SpatialELMAnsatz` expands the field in a fixed
     spatial basis of features that it builds once, when it is constructed, and trains nothing.
   - `PINNTraining` has no replacement.
@@ -420,9 +422,12 @@ keeping.
   rows, long runs and a 119-step screen of a problem with a position-dependent density parameter,
   where Levenberg–Marquardt as the default converged at 44 of the 119 steps of the screen, with
   errors of the same size. The three steps that fail are K91, K92 and K93 in `KNOWN_ISSUES.md`. On
-  the coarser `ncells = 3` quadrature the default stalls at its 300-iteration cap where
-  Levenberg–Marquardt reduces the residual by six orders (K94). Pass
-  `solver = LevenbergMarquardt()` for the previous behaviour.
+  the coarser `ncells = 3` quadrature that default stalled at its 300-iteration cap where
+  Levenberg–Marquardt reduced the residual by six orders (the former K94). `LevenbergMarquardt` is
+  removed above; the rebuilt `FixedBoundaryNetwork` defaults to `GeometricSolvers.Fallback` (LU with
+  `Backtracking`, LU with `DogLeg`, and truncated SVD with `GeometricSolvers.LevenbergMarquardt()`
+  globalization, where `GeometricSolvers.LevenbergMarquardt()` is a globalization of
+  `GeometricSolvers.Newton` rather than a top-level solver).
 - **Levenberg–Marquardt solves with `GeometricSolvers`, and the Julia floor rises to
   `julia = "1.13"`.** `GeometricSolvers = "0.1"` is a new dependency, and `GeometricSolvers` needs
   Julia 1.13, so the floor moves from 1.12 to `julia = "1.13"`, which supersedes the 1.12 floor

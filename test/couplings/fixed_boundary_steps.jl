@@ -354,7 +354,8 @@ end
         a = FixedBoundaryNetwork(xspan = M.xspan(problem), D = 2)
         slab = fb_slab(problem, a)
         data = slab.c.coupling
-        @test data.ckin == 0
+        @test length(data.ckin) == 2
+        @test all(iszero, data.ckin)
         M.apply_guess!(slab.c, Continuation(), a, problem, nothing)
         @test slab.c.x[1:M.ncoefficients(a)] == data.q0
         result = integrate(problem, SpaceTimeGalerkin(a, FixedBoundary()))
@@ -366,6 +367,86 @@ end
         exact = [M.LinearTransport.solution_u(result.solution.t[end], x)[1] for x in xs]
         @test maximum(abs, u .- exact) ≤ (T === Float64 ? 1e-6 : 5e-5)
         @test maximum(abs, u .- result.solution.u[0][1:nx]) ≥ 1e-3
+    end
+end
+
+struct AnisotropicKineticDensity{T}
+    c1::T
+    c2::T
+    linear_first::Bool
+end
+
+function (d::AnisotropicKineticDensity)(u, v, w, params = nothing)
+    k1 = d.linear_first ? u[1] * v[1] : d.c1 * v[1]^2 / 2
+    return k1 + d.c2 * v[2]^2 / 2 - (w[1]^2 + w[2]^2) / 2
+end
+
+function M.derivatives(d::AnisotropicKineticDensity, u, v, w, params = nothing)
+    z = zero(u[1] + v[1] + w[1])
+    du1 = d.linear_first ? v[1] : z
+    dv1 = d.linear_first ? u[1] : d.c1 * v[1]
+    return (u = (du1, z), v = (dv1, d.c2 * v[2]), w = (-w[1], -w[2]))
+end
+
+@testset "B2 per-component kinetic coefficients in the predictor" begin
+    for T in (Float32, Float64)
+        xsp = (zero(T), one(T))
+        tspan = (zero(T), T(0.2))
+        h = T(0.1)
+        ics(xs, p) = (
+            u = hcat(T.(0.8 .* sinpi.(xs)), T.(0.6 .* sinpi.(xs))),
+            v = hcat(T.(0.7 .* sinpi.(xs)), T.(0.9 .* sinpi.(xs))),
+            w = hcat(T.(0.8 .* T(π) .* cospi.(xs)), T.(0.6 .* T(π) .* cospi.(xs))))
+        bcs(t, p) = (
+            left = (u = zeros(T, 2), v = zeros(T, 2), w = zeros(T, 2)),
+            right = (u = zeros(T, 2), v = zeros(T, 2), w = zeros(T, 2)))
+        a = FixedBoundaryNetwork(xspan = xsp, D = 2)
+        S = M.nspace_functions(a)
+        N, off = M.ncoefficients(a), M.hidden_offset(a)
+
+        # Case 1: distinct nonzero kinetic coefficients (c₁ = 1.5, c₂ = 3.5)
+        c1, c2 = T(1.5), T(3.5)
+        prob_aniso = LagrangianPDEProblem(AnisotropicKineticDensity(c1, c2, false);
+            D = 2, ics_function = ics, bcs_function = bcs,
+            timespan = tspan, timestep = h, xspan = xsp, xstep = T(0.05),
+            params = (c1 = c1, c2 = c2))
+        slab = fb_slab(prob_aniso, a)
+        data = slab.c.coupling
+        @test data.ckin == T[c1, c2]
+        M.apply_guess!(slab.c, Continuation(), a, prob_aniso, nothing)
+        @test maximum(abs, data.momentum[1:S]) > 0
+        @test maximum(abs, data.momentum[(S + 1):N]) > 0
+        @test isapprox(slab.c.x[1:S], data.q0[1:S] .+ h .* data.momentum[1:S] ./ c1;
+            rtol = 8 * eps(T))
+        @test isapprox(slab.c.x[(S + 1):N],
+            data.q0[(S + 1):N] .+ h .* data.momentum[(S + 1):N] ./ c2;
+            rtol = 8 * eps(T))
+        @test all(iszero, slab.c.x[(N + 1):off])
+        @test slab.c.x[(off + 1):end] == vcat(a.η0, a.τc0)
+
+        # `copy_coupling_data!` copies per-component `ckin` without aliasing
+        dst = M.coupling_data(FixedBoundary(), a, prob_aniso, T)
+        M.copy_coupling_data!(dst, data)
+        @test dst.ckin == data.ckin
+        @test dst.ckin !== data.ckin
+
+        # Case 2: component 1 has c_kin == 0 (with nonzero p₀) while component 2 has c_kin == 2.5
+        c2_mix = T(2.5)
+        prob_mix = LagrangianPDEProblem(AnisotropicKineticDensity(zero(T), c2_mix, true);
+            D = 2, ics_function = ics, bcs_function = bcs,
+            timespan = tspan, timestep = h, xspan = xsp, xstep = T(0.05),
+            params = (c1 = zero(T), c2 = c2_mix))
+        slab_mix = fb_slab(prob_mix, a)
+        data_mix = slab_mix.c.coupling
+        @test data_mix.ckin == T[zero(T), c2_mix]
+        @test maximum(abs, data_mix.momentum[1:S]) > 0
+        @test maximum(abs, data_mix.momentum[(S + 1):N]) > 0
+        M.apply_guess!(slab_mix.c, Continuation(), a, prob_mix, nothing)
+        @test slab_mix.c.x[1:S] == data_mix.q0[1:S]
+        @test isapprox(slab_mix.c.x[(S + 1):N],
+            data_mix.q0[(S + 1):N] .+ h .* data_mix.momentum[(S + 1):N] ./ c2_mix;
+            rtol = 8 * eps(T))
+        @test maximum(abs, slab_mix.c.x[(S + 1):N] .- data_mix.q0[(S + 1):N]) > 0
     end
 end
 

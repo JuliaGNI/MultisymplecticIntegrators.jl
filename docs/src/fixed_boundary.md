@@ -58,15 +58,16 @@ tried when the one before it fails:
    singular.
 
 A step solves at `f_reltol = 0`, `f_abstol = 8 eps(T)` and the round-off bound of its residual,
-with a cap of 75 iterations. The third rung's step at `BigFloat` throws (K104 in
+with a cap of 75 iterations per fallback method (up to 225 iterations across the three methods).
+The third rung's step at `BigFloat` throws (K104 in
 `KNOWN_ISSUES.md`); the network itself takes `Float32` or `Float64` alone.
 
 ## The guess and the first datum
 
 The guess is [`Continuation`](@ref), the one guess a fixed-boundary network takes: every slab
-starts the solved level at `q_n + h p_n / c_kin`, with `c_kin` the kinetic coefficient of the
-density, the prefix and the amplitudes at zero, and the hidden parameters at their seeds. A density
-linear in the velocity has `c_kin = 0`, and its solved level starts at `q_n`. A `FitTo`
+starts each component `d` of the solved level at `q_n + h p_n / c_kin,d`, with `c_kin,d` that
+component's kinetic coefficient of the density, the prefix and the amplitudes at zero, and the
+hidden parameters at their seeds. Any component with `c_kin,d == 0` starts at `q_n`. A `FitTo`
 guess of any target is refused when the integrator is built. The first datum is the projection
 `q₀ = Φᵀ W (u₀ − ℓ)` of the initial data on the basis, with the momentum `p₀ = Φᵀ W ∂L/∂v`; an
 initial or boundary datum that is not finite is refused before the first solve.

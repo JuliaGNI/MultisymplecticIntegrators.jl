@@ -536,21 +536,26 @@ end
 """
     apply_guess!(cache, guess::Continuation, ansatz::FixedBoundaryNetwork, problem, sol)
 
-Fill the solver's vector of a fixed-boundary slab: the next level starts at the linear predictor
-`q_n + h p_n / c_kin`, with `c_kin` the kinetic coefficient of the density, the prefix and the
-amplitudes at zero, and the hidden parameters at their seeds. A density linear in the velocity has
-`c_kin = 0` and no such predictor, and its next level starts at `q_n`. Every slab starts so, so
+Fill the solver's vector of a fixed-boundary slab: each component `d` of the next level starts at
+the linear predictor `q_n + h p_n / c_kin,d`, with `c_kin,d` the component's kinetic coefficient of
+the density, the prefix and the amplitudes at zero, and the hidden parameters at their seeds. Any
+component with `c_kin,d == 0` has no such predictor and starts at `q_n`. Every slab starts so, so
 that the guess of a step depends on `(q_n, p_n)` alone.
 """
 function apply_guess!(c::SpaceTimeGalerkinCache{ST}, guess::Continuation,
         ansatz::FixedBoundaryNetwork, problem::LagrangianPDEProblem, sol) where {ST}
     data = c.coupling
-    N, St = ncoefficients(ansatz), ansatz.St
+    N, S, St = ncoefficients(ansatz), nspace_functions(ansatz), ansatz.St
     off = hidden_offset(ansatz)
     h = convert(ST, timestep(problem))
-    for i in 1:N
-        c.x[i] = iszero(data.ckin) ? data.q0[i] :
-                 data.q0[i] + h * data.momentum[i] / data.ckin
+    for d in 1:(ansatz.D)
+        ckin = data.ckin[d]
+        base = (d - 1) * S
+        for j in 1:S
+            i = base + j
+            c.x[i] = iszero(ckin) ? data.q0[i] :
+                     data.q0[i] + h * data.momentum[i] / ckin
+        end
     end
     for i in (N + 1):off
         c.x[i] = zero(ST)

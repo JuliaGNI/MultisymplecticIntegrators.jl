@@ -29,7 +29,8 @@ momentum. `ga` and `gb` hold the two ends' side data, one row per time of the sl
 start time in row 1, its time nodes in rows `2:(nt + 1)`, and its top time in row `nt + 2`; `dga`
 and `dgb` hold the same rows' derivatives in physical time. They are zero under `Periodic()`.
 `start` is the slab's start time, `mu` the run's anchor `mu_anchor · max(1, m₀)`, and `ckin` the
-kinetic coefficient `∂L/∂v₁` of the density at `v = e₁`, which the guess divides the momentum by.
+per-component kinetic coefficients `∂L/∂v_d` of the density at `v = e_d`, which the guess divides
+each component's momentum by.
 
 `q_next` is the solved level's coefficients and `p_next` the momentum the step hands on; the next
 slab's datum is filled from these two copies. Both are taken when the step's solution is written,
@@ -45,7 +46,7 @@ mutable struct FixedBoundaryData{ST} <: CouplingData
     dgb::Matrix{ST}
     start::ST
     mu::ST
-    ckin::ST
+    ckin::Vector{ST}
     p_next::Vector{ST}
     q_next::Vector{ST}
 end

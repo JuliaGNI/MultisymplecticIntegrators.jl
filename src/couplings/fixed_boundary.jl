@@ -17,7 +17,7 @@ function coupling_data(c::FixedBoundary, a::FixedBoundaryNetwork,
     side() = zeros(ST, nt + 2, a.D)
     return FixedBoundaryData{ST}(
         c, zeros(ST, N), zeros(ST, N), side(), side(), side(), side(),
-        zero(ST), zero(ST), one(ST), zeros(ST, N), zeros(ST, N))
+        zero(ST), zero(ST), ones(ST, a.D), zeros(ST, N), zeros(ST, N))
 end
 
 function coupling_data_type(c::FixedBoundary, a::FixedBoundaryNetwork,
@@ -88,7 +88,7 @@ function copy_coupling_data!(c::FixedBoundaryData, data::FixedBoundaryData)
     c.dgb .= data.dgb
     c.start = data.start
     c.mu = data.mu
-    c.ckin = data.ckin
+    copyto!(c.ckin, data.ckin)
     copyto!(c.p_next, data.p_next)
     copyto!(c.q_next, data.q_next)
     return nothing
@@ -248,8 +248,8 @@ Fix the datum of a run's first slab, at the nodes `x_r` and the weights `w_r` of
 rule: `q₀ = Φᵀ W (u₀ - ℓ₀)`, the projection of the initial condition less its lift on the
 orthonormal basis, and `p₀ = Φᵀ W ∂L/∂v(u₀, v₀, w₀)`, the momentum of the initial data; the run's
 anchor `μ = mu_anchor · max(1, m₀)`, with `m₀ = Σ_r w_r |u₀(x_r)|² / (b - a)`; and the kinetic
-coefficient `∂L/∂v₁` at `u = w = 0`, `v = e₁`, at the left end of the span. An initial or boundary
-datum that is not finite raises `ArgumentError`, before any solve.
+coefficients `∂L/∂v_d` at `u = w = 0`, `v = e_d`, at the left end of the span, one per component.
+An initial or boundary datum that is not finite raises `ArgumentError`, before any solve.
 """
 function first_datum!(data::FixedBoundaryData{T}, problem::LagrangianPDEProblem,
         a::FixedBoundaryNetwork{T}) where {T}
@@ -290,12 +290,17 @@ function first_datum!(data::FixedBoundaryData{T}, problem::LagrangianPDEProblem,
         data.q0[j + (d - 1) * S] = qj
         data.momentum[j + (d - 1) * S] = pj
     end
+    zero_val = zeros(T, 1, D)
     unit = zeros(T, 1, D)
-    unit[1, 1] = one(T)
     kinetic = zeros(T, 1, D)
-    momentum_load!(kinetic, problem.density, zeros(T, 1, D), unit, zeros(T, 1, D), params;
-        xnodes = [xa])
-    data.ckin = kinetic[1, 1]
+    xprobe = [xa]
+    for d in 1:D
+        fill!(unit, zero(T))
+        unit[1, d] = one(T)
+        momentum_load!(kinetic, problem.density, zero_val, unit, zero_val, params;
+            xnodes = xprobe)
+        data.ckin[d] = kinetic[1, d]
+    end
     return nothing
 end
 
