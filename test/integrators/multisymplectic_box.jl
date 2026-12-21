@@ -1302,9 +1302,8 @@ end
                     end
                 end
 
-                # 8-arg independent finite-difference tangent check on nonlinear SineGordon
-                # (kills MU4 / MU4b because FD tangents of a mutated integrator violate the
-                # unmutated discrete 2-form conservation law by O(1)!)
+                # 8-arg independent finite-difference tangent check on nonlinear SineGordon:
+                # verifies that the nonlinear step's Jacobian preserves the discrete 2-form.
                 p_sg_fd = _regrid_ms_problem(fixtures[Float64].sg; timespan = (0.0, 0.1))
                 r_sg_fd = integrate(p_sg_fd, method; on_failure = :error)
                 δ1_sg, δ2_sg = _tangent_pair(Float64, 8, 3)
