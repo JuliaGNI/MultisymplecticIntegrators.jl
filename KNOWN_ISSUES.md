@@ -117,16 +117,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: missing test
 - found: #72
 
-### K76 · `test/ansatz/tensor_bspline.jl` reaches the 60 s that a `core` file may take.
-
-- location: `test/ansatz/tensor_bspline.jl`
-- evidence: two cold runs of `run-tests.jl <repository> core` on Julia 1.13.4, 13 files, all pass:
-  196 s at load 6.25 and 188 s at load 7.39. The file took 61.1 s in the first run and less than
-  60 s in the second. It is a `core` file at `3cef8d8` too. Whether it is above the limit at the
-  machine's usual load is open.
-- kind: not verified
-- found: 2026-11-21
-
 ### K77 · The hard-constraint lifting on a Dirichlet B-spline ansatz does not converge on `Wave`: its slab Jacobian is singular to round-off.
 
 - location: `src/couplings/hard_constraint_lifting.jl`
