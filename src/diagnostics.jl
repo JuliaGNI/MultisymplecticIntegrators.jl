@@ -1734,61 +1734,63 @@ end
         map(p -> _ms_ldexp(p, k), dual_partials(d).values)...)
 end
 
-@inline function _ms_scale_exp(m::F) where {F <: AbstractFloat}
-    e = -exponent(m)
-    if F === Float32 || F === Float64
-        return clamp(e, exponent(floatmin(F)), exponent(floatmax(F)))
-    end
-    return e
-end
-
 function _ms_half_bilinear_form(
         ::Type{T}, M::AbstractMatrix, u::AbstractVector, v::AbstractVector) where {T}
     n = size(M, 1)
     n == 0 && return zero(T)
-    F = typeof(_ms_elem_mag(zero(T)))
-    su = zero(F)
-    sv = zero(F)
-    sM = zero(F)
-    for i in 1:n
-        mu = _ms_elem_mag(convert(T, u[i]))
-        if mu > su || !isfinite(mu)
-            su = mu
+    has_term = false
+    e_max = typemin(Int)
+    for j in 1:n
+        vj = convert(T, v[j])
+        mv = _ms_elem_mag(vj)
+        if !isfinite(mv)
+            return _ms_ldexp(_ms_bilinear_form(T, M, u, v), -1)
         end
-        mv = _ms_elem_mag(convert(T, v[i]))
-        if mv > sv || !isfinite(mv)
-            sv = mv
+        iszero(mv) && continue
+        ev = exponent(mv)
+        for i in 1:n
+            Mij = convert(T, M[i, j])
+            mM = _ms_elem_mag(Mij)
+            if !isfinite(mM)
+                return _ms_ldexp(_ms_bilinear_form(T, M, u, v), -1)
+            end
+            iszero(mM) && continue
+            ui = convert(T, u[i])
+            mu = _ms_elem_mag(ui)
+            if !isfinite(mu)
+                return _ms_ldexp(_ms_bilinear_form(T, M, u, v), -1)
+            end
+            iszero(mu) && continue
+            e_ij = exponent(mu) + exponent(mM) + ev - 1
+            if !has_term || e_ij > e_max
+                e_max = e_ij
+                has_term = true
+            end
         end
     end
-    for j in 1:n, i in 1:n
-
-        mM = _ms_elem_mag(convert(T, M[i, j]))
-        if mM > sM || !isfinite(mM)
-            sM = mM
-        end
-    end
-    if !isfinite(su) || !isfinite(sM) || !isfinite(sv)
-        return _ms_ldexp(_ms_bilinear_form(T, M, u, v), -1)
-    end
-    if iszero(su) || iszero(sM) || iszero(sv)
-        return zero(T)
-    end
-    ku = _ms_scale_exp(su)
-    kM = _ms_scale_exp(sM)
-    kv = _ms_scale_exp(sv)
-    scale_u = ldexp(one(F), ku)
-    scale_M = ldexp(one(F), kM)
-    scale_v = ldexp(one(F), kv)
+    has_term || return zero(T)
     s = zero(T)
     for j in 1:n
-        vj = convert(T, v[j]) * scale_v
-        acc = zero(T)
+        vj = convert(T, v[j])
+        mv = _ms_elem_mag(vj)
+        iszero(mv) && continue
+        ev = exponent(mv)
+        vj_s = _ms_ldexp(vj, -ev)
         for i in 1:n
-            acc += (convert(T, u[i]) * scale_u) * (convert(T, M[i, j]) * scale_M)
+            Mij = convert(T, M[i, j])
+            mM = _ms_elem_mag(Mij)
+            iszero(mM) && continue
+            ui = convert(T, u[i])
+            mu = _ms_elem_mag(ui)
+            iszero(mu) && continue
+            eM = exponent(mM)
+            eu = exponent(mu)
+            e_ij = eu + eM + ev - 1
+            term_s = (_ms_ldexp(ui, -eu) * _ms_ldexp(Mij, -eM)) * vj_s
+            s += _ms_ldexp(term_s, e_ij - e_max)
         end
-        s += acc * vj
     end
-    return _ms_ldexp(s, -(ku + kM + kv) - 1)
+    return _ms_ldexp(s, e_max)
 end
 
 """
