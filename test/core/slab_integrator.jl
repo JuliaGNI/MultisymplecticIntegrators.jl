@@ -289,8 +289,8 @@ end
 _core_allocations(f::F, args...) where {F} = (f(args...); @allocated f(args...))
 _cache_at(int, ::Val{T}) where {T} = cache(int, T)
 
-@testset "Levenberg–Marquardt Jacobian, weak form, and cache core" begin
-    @testset "jacobian_of inference and preallocated lm_functions, $T" for T in (Float64, Float32)
+@testset "the Jacobian, weak form, and cache core" begin
+    @testset "jacobian_of inference, $T" for T in (Float64, Float32)
         function sample_residual!(b, z)
             n = length(b)
             m = length(z)
@@ -321,38 +321,11 @@ _cache_at(int, ::Val{T}) where {T} = cache(int, T)
         @test J_inf isa Matrix{T}
         @test J_inf ≈ exact_jacobian(x12, 12) rtol = 8 * eps(T)
 
-        # Preallocated lm_functions(f!, x, n, N) allocates <= 64 B on warm J! and zero-fills N > n
-        F_sq!, J_sq! = M.lm_functions(sample_residual!, x12, 12, 12)
-        r_sq = similar(x12)
-        r_ref = similar(x12)
-        F_sq!(r_sq, x12, nothing)
-        sample_residual!(r_ref, x12)
-        @test r_sq == r_ref
-        Jm_sq = Matrix{T}(undef, 12, 12)
-        J_sq!(Jm_sq, x12, nothing)
-        @test Jm_sq ≈ exact_jacobian(x12, 12) rtol = 8 * eps(T)
-        # skipped where a run forces `--check-bounds=yes`
-        if Base.JLOptions().check_bounds != 1
-            @test _core_allocations(collect, x12) > 0
-            @test _core_allocations(J_sq!, Jm_sq, x12, nothing) ≤ 64
-        end
-
-        # Padded N > n clears dirty rows (n + 1):N
+        # a residual of fewer rows than unknowns
         x5 = T.(2 .* rand(Xoshiro(13), 5) .- 1)
-        F_pad!, J_pad! = M.lm_functions(sample_residual!, x5, 3, 5)
-        r_pad = fill(T(77), 5)
-        F_pad!(r_pad, x5, nothing)
-        @test all(iszero, view(r_pad, 4:5))
-        Jm_pad = fill(T(99), 5, 5)
-        J_pad!(Jm_pad, x5, nothing)
-        @test view(Jm_pad, 1:3, :) ≈ exact_jacobian(x5, 3) rtol = 8 * eps(T)
-        @test all(iszero, view(Jm_pad, 4:5, :))
-
-        # Prototype-free lm_functions(f!, n, N = n) matches the preallocated overload
-        _, J_old! = M.lm_functions(sample_residual!, 3, 5)
-        Jm_old = fill(T(55), 5, 5)
-        J_old!(Jm_old, x5, nothing)
-        @test Jm_old ≈ Jm_pad rtol = 8 * eps(T)
+        J_wide = @inferred M.jacobian_of(sample_residual!, x5, 3)
+        @test size(J_wide) == (3, 5)
+        @test J_wide ≈ exact_jacobian(x5, 3) rtol = 8 * eps(T)
 
         # Extreme scales and non-finite inputs preserve element type and propagate cleanly
         for s in (T(3e8), T(3e-8))
