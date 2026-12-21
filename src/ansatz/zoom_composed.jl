@@ -175,25 +175,112 @@ end
     return x, J, J_ξ, ẋ
 end
 
-# The positions, the Jacobians and the transport velocities `ẋ / J` of axis `μ` at its nodes, for
-# the warp entries `(c, β)` and their velocities `(ċ, β̇)`.
-function _zoom_axis(model::ZoomModel{d, T}, μ::Int, c, β, ċ, β̇) where {d, T}
-    S = promote_type(T, typeof(c), typeof(β), typeof(ċ), typeof(β̇))
-    nq = model.nq
-    x = Vector{S}(undef, nq)
-    J = Vector{S}(undef, nq)
-    v = Vector{S}(undef, nq)
-    for i in 1:nq
-        x[i], J[i], _, ẋ = _zoom_warp(model, μ, model.ξ[μ][i], c, β, ċ, β̇)
-        v[i] = ẋ / J[i]
+# The positions, the Jacobians and the transport velocities `ẋ / J` of axis `μ` at its nodes,
+# written into `x`, `J` and `v`, with the axis-wide warp constants hoisted out of the node loop.
+function _zoom_axis!(x::Vector{S}, J::Vector{S}, v::Vector{S},
+        model::ZoomModel{d, T}, μ::Int, c, β, ċ, β̇) where {d, T, S}
+    a = model.lower[μ]
+    b = model.upper[μ]
+    σ = model.width
+    s, s′ = _zoom_logistic(β)
+    γ = model.zoom_max * s
+    γ̇ = model.zoom_max * s′ * β̇
+    t_a = tanh((a - c) / σ)
+    t_b = tanh((b - c) / σ)
+    den = (b - a) - γ * σ * (t_b - t_a)
+    scale = (b - a) / den
+    ġ_a = -γ̇ * σ * t_a + γ * (1 - t_a^2) * ċ
+    ġ_b = -γ̇ * σ * t_b + γ * (1 - t_b^2) * ċ
+    dġ_ba = ġ_b - ġ_a
+    ξs = model.ξ[μ]
+    @inbounds for i in 1:(model.nq)
+        ξ = ξs[i]
+        t_ξ = tanh((ξ - c) / σ)
+        sech²_ξ = 1 - t_ξ^2
+        num = (ξ - a) - γ * σ * (t_ξ - t_a)
+        xi = a + scale * num
+        Ji = scale * (1 - γ * sech²_ξ)
+        ġ_ξ = -γ̇ * σ * t_ξ + γ * sech²_ξ * ċ
+        ẋi = scale * ((ġ_ξ - ġ_a) - (num / den) * dġ_ba)
+        x[i] = xi
+        J[i] = Ji
+        v[i] = ẋi / Ji
     end
-    return x, J, v
+    return nothing
 end
 
 # The values of the coefficient array `C` on the node grid, with the matrix `A[μ]` of axis `μ`
 # applied along that axis.
 _tensor_apply(A::NTuple{1, AbstractMatrix}, C::AbstractVector) = A[1] * C
 _tensor_apply(A::NTuple{2, AbstractMatrix}, C::AbstractMatrix) = A[1] * C * transpose(A[2])
+
+# In-place tensor-product evaluation of `C` on the node grid into `out`, using `tmp` (`nq × M`)
+# for `d = 2`. Generic in `S` (floats, nested `ForwardDiff.Dual`s, and `RunningError`s).
+function _tensor_apply!(out::Vector{S}, ::Matrix{S},
+        A::NTuple{1, Matrix{T}}, C::AbstractVector) where {S, T}
+    A1 = A[1]
+    nq, M = size(A1)
+    fill!(out, zero(S))
+    @inbounds for m in 1:M
+        cm = C[m]
+        for i in 1:nq
+            out[i] += A1[i, m] * cm
+        end
+    end
+    return out
+end
+
+function _tensor_apply!(out::Matrix{S}, tmp::Matrix{S},
+        A::NTuple{2, Matrix{T}}, C::AbstractMatrix) where {S, T}
+    A1, A2 = A
+    nq, M = size(A1)
+    fill!(tmp, zero(S))
+    @inbounds for m2 in 1:M, m1 in 1:M
+
+        c = C[m1, m2]
+        for i in 1:nq
+            tmp[i, m2] += A1[i, m1] * c
+        end
+    end
+    fill!(out, zero(S))
+    @inbounds for j in 1:nq, m2 in 1:M
+
+        a = A2[j, m2]
+        for i in 1:nq
+            out[i, j] += tmp[i, m2] * a
+        end
+    end
+    return out
+end
+
+# Reusable workspace for `_zoom_energies` / `_vftt_lagrangian` on a `ZoomModel{d}`, typed by the
+# promoted evaluation scalar type `S` (floats, single or nested `ForwardDiff.Dual`s).
+struct _ZoomScratch{d, S}
+    U::Array{S, d}
+    Ut::Array{S, d}
+    Uξ::NTuple{d, Array{S, d}}
+    tmp::Matrix{S}
+    x::NTuple{d, Vector{S}}
+    J::NTuple{d, Vector{S}}
+    v::NTuple{d, Vector{S}}
+end
+
+function _ZoomScratch{d, S}(nq::Int, M::Int) where {d, S}
+    dims = ntuple(_ -> nq, Val(d))
+    return _ZoomScratch{d, S}(
+        Array{S, d}(undef, dims),
+        Array{S, d}(undef, dims),
+        ntuple(_ -> Array{S, d}(undef, dims), Val(d)),
+        Matrix{S}(undef, d == 2 ? nq : 0, d == 2 ? M : 0),
+        ntuple(_ -> Vector{S}(undef, nq), Val(d)),
+        ntuple(_ -> Vector{S}(undef, nq), Val(d)),
+        ntuple(_ -> Vector{S}(undef, nq), Val(d)))
+end
+
+function _vftt_lagrangian_scratch(
+        model::ZoomModel{d, T}, n::Int, ::Type{S} = T) where {d, T, S}
+    return _ZoomScratch{d, S}(model.nq, model.M)
+end
 
 # The coefficient array of the state `q`, an `M × ⋯ × M` view of its entries after the warp.
 function _zoom_coefficients(model::ZoomModel{d}, q) where {d}
@@ -211,40 +298,78 @@ end
 
 # The kinetic energy `½ ∫ u_t² + ½ inertia Σ_{j ≤ 2d} q̇_j²` and the potential energy
 # `∫ ½ c² |∇u|² + ½ (m² + Σ_μ (ω_μ² (x_μ - x̄_μ)² - c ω_μ)) u² + ¼ β u⁴` of the pullback rule at
-# `(q, q̇)`.
-function _zoom_energies(model::ZoomModel{d, T}, q, q̇) where {d, T}
-    S = promote_type(T, eltype(q), eltype(q̇))
-    U, Uξ = _zoom_grid(model, _zoom_coefficients(model, q))
-    Ut = _tensor_apply(model.Φ, _zoom_coefficients(model, q̇))
-    warps = ntuple(μ -> _zoom_axis(model, μ, q[2μ - 1], q[2μ], q̇[2μ - 1], q̇[2μ]), Val(d))
+# `(q, q̇)`, reusing `scratch`.
+function _zoom_energies(model::ZoomModel{d, T}, q, q̇,
+        scratch::_ZoomScratch{d, S}) where {d, T, S}
+    Base.require_one_based_indexing(q, q̇)
+    expected = 2d + model.M^d
+    length(q) == expected || throw(DimensionMismatch(
+        "_zoom_energies: q has length $(length(q)), expected $expected"))
+    length(q̇) == expected || throw(DimensionMismatch(
+        "_zoom_energies: q̇ has length $(length(q̇)), expected $expected"))
+    dims = ntuple(_ -> model.nq, Val(d))
+    (size(scratch.U) == dims && size(scratch.Ut) == dims &&
+     all(a -> size(a) == dims, scratch.Uξ) &&
+     (d == 1 || size(scratch.tmp) == (model.nq, model.M)) &&
+     all(a -> length(a) == model.nq, scratch.x) &&
+     all(a -> length(a) == model.nq, scratch.J) &&
+     all(a -> length(a) == model.nq, scratch.v)) || throw(DimensionMismatch(
+        "_zoom_energies: scratch sizes do not match $dims / ($(model.nq), $(model.M))"))
+    P = promote_type(T, eltype(q), eltype(q̇))
+    promote_type(S, P) === S || throw(ArgumentError(
+        "_zoom_energies: scratch element type $S would narrow $P"))
+    Cq = _zoom_coefficients(model, q)
+    Cq̇ = _zoom_coefficients(model, q̇)
+    U, Ut, Uξ, tmp = scratch.U, scratch.Ut, scratch.Uξ, scratch.tmp
+    _tensor_apply!(U, tmp, model.Φ, Cq)
+    _tensor_apply!(Ut, tmp, model.Φ, Cq̇)
+    for ν in 1:d
+        Aν = ntuple(μ -> μ == ν ? model.dΦ[μ] : model.Φ[μ], Val(d))
+        _tensor_apply!(Uξ[ν], tmp, Aν, Cq)
+    end
+    for μ in 1:d
+        _zoom_axis!(scratch.x[μ], scratch.J[μ], scratch.v[μ],
+            model, μ, q[2μ - 1], q[2μ], q̇[2μ - 1], q̇[2μ])
+    end
     centre = map((a, b) -> (a + b) / 2, model.lower, model.upper)
     c = model.c
+    c² = c^2
+    m² = model.m^2
+    β_half = model.β / 2
+    xs, Js, vs = scratch.x, scratch.J, scratch.v
     kinetic = zero(S)
     potential = zero(S)
-    for I in CartesianIndices(U)
+    @inbounds for I in CartesianIndices(U)
         measure = one(S)
         ut = zero(S) + Ut[I]
         gradient² = zero(S)
-        trap = zero(S) + model.m^2
+        trap = zero(S) + m²
         for μ in 1:d
-            x, J, v = warps[μ]
             i = I[μ]
-            measure *= J[i]
-            ut -= v[i] * Uξ[μ][I]
-            gradient² += (Uξ[μ][I] / J[i])^2
+            Jμ = Js[μ][i]
+            uξ = Uξ[μ][I]
+            measure *= Jμ
+            ut -= vs[μ][i] * uξ
+            gradient² += (uξ / Jμ)^2
             ω = model.trap[μ]
-            trap += ω^2 * (x[i] - centre[μ])^2 - c * ω
+            trap += ω^2 * (xs[μ][i] - centre[μ])^2 - c * ω
         end
         u = U[I]
+        u² = u^2
         kinetic += measure * ut^2
-        potential += measure * (c^2 * gradient² + trap * u^2 + model.β * u^4 / 2)
+        potential += measure * (c² * gradient² + trap * u² + β_half * u²^2)
     end
     w = prod(model.lengths) / model.nq^d
     inertia = zero(S)
-    for j in 1:(2d)
+    @inbounds for j in 1:(2d)
         inertia += q̇[j]^2
     end
     return (w * kinetic + model.inertia * inertia) / 2, w * potential / 2
+end
+
+function _zoom_energies(model::ZoomModel{d, T}, q, q̇) where {d, T}
+    S = promote_type(T, eltype(q), eltype(q̇))
+    return _zoom_energies(model, q, q̇, _ZoomScratch{d, S}(model.nq, model.M))
 end
 
 _vftt_kinetic(model::ZoomModel, q, q̇) = first(_zoom_energies(model, q, q̇))
@@ -252,6 +377,201 @@ _vftt_kinetic(model::ZoomModel, q, q̇) = first(_zoom_energies(model, q, q̇))
 function _vftt_lagrangian(model::ZoomModel, q, q̇)
     kinetic, potential = _zoom_energies(model, q, q̇)
     return kinetic - potential, kinetic + potential
+end
+
+function _vftt_lagrangian(model::ZoomModel, q, q̇, scratch::_ZoomScratch)
+    kinetic, potential = _zoom_energies(model, q, q̇, scratch)
+    return kinetic - potential, kinetic + potential
+end
+
+# Axis-wise Jacobian `J` and unit warp transport sensitivities `-∂x/∂c / J` and `-∂x/∂β / J`
+# at the nodes of axis `μ`, for the analytical mass matrix of a `ZoomModel`.
+function _zoom_mass_axis(model::ZoomModel{d, T}, μ::Int, c, β, ::Type{S}) where {d, T, S}
+    a = model.lower[μ]
+    b = model.upper[μ]
+    σ = model.width
+    s, s′ = _zoom_logistic(β)
+    γ = model.zoom_max * s
+    γ_β = model.zoom_max * s′
+    t_a = tanh((a - c) / σ)
+    t_b = tanh((b - c) / σ)
+    den = (b - a) - γ * σ * (t_b - t_a)
+    scale = (b - a) / den
+    gc_a = γ * (1 - t_a^2)
+    gc_b = γ * (1 - t_b^2)
+    dgc_ba = gc_b - gc_a
+    gβ_a = -γ_β * σ * t_a
+    gβ_b = -γ_β * σ * t_b
+    dgβ_ba = gβ_b - gβ_a
+    nq = model.nq
+    ξs = model.ξ[μ]
+    J = Vector{S}(undef, nq)
+    vc = Vector{S}(undef, nq)
+    vβ = Vector{S}(undef, nq)
+    @inbounds for i in 1:nq
+        ξ = ξs[i]
+        t_ξ = tanh((ξ - c) / σ)
+        sech²_ξ = 1 - t_ξ^2
+        num = (ξ - a) - γ * σ * (t_ξ - t_a)
+        frac = num / den
+        Ji = scale * (1 - γ * sech²_ξ)
+        xc = scale * ((γ * sech²_ξ - gc_a) - frac * dgc_ba)
+        xβ = scale * ((-γ_β * σ * t_ξ - gβ_a) - frac * dgβ_ba)
+        J[i] = Ji
+        vc[i] = -xc / Ji
+        vβ[i] = -xβ / Ji
+    end
+    return J, vc, vβ
+end
+
+# Analytical mass matrix `M = ∂²T_kin/∂q̇²` of a `ZoomModel{d, T}` at `q`:
+# - warp-warp block (`2d × 2d`): weighted Gram matrix of the warp tangent columns plus `inertia I`;
+# - warp-mode block (`2d × M^d`): separable projection of each weighted warp tangent onto `Φ`;
+# - mode-mode block (`M^d × M^d`): Kronecker product of 1D weighted basis Gram matrices
+#   `G_μ = Φ_μᵀ Diag(J_μ) Φ_μ`.
+# Generic in `S = promote_type(T, eltype(q))`, so `ForwardDiff.Dual` inputs pass through.
+function _vftt_mass_matrix(model::ZoomModel{d, T}, q::AbstractVector) where {d, T}
+    Base.require_one_based_indexing(q)
+    M_modes = model.M
+    nq = model.nq
+    n = 2d + M_modes^d
+    length(q) == n || throw(DimensionMismatch(
+        "_vftt_mass_matrix: q has length $(length(q)), expected $n"))
+    S = promote_type(T, eltype(q))
+    Cq = _zoom_coefficients(model, q)
+    dims = ntuple(_ -> nq, Val(d))
+    tmp = Matrix{S}(undef, d == 2 ? nq : 0, d == 2 ? M_modes : 0)
+    Uξ = ntuple(Val(d)) do ν
+        out = Array{S, d}(undef, dims)
+        Aν = ntuple(μ -> μ == ν ? model.dΦ[μ] : model.Φ[μ], Val(d))
+        _tensor_apply!(out, tmp, Aν, Cq)
+        out
+    end
+    axes_data = ntuple(μ -> _zoom_mass_axis(model, μ, q[2μ - 1], q[2μ], S), Val(d))
+    w = prod(model.lengths) / nq^d
+    M_mat = Matrix{S}(undef, n, n)
+
+    # 1D weighted basis Gram matrices G_μ = Φ_μᵀ Diag(J_μ) Φ_μ.
+    G = ntuple(Val(d)) do μ
+        Jμ = axes_data[μ][1]
+        Φμ = model.Φ[μ]
+        Gμ = Matrix{S}(undef, M_modes, M_modes)
+        @inbounds for m2 in 1:M_modes, m1 in 1:m2
+
+            acc = zero(S)
+            for i in 1:nq
+                acc += Jμ[i] * Φμ[i, m1] * Φμ[i, m2]
+            end
+            Gμ[m1, m2] = acc
+            Gμ[m2, m1] = acc
+        end
+        Gμ
+    end
+
+    # Mode-mode block.
+    if d == 1
+        G1 = G[1]
+        @inbounds for m2 in 1:M_modes, m1 in 1:M_modes
+
+            M_mat[2 + m1, 2 + m2] = w * G1[m1, m2]
+        end
+    else
+        G1, G2 = G[1], G[2]
+        @inbounds for k2 in 1:M_modes, k1 in 1:M_modes
+
+            col = 4 + k1 + (k2 - 1) * M_modes
+            for m2 in 1:M_modes
+                g2 = w * G2[m2, k2]
+                row_base = 4 + (m2 - 1) * M_modes
+                for m1 in 1:M_modes
+                    M_mat[row_base + m1, col] = g2 * G1[m1, k1]
+                end
+            end
+        end
+    end
+
+    # Warp columns J_w[a] at grid nodes (a = 1..2d) and warp-warp + warp-mode blocks.
+    Jw = ntuple(Val(2d)) do a
+        μ = (a + 1) ÷ 2
+        vμ = isodd(a) ? axes_data[μ][2] : axes_data[μ][3]
+        uξ = Uξ[μ]
+        col = Array{S, d}(undef, dims)
+        @inbounds for I in CartesianIndices(col)
+            col[I] = vμ[I[μ]] * uξ[I]
+        end
+        col
+    end
+
+    # Warp-warp block.
+    @inbounds for b in 1:(2d), a in 1:b
+
+        Ja, Jb = Jw[a], Jw[b]
+        acc = zero(S)
+        if d == 1
+            J1 = axes_data[1][1]
+            for i in 1:nq
+                acc += J1[i] * Ja[i] * Jb[i]
+            end
+        else
+            J1, J2 = axes_data[1][1], axes_data[2][1]
+            for j in 1:nq
+                j2 = J2[j]
+                inner = zero(S)
+                for i in 1:nq
+                    inner += J1[i] * Ja[i, j] * Jb[i, j]
+                end
+                acc += j2 * inner
+            end
+        end
+        val = w * acc + (a == b ? model.inertia : zero(S))
+        M_mat[a, b] = val
+        M_mat[b, a] = val
+    end
+
+    # Warp-mode block.
+    if d == 1
+        J1 = axes_data[1][1]
+        Φ1 = model.Φ[1]
+        @inbounds for a in 1:2
+            Ja = Jw[a]
+            for m in 1:M_modes
+                acc = zero(S)
+                for i in 1:nq
+                    acc += J1[i] * Ja[i] * Φ1[i, m]
+                end
+                val = w * acc
+                M_mat[a, 2 + m] = val
+                M_mat[2 + m, a] = val
+            end
+        end
+    else
+        J1, J2 = axes_data[1][1], axes_data[2][1]
+        Φ1, Φ2 = model.Φ[1], model.Φ[2]
+        @inbounds for a in 1:4
+            Ja = Jw[a]
+            fill!(tmp, zero(S))
+            for m2 in 1:M_modes, j in 1:nq
+
+                scale2 = J2[j] * Φ2[j, m2]
+                for i in 1:nq
+                    tmp[i, m2] += scale2 * Ja[i, j]
+                end
+            end
+            for m2 in 1:M_modes
+                base = 4 + (m2 - 1) * M_modes
+                for m1 in 1:M_modes
+                    acc = zero(S)
+                    for i in 1:nq
+                        acc += J1[i] * Φ1[i, m1] * tmp[i, m2]
+                    end
+                    val = w * acc
+                    M_mat[a, base + m1] = val
+                    M_mat[base + m1, a] = val
+                end
+            end
+        end
+    end
+    return M_mat
 end
 
 """
@@ -272,8 +592,8 @@ end
     zoom_mass_matrix(problem, ansatz, q) -> M
 
 The mass matrix `M = ∂²L/∂q̇²` of a [`ZoomComposedAnsatz`](@ref) at the state `q`, the inertia of
-the warp entries included, by forward-mode differentiation of the kinetic energy, which is
-quadratic in `q̇`. Generic in the element type of `q`.
+the warp entries included, assembled analytically from the warp and basis derivatives of the
+kinetic energy, which is quadratic in `q̇`. Generic in the element type of `q`.
 """
 function zoom_mass_matrix(problem::SeparableLagrangianPDEProblem,
         ansatz::ZoomComposedAnsatz, q::AbstractVector)
