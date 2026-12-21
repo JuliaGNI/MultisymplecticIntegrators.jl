@@ -127,6 +127,9 @@ end
             "residual!: forcing must not return Dual entries"))
         fi isa Real || throw(ArgumentError(
             "residual!: forcing must return real numeric entries, got $(typeof(fi))"))
+    end
+    for i in 1:n
+        fi = fval[i]
         b[off + i] -= convert(ST, fi)
     end
     return nothing
@@ -566,11 +569,11 @@ function _darboux_nilpotent_splitting(::Type{T}, A::Matrix{T}) where {T <: Abstr
             col_norm = hypot(col_norm, Tr[i, k])
         end
         iszero(col_norm) && continue
-        alpha = Tr[k + 1, k] ≥ zero(T) ? -col_norm : col_norm
+        t1 = Tr[k + 1, k] / col_norm
         fill!(v, zero(T))
-        v[k + 1] = Tr[k + 1, k] - alpha
+        v[k + 1] = t1 ≥ zero(T) ? t1 + one(T) : t1 - one(T)
         for i in (k + 2):n
-            v[i] = Tr[i, k]
+            v[i] = Tr[i, k] / col_norm
         end
         vnorm2 = zero(T)
         for i in (k + 1):n
