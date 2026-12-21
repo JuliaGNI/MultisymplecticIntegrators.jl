@@ -60,7 +60,7 @@ The command that runs one row in a process of its own: this script, this Julia, 
 and the row's stem.
 """
 function child_command(stem)
-    return `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $(@__FILE__) --runs-dir $(RUNS_DIR[]) --one $(stem)`
+    return `$(Base.julia_cmd()) --startup-file=no --code-coverage=none --project=$(Base.active_project()) $(@__FILE__) --runs-dir $(RUNS_DIR[]) --one $(stem)`
 end
 
 # The rows a selection names: the registry's own selection when no stem is given, and the named
@@ -83,7 +83,7 @@ function selected_rows(positional, options)
 end
 
 """
-    run_row(row) -> Bool
+    run_row(row; command = child_command) -> Bool
 
 Run one selected row in a child process of its own and return whether it now has an archive.
 
@@ -92,15 +92,16 @@ and a row whose child ended without one is archived by the parent as a failure c
 or the signal that ended the child, as the process reported it. Either way the row has an archive,
 which is what `main` counts.
 
-This is the piece of the driver a test drives with a row its child's registry does not hold, which is
-the case the fallback exists for.
+`command` maps a row's stem to the `Cmd` that runs it, defaulting to `child_command`. This is the
+piece of the driver a test drives with a row its child's registry does not hold, or with a stub
+command, which are the cases the fallback exists for.
 """
-function run_row(row)
+function run_row(row; command = child_command)
     stem = row.entry.stem
     path = archive_path(stem)
     rm(path; force = true)
     code, signal = try
-        process = run(ignorestatus(child_command(stem)))
+        process = run(ignorestatus(command(stem)))
         (Int(process.exitcode), Int(process.termsignal))
     catch raised
         report(stem, "FAILED to start: $(failure_message(raised))")
@@ -122,16 +123,17 @@ function run_row(row)
 end
 
 """
-    main(args) -> Int
+    main(args; command = child_command) -> Int
 
 Run the selection `args` names, one child process per row, and return 0 iff every selected row has
 an archive.
 
 The flags are `--method`, `--problem` and `--tag`, each a row field's value, with `--runs-dir` and
 `--results-dir` beside them; the positional arguments are the stems to run. `--one <stem>` is the
-child's own form, and runs that one row in this process.
+child's own form, and runs that one row in this process. `command` maps each selected row's stem to
+the `Cmd` that runs it, defaulting to `child_command`.
 """
-function main(args)
+function main(args; command = child_command)
     positional, options = parse_arguments(args, ("--method", "--problem", "--tag", "--one"))
     if haskey(options, "--one")
         stem = options["--one"]
@@ -147,7 +149,7 @@ function main(args)
     banner("benchmark: $(length(rows)) row(s) into $(RUNS_DIR[])")
     archived = 0
     for row in rows
-        run_row(row) && (archived += 1)
+        run_row(row; command) && (archived += 1)
     end
     # The runs of a problem without an exact solution are compared with the finest run of their
     # method, which needs the archives of the whole selection: the comparison is made here, once,

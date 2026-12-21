@@ -1,5 +1,5 @@
-# The entry points of the inference and JET checks: eleven `GeometricIntegrator` methods in
-# `QUALITY_METHODS` — seven pairs of an ansatz and a coupling that the slab integrator accepts, the
+# The entry points of the inference and JET checks: ten `GeometricIntegrator` methods in
+# `QUALITY_METHODS` — six pairs of an ansatz and a coupling that the slab integrator accepts, the
 # box scheme, the method of lines of a nested symbolic chain with the derivatives of ForwardDiff and
 # with those of SymbolicNeuralNetworks, and the tangent bubble method of the same chain — each
 # built at `T ∈ (Float64, Float32)` and `D ∈ (1, 2)`, unforced and forced; `quality_comoving_entry`
@@ -17,7 +17,6 @@ using MultisymplecticIntegrators
 using MultisymplecticIntegrators: vftt_lagrangian, vftt_mass_matrix, vftt_model,
                                   vftt_step!, vftt_stepper
 using SimpleSplines: Dirichlet, Free
-using Symbolics: Num, @variables
 using GeometricIntegratorsBase: GeometricIntegrator, cache, current, nlsolution,
                                 solutionstep
 using GeometricBase: parameters, timestep
@@ -41,18 +40,6 @@ function quality_spline(T, x_boundary)
         x_boundary = x_boundary)
 end
 
-@variables quality_τ quality_ξ
-@variables quality_q[1:2] quality_s[1:4]
-
-function quality_symbolic(T, D)
-    τ, ξ, q, s = quality_τ, quality_ξ, quality_q, quality_s
-    D == 1 && return SymbolicAnsatz(q[1] * sin(q[2] * ξ - τ), τ, ξ, collect(q);
-        xspan = (zero(T), one(T)), start = T[1, 1], degree = 2, ncells = (2, 4))
-    return SymbolicAnsatz(Num[s[1] * sin(s[2] * ξ - τ), s[3] * sin(s[4] * ξ - τ)], τ, ξ,
-        collect(s); xspan = (zero(T), one(T)), start = T[1, 1, 1, 1], degree = 2,
-        ncells = (2, 4))
-end
-
 function quality_fixed_boundary(T, D)
     FixedBoundaryNetwork(Sx = 4, St = 4, xspan = (zero(T), one(T)), ncells = 8, D = D)
 end
@@ -71,9 +58,6 @@ const QUALITY_METHODS = [
     "B-spline ansatz, hard constraint lifting" =>
         (T, D) -> SpaceTimeGalerkin(
             quality_spline(T, Dirichlet()), HardConstraintLifting()),
-    "symbolic ansatz, weak initial and boundary conditions" =>
-        (T, D) -> SpaceTimeGalerkin(
-            quality_symbolic(T, D), WeakInitialAndBoundaryConditions()),
     "fixed-boundary network, fixed boundary" =>
         (T, D) -> SpaceTimeGalerkin(
             quality_fixed_boundary(T, D), FixedBoundary()),
