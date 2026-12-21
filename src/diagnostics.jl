@@ -888,6 +888,243 @@ function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
     end
 end
 
+function _validate_mrk_vec(arr, label::AbstractString, ::Type{T}) where {T <: AbstractFloat}
+    arr isa AbstractVector || throw(ArgumentError(
+        "multisymplectic_residual: $label must be an AbstractVector, got $(typeof(arr))"))
+    Base.require_one_based_indexing(arr)
+    _audit_raw_eltype("multisymplectic_residual", arr)
+    isconcretetype(eltype(arr)) || throw(ArgumentError(
+        "multisymplectic_residual: $label must have a concrete real element type, got $(eltype(arr))"))
+    eltype(arr) === T || throw(ArgumentError(
+        "multisymplectic_residual: $label has element type $(eltype(arr)), expected $T"))
+    all(isfinite, arr) || throw(ArgumentError(
+        "multisymplectic_residual: $label contains non-finite values"))
+    return arr
+end
+
+function _project_z_to_mrk_a(z::AbstractVector{T}, c::GaussLegendreMRKCache{
+        T, T}) where {
+        T <: AbstractFloat}
+    N, n, r_K = c.N, c.n, c.r_K
+    Q_K = c.Q_K
+    out = Vector{T}(undef, N * r_K)
+    for j in 1:N
+        a_base = (j - 1) * r_K
+        for q in 1:r_K
+            acc = zero(T)
+            for k in 1:n
+                acc += Q_K[k, q] * z[(k - 1) * N + j]
+            end
+            out[a_base + q] = acc
+        end
+    end
+    return out
+end
+
+function _project_z_to_mrk_a(z::AbstractVector{T}, c::LobattoIIIAIIIBMRKCache{
+        T, T}) where {
+        T <: AbstractFloat}
+    N, n, p_K = c.N, c.n, c.p_K
+    U_K = c.U_K
+    V_K = c.V_K
+    out = Vector{T}(undef, N * 2 * p_K)
+    for j in 1:N
+        a_base = (j - 1) * 2 * p_K
+        for col in 1:p_K
+            aq = zero(T)
+            ap = zero(T)
+            for k in 1:n
+                zk = z[(k - 1) * N + j]
+                aq += U_K[k, col] * zk
+                ap += V_K[k, col] * zk
+            end
+            out[a_base + col] = aq
+            out[a_base + p_K + col] = ap
+        end
+    end
+    return out
+end
+
+function _extract_mrk_state(state, label::AbstractString, ::Type{T},
+        c::_MSRKCache{T, T}, ndyn::Int, allow_z_proj::Bool) where {T <: AbstractFloat}
+    ntotal = c.N * c.n
+    if state isa NamedTuple
+        if hasfield(typeof(state), :a)
+            arr = _validate_mrk_vec(getfield(state, :a), "$label.a", T)
+            length(arr) == ndyn || throw(DimensionMismatch(
+                "multisymplectic_residual: $label.a has length $(length(arr)), expected $ndyn"))
+            return arr
+        elseif allow_z_proj && hasfield(typeof(state), :z)
+            arr = _validate_mrk_vec(getfield(state, :z), "$label.z", T)
+            length(arr) == ntotal || throw(DimensionMismatch(
+                "multisymplectic_residual: $label.z has length $(length(arr)), expected $ntotal"))
+            return _project_z_to_mrk_a(arr, c)
+        else
+            throw(ArgumentError(
+                "multisymplectic_residual: $label must carry field a" *
+                (allow_z_proj ? " or z" : "")))
+        end
+    elseif state isa AbstractVector
+        arr = _validate_mrk_vec(state, label, T)
+        if length(arr) == ndyn
+            return arr
+        elseif allow_z_proj && length(arr) == ntotal
+            return _project_z_to_mrk_a(arr, c)
+        end
+        throw(DimensionMismatch(
+            "multisymplectic_residual: $label has length $(length(arr)), expected $ndyn" *
+            (allow_z_proj ? " or $ntotal" : "")))
+    else
+        throw(ArgumentError(
+            "multisymplectic_residual: $label must be an AbstractVector or NamedTuple with field a, got $(typeof(state))"))
+    end
+end
+
+function _mrk_residual_meta(method::GaussLegendreMRK{S, R},
+        c::GaussLegendreMRKCache{T, T}) where {T <: AbstractFloat, S, R}
+    _, bt, _ = _tableau_gauss(T, Val(S))
+    _, bx, _ = _tableau_gauss(T, Val(R))
+    return length(c.a), R == 1, bt, bx
+end
+
+function _mrk_residual_meta(method::LobattoIIIAIIIBMRK{S, R},
+        c::LobattoIIIAIIIBMRKCache{T, T}) where {T <: AbstractFloat, S, R}
+    return length(c.a), (R == 2 || c.p_L == 0), c.bt, c.bx
+end
+
+"""
+    multisymplectic_residual(problem::MultisymplecticPDEProblem, method::Union{GaussLegendreMRK, LobattoIIIAIIIBMRK}, state0, state1, δz1_0, δz2_0) -> Vector
+    multisymplectic_residual(problem::MultisymplecticPDEProblem, method::Union{GaussLegendreMRK, LobattoIIIAIIIBMRK}, state0, state1, δz1_0, δz1_1, δz2_0, δz2_1) -> Vector
+    multisymplectic_residual(problem::MultisymplecticPDEProblem, method::Union{GaussLegendreMRK, LobattoIIIAIIIBMRK}, traces::AbstractVector, δz1_0, δz2_0) -> Matrix
+
+The cellwise discrete multisymplectic 2-form conservation-law residual
+
+```math
+r_j = \\frac{1}{\\Delta t} \\sum_{m=1}^{r} b_m^x (\\omega_{j, m}^{n+1} - \\omega_{j, m}^n)
+    + \\frac{1}{\\Delta x} \\sum_{i=1}^{s} b_i^t (\\kappa_{j+1, i} - \\kappa_{j, i}),
+\\qquad j = 1, \\dots, N,
+```
+
+for [`GaussLegendreMRK`](@ref) or [`LobattoIIIAIIIBMRK`](@ref) on a periodic
+[`MultisymplecticPDEProblem`](@ref) of element type `T`.
+
+Each state or tangent input may be a `(; a)` `NamedTuple` trace, a flat dynamical vector `a` of
+exact length (`N * r * r_K` for `GaussLegendreMRK`, `M * 2 * p_K` for `LobattoIIIAIIIBMRK`), or
+(when `r == 1` for `GaussLegendreMRK` or `r == 2` / `L = 0` for `LobattoIIIAIIIBMRK`) a plain
+`N * state_dim(problem)` state vector `z` projected into the dynamical subspace. Tangents are
+power-of-two rescaled before propagation and bilinear evaluation so extreme opposing scales stay
+finite.
+
+Throws `ArgumentError` if `problem` is not periodic, if `K` is zero, if a
+[`LobattoIIIAIIIBMRK`](@ref) splitting is invalid or violates `V_Lᵀ K == 0`, if fewer than two
+traces are given, or if any input has non-1-based indexing, non-real/`Bool`/mismatched element
+type, or non-finite entries; throws `DimensionMismatch` on wrong vector lengths.
+"""
+function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
+        method::Union{GaussLegendreMRK, LobattoIIIAIIIBMRK},
+        state0, state1, δz1_0, δz2_0) where {T}
+    int = GeometricIntegrator(problem, method)
+    c = cache(int)
+    N = c.N
+    ndyn, allow_z, bt, bx = _mrk_residual_meta(method, c)
+    a0 = _extract_mrk_state(state0, "state0", T, c, ndyn, allow_z)
+    _extract_mrk_state(state1, "state1", T, c, ndyn, allow_z)
+    d1_raw = _extract_mrk_state(δz1_0, "δz1_0", T, c, ndyn, allow_z)
+    d2_raw = _extract_mrk_state(δz2_0, "δz2_0", T, c, ndyn, allow_z)
+    d1_0, e1, z1_zero = _ms_scale_vec(T, d1_raw)
+    d2_0, e2, z2_zero = _ms_scale_vec(T, d2_raw)
+    (z1_zero || z2_zero) && return zeros(T, N)
+    x_star = _mrk_solve_base_step!(int, a0, first(timespan(problem)) + timestep(problem))
+    if method isa GaussLegendreMRK
+        d1_1, d2_1, db1, db2 = _gauss_mrk_tangent_step(problem, c, x_star, d1_0, d2_0)
+        return _gauss_mrk_form_residual!(
+            Vector{T}(undef, N), c, bt, bx, d1_0, d1_1, d2_0, d2_1, db1, db2;
+            e1 = e1, e2 = e2)
+    else
+        d1_1, d2_1, dbQ1, dbP1, dbQ2, dbP2 = _lobatto_mrk_tangent_step(
+            problem, c, x_star, d1_0, d2_0)
+        return _lobatto_mrk_form_residual!(
+            Vector{T}(undef, N), c, d1_0, d1_1, d2_0, d2_1, dbQ1, dbP1, dbQ2, dbP2;
+            e1 = e1, e2 = e2)
+    end
+end
+
+function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
+        method::Union{GaussLegendreMRK, LobattoIIIAIIIBMRK},
+        state0, state1, δz1_0, δz1_1, δz2_0, δz2_1) where {T}
+    int = GeometricIntegrator(problem, method)
+    c = cache(int)
+    N = c.N
+    ndyn, allow_z, bt, bx = _mrk_residual_meta(method, c)
+    a0 = _extract_mrk_state(state0, "state0", T, c, ndyn, allow_z)
+    _extract_mrk_state(state1, "state1", T, c, ndyn, allow_z)
+    d1_0r = _extract_mrk_state(δz1_0, "δz1_0", T, c, ndyn, allow_z)
+    d1_1r = _extract_mrk_state(δz1_1, "δz1_1", T, c, ndyn, allow_z)
+    d2_0r = _extract_mrk_state(δz2_0, "δz2_0", T, c, ndyn, allow_z)
+    d2_1r = _extract_mrk_state(δz2_1, "δz2_1", T, c, ndyn, allow_z)
+    d1_0, d1_1, e1, z1_zero = _ms_scale_pair(T, d1_0r, d1_1r)
+    d2_0, d2_1, e2, z2_zero = _ms_scale_pair(T, d2_0r, d2_1r)
+    (z1_zero || z2_zero) && return zeros(T, N)
+    x_star = _mrk_solve_base_step!(int, a0, first(timespan(problem)) + timestep(problem))
+    if method isa GaussLegendreMRK
+        _, _, db1, db2 = _gauss_mrk_tangent_step(problem, c, x_star, d1_0, d2_0)
+        return _gauss_mrk_form_residual!(
+            Vector{T}(undef, N), c, bt, bx, d1_0, d1_1, d2_0, d2_1, db1, db2;
+            e1 = e1, e2 = e2)
+    else
+        _, _, dbQ1, dbP1, dbQ2, dbP2 = _lobatto_mrk_tangent_step(
+            problem, c, x_star, d1_0, d2_0)
+        return _lobatto_mrk_form_residual!(
+            Vector{T}(undef, N), c, d1_0, d1_1, d2_0, d2_1, dbQ1, dbP1, dbQ2, dbP2;
+            e1 = e1, e2 = e2)
+    end
+end
+
+function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
+        method::Union{GaussLegendreMRK, LobattoIIIAIIIBMRK},
+        traces::AbstractVector, δz1_0, δz2_0) where {T}
+    Base.require_one_based_indexing(traces)
+    length(traces) ≥ 2 || throw(ArgumentError(
+        "multisymplectic_residual: needs at least 2 traces, got $(length(traces))"))
+    int = GeometricIntegrator(problem, method)
+    c = cache(int)
+    N = c.N
+    nsteps = length(traces) - 1
+    ndyn, allow_z, bt, bx = _mrk_residual_meta(method, c)
+    d1_raw = _extract_mrk_state(δz1_0, "δz1_0", T, c, ndyn, allow_z)
+    d2_raw = _extract_mrk_state(δz2_0, "δz2_0", T, c, ndyn, allow_z)
+    as = [_extract_mrk_state(traces[k], "traces[$k]", T, c, ndyn, allow_z)
+          for k in eachindex(traces)]
+    out = zeros(T, N, nsteps)
+    d1, e1_acc, z1_zero = _ms_scale_vec(T, d1_raw)
+    d2, e2_acc, z2_zero = _ms_scale_vec(T, d2_raw)
+    (z1_zero || z2_zero) && return out
+    t0 = first(timespan(problem))
+    dt = timestep(problem)
+    for step in 1:nsteps
+        x_star = _mrk_solve_base_step!(int, as[step], t0 + T(step) * dt)
+        if method isa GaussLegendreMRK
+            d1_next, d2_next, db1, db2 = _gauss_mrk_tangent_step(
+                problem, c, x_star, d1, d2)
+            _gauss_mrk_form_residual!(
+                view(out, :, step), c, bt, bx, d1, d1_next, d2, d2_next, db1, db2;
+                e1 = e1_acc, e2 = e2_acc)
+        else
+            d1_next, d2_next, dbQ1, dbP1, dbQ2, dbP2 = _lobatto_mrk_tangent_step(
+                problem, c, x_star, d1, d2)
+            _lobatto_mrk_form_residual!(
+                view(out, :, step), c, d1, d1_next, d2, d2_next, dbQ1, dbP1, dbQ2, dbP2;
+                e1 = e1_acc, e2 = e2_acc)
+        end
+        d1, de1, z1_zero = _ms_scale_vec(T, d1_next)
+        d2, de2, z2_zero = _ms_scale_vec(T, d2_next)
+        (z1_zero || z2_zero) && break
+        e1_acc += de1
+        e2_acc += de2
+    end
+    return out
+end
+
 # ---- structural diagnostic audits --------------------------------------------
 
 @inline function _audit_raw_eltype(fn::AbstractString, A::AbstractArray{E}) where {E}

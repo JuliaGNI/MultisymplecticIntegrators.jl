@@ -448,27 +448,28 @@ end
 
 # ---- EulerBoxScheme on MultisymplecticPDEProblem -----------------------------
 
-function _copy_validated_splitting_arg(M, name::AbstractString)
+function _copy_validated_splitting_arg(M, name::AbstractString;
+        label::AbstractString = "EulerBoxScheme")
     M === nothing && return nothing
     M isa AbstractMatrix || throw(ArgumentError(
-        "EulerBoxScheme: $name must be a square real matrix or nothing, got $(typeof(M))"))
+        "$label: $name must be a square real matrix or nothing, got $(typeof(M))"))
     Base.require_one_based_indexing(M)
     m, n = size(M)
     m == n || throw(DimensionMismatch(
-        "EulerBoxScheme: $name must be square, got size $(size(M))"))
+        "$label: $name must be square, got size $(size(M))"))
     m ≥ 1 || throw(ArgumentError(
-        "EulerBoxScheme: $name must be non-empty"))
+        "$label: $name must be non-empty"))
     isconcretetype(eltype(M)) || throw(ArgumentError(
-        "EulerBoxScheme: $name must have a concrete real element type, got $(eltype(M))"))
-    R = _audit_raw_eltype("EulerBoxScheme", M)
+        "$label: $name must have a concrete real element type, got $(eltype(M))"))
+    R = _audit_raw_eltype(label, M)
     R <: Dual && throw(ArgumentError(
-        "EulerBoxScheme: $name must not contain Dual entries, got $R"))
+        "$label: $name must not contain Dual entries, got $R"))
     out = Matrix{R}(undef, m, n)
     for j in 1:n, i in 1:m
 
         val = convert(R, M[i, j])
         isfinite(val) || throw(ArgumentError(
-            "EulerBoxScheme: $name must contain only finite entries"))
+            "$label: $name must contain only finite entries"))
         out[i, j] = val
     end
     return out
@@ -653,17 +654,18 @@ function _auto_nilpotent_splitting(::Type{T}, M::Matrix{T}) where {T <: Abstract
 end
 
 function _validate_and_convert_splitting(::Type{T}, M_plus, M::Matrix{T},
-        name::AbstractString, mat_name::AbstractString) where {T <: AbstractFloat}
+        name::AbstractString, mat_name::AbstractString;
+        label::AbstractString = "EulerBoxScheme") where {T <: AbstractFloat}
     n = size(M, 1)
     M_plus === nothing && return _auto_nilpotent_splitting(T, M)
     size(M_plus) == (n, n) || throw(DimensionMismatch(
-        "EulerBoxScheme: $name has size $(size(M_plus)), expected ($n, $n)"))
+        "$label: $name has size $(size(M_plus)), expected ($n, $n)"))
     Mp = Matrix{T}(undef, n, n)
     for j in 1:n, i in 1:n
 
         val = convert(T, M_plus[i, j])
         isfinite(val) || throw(ArgumentError(
-            "EulerBoxScheme: $name entry ($i, $j) is not finite in $T"))
+            "$label: $name entry ($i, $j) is not finite in $T"))
         Mp[i, j] = val
     end
     scale_M = _ms_pow2_scale(T, M)
@@ -676,12 +678,12 @@ function _validate_and_convert_splitting(::Type{T}, M_plus, M::Matrix{T},
         diff_norm = norm(Mp_s - transpose(Mp_s) - M_s)
         ref_norm = max(norm(M_s), norm(Mp_s))
         diff_norm ≤ T(64) * eps(T) * ref_norm || throw(ArgumentError(
-            "EulerBoxScheme: $name must satisfy $name - $(name)ᵀ ≈ $mat_name " *
+            "$label: $name must satisfy $name - $(name)ᵀ ≈ $mat_name " *
             "(relative mismatch $(diff_norm / ref_norm))"))
         nilp_norm = norm(Mp_s * Mp_s)
         norm_Mps = norm(Mp_s)
         nilp_norm ≤ T(64) * eps(T) * norm_Mps^2 || throw(ArgumentError(
-            "EulerBoxScheme: $name must satisfy $(name)² ≈ 0 " *
+            "$label: $name must satisfy $(name)² ≈ 0 " *
             "(relative mismatch $(nilp_norm / norm_Mps^2))"))
     end
     return Mp

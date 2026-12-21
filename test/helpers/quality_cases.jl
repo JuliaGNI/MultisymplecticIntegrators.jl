@@ -6,8 +6,9 @@
 # for `CoMovingSplineAnsatz` with `CoefficientRestriction` on `SineGordon.problem`; and
 # `QUALITY_SPECIALIZED_CASES` for specialized integrator families (`LowVariationalCoupling`
 # 1D/2D/3D, `FibredSchurCoupling`, `VlasovMaxwellSplitting`, `VariationalFTTAnsatz`,
-# `RationalChebyshevKvHAnsatz`, and first-order `BoxScheme` / `EulerBoxScheme` on
-# `MultisymplecticPDEProblem`) at `T ∈ (Float64, Float32)`. The unforced problem is `Wave.problem`
+# `RationalChebyshevKvHAnsatz`, and first-order `BoxScheme` / `EulerBoxScheme` /
+# `GaussLegendreMRK` / `LobattoIIIAIIIBMRK` on `MultisymplecticPDEProblem`) at
+# `T ∈ (Float64, Float32)`. The unforced problem is `Wave.problem`
 # for `D = 1` and `VectorWave.problem` for `D = 2`; the forced one is the manufactured problem of
 # `manufactured.jl`, whose forcing returns a real number at `D = 1` and one value per component at
 # `D = 2`, the two forms a forcing may take. Every method is built at a small size, because the
@@ -267,6 +268,8 @@ end
 
 _quality_ms_box_calls(T) = _quality_ms_method_calls(BoxScheme(), T)
 _quality_euler_box_calls(T) = _quality_ms_method_calls(EulerBoxScheme(), T)
+_quality_gauss_mrk_calls(T) = _quality_ms_method_calls(GaussLegendreMRK(), T)
+_quality_lobatto_mrk_calls(T) = _quality_ms_method_calls(LobattoIIIAIIIBMRK(), T)
 
 # Specialized integrator families by name, each mapping `T` to a tuple of `(label, f, args)` calls.
 const QUALITY_SPECIALIZED_CASES = [
@@ -278,5 +281,7 @@ const QUALITY_SPECIALIZED_CASES = [
     "Variational FTT ansatz" => _quality_vftt_calls,
     "Rational-Chebyshev KvH ansatz" => _quality_kvh_calls,
     "Multisymplectic box scheme" => _quality_ms_box_calls,
-    "Euler box scheme" => _quality_euler_box_calls
+    "Euler box scheme" => _quality_euler_box_calls,
+    "Gauss-Legendre MRK" => _quality_gauss_mrk_calls,
+    "Lobatto IIIA-IIIB MRK" => _quality_lobatto_mrk_calls
 ]
