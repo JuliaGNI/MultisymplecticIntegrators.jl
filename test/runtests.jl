@@ -12,12 +12,10 @@ const TESTS = [
         "Fibred parity Vlasov" => "problems/fibred_parity_vlasov.jl",
         "Low Vlasov 1D1V" => "problems/low_vlasov_1d1v.jl",
         "Low Vlasov 2D2V" => "problems/low_vlasov_2d2v.jl",
-        "Low Vlasov 3D3V" => "problems/low_vlasov_3d3v.jl",
         "Vlasov–Maxwell 1D2V" => "problems/vlasov_maxwell_1d2v.jl",
         "Space-dependent and periodic" => "problems/space_dependent_and_periodic.jl",
         "Vector wave" => "problems/vector_wave.jl",
         "Separable Lagrangian problem" => "problems/separable_problem.jl",
-        "Tensor B-spline ansatz" => "ansatz/tensor_bspline.jl",
         "Coefficient restriction" => "couplings/coefficient_restriction.jl",
         "Round-off bound" => "core/roundoff.jl",
         "Coupling seam" => "core/slab_integrator.jl",
@@ -45,9 +43,12 @@ const TESTS = [
         "Benchmark matrix: failures" => "integration/benchmark_failures.jl",
         "Generating-function Vlasov 1D1V" => "problems/vlasov_genfun_1d1v.jl",
         "Generating-function Vlasov 2D2V" => "problems/vlasov_genfun_2d2v.jl",
-        "Generating-function Vlasov 3D3V" => "problems/vlasov_genfun_3d3v.jl"
+        "Generating-function Vlasov 3D3V" => "problems/vlasov_genfun_3d3v.jl",
+        "Low Vlasov 3D3V" => "problems/low_vlasov_3d3v.jl",
+        "Sparse Jacobian and sum-factorized slab" => "core/slab_sparse_and_sumfact.jl"
     ],
     "ansatz" => [
+        "Tensor B-spline ansatz" => "ansatz/tensor_bspline.jl",
         "Co-moving spline ansatz" => "ansatz/comoving_spline.jl",
         "Warped spline ansatz" => "ansatz/warped_spline.jl",
         "Network ansatz" => "ansatz/network.jl",
@@ -56,12 +57,17 @@ const TESTS = [
         "Zoom-composed ansatz" => "ansatz/zoom_composed.jl",
         "Rational-Chebyshev KvH ansatz" => "ansatz/rational_chebyshev_kvh.jl",
         "Nested symbolic ansatz" => "ansatz/nested_symbolic.jl",
+        "Nested symbolic ansatz: derivatives" => "ansatz/nested_symbolic_derivatives.jl",
         "Moving-atom ansatz" => "ansatz/moving_atoms.jl",
         "Tangent bubble method" => "ansatz/tangent_bubble.jl"
     ],
     "couplings" => [
         "Weak multipliers" => "couplings/weak_multipliers.jl",
-        "Hard constraint lifting" => "couplings/hard_constraint_lifting.jl"
+        "Hard constraint lifting" => "couplings/hard_constraint_lifting.jl",
+        "Fixed boundary: gradient" => "couplings/fixed_boundary_gradient.jl",
+        "Fixed boundary: Jacobian" => "couplings/fixed_boundary_jacobian.jl",
+        "Fixed boundary: steps" => "couplings/fixed_boundary_steps.jl",
+        "Fixed boundary" => "couplings/fixed_boundary.jl"
     ],
     "verification" => [
         "Property: generated problems" => "verification/properties/generator.jl",
@@ -74,19 +80,12 @@ const TESTS = [
         "Multisymplectic residual" => "verification/multisymplectic_residual.jl",
         "Spatial ELM ansatz: verification" => "verification/spatial_elm.jl",
         "Long-time energy" => "verification/long_time_energy.jl"
-    ],
-    "fixedboundary" => [
-        "Fixed boundary: gradient" => "couplings/fixed_boundary_gradient.jl",
-        "Fixed boundary: Jacobian" => "couplings/fixed_boundary_jacobian.jl",
-        "Fixed boundary: steps" => "couplings/fixed_boundary_steps.jl",
-        "Fixed boundary" => "couplings/fixed_boundary.jl"
     ]
 ]
 
 const SELECTED = filter(!startswith("--"), ARGS)
 const GROUPS = isempty(SELECTED) ?
-               ["core", "quality", "slow", "ansatz", "couplings", "verification",
-    "fixedboundary"] :
+               ["core", "quality", "slow", "ansatz", "couplings", "verification"] :
                SELECTED
 const UNKNOWN = setdiff(SELECTED, first.(TESTS))
 isempty(UNKNOWN) ||
