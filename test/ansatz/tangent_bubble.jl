@@ -738,3 +738,247 @@ end
     assert_no_upcast(result.solution.u[end], T)
     assert_no_upcast(result.traces[end], T)
 end
+
+struct ZeroBasedBubbleVec{T, V <: AbstractVector{T}} <: AbstractVector{T}
+    data::V
+end
+Base.size(v::ZeroBasedBubbleVec) = size(v.data)
+Base.axes(v::ZeroBasedBubbleVec) = (0:(length(v.data) - 1),)
+Base.getindex(v::ZeroBasedBubbleVec, i::Int) = v.data[i + 1]
+Base.setindex!(v::ZeroBasedBubbleVec, x, i::Int) = (v.data[i + 1] = x)
+Base.IndexStyle(::Type{<:ZeroBasedBubbleVec}) = Base.IndexLinear()
+
+@testset "Multi-component slabs (D = 3, 4), multi-chunk slab_gradient!, aliasing, and bubble_field!" begin
+    ansätze = Dict(
+        (D, deriv) => NestedSymbolicAnsatz(
+            NestedSymbolicChain(PolynomialLayer(1, 3), Linear(3, D));
+            x_boundary = Free(), ncells = 3, nq = 2, derivatives = deriv)
+    for D in (3, 4), deriv in (:forwarddiff, :symbolic))
+    @testset "D = $D, T = $T" for D in (3, 4), T in (Float64, Float32)
+
+        base_prob = Wave.problem(T = T, D = D, timespan = (zero(T), T(0.1)),
+            timestep = T(0.05), xstep = T(0.2))
+        forced_prob = D == 4 ?
+                      LagrangianPDEProblem(base_prob.density; D = D,
+            ics_function = base_prob.ics_function, bcs_function = base_prob.bcs_function,
+            timespan = base_prob.timespan, timestep = base_prob.timestep,
+            xspan = base_prob.xspan, xstep = base_prob.xstep, params = base_prob.params,
+            forcing = (t, x, p) -> ntuple(d -> T(d) * sin(t + x), Val(4))) :
+                      base_prob
+        nθ = 3 * D
+        rng = Xoshiro(20261221 + 10 * D)
+        θa = T.([0.3 + 0.1 * randn(rng) for _ in 1:nθ])
+        θb = θa .+ T.([0.03 * randn(rng) for _ in 1:nθ])
+        a = T.([0.02 * randn(rng) for _ in 1:nθ])
+        tn = T(0.05)
+        h = base_prob.timestep
+        tol = 64 * eps(T)
+
+        methods = Dict(
+            deriv => TangentBubbleMethod(ansätze[(D, deriv)], θa; μ = T(0.2),
+                gauge_check = false)
+        for deriv in (:forwarddiff, :symbolic))
+        nodes, weights = MSI.nested_quadrature(ansätze[(D, :forwarddiff)], base_prob)
+        embeds = Dict(
+            deriv => MSI.spatial_embeddings(T, ansätze[(D, deriv)], nodes, base_prob.xspan)
+        for deriv in (:forwarddiff, :symbolic))
+
+        # slab_action: 6-arg, 8-arg, uncached, cached, and forced (D = 4 hits _slab_field_integral_vec forcing)
+        S_fd = MSI.slab_action(methods[:forwarddiff], base_prob, θa, θb, a, tn)
+        @test S_fd isa T
+        for deriv in (:forwarddiff, :symbolic)
+            m = methods[deriv]
+            S8 = MSI.slab_action(m, base_prob, nodes, weights, θa, θb, a, tn)
+            Sc = MSI.slab_action(m, base_prob, nodes, weights, θa, θb, a, tn, embeds[deriv])
+            @test S8 isa T && Sc isa T
+            @test isapprox(S8, S_fd; rtol = tol, atol = tol)
+            @test isapprox(Sc, S_fd; rtol = tol, atol = tol)
+        end
+        if D == 4
+            Sf_u = MSI.slab_action(methods[:forwarddiff], forced_prob, nodes, weights,
+                θa, θb, a, tn, nothing)
+            Sf_c = MSI.slab_action(methods[:symbolic], forced_prob, nodes, weights,
+                θa, θb, a, tn, embeds[:symbolic])
+            @test Sf_u isa T && Sf_c isa T
+            @test isapprox(Sf_u, Sf_c; rtol = tol, atol = tol)
+            @test abs(Sf_u - S_fd) > T(1e-3)
+        end
+
+        # slab_gradient! (nθ = 9 and 12 > 8): sides 1, 2, 3 vs ForwardDiff Chunk{1}(), cached/uncached, aliasing
+        prob_grad = forced_prob
+        m_fd = methods[:forwarddiff]
+        f1 = y -> MSI.slab_action(m_fd, prob_grad, nodes, weights, y, θb, a, tn)
+        f2 = y -> MSI.slab_action(m_fd, prob_grad, nodes, weights, θa, y, a, tn)
+        f3 = y -> MSI.slab_action(m_fd, prob_grad, nodes, weights, θa, θb, y, tn)
+        fd_refs = (
+            ForwardDiff.gradient(
+                f1, θa, ForwardDiff.GradientConfig(f1, θa, ForwardDiff.Chunk{1}())),
+            ForwardDiff.gradient(
+                f2, θb, ForwardDiff.GradientConfig(f2, θb, ForwardDiff.Chunk{1}())),
+            ForwardDiff.gradient(
+                f3, a, ForwardDiff.GradientConfig(f3, a, ForwardDiff.Chunk{1}())))
+        for (idx, side) in ((1, Val(1)), (2, Val(2)), (3, Val(3)))
+            ref = fd_refs[idx]
+            scale = max(one(T), maximum(abs, ref))
+            for deriv in (:forwarddiff, :symbolic)
+                m = methods[deriv]
+                g10 = similar(θa)
+                MSI.slab_gradient!(g10, m, prob_grad, nodes, weights, θa, θb, a, tn, side)
+                gc = similar(θa)
+                MSI.slab_gradient!(gc, m, prob_grad, nodes, weights, θa, θb, a, tn, side,
+                    embeds[deriv])
+                @test maximum(abs, g10 .- ref) ≤ tol * scale
+                @test maximum(abs, gc .- ref) ≤ tol * scale
+                assert_no_upcast(g10, T)
+                assert_no_upcast(gc, T)
+            end
+            # aliasing g === θa, g === θb, g === a
+            ga = copy(θa)
+            MSI.slab_gradient!(ga, m_fd, prob_grad, nodes, weights, ga, θb, a, tn, side,
+                embeds[:forwarddiff])
+            gb = copy(θb)
+            MSI.slab_gradient!(gb, m_fd, prob_grad, nodes, weights, θa, gb, a, tn, side,
+                embeds[:forwarddiff])
+            gamp = copy(a)
+            MSI.slab_gradient!(gamp, m_fd, prob_grad, nodes, weights, θa, θb, gamp, tn,
+                side, embeds[:forwarddiff])
+            @test maximum(abs, ga .- ref) ≤ tol * scale
+            @test maximum(abs, gb .- ref) ≤ tol * scale
+            @test maximum(abs, gamp .- ref) ≤ tol * scale
+        end
+
+        # nθ == 0 early return
+        g0 = T[]
+        @test MSI.slab_gradient!(g0, m_fd, base_prob, nodes, weights, T[], T[], T[], tn,
+            Val(1)) === g0
+
+        # bubble_field! (slab_state / slab_state! at τ = 0.35 and end_state / end_state!), cached and uncached
+        npts = length(nodes)
+        τ_probe = T(0.35)
+        lines = MethodOfLines(ansätze[(D, :forwarddiff)], θa; gauge_check = false)
+        ua, va, wa = zeros(T, D * npts), zeros(T, D * npts), zeros(T, D * npts)
+        ub, vb, wb = zeros(T, D * npts), zeros(T, D * npts), zeros(T, D * npts)
+        MSI.field_state!(ua, va, wa, lines, base_prob, nodes, θa, zero(θa))
+        MSI.field_state!(ub, vb, wb, lines, base_prob, nodes, θb, zero(θb))
+        b_vec = MSI.tangent_map(lines, base_prob, nodes, θa) * a
+        u_mid_ref = (1 - τ_probe) .* ua .+ τ_probe .* ub .+
+                    (τ_probe * (1 - τ_probe)) .* b_vec
+        v_mid_ref = (ub .- ua .+ (1 - 2 * τ_probe) .* b_vec) ./ h
+        v_end_ref = (ub .- ua .- b_vec) ./ h
+        for deriv in (:forwarddiff, :symbolic)
+            m = methods[deriv]
+            for emb in (nothing, embeds[deriv])
+                u1, v1, w1 = zeros(T, D * npts), zeros(T, D * npts), zeros(T, D * npts)
+                MSI.bubble_field!((parts...) -> MSI.slab_state(parts..., τ_probe, h),
+                    (uu, vv, ww, parts...) -> MSI.slab_state!(
+                        uu, vv, ww, parts..., τ_probe, h),
+                    u1, v1, w1, m, base_prob, nodes, θa, θb, a, emb)
+                @test maximum(abs, u1 .- u_mid_ref) ≤
+                      tol * max(one(T), maximum(abs, u_mid_ref))
+                @test maximum(abs, v1 .- v_mid_ref) ≤
+                      tol * max(one(T), maximum(abs, v_mid_ref))
+                u2, v2, w2 = zeros(T, D * npts), zeros(T, D * npts), zeros(T, D * npts)
+                MSI.bubble_field!((parts...) -> MSI.end_state(parts..., h),
+                    (uu, vv, ww, parts...) -> MSI.end_state!(uu, vv, ww, parts..., h),
+                    u2, v2, w2, m, base_prob, nodes, θa, θb, a, emb)
+                @test maximum(abs, u2 .- ub) ≤ tol * max(one(T), maximum(abs, ub))
+                @test maximum(abs, v2 .- v_end_ref) ≤
+                      tol * max(one(T), maximum(abs, v_end_ref))
+                @test maximum(abs, w2 .- wb) ≤ tol * max(one(T), maximum(abs, wb))
+                assert_no_upcast(u1, T)
+                assert_no_upcast(u2, T)
+            end
+        end
+
+        # residual!, roundoff_bound, and update! via GeometricIntegrator for D = 3 and D = 4
+        for deriv in (:forwarddiff, :symbolic)
+            int = GeometricIntegrator(forced_prob, methods[deriv])
+            c = cache(int)
+            sol = current(solutionstep(int, GeometricSolution(forced_prob)[0]))
+            ps = parameters(gproblem(int))
+            x = [θb; a]
+            b_res = similar(x)
+            MSI.residual!(b_res, x, sol, ps, int)
+            β = MSI.roundoff_bound(x, sol, ps, int)
+            @test all(isfinite, b_res)
+            @test isfinite(β) && β > zero(T)
+            assert_no_upcast(b_res, T)
+            assert_no_upcast(β, T)
+            MSI.update!(sol, ps, x, int)
+            @test c.steps == 1
+            @test all(isfinite, sol.u) && all(isfinite, sol.v) && all(isfinite, sol.w)
+            assert_no_upcast(sol.u, T)
+            assert_no_upcast(c.trace_u, T)
+        end
+    end
+end
+
+@testset "Shape, component, side, and indexing guards for slab_action, slab_gradient!, and bubble_field!" begin
+    a1 = NestedSymbolicAnsatz(NestedSymbolicChain(PolynomialLayer(1, 2), Linear(2, 1));
+        x_boundary = Free(), ncells = 3, nq = 2)
+    a2 = NestedSymbolicAnsatz(NestedSymbolicChain(PolynomialLayer(1, 2), Linear(2, 2));
+        x_boundary = Free(), ncells = 3, nq = 2)
+    @testset "T = $T" for T in (Float64, Float32)
+        prob1 = Wave.problem(T = T, D = 1, timespan = (zero(T), T(0.1)), timestep = T(0.05))
+        θ1 = T[0.3, -0.2]
+        m1 = TangentBubbleMethod(a1, θ1; gauge_check = false)
+        θ2 = T[0.3, -0.2, 0.1, 0.4]
+        m2 = TangentBubbleMethod(a2, θ2; gauge_check = false)
+        nodes, weights = MSI.nested_quadrature(a1, prob1)
+        n = length(nodes)
+        bad_embed = MSI.spatial_embeddings(T, a1, nodes[1:2], prob1.xspan)
+        zb = ZeroBasedBubbleVec(copy(θ1))
+        g = zeros(T, 2)
+        u, v, w = zeros(T, n), zeros(T, n), zeros(T, n)
+        h = prob1.timestep
+        half = T(1) / 2
+        st = (parts...) -> MSI.slab_state(parts..., half, h)
+        st! = (uu, vv, ww, parts...) -> MSI.slab_state!(uu, vv, ww, parts..., half, h)
+
+        # slab_action guards
+        @test_throws r"^DimensionMismatch: slab_action: θb has length 1, expected 2$" MSI.slab_action(
+            m1, prob1, nodes, weights, θ1, zeros(T, 1), θ1, zero(T))
+        @test_throws r"^DimensionMismatch: slab_action: nodes has length 6, weights 2$" MSI.slab_action(
+            m1, prob1, nodes, weights[1:2], θ1, θ1, θ1, zero(T))
+        @test_throws r"^DimensionMismatch: slab_action: the ansatz has 2 components and the problem 1$" MSI.slab_action(
+            m2, prob1, nodes, weights, θ2, θ2, θ2, zero(T))
+        @test_throws r"^DimensionMismatch: spatial embeddings have size" MSI.slab_action(
+            m1, prob1, nodes, weights, θ1, θ1, θ1, zero(T), bad_embed)
+        @test_throws r"^ArgumentError: offset arrays are not supported" MSI.slab_action(
+            m1, prob1, nodes, weights, zb, θ1, θ1, zero(T))
+
+        # slab_gradient! guards (including invalid Val(side))
+        for bad_side in (Val(0), Val(4), Val(:a))
+            @test_throws r"^ArgumentError: slab_gradient!: side must be Val\(1\), Val\(2\), or Val\(3\), got Val\(" MSI.slab_gradient!(
+                g, m1, prob1, nodes, weights, θ1, θ1, θ1, zero(T), bad_side)
+        end
+        @test_throws r"^DimensionMismatch: slab_gradient!: g has length 1, expected 2$" MSI.slab_gradient!(
+            zeros(T, 1), m1, prob1, nodes, weights, θ1, θ1, θ1, zero(T), Val(1))
+        @test_throws r"^DimensionMismatch: slab_gradient!: θb has length 1, expected 2$" MSI.slab_gradient!(
+            g, m1, prob1, nodes, weights, θ1, zeros(T, 1), θ1, zero(T), Val(1))
+        @test_throws r"^DimensionMismatch: slab_gradient!: a has length 1, expected 2$" MSI.slab_gradient!(
+            g, m1, prob1, nodes, weights, θ1, θ1, zeros(T, 1), zero(T), Val(1))
+        @test_throws r"^DimensionMismatch: slab_gradient!: nodes has length 6, weights 2$" MSI.slab_gradient!(
+            g, m1, prob1, nodes, weights[1:2], θ1, θ1, θ1, zero(T), Val(1))
+        @test_throws r"^DimensionMismatch: slab_gradient!: the ansatz has 2 components and the problem 1$" MSI.slab_gradient!(
+            zeros(T, 4), m2, prob1, nodes, weights, θ2, θ2, θ2, zero(T), Val(1))
+        @test_throws r"^DimensionMismatch: spatial embeddings have size" MSI.slab_gradient!(
+            g, m1, prob1, nodes, weights, θ1, θ1, θ1, zero(T), Val(1), bad_embed)
+        @test_throws r"^ArgumentError: offset arrays are not supported" MSI.slab_gradient!(
+            zb, m1, prob1, nodes, weights, θ1, θ1, θ1, zero(T), Val(1))
+
+        # bubble_field! guards
+        @test_throws r"^DimensionMismatch: bubble_field!: the ansatz has 2 components and the problem 1$" MSI.bubble_field!(
+            st, st!, u, v, w, m2, prob1, nodes, θ2, θ2, θ2)
+        @test_throws r"^DimensionMismatch: bubble_field!: u, v, w have lengths \(1, 6, 6\), expected 6$" MSI.bubble_field!(
+            st, st!, zeros(T, 1), v, w, m1, prob1, nodes, θ1, θ1, θ1)
+        @test_throws r"^DimensionMismatch: bubble_field!: θb has length 1, expected 2$" MSI.bubble_field!(
+            st, st!, u, v, w, m1, prob1, nodes, θ1, zeros(T, 1), θ1)
+        @test_throws r"^DimensionMismatch: bubble_field!: a has length 1, expected 2$" MSI.bubble_field!(
+            st, st!, u, v, w, m1, prob1, nodes, θ1, θ1, zeros(T, 1))
+        @test_throws r"^DimensionMismatch: spatial embeddings have size" MSI.bubble_field!(
+            st, st!, u, v, w, m1, prob1, nodes, θ1, θ1, θ1, bad_embed)
+        @test_throws r"^ArgumentError: offset arrays are not supported" MSI.bubble_field!(
+            st, st!, u, v, w, m1, prob1, ZeroBasedBubbleVec(copy(nodes)), θ1, θ1, θ1)
+    end
+end

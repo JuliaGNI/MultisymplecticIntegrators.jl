@@ -1061,4 +1061,87 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
         end
         @test !(ZoomComposedAnsatz <: SpaceTimeAnsatz)
     end
+
+    @testset "_zoom_energies scratch guards and warm allocations" begin
+        zoom_alloc_bytes(model, q, q̇, scratch) = (
+            MultisymplecticIntegrators._vftt_lagrangian(model, q, q̇, scratch);
+            @allocated MultisymplecticIntegrators._vftt_lagrangian(model, q, q̇, scratch)
+        )
+
+        @testset "scratch guards, d = $d, T = $T" for d in (1, 2), T in (Float64, Float32)
+
+            problem = d == 1 ? problem_1d(T; steps = 1) : problem_2d(T; steps = 1)
+            q = d == 1 ? T.(START_1D[1]) : T.(START_2D[1])
+            q̇ = d == 1 ? T.(START_1D[2]) : T.(START_2D[2])
+            nq = d == 1 ? 16 : 8
+            ansatz = ZoomComposedAnsatz(q, q̇; nq = nq, width = T(0.9), inertia = T(2e-3))
+            model = MultisymplecticIntegrators.vftt_model(problem, ansatz)
+            scratch = MultisymplecticIntegrators._vftt_lagrangian_scratch(model, length(q), T)
+            bad_dims = ntuple(_ -> model.nq - 1, Val(d))
+            @test_throws r"^DimensionMismatch: _zoom_energies: q has length " MultisymplecticIntegrators._zoom_energies(
+                model, q[1:(end - 1)], q̇, scratch)
+            @test_throws r"^DimensionMismatch: _zoom_energies: q̇ has length " MultisymplecticIntegrators._zoom_energies(
+                model, q, q̇[1:(end - 1)], scratch)
+            bad_scratches = [
+                MultisymplecticIntegrators._ZoomScratch{d, T}(
+                    Array{T, d}(undef, bad_dims), scratch.Ut, scratch.Uξ, scratch.tmp,
+                    scratch.x, scratch.J, scratch.v),
+                MultisymplecticIntegrators._ZoomScratch{d, T}(
+                    scratch.U, Array{T, d}(undef, bad_dims), scratch.Uξ, scratch.tmp,
+                    scratch.x, scratch.J, scratch.v),
+                MultisymplecticIntegrators._ZoomScratch{d, T}(
+                    scratch.U, scratch.Ut, ntuple(_ -> Array{T, d}(undef, bad_dims), Val(d)),
+                    scratch.tmp, scratch.x, scratch.J, scratch.v),
+                MultisymplecticIntegrators._ZoomScratch{d, T}(
+                    scratch.U, scratch.Ut, scratch.Uξ, scratch.tmp,
+                    ntuple(_ -> Vector{T}(undef, model.nq - 1), Val(d)), scratch.J, scratch.v),
+                MultisymplecticIntegrators._ZoomScratch{d, T}(
+                    scratch.U, scratch.Ut, scratch.Uξ, scratch.tmp,
+                    scratch.x, ntuple(_ -> Vector{T}(undef, model.nq - 1), Val(d)), scratch.v),
+                MultisymplecticIntegrators._ZoomScratch{d, T}(
+                    scratch.U, scratch.Ut, scratch.Uξ, scratch.tmp,
+                    scratch.x, scratch.J, ntuple(_ -> Vector{T}(undef, model.nq - 1), Val(d)))
+            ]
+            if d == 2
+                push!(bad_scratches,
+                    MultisymplecticIntegrators._ZoomScratch{d, T}(
+                        scratch.U, scratch.Ut, scratch.Uξ, Matrix{T}(undef, 1, 1),
+                        scratch.x, scratch.J, scratch.v))
+            end
+            for bad in bad_scratches
+                @test_throws r"^DimensionMismatch: _zoom_energies: scratch sizes do not match " MultisymplecticIntegrators._zoom_energies(
+                    model, q, q̇, bad)
+            end
+            if T === Float64
+                narrow = MultisymplecticIntegrators._ZoomScratch{d, Float32}(
+                    model.nq, model.M)
+                @test_throws r"^ArgumentError: _zoom_energies: scratch element type Float32 would narrow Float64" MultisymplecticIntegrators._zoom_energies(
+                    model, q, q̇, narrow)
+            end
+        end
+
+        # skipped where a run forces `--check-bounds=yes`
+        if Base.JLOptions().check_bounds != 1
+            @testset "warm size-scaling allocations, d = $d, T = $T" for d in (1, 2),
+                T in (Float64, Float32)
+
+                problem = d == 1 ? problem_1d(T; steps = 1) : problem_2d(T; steps = 1)
+                q = d == 1 ? T.(START_1D[1]) : T.(START_2D[1])
+                q̇ = d == 1 ? T.(START_1D[2]) : T.(START_2D[2])
+                b_small, b_large = map((12, 24)) do nq
+                    ansatz = ZoomComposedAnsatz(q, q̇; nq = nq, width = T(0.9),
+                        inertia = T(2e-3))
+                    model = MultisymplecticIntegrators.vftt_model(problem, ansatz)
+                    scratch = MultisymplecticIntegrators._vftt_lagrangian_scratch(
+                        model, length(q), T)
+                    L, E = MultisymplecticIntegrators._vftt_lagrangian(
+                        model, q, q̇, scratch)
+                    @test typeof(L) === T && typeof(E) === T
+                    zoom_alloc_bytes(model, q, q̇, scratch)
+                end
+                @test abs(b_large - b_small) <= 64
+                @test b_large <= 64
+            end
+        end
+    end
 end

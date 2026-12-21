@@ -431,15 +431,23 @@ end
 
 function slab_action(method::TangentBubbleMethod, problem::LagrangianPDEProblem{T}, nodes,
         weights, θa, θb, a, tn, embed::Union{Nothing, SpatialEmbeddings}) where {T}
+    Base.require_one_based_indexing(nodes, weights, θa, θb, a)
     length(a) == length(θa) ||
         throw(ArgumentError("the amplitudes must have one entry per parameter, " *
                             "$(length(θa)), got $(length(a))"))
+    length(θb) == length(θa) || throw(DimensionMismatch(
+        "slab_action: θb has length $(length(θb)), expected $(length(θa))"))
+    length(nodes) == length(weights) || throw(DimensionMismatch(
+        "slab_action: nodes has length $(length(nodes)), weights $(length(weights))"))
     an = ansatz(method)
+    D = components(problem)
+    _ansatz_components(an) == D || throw(DimensionMismatch(
+        "slab_action: the ansatz has $(_ansatz_components(an)) components and the " *
+        "problem $(D)"))
     _check_embeddings(embed, an, length(nodes))
     Sa = promote_type(eltype(θa), eltype(a), T)
     Sb = promote_type(eltype(θb), T)
     S = promote_type(Sa, Sb)
-    D = components(problem)
     h = timestep(problem)
     τs, Ws = gauss_legendre(2, T)
     psa = _bubble_seeded_a(an, method.lines.layout, θa, a, Sa)
@@ -512,6 +520,9 @@ end
 function slab_gradient!(g::AbstractVector, method::TangentBubbleMethod,
         problem::LagrangianPDEProblem{T}, nodes, weights, θa, θb, a, tn,
         ::Val{side}, embed::Union{Nothing, SpatialEmbeddings}) where {T, side}
+    (side === 1 || side === 2 || side === 3) ||
+        throw(ArgumentError(
+            "slab_gradient!: side must be Val(1), Val(2), or Val(3), got Val($(repr(side)))"))
     Base.require_one_based_indexing(g, nodes, weights, θa, θb, a)
     nθ = length(θa)
     length(g) == nθ || throw(DimensionMismatch(
@@ -522,7 +533,11 @@ function slab_gradient!(g::AbstractVector, method::TangentBubbleMethod,
         "slab_gradient!: a has length $(length(a)), expected $(nθ)"))
     length(nodes) == length(weights) || throw(DimensionMismatch(
         "slab_gradient!: nodes has length $(length(nodes)), weights $(length(weights))"))
-    _check_embeddings(embed, ansatz(method), length(nodes))
+    an = ansatz(method)
+    _ansatz_components(an) == components(problem) || throw(DimensionMismatch(
+        "slab_gradient!: the ansatz has $(_ansatz_components(an)) components and the " *
+        "problem $(components(problem))"))
+    _check_embeddings(embed, an, length(nodes))
     nθ == 0 && return g
     S = promote_type(eltype(θa), eltype(θb), eltype(a), T)
     cap = _action_chunk_cap(S)
@@ -583,12 +598,27 @@ function bubble_field!(state::F, state!::G, u::AbstractVector, v::AbstractVector
         w::AbstractVector, method::TangentBubbleMethod, problem::LagrangianPDEProblem{T},
         points, θa, θb, a,
         embed::Union{Nothing, SpatialEmbeddings} = nothing) where {F, G, T}
+    Base.require_one_based_indexing(u, v, w, points, θa, θb, a)
     an = ansatz(method)
-    _check_embeddings(embed, an, length(points))
+    n = length(points)
+    D = components(problem)
+    _ansatz_components(an) == D || throw(DimensionMismatch(
+        "bubble_field!: the ansatz has $(_ansatz_components(an)) components and the " *
+        "problem $(D)"))
+    expected = D * n
+    (length(u) == expected && length(v) == expected && length(w) == expected) ||
+        throw(DimensionMismatch(
+            "bubble_field!: u, v, w have lengths ($(length(u)), $(length(v)), $(length(w))), " *
+            "expected $(expected)"))
+    nθ = length(θa)
+    length(θb) == nθ || throw(DimensionMismatch(
+        "bubble_field!: θb has length $(length(θb)), expected $(nθ)"))
+    length(a) == nθ || throw(DimensionMismatch(
+        "bubble_field!: a has length $(length(a)), expected $(nθ)"))
+    _check_embeddings(embed, an, n)
     psa = _bubble_seeded_a(an, method.lines.layout, θa, a, T)
     psb = _bubble_seeded_b(an, method.lines.layout, θb, T)
     span = xspan(problem)
-    D = components(problem)
     if D == 1
         _bubble_field_val!(Val(1), state, u, v, w, an, psa, psb, points, span, embed, T)
     elseif D == 2
