@@ -40,8 +40,8 @@ B-spline slab integrator is unconditionally stable on `Wave` at degrees `p = 1` 
 all three couplings (`CoefficientRestriction`, `WeakInitialCondition`, and
 `WeakInitialAndBoundaryConditions`). `test/verification/long_time_energy.jl` checks that the
 one-step spectral radius stays at most `1` to round-off up to `c·h/Δx = 16` and that a 40-step run
-at `c·h/Δx = 4` remains bounded, while the explicit full-rank rule `n = (p + 1, p + 1)` reproduces the
-`c·h/Δx ≤ 1` CFL bound as a negative control. Multi-cell time slabs (`ncells[1] > 1`) at `p ≥ 2`
+at `c·h/Δx = 4` remains bounded, while the explicit full-rank rule `n = (p + 1, p + 1)` reproduces
+the `c·h/Δx ≤ 1` CFL bound as a negative control. Multi-cell time slabs (`ncells[1] > 1`) at `p ≥ 2`
 carry a CFL bound; see *The B-spline family*.
 
 ## The families with no table

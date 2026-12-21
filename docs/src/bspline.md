@@ -14,10 +14,11 @@ join consecutive slabs:
 | [`WeakInitialCondition`](@ref) | the initial condition by multipliers | `Dirichlet()` | `Galerkin_Dirichlet_Bspline_Integrator` |
 | [`WeakInitialAndBoundaryConditions`](@ref) | the initial and the boundary conditions by multipliers | `Free()` | `Galerkin_Bspline_Integrator` |
 
-At degree 1 with `n = (2, 2)` under `CoefficientRestriction` the step is the bilinear finite-element scheme of the
-old FEM integrator. The step is a one-step form, so it needs no start-up, and its velocity is the
-ansatz's own `∂u/∂t̂ / h`. The space basis' boundary condition is SimpleSplines' `Dirichlet()` or
-`Free()`, and SimpleSplines counts the **degree** of a basis, not its order.
+At degree 1 with `n = (2, 2)` under `CoefficientRestriction` the step is the bilinear
+finite-element scheme of the old FEM integrator. The step is a one-step form, so it needs no
+start-up, and its velocity is the ansatz's own `∂u/∂t̂ / h`. The space basis' boundary condition is
+SimpleSplines' `Dirichlet()` or `Free()`, and SimpleSplines counts the **degree** of a basis, not
+its order.
 
 ## The three couplings
 
@@ -95,8 +96,8 @@ weak form (with `p + 1` nodes per space cell) while keeping a full-rank `(p + 1)
 `quadrature(ansatz)` for `L²` projections and side-face boundary constraints. On a one-cell time
 slab (`ncells[1] = 1`), this `n_t = p` rule gives `p`-stage Gauss–Legendre collocation in time and
 is unconditionally stable on the wave equation at degrees `p = 1` and `p = 2` across all three
-couplings (`CoefficientRestriction`, `WeakInitialCondition`, and `WeakInitialAndBoundaryConditions`),
-preserving joint order `p + 1` and temporal order `2p`.
+couplings (`CoefficientRestriction`, `WeakInitialCondition`, and
+`WeakInitialAndBoundaryConditions`), preserving joint order `p + 1` and temporal order `2p`.
 
 Passing `n = (p + 1, p + 1)` explicitly selects the full-rank interior time rule, which at degree 1
 recovers the Newmark scheme with `β = 1/6` and `γ = 1/2` and carries the CFL bound `c·h/Δx ≤ 1`,

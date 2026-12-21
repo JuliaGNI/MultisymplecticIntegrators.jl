@@ -1200,3 +1200,17 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `T(rand(rng))` closes it.
 - kind: defect
 - found: 2026-12-21, the critic (pre-existing)
+
+### K206 · `evaluate!(sample, ::InitialCondition, ...)` omits 1-based indexing and size validation.
+
+- location: `src/initial_guess/guess.jl`
+  `function evaluate!(sample::AbstractArray{ST, 3}, ::InitialCondition,`
+- evidence: when `c.steps == 0`, `evaluate!(sample, PreviousSlab(), ...)` delegates to
+  `evaluate!(sample, InitialCondition(), ...)` before calling
+  `Base.require_one_based_indexing(sample)` or checking `size(sample)`, so both `InitialCondition()`
+  and step-0 `PreviousSlab()` raise `BoundsError` on zero-based or oversized `sample` arrays rather
+  than `ArgumentError` or `DimensionMismatch` (Julia 1.13.5, pre-existing on `33a0291`). Adding
+  `Base.require_one_based_indexing(sample)` and a size check to
+  `evaluate!(sample, ::InitialCondition, ...)` closes it.
+- kind: found late
+- found: 2026-12-21, the critic (pre-existing)

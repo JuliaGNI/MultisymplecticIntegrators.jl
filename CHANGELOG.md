@@ -25,9 +25,9 @@ keeping.
   multipliers of `WeakInitialAndBoundaryConditions` stay full-rank, while `HardConstraintLifting`
   tabulates side data at the interior time nodes. Callers who need legacy full-rank interior parity
   (such as degree-1 FEM / Newmark `β = 1/6`) can pass `n = (p + 1, p + 1)` explicitly. Invalid `n`
-  inputs (`Bool`, non-integers, wrong-length tuples, and values `< 1`) now throw `ArgumentError`
-  naming `n` before quadrature construction. `CoMovingSplineAnsatz` and `WarpedSplineAnsatz` keep
-  their `p + 1` defaults. `KNOWN_ISSUES.md` loses K62.
+  inputs (`Bool`, non-integers, wrong-length tuples, values `< 1`, and integers outside `Int`) now
+  throw `ArgumentError` naming `n` before quadrature construction. `CoMovingSplineAnsatz` and
+  `WarpedSplineAnsatz` keep their `p + 1` defaults. `KNOWN_ISSUES.md` loses K62.
 
 - **The live branch of `FixedBoundaryNetwork` and the package's own Levenberg–Marquardt solver
   are removed: `BubbleGreedy`, `Predictor`, `bubble_atoms` and `LevenbergMarquardt` are no longer
