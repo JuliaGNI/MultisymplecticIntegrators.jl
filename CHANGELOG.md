@@ -1711,6 +1711,12 @@ keeping.
 
 ### Changed
 
+- **Standardised `test/quality/explicit_imports.jl` to enable `all_explicit_imports_are_public`
+  with owner-annotated `ignore` lists and to cover `MultisymplecticIntegratorsPlots`.**
+  `test_explicit_imports` now checks both `MultisymplecticIntegrators` and its `Makie` extension
+  (loaded via `CairoMakie`) with both public-access checks enabled and explicit `ignore` tuples for
+  non-public upstream symbols.
+
 - **Preallocated `ZoomModel` pullback workspace, analytical `zoom_mass_matrix`, chunked and
   embedding-cached `TangentBubbleMethod`, and direct standard problem densities.**
   - `ZoomModel` defines `_ZoomScratch` for `_vftt_lagrangian_scratch` and `_vftt_lagrangian`,
