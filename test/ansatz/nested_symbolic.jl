@@ -5,14 +5,10 @@
 # the guards, the fits of a chain without and with a linear block, the status that a step returns
 # and the kink under `on_failure = :error`, the quality entries on the forced problem, the
 # embeddings and the allocations of their field, the composite rule, and the Pareto record of the
-# three cases. Last, the symbolic derivatives, `derivatives = :symbolic`: the selection, the build
-# of the kernels, the node state, the tangent map and the step equation against those of
-# ForwardDiff, the three cases, the round-off bound, the gauge check and a point outside a
-# function's domain.
+# three cases.
 
 using AbstractNeuralNetworks: Affine, DictionaryLayer, Linear, NestedSymbolicChain,
-                              NeuralNetwork,
-                              PolynomialLayer, nested_symbolic_pr, params
+                              NeuralNetwork, nested_symbolic_pr, params
 import ForwardDiff
 import GeometricSolvers
 using GeometricBase: ntime, parameters
@@ -21,7 +17,7 @@ using GeometricIntegratorsBase: GeometricIntegrator, cache, current, init, nlsol
                                 solve!,
                                 solve_step!, solutionstep, solver
 using GeometricSolutions: GeometricSolution, ReturnCode
-using LinearAlgebra: cond, dot, norm
+using LinearAlgebra: dot, norm
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: step_action, xgrid
 using NeuralNetworkParameters: flatten, unflatten

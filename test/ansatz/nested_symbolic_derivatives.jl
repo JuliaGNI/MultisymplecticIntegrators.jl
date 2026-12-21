@@ -1,7 +1,6 @@
 # Symbolic derivatives (`derivatives = :symbolic`), chunked gradients, cached spatial embeddings,
 # multi-component MethodOfLines node states, guards, and allocation regressions for
-# `NestedSymbolicAnsatz`. Split from `test/ansatz/nested_symbolic.jl` so parallel test workers
-# schedule the two halves concurrently.
+# `NestedSymbolicAnsatz`.
 
 using AbstractNeuralNetworks: Affine, DictionaryLayer, Linear, NestedSymbolicChain,
                               PolynomialLayer, nested_symbolic_pr

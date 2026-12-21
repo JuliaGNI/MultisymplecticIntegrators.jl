@@ -1007,9 +1007,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: missing test
 - found: #153
 
-### K200 · The allocation bound of the periodic guess in `test/ansatz/nested_symbolic.jl` fails on Windows.
+### K200 · The allocation bound of the periodic guess in `test/ansatz/nested_symbolic_derivatives.jl` fails on Windows.
 
-- location: `test/ansatz/nested_symbolic.jl` `@test guess_alloc(x_g, nothing, ps_g, int_g) ≤`
+- location: `test/ansatz/nested_symbolic_derivatives.jl` `@test guess_alloc(x_g, nothing, ps_g, int_g) ≤`
 - evidence: the test asserts that the guess allocates at most 32 bytes more than one residual
   evaluation, `guess_alloc(…) ≤ res_alloc(…) + 32`. The job "Julia 1 - windows-latest" failed
   this assertion as `15781 ≤ 15765` in CI run 50333362029 on `main` and in CI run 50523547387 on a

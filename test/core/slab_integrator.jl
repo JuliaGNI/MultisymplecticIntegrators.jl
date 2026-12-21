@@ -1,15 +1,13 @@
-using ForwardDiff: ForwardDiff
 using GeometricBase
 using GeometricIntegratorsBase
 using GeometricSolutions
-import GeometricSolvers as GS
 using MultisymplecticIntegrators
 using Random
 using SimpleSplines
 using Test
 
 import GeometricEquations: problem
-import GeometricIntegratorsBase: GeometricIntegrator, cache, method, solutionstep, solver
+import GeometricIntegratorsBase: GeometricIntegrator, cache, method, solutionstep
 
 const M = MultisymplecticIntegrators
 
