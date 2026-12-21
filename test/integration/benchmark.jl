@@ -12,6 +12,11 @@ using Test
 
 include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
 
+# The family driver, in a module of its own: it includes every model file again, and the registry
+# refuses a family that this module already registered through `run_benchmark.jl`.
+module FamilyDriver end
+Base.include(FamilyDriver, joinpath(@__DIR__, "..", "..", "scripts", "run_family.jl"))
+
 @testset "Benchmark matrix" begin
     # The smoke matrix, run once by the driver into a directory of its own: "the timing record",
     # "each run in its own process" and "one table per problem and final time" read its archives,
@@ -505,25 +510,22 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
                 @test problem.D == 2
             end
         end
-        # The rows of the symbolic and fixed-boundary families: each family
-        # registers a `benchmark` and no `run`, holds every method on every problem it takes at three
-        # resolutions, and each row builds its integrator with its own solver keywords, without a
-        # step. A row is never `:smoke`, so the gate's one smoke run runs none of them.
+        # The rows of the fixed-boundary family: the family registers a `benchmark` and no `run`,
+        # holds every method on every problem it takes at three resolutions, and each row builds its
+        # integrator with its own solver keywords, without a step. A row is never `:smoke`, so the
+        # gate's one smoke run runs none of them.
         problem_keys = Dict(:wave => keys(Wave.problem().params),
             :sine_gordon => keys(SineGordon.problem().params),
             :vector_wave => keys(VectorWave.problem().params))
         @test problem_keys[:wave] != problem_keys[:sine_gordon]
         fixed_boundary_methods = (:fixed_boundary,)
-        families = (
-            symbolic_matrix = (count = 3, methods = (:symbolic,), problems = (:wave,),
-                build = (symbolic_matrix_problem, symbolic_matrix_method)),
-            fixed_boundary_matrix = (count = 6, methods = fixed_boundary_methods,
-                problems = (:wave, :sine_gordon),
-                build = (fixed_boundary_problem, fixed_boundary_method)))
+        fixed_boundary_matrix = (count = 6, methods = fixed_boundary_methods,
+            problems = (:wave, :sine_gordon),
+            build = (fixed_boundary_problem, fixed_boundary_method))
+        families = (; fixed_boundary_matrix)
         @test allunique(row.entry.stem for row in rows)
-        # Every family's rows of one problem end at one time, except the symbolic rows: every row
-        # of these families but the symbolic one, which runs over two periods of its standing wave,
-        # ends at `t = 0.2`.
+        # The rows of one problem end at one time: every row of the fixed-boundary family ends at
+        # `t = 0.2`.
         final_times = Dict{Symbol, Set{Float64}}()
         for (name, family) in pairs(families)
             entries = family_entries(name)
@@ -553,9 +555,8 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
                 @test method isa SpaceTimeMethod
                 @test problem.timestep == entry.resolution.timestep
                 @test ntime(problem) >= 1
-                name === :symbolic_matrix ||
-                    push!(get!(final_times, entry.problem, Set{Float64}()),
-                        round(last(problem.timespan); sigdigits = 12))
+                push!(get!(final_times, entry.problem, Set{Float64}()),
+                    round(last(problem.timespan); sigdigits = 12))
                 # the problem the row names, told apart by its parameters
                 @test keys(problem.params) == problem_keys[entry.problem]
                 @test problem.D == (entry.problem === :vector_wave ? 2 : 1)
@@ -571,14 +572,6 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
         end
         @test keys(final_times) == Set((:wave, :sine_gordon))
         @test all(==(Set([0.2])), values(final_times))
-        # The symbolic rows run at the standing wave's period `2l / c = 4` and at the tolerance the
-        # symbolic family measured on its affine control.
-        for entry in family_entries(:symbolic_matrix)
-            @test entry.resolution.timestep == 4.0
-            @test entry.solver == (f_abstol = 0.0, f_reltol = symbolic_f_reltol(Float64))
-        end
-        @test allunique(entry.resolution.ncells
-        for entry in family_entries(:symbolic_matrix))
         # The fixed-boundary rows reach `t = 0.2`, the final time of the other families' rows of
         # their problems, and name no solver, so that each runs at the family's default `Fallback`.
         fixed_rows = 0
@@ -593,8 +586,35 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
         end
         @test fixed_rows == 6
         # A family of the figure archives contributes no row, and the run-only family is registered.
-        symbolic = Set(entry.stem for entry in family_entries(:symbolic))
-        @test !isempty(symbolic)
-        @test !any(entry -> entry.stem in symbolic, [row.entry for row in rows])
+        run_only = Set(entry.stem for entry in family_entries(:spline))
+        @test !isempty(run_only)
+        @test !any(entry -> entry.stem in run_only, [row.entry for row in rows])
+    end
+
+    @testset "the one driver archives the entry" begin
+        # `run_family.jl` runs the run-only family's default entry, its smallest, and archives it
+        # under the directory it is given, with the keys of the solution schema and the stem it
+        # added. The stem is the literal one, so a wrong default entry fails here.
+        directory = mktempdir()
+        try
+            @test FamilyDriver.main(["spline", "--runs-dir", directory]) == 0
+            stem = "wave-spline-h0.2"
+            path = joinpath(directory, stem * ".jld2")
+            @test isfile(path)
+            data = load(path)
+            @test sort!(collect(keys(data))) ==
+                  sort!([
+                "kind", "stem", "label", "problem_label", "timestep", "t", "x", "u"])
+            @test data["stem"] == stem
+            @test data["problem_label"] == "Wave"
+            @test data["kind"] == "solution"
+            t = data["t"]
+            x = data["x"]
+            u = data["u"]
+            @test length(u) == 1
+            @test size(u[1]) == (length(t), length(x))
+        finally
+            rm(directory; recursive = true, force = true)
+        end
     end
 end

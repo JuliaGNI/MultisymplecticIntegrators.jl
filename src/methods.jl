@@ -47,7 +47,6 @@ its bound, in `Float64` / `Float32`:
 |:--|:--|
 | a slab of a [`TensorBSplineAnsatz`](@ref) | `0.018` / `0.021` |
 | its direct linear solve | `0.023` / `0.034` |
-| a slab of a [`SymbolicAnsatz`](@ref) | `0.0053` / `0.0078` |
 | the [`BoxScheme`](@ref) | `0.12` / `0.11` |
 
 on these cases, each problem at its default parameters unless a scale is named (Julia 1.13.5,
@@ -62,8 +61,6 @@ GeometricIntegratorsBase 0.8.1, GeometricSolvers 0.1.9):
     `xstep = 0.25` and `ncells = (2, 4)`, three steps, with and without the direct linear solve;
   - the direct linear solve: also `Wave` and `VectorWave` at `timestep = 0.05` and
     `xstep = 0.25`, five steps, `ncells = (2, 4)`;
-  - a [`SymbolicAnsatz`](@ref) slab: a scalar and a two-component travelling wave on `[0, 2π]` at
-    `xstep = π/10`, five steps of `4π`, under [`WeakInitialAndBoundaryConditions`](@ref);
   - the [`BoxScheme`](@ref): `Wave`, `VectorWave` and sine-Gordon on `[0, 1]` at
     `timestep = xstep = 0.05`, four steps; `Wave` with its data multiplied by `s` from `1` to
     `1e4`; and `Wave` at `timestep = 0.05` with `xstep` from `0.05` to `0.0025`.
@@ -98,11 +95,11 @@ end
 
 Whether a step of `method` converges at the [`roundoff_bound`](@ref) of its residual, beside its
 solver's tolerances: a slab of a [`TensorBSplineAnsatz`](@ref), with its direct linear solve, a
-slab of a [`SymbolicAnsatz`](@ref), of a [`FixedBoundaryNetwork`](@ref) or of a
-[`SpatialELMAnsatz`](@ref), the [`BoxScheme`](@ref), a [`MethodOfLines`](@ref) and a
-[`TangentBubbleMethod`](@ref), whose steps end at a floor of the residual that scales with its
-terms. Every other method answers `false`. A step of such a method converges at the bound only at
-the default tolerances, by [`roundoff_bounded`](@ref).
+slab of a [`FixedBoundaryNetwork`](@ref) or of a [`SpatialELMAnsatz`](@ref), the
+[`BoxScheme`](@ref), a [`MethodOfLines`](@ref) and a [`TangentBubbleMethod`](@ref), whose steps
+end at a floor of the residual that scales with its terms. Every other method answers `false`. A
+step of such a method converges at the bound only at the default tolerances, by
+[`roundoff_bounded`](@ref).
 """
 function has_roundoff_bound(method::SpaceTimeMethod)
     # the types are defined after this file, and are resolved at the call; each test names a type
@@ -111,8 +108,7 @@ function has_roundoff_bound(method::SpaceTimeMethod)
     method isa ParameterStepMethod && return true
     method isa SpaceTimeGalerkin || return false
     a = ansatz(method)
-    return a isa TensorBSplineAnsatz || a isa SymbolicAnsatz ||
-           a isa FixedBoundaryNetwork ||
+    return a isa TensorBSplineAnsatz || a isa FixedBoundaryNetwork ||
            a isa SpatialELMAnsatz
 end
 

@@ -15,7 +15,7 @@
 #
 # The cases, `Wave` and its relatives at their default parameters unless a scale is named:
 #
-# - `tbs-*`, `sym-*`, `box-*`, `direct-*`: the cases of `scripts/tolerance_floors.jl`;
+# - `tbs-*`, `box-*`, `direct-*`: the cases of `scripts/tolerance_floors.jl`;
 # - `weak-cells=n`: sine-Gordon at `timestep = xstep = 0.05`, three steps,
 #   `TensorBSplineAnsatz(degree = 2, ncells = (2, n), n = 3, x_boundary = Free())` under
 #   `WeakInitialAndBoundaryConditions(multiplier_basis = :bspline)`;
@@ -34,12 +34,10 @@
 # alone, with the same error of the field at the last step. The fixed-boundary cases build the
 # network at its default keywords.
 # The largest ratios of `floor` are in the docstring of `default_options`.
-using MultisymplecticIntegrators, GeometricIntegratorsBase, Symbolics, SimpleSplines
+using MultisymplecticIntegrators, GeometricIntegratorsBase, SimpleSplines
 using Logging, Printf
 
 const M = MultisymplecticIntegrators
-
-@variables t x p[1:3] s[1:6]
 
 length(ARGS) == 2 || error("usage: roundoff_bound.jl <Float64|Float32> <default|floor>")
 T = ARGS[1] == "Float32" ? Float32 :
@@ -69,58 +67,6 @@ function tbs(T; ncells = (2, 20), xb = Dirichlet())
         xspan = (zero(T), one(T)), n = 3, x_boundary = xb)
 end
 
-function travelling(T)
-    c = T(1) / 2
-    span = (zero(T), T(2) * T(π))
-    field(t, x, params) = sin(x - c * t)
-    velocity(t, x, params) = -c * cos(x - c * t)
-    slope(t, x, params) = cos(x - c * t)
-    timespan = (zero(T), T(20) * T(π))
-    params = (c = c,)
-    solutions = (u = field_exact(field, 1), v = field_exact(velocity, 1),
-        w = field_exact(slope, 1))
-    problem = LagrangianPDEProblem(Wave.density(; params = params); D = 1,
-        ics_function = (x, p) -> field_initial_data(solutions, x, p, 1, timespan[1]),
-        bcs_function = (t, p) -> field_side_data(solutions, t, p, 1, span),
-        solutions = solutions, timespan = timespan, timestep = T(4) * T(π), xspan = span,
-        xstep = T(π) / 10, params = params)
-    ansatz = SymbolicAnsatz(p[1] * sin(p[2] * x - p[3] * t), t, x, p;
-        xspan = span, start = T[1, 1, 2π])
-    return problem, SpaceTimeGalerkin(ansatz, WeakInitialAndBoundaryConditions())
-end
-
-function stack(f, g)
-    return function (t, x, p)
-        x isa AbstractVector || return [f(t, x, p), g(t, x, p)]
-        return vcat([f(t, xi, p) for xi in x], [g(t, xi, p) for xi in x])
-    end
-end
-
-function travelling_vector(T)
-    c = T(1) / 2
-    span = (zero(T), T(2) * T(π))
-    first(t, x, p) = sin(x - c * t)
-    first_velocity(t, x, p) = -c * cos(x - c * t)
-    first_slope(t, x, p) = cos(x - c * t)
-    second(t, x, p) = T(1) / 2 * sin(2x - 2c * t)
-    second_velocity(t, x, p) = -T(1) / 2 * 2c * cos(2x - 2c * t)
-    second_slope(t, x, p) = T(1) / 2 * 2 * cos(2x - 2c * t)
-    timespan = (zero(T), T(20) * T(π))
-    params = (c = c,)
-    solutions = (u = stack(first, second), v = stack(first_velocity, second_velocity),
-        w = stack(first_slope, second_slope))
-    problem = LagrangianPDEProblem(
-        VectorWave.vector_density(; params = params, D = 2); D = 2,
-        ics_function = (x, p) -> field_initial_data(solutions, x, p, 2, timespan[1]),
-        bcs_function = (t, p) -> field_side_data(solutions, t, p, 2, span),
-        solutions = solutions, timespan = timespan, timestep = T(4) * T(π), xspan = span,
-        xstep = T(π) / 10, params = params)
-    expressions = Num[s[1] * sin(s[2] * x - s[3] * t), s[4] * sin(s[5] * x - s[6] * t)]
-    ansatz = SymbolicAnsatz(expressions, t, x, s;
-        xspan = span, start = T[1, 1, 2π, T(1) / 2, 2, 4π])
-    return problem, SpaceTimeGalerkin(ansatz, WeakInitialAndBoundaryConditions())
-end
-
 function fb(T)
     SpaceTimeGalerkin(
         FixedBoundaryNetwork(xspan = (zero(T), one(T))), FixedBoundary())
@@ -144,8 +90,6 @@ const CASES = Pair{String, Any}[
         VectorWave.problem(T = T, timespan = (zero(T), T(0.25)), timestep = T(0.05),
             xstep = T(0.05)),
         SpaceTimeGalerkin(tbs(T), CoefficientRestriction())),
-    "sym-travelling" => travelling,
-    "sym-vector" => travelling_vector,
     "box-wave" => T -> box(T, Wave.problem),
     "box-vectorwave" => T -> box(T, VectorWave.problem),
     "box-sinegordon" => T -> box(T, SineGordon.problem),

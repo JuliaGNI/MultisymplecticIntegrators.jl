@@ -24,7 +24,6 @@ module LinearLayer
 export default_parameters, density, problem, solution_u, solution_v, solution_w,
        airy_ai_and_prime
 
-using Symbolics
 using MultisymplecticIntegrators
 
 # The first two zeros of the Airy function `Ai`.
@@ -73,6 +72,11 @@ function airy_ai_and_prime(z::T) where {T <: AbstractFloat}
     return T(c1 * f - c2 * g), T(c1 * fp - c2 * gp)
 end
 
+_linear_layer_L(u, v, w, x, ω, a, z2) = (v^2 - w^2 - (ω^2 + a^2 * (z2 + a * x)) * u^2) / 2
+_linear_layer_du(u, v, w, x, ω, a, z2) = -(ω^2 + a^2 * (z2 + a * x)) * u
+_linear_layer_dv(u, v, w, x, ω, a, z2) = v
+_linear_layer_dw(u, v, w, x, ω, a, z2) = -w
+
 """
     density(; params = default_parameters())
 
@@ -80,15 +84,9 @@ The Lagrangian density `L = ½(v² − w² − (ω² + a²(z₂ + a x)) u²)`, w
 `a` and `z2`.
 """
 function density(; params = default_parameters())
-    u = Symbolics.variable(:u)
-    v = Symbolics.variable(:v)
-    w = Symbolics.variable(:w)
-    x = Symbolics.variable(:x)
-    ω = Symbolics.variable(:ω)
-    a = Symbolics.variable(:a)
-    z2 = Symbolics.variable(:z2)
-    L = (v^2 - w^2 - (ω^2 + a^2 * (z2 + a * x)) * u^2) / 2
-    return LagrangianDensity(L, u, v, w; params = params)
+    return LagrangianDensity(
+        _linear_layer_L, _linear_layer_du, _linear_layer_dv, _linear_layer_dw,
+        (:x, :ω, :a, :z2), params, true)
 end
 
 # `(Ai, Ai′)` at `z₂ + a x`, in the precision of `x`, so that a ForwardDiff `Dual` time reaches

@@ -328,10 +328,9 @@ end
 Refuse an ansatz the lifting cannot take, and a coefficient basis whose ends are not the data's.
 
 The lifting's transform places the data in the field of a coefficient slab; an ansatz of any other
-kind, a [`SymbolicAnsatz`](@ref) for one, carries none, so it is refused. A coefficient slab needs
-`x_boundary = Dirichlet()`: the transform reads the field of the slab's two ends at the time nodes of
-the residual, so a `Free()` space basis — free at the ends, and lifted there — would be lifted at
-the wrong time.
+kind carries none, so it is refused. A coefficient slab needs `x_boundary = Dirichlet()`: the
+transform reads the field of the slab's two ends at the time nodes of the residual, so a `Free()`
+space basis — free at the ends, and lifted there — would be lifted at the wrong time.
 
 The corner check of the slab's data is not a refusal and is not here: the block's
 [`coupling_data`](@ref) reports it as a warning, which one integrator gives once.

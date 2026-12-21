@@ -6,10 +6,9 @@ CurrentModule = MultisymplecticIntegrators
 
 The space-time ansätze: the tensor B-spline basis, the co-moving periodic B-spline basis, the
 fibred space-time B-spline basis, the Low Lagrangian flow-map ansatz, the generating-function
-Vlasov ansatz, the fixed-boundary network and the symbolic field. The fibred, the Low and the
-generating-function Vlasov ansätze have an `integrate` method of their own. Each other ansatz
-keeps its own block in the slab cache and supplies the seam functions that the page *The slab
-seam* describes.
+Vlasov ansatz and the fixed-boundary network. The fibred, the Low and the generating-function
+Vlasov ansätze have an `integrate` method of their own. Each other ansatz keeps its own block in
+the slab cache and supplies the seam functions that the page *The slab seam* describes.
 
 ## The generating-function Vlasov ansatz
 
@@ -37,7 +36,6 @@ Pages = [
     "src/ansatz/low_flowmap_2d.jl",
     "src/ansatz/low_flowmap_3d.jl",
     "src/ansatz/network.jl",
-    "src/ansatz/symbolic.jl",
     "src/ansatz/tensor_bspline.jl",
     "src/ansatz/vlasov_genfun.jl"
 ]

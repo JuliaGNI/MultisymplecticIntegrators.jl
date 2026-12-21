@@ -32,24 +32,10 @@ end
 """
     space_quadrature_weights(ansatz)
 
-The weights of the space rule a [`SymbolicAnsatz`](@ref)'s slab stores its trace on, which is its
-trace basis' rule and not the ansatz's own.
-"""
-function space_quadrature_weights(ansatz::SymbolicAnsatz)
-    return space_quadrature_weights(ansatz.trace)
-end
-
-"""
-    space_quadrature_weights(ansatz)
-
 The weights of a [`FixedBoundaryNetwork`](@ref)'s space rule, the composite Gauss rule of its basis,
 which is the rule its slab stores the trace on.
 """
 space_quadrature_weights(ansatz::FixedBoundaryNetwork) = ansatz.weights
-
-function space_quadrature_nodes(ansatz::SymbolicAnsatz)
-    return space_quadrature_nodes(ansatz.trace)
-end
 
 space_quadrature_nodes(ansatz::FixedBoundaryNetwork) = ansatz.nodes
 
@@ -81,7 +67,7 @@ function energy_error(problem::LagrangianPDEProblem, method::SpaceTimeGalerkin, 
 end
 
 function energy_error(problem::LagrangianPDEProblem,
-        ansatz::Union{TensorBSplineAnsatz, CoMovingSplineAnsatz, SymbolicAnsatz},
+        ansatz::Union{TensorBSplineAnsatz, CoMovingSplineAnsatz},
         traces)
     return quadrature_energy_error(problem, space_quadrature_weights(ansatz), traces,
         space_quadrature_nodes(ansatz))

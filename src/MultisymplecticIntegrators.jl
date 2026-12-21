@@ -106,9 +106,6 @@ include("core/roundoff.jl")
 include("core/slab_integrator.jl")
 export SpaceTimeGalerkin, SpaceTimeGalerkinCache, ansatz, coupling, total_free_coefficients
 
-include("ansatz/symbolic.jl")
-export SymbolicAnsatz
-
 # the initial guess: the roles and the fit methods
 include("initial_guess/fit_methods.jl")
 include("initial_guess/guess.jl")

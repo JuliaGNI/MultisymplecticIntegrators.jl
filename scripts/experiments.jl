@@ -291,9 +291,9 @@ The fixed-boundary family's rows of the matrix: `Wave` and `SineGordon` at three
 
 A row's `resolution` is its time step, and its `parameters` the network's number of features and of
 units, the `steps` it integrates — the time step's ladder up to `t = 0.2`, the final time of every
-other family's rows of `Wave` and `SineGordon` but the symbolic family's, so that the rows of one
-problem compare errors at one time — and the name of its element type. A row names no solver: it
-runs at the family's default solver and options.
+other family's rows of `Wave` and `SineGordon`, so that the rows of one problem compare errors at
+one time — and the name of its element type. A row names no solver: it runs at the family's
+default solver and options.
 """
 const FIXED_BOUNDARY_MATRIX = vec([fixed_boundary_row(held, timestep)
                                    for held in FIXED_BOUNDARY_PROBLEMS,
