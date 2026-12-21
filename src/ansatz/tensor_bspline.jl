@@ -29,12 +29,12 @@ The constructor raises `ArgumentError` for [`InflowOutflow()`](@ref InflowOutflo
 [`SpatialELMAnsatz`](@ref) takes.
 
 `n` is the number of Gauss–Legendre nodes per cell in each direction, given as an integer or a
-`(time, space)` 2-tuple of integers `≥ 1`. By default the interior slab uses `p` Gauss–Legendre
-nodes per time cell (`degree[1]`), which makes one-cell time slabs unconditionally stable at degrees
-1 and 2, and `p + 1` nodes per space cell (`_default_quadrature_order(degree[2])`). The tensor
-quadrature stored in `quadrature(ansatz)` keeps `max(n_t, degree[1] + 1)` nodes per time cell so
-that `L²` projections and side-face boundary constraints remain full-rank; passing
-`n = (p + 1, p + 1)` uses the full-rank rule in the interior as well.
+`(time, space)` 2-tuple of integers `≥ 1`. By default the interior slab uses `degree[1]`
+Gauss–Legendre nodes per time cell, which makes one-cell time slabs unconditionally stable at
+degrees 1 and 2, and `degree[2] + 1` nodes per space cell. The tensor quadrature stored in
+`quadrature(ansatz)` keeps `max(n_t, degree[1] + 1)` nodes per time cell so that `L²` projections
+and side-face boundary constraints remain full-rank; passing `n = (degree[1] + 1, degree[2] + 1)`
+uses the full-rank rule in the interior as well.
 
 Both degrees are at least 1. The slab core reads the space gradient `∂ₓu` from the same space basis,
 and a piecewise-constant degree-0 basis carries none, so a lower degree raises `ArgumentError`.
@@ -313,7 +313,6 @@ end
 
 """The full-rank time tabulation of a slab, used for side-face constraints and projections."""
 boundary_time_tabulation(s::TensorBSplineSlab) = s.boundary_time
-boundary_time_tabulation(s) = s.tabulation.time
 
 """
     ansatz_data(ansatz, problem, ST)

@@ -6,7 +6,6 @@ import GeometricSolvers as GS
 using MultisymplecticIntegrators
 using Random
 using SimpleSplines
-using Symbolics: @variables
 using Test
 
 import GeometricEquations: problem
@@ -767,15 +766,6 @@ end
         m_elm = SpaceTimeGalerkin(elm_a, CoefficientRestriction())
         int_elm = GeometricIntegrator(p_wave, m_elm; solver = GS.Picard())
         @test M.slab_sparsity_pattern(m_elm, int_elm.caches) === nothing
-        if T === Float64
-            @variables sp_τ sp_ξ sp_q[1:2]
-            sym_a = SymbolicAnsatz(sp_q[1] * sin(sp_q[2] * sp_ξ - sp_τ), sp_τ, sp_ξ,
-                collect(sp_q); xspan = (zero(T), one(T)), start = T[1, 1], degree = 2,
-                ncells = (2, 4))
-            m_sym = SpaceTimeGalerkin(sym_a, WeakInitialAndBoundaryConditions())
-            int_sym = GeometricIntegrator(p_wave, m_sym; solver = GS.Picard())
-            @test M.slab_sparsity_pattern(m_sym, int_sym.caches) === nothing
-        end
     end
 
     @testset "Sparse vs dense agreement, chord Newton, overrides, and flat co-moving, $T" for T in (

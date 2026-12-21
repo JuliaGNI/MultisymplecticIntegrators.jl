@@ -20,7 +20,6 @@ makedocs(;
         "The families" => [
             "The B-spline family" => "bspline.md",
             "The spatial ELM ansatz" => "spatial_elm.md",
-            "The symbolic family" => "symbolic.md",
             "The fixed-boundary network" => "fixed_boundary.md",
             "The box scheme" => "box_scheme.md"
         ],

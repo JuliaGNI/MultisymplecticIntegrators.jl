@@ -50,7 +50,6 @@ const TESTS = [
     "ansatz" => [
         "Co-moving spline ansatz" => "ansatz/comoving_spline.jl",
         "Warped spline ansatz" => "ansatz/warped_spline.jl",
-        "Symbolic ansatz" => "ansatz/symbolic.jl",
         "Network ansatz" => "ansatz/network.jl",
         "Spatial ELM ansatz" => "ansatz/spatial_elm.jl",
         "Variational functional tensor train" => "ansatz/variational_ftt.jl",

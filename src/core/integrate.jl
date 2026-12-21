@@ -93,21 +93,22 @@ as well as to the rule above:
 The default solver of every method is GeometricSolvers' `Newton`: with the LU of
 `GeometricSolvers.LUFactorization` as its linear solve for a tensor B-spline ansatz, the box
 scheme, a method of lines and a tangent bubble method, and with the truncated SVD of
-`GeometricSolvers.SVDFactorization` for a symbolic and a fixed-boundary network ansatz, cut at
-`√eps(T)` for the first and at [`fixed_boundary_qr_cut`](@ref) for the second. It globalises the
-Newton step by the dogleg trust region of `GeometricSolvers.DogLeg`, and for a method of lines and
-a tangent bubble method by the line search of `GeometricSolvers.Backtracking`. A step records the
-solve's `iterations`, its `fnorm` as the residual (see [`step_residual`](@ref)), and the norm of
-the residual at the step's guess as `r₀`. For a slab and the box scheme the residual rule above
-decides convergence, whatever GeometricSolvers' return code; for a method of lines and a tangent
-bubble method the returned code does. The solve of a step of a slab, the box scheme, a method of
-lines and a tangent bubble method raises its `f_abstol` by `β` (see [`solve_bounded!`](@ref)).
+`GeometricSolvers.SVDFactorization` for a fixed-boundary network, a co-moving spline and a warped
+spline ansatz, cut at [`fixed_boundary_qr_cut`](@ref) for the first and at `√eps(T)` for the
+other two (see [`newton_cut`](@ref)). It globalises the Newton step by the dogleg trust region of
+`GeometricSolvers.DogLeg`, and for a method of lines and a tangent bubble method by the line search
+of `GeometricSolvers.Backtracking`. A step records the solve's `iterations`, its `fnorm` as the
+residual (see [`step_residual`](@ref)), and the norm of the residual at the step's guess as `r₀`.
+For a slab and the box scheme the residual rule above decides convergence, whatever
+GeometricSolvers' return code; for a method of lines and a tangent bubble method the returned code
+does. The solve of a step of a slab, the box scheme, a method of lines and a tangent bubble method
+raises its `f_abstol` by `β` (see [`solve_bounded!`](@ref)).
 Every method but a fixed-boundary network, a method of lines and a tangent bubble method solves at
 the [`default_options`](@ref) of a `SpaceTimeMethod`, `min_iterations = 1` and
 `f_abstol = 8 eps(T)` (the method defines no `solversize`), and at the other defaults of
-`GeometricSolvers.Options`: a slab of a tensor B-spline or a symbolic ansatz and the box scheme
-with `f_reltol = 0`, so that their steps converge at the round-off bound `β`, and every other
-method with `f_reltol = √eps(T)`. A fixed-boundary network solves at its family's options, with a
+`GeometricSolvers.Options`: a tensor B-spline or a spatial ELM slab and the box scheme with
+`f_reltol = 0`, so that their steps converge at the round-off bound `β`, and every other method
+with `f_reltol = √eps(T)`. A fixed-boundary network solves at its family's options, with a
 cap of 300 iterations and its round-off bound: `f_abstol = 0` and `f_reltol = 0` at `Float32`,
 and `f_abstol = 0` and [`fixed_boundary_f_reltol`](@ref) at `Float64`. The bound belongs to these
 defaults: a caller who names an `f_abstol` or an `f_reltol` of another value than its default is
@@ -120,8 +121,7 @@ step of the truncated SVD throws a `MethodError` (K104 in `KNOWN_ISSUES.md`).
 The keyword `solver` takes another GeometricSolvers method. A `GeometricSolvers.Newton` that a
 caller names gets the same cut where its linear solve is an `SVDFactorization` with no cut of its
 own, and keeps any other linear solve: `GeometricSolvers.Newton()` solves with its
-`LUFactorization`, which can end a run of the symbolic ansatz with `SINGULAR` (K99 in
-`KNOWN_ISSUES.md`).
+`LUFactorization`, which can end a run with `SINGULAR` at a step whose Jacobian is singular.
 The option `linear_solver_method` replaces the linear solve of a `GeometricSolvers.Newton`, before
 the cut, and must be a linear method of GeometricSolvers, or the integrator's constructor raises an
 `ArgumentError`. An option that GeometricIntegratorsBase 0.8 removed, such as

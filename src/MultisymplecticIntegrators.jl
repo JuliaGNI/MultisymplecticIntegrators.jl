@@ -108,9 +108,6 @@ export SpaceTimeGalerkin, SpaceTimeGalerkinCache, ansatz, coupling, total_free_c
 # the least-squares solve of the fixed-boundary datum, and the Jacobian of the direct linear solve
 include("core/levenberg_marquardt.jl")
 
-include("ansatz/symbolic.jl")
-export SymbolicAnsatz
-
 # the initial guess: the roles and the fit methods
 include("initial_guess/fit_methods.jl")
 include("initial_guess/guess.jl")

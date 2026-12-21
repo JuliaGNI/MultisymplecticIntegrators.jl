@@ -198,17 +198,16 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: docs
 - found: 2026-11-21
 
-### K83 · `src/couplings/weak_multipliers.jl` has 843 lines, against a target of about 350.
+### K83 · `src/couplings/weak_multipliers.jl` has 650 lines, against a target of about 350.
 
 - location: `src/couplings/weak_multipliers.jl`
-- evidence: `wc -l src/couplings/weak_multipliers.jl` prints `843`. The file holds
+- evidence: `wc -l src/couplings/weak_multipliers.jl` prints `650`. The file holds
   `WeakInitialCondition` and `WeakInitialAndBoundaryConditions`, and the audit of 2026-10-31 set
-  its target at about 350 lines. It has methods for `TensorBSplineAnsatz`
+  its target at about 350 lines. Its ansatz-specific methods are for `TensorBSplineAnsatz`
   (`src/couplings/weak_multipliers.jl`
-  `function space_multiplier_indices(c::MultiplierCoupling, a::TensorBSplineAnsatz)`) and
-  `SymbolicAnsatz` (`src/couplings/weak_multipliers.jl` `# ---- the symbolic ansatz`). The redraw
-  of the kernels and couplings (`e7df04f`) left 395 lines, and the symbolic ansatz added 179
-  (`3094f5f`), as `git diff --shortstat <c>^ <c> -- src/couplings/weak_multipliers.jl` prints.
+  `function space_multiplier_indices(c::MultiplierCoupling, a::TensorBSplineAnsatz)`). The redraw
+  of the kernels and couplings (`e7df04f`) left 395 lines, as
+  `git show e7df04f:src/couplings/weak_multipliers.jl | wc -l` prints.
   The file still contracts its trace tables in `row_dot` (`src/couplings/weak_multipliers.jl`
   `function row_dot(`) for `coupling_update!` and `project!`, while `TensorBSplineAnsatz`
   residual evaluation uses precomputed sparse coupling matrices. The file stays above target until
@@ -283,29 +282,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - found: 2026-12-02; a limit of the chosen form: the change that brings in GeometricSolvers
   methods keeps both warnings and records the doubled one
 
-### K99 · A caller's `GeometricSolvers.Newton()` ends a run of the symbolic ansatz with `SINGULAR`.
-
-- location: `src/core/integrate.jl` (the `integrate` docstring)
-- evidence: the default linear solve of `GeometricSolvers.Newton()` is `LUFactorization()`, and a
-  `GeometricSolvers.Newton` that a caller names keeps its linear solve: the family cuts an
-  `SVDFactorization` that names no cut and changes no other method. The symbolic travelling wave
-  of `test/ansatz/symbolic.jl` (`travelling_problem(T)`, `travelling_ansatz(T)` from its exact
-  start `[1, 1, 2π]`, `WeakInitialAndBoundaryConditions()`, five steps) with
-  `solver = GeometricSolvers.Newton()` converges at steps 1 and 2 and fails at n=3: with
-  `SINGULAR after 74 iterations` in `Float64`, and with `NONFINITE` in `Float32` (Julia 1.13.5,
-  GeometricSolvers 0.1.10, GeometricIntegratorsBase 0.8.4). Under GeometricSolvers 0.1.4 and 0.1.5
-  (Julia 1.13.4, GeometricIntegratorsBase 0.7.4) the same run ended at `SINGULAR after 1
-  iterations` at n=1. From the zero-amplitude start `[0, 1, 2π]` the Jacobian columns of `p₂` and
-  `p₃` are exactly zero, and the caller's `Newton()` ends the run at n=1 with
-  `SINGULAR after 1 iterations` and `ReturnCode.InternalLinearSolveFailed`, with no trace and no
-  record, in `Float64` and in `Float32`; the testset "a step at SINGULAR ends the run before its
-  record" of `test/integration/step_outcome.jl` asserts it. On the family's default, `Newton` with
-  the SVD cut at `√eps(T)` and `DogLeg()`, the same start takes all five steps (Julia 1.13.5,
-  GeometricSolvers 0.1.10, GeometricIntegratorsBase 0.8.4).
-- kind: defect
-- found: PR #95; a limit of the chosen form: a caller's linear solve is kept, and only an
-  `SVDFactorization` with no cut of its own takes the family's cut
-
 ### K101 · A B-spline direct linear run allocates a fixed amount per run more than on SimpleSolvers' linear solver, because its first factorisation takes a new Jacobian from `jacobian_of`.
 
 - location: `src/core/slab_integrator.jl`
@@ -329,20 +305,25 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - found: 2026-12-04; a limit of the chosen form: the direct step's Jacobian comes from `jacobian_of`
   by the decision of the direct mode's port to GeometricSolvers
 
-### K104 · A Newton step at `BigFloat` on the default of the symbolic and the fixed-boundary slab throws, because GeometricSolvers' dense SVD takes only LAPACK element types.
+### K104 · A Newton step at `BigFloat` on the default of the fixed-boundary, the co-moving spline and the warped spline slab throws, because GeometricSolvers' dense SVD takes only LAPACK element types.
 
-- location: `src/ansatz/symbolic.jl`
-  `function default_solver(::SpaceTimeGalerkin{<:SymbolicAnsatz})`,
-  `src/couplings/fixed_boundary.jl`
-  `function default_solver(::SpaceTimeGalerkin{<:FixedBoundaryNetwork})`; GeometricSolvers' dense
+- location: `src/couplings/fixed_boundary.jl`
+  `function default_solver(::SpaceTimeGalerkin{<:FixedBoundaryNetwork})`,
+  `src/ansatz/comoving_spline.jl`
+  `function default_solver(::SpaceTimeGalerkin{<:CoMovingSplineAnsatz})`,
+  `src/ansatz/warped_spline.jl`
+  `function default_solver(::SpaceTimeGalerkin{<:WarpedSplineAnsatz})`; GeometricSolvers' dense
   SVD
 - evidence: on `Wave.problem(T = BigFloat, timestep = 0.05)` over one step, the default builds
-  for every family. A symbolic slab (`p[1] * sin(p[2] * x - p[3] * t)`, `start = [1, 1, 1]`,
-  `WeakInitialAndBoundaryConditions()`, `xstep = 0.25`) and a fixed-boundary slab
-  (`Sx = St = 4`, `ncells = 3`, `xstep = 0.05`, `f_reltol = big"1e-30"`) throw `MethodError: no
-  method matching factorize!!(::GeometricSolvers.DenseSVD{Matrix{BigFloat}, …}` at the first
-  step. The B-spline slab
-  (`degree = 2`, `ncells = (2, 4)`, `n = 3`, `x_boundary = Dirichlet()`,
+  for every family. A fixed-boundary slab (`Sx = St = 4`, `ncells = 3`, `xstep = 0.05`,
+  `f_reltol = big"1e-30"`) throws `MethodError: no method matching
+  factorize!!(::GeometricSolvers.DenseSVD{Matrix{BigFloat}, …}` at the first step. A co-moving
+  spline slab (`degree = 2`, `ncells = (1, 4)`) and a warped spline slab (`degree = (1, 3)`,
+  `ncells = (1, 4)`), each on `xspan = (0, 1)` with `CoefficientRestriction()` and
+  `xstep = 0.25`, build with `SVDFactorization{Nothing, BigFloat}` and throw the same
+  `MethodError` at the first step (Julia 1.13.5, GeometricSolvers 0.1.10,
+  GeometricIntegratorsBase 0.8.4). The B-spline
+  slab (`degree = 2`, `ncells = (2, 4)`, `n = 3`, `x_boundary = Dirichlet()`,
   `CoefficientRestriction()`, `xstep = 0.25`) and the box scheme converge on the default in one
   iteration, and on SimpleSolvers' `Newton()` in two (Julia 1.13.4, GeometricSolvers 0.1.5,
   GeometricIntegratorsBase 0.7.4, arm64 macOS).
@@ -364,22 +345,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   0.7.4).
 - kind: defect
 - found: 2026-12-05; a limit of the chosen form: the default keeps the stop of its options
-
-### K109 · The first `Float64` step of the registry's symbolic entry does not converge on the default solver.
-
-- location: `test/ansatz/symbolic.jl` `@testset "A5a the entry's parameters` (A5a)
-- evidence: A5a integrates the entry's `symbolic_problem` with `symbolic_method` at
-  `f_abstol = 0` and `f_reltol = symbolic_f_reltol(T)`, `1e-12` in `Float64`. On the default
-  GeometricSolvers `Newton` with `DogLeg()` the two `Float64` steps take 5 and 3 iterations and end
-  at `residual / r₀` of `1.46e-12` and `4.2e-13`, so `converged == [false, true]`; with
-  `solver = SimpleSolvers.Newton()` they take 6 and 3 iterations, at `9.8e-13` and `1.0e-13`, and
-  both converge. In `Float32` neither solver converges a step: `2.0e-4` and `1.4e-4` on the
-  default, `1.3e-4` and `7.9e-5` on SimpleSolvers' `Newton`, against `1e-6`. A5a records the
-  convergence and does not assert it (Julia 1.13.4, GeometricSolvers 0.1.4 and 0.1.5,
-  GeometricIntegratorsBase 0.7.4, SimpleSolvers 0.14.4).
-- kind: defect
-- found: 2026-12-05; a limit of the chosen form: the default takes `GeometricSolvers.DogLeg()`
-  at the stop of its options
 
 ### K111 · The oblique 3D3V Landau testset bounds the error of its hybrid run loosely and the error of its Halton run not at all.
 

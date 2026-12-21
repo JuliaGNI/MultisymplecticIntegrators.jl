@@ -6,7 +6,6 @@ using LinearAlgebra: BLAS
 using MultisymplecticIntegrators
 using Random
 using SimpleSplines
-using Symbolics
 using Test
 
 import GeometricEquations: problem
@@ -200,12 +199,12 @@ finite_states(x) = all(n -> all(isfinite, x[n]), eachindex(x))
     @testset "the lifting refuses the ansatz and the basis it cannot lift, $T" for T in (
         Float64,)
         problem = lifting_problem(T; steps = 1)
-        # a symbolic ansatz carries no field a coupling can place the data in
-        @variables τ ξ q[1:1]
-        symbolic = SymbolicAnsatz(q[1] * sin(ξ - τ), τ, ξ, q;
-            xspan = (zero(T), one(T)), start = [one(T)])
+        # an ansatz other than the tensor B-spline one, here a co-moving spline, is refused by the
+        # generic check of the coupling
+        comoving = CoMovingSplineAnsatz(
+            degree = 2, ncells = (1, 8), xspan = (zero(T), one(T)))
         err = try
-            GeometricIntegrator(problem, SpaceTimeGalerkin(symbolic, HardConstraintLifting()))
+            GeometricIntegrator(problem, SpaceTimeGalerkin(comoving, HardConstraintLifting()))
             nothing
         catch e
             e
@@ -506,8 +505,8 @@ finite_states(x) = all(n -> all(isfinite, x[n]), eachindex(x))
             ss = solutionstep(int, sol[0])
             reset!(ss, timesteps(sol)[1])
             M.slab_bottom!(c, c.coupling, td_prob, ansatz, current(ss))
-            θ = T[2 * rand(Xoshiro(20261221 + p + nt_cells)) - 1
-                  for _ in 1:length(nlsolution(c))]
+            rng = Xoshiro(20261221 + p + nt_cells)
+            θ = T[2 * rand(rng) - 1 for _ in 1:length(nlsolution(c))]
             b = zeros(T, length(θ))
             bc_calls[] = 0
             M.residual!(b, θ, nothing, parameters(td_prob), int)
@@ -516,6 +515,7 @@ finite_states(x) = all(n -> all(isfinite, x[n]), eachindex(x))
             @test all(isfinite, b)
             assert_no_upcast(b, T)
             assert_no_upcast(c.u, T)
+            # skipped where a run forces --check-bounds=yes
             if Base.JLOptions().check_bounds != 1
                 pr = parameters(td_prob)
                 res(y) = M.residual!(b, y, nothing, pr, int)
