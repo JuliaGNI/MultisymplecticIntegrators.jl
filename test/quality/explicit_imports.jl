@@ -39,19 +39,23 @@ const NON_PUBLIC_QUALIFIED = (
     :LinearMethod,              # GeometricSolvers
 )
 
-test_explicit_imports(
-    MultisymplecticIntegrators;
-    no_implicit_imports = false,  # package uses bare `using` for several dependencies
-    all_explicit_imports_are_public = (; ignore = NON_PUBLIC_IMPORTS),
-    all_qualified_accesses_are_public = (; ignore = NON_PUBLIC_QUALIFIED)
-)
-
-using CairoMakie
-
 const PLOTS_NON_PUBLIC_IMPORTS = (
     :Diagnostics,  # MultisymplecticIntegrators
     :wong_colors  # Makie
 )
+
+# `test_explicit_imports(MultisymplecticIntegrators)` walks any loaded extension too, so include
+# `PLOTS_NON_PUBLIC_IMPORTS` in case `CairoMakie` is already loaded in the same worker process.
+test_explicit_imports(
+    MultisymplecticIntegrators;
+    no_implicit_imports = false,  # package uses bare `using` for several dependencies
+    all_explicit_imports_are_public = (;
+        ignore = (NON_PUBLIC_IMPORTS..., PLOTS_NON_PUBLIC_IMPORTS...)
+    ),
+    all_qualified_accesses_are_public = (; ignore = NON_PUBLIC_QUALIFIED)
+)
+
+using CairoMakie
 
 const PLOTS_EXT = Base.get_extension(
     MultisymplecticIntegrators, :MultisymplecticIntegratorsPlots
