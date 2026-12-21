@@ -45,17 +45,21 @@ end
 function _composite_gauss_nodes_weights(basis::BSplineBasis{T}, nq::Integer) where {T}
     !(nq isa Bool) && nq ≥ 1 ||
         throw(ArgumentError("nq must be an integer ≥ 1, got $nq"))
-    ref_nodes, ref_weights = gauss_legendre(nq, T)
     bps = breakpoints(basis)
     nc = length(bps) - 1
-    q = nc * nq
+    max_nq = (typemax(Int) ÷ max(sizeof(T), 1)) ÷ max(nc, 1)
+    nq ≤ max_nq ||
+        throw(ArgumentError("nq is too large for $nc cells of $T, got $nq"))
+    nq_int = Int(nq)
+    q = Base.Checked.checked_mul(nc, nq_int)
+    ref_nodes, ref_weights = gauss_legendre(nq_int, T)
     node = Vector{T}(undef, q)
     weight = Vector{T}(undef, q)
     for cell in 1:nc
         a = bps[cell]
         Δ = bps[cell + 1] - a
-        for j in 1:nq
-            k = (cell - 1) * nq + j
+        for j in 1:nq_int
+            k = (cell - 1) * nq_int + j
             node[k] = a + Δ * ref_nodes[j]
             weight[k] = Δ * ref_weights[j]
         end
@@ -63,6 +67,8 @@ function _composite_gauss_nodes_weights(basis::BSplineBasis{T}, nq::Integer) whe
     return node, weight
 end
 
+# Direct composite Gauss–Legendre tabulation on a `BSplineBasis` with non-subnormal cell widths
+# (used for the normalised `[0, 1]` time basis without assembling a `SimpleSplines` mass matrix).
 function AxisTabulation(basis::BSplineBasis{T}, nq::Integer) where {T}
     node, weight = _composite_gauss_nodes_weights(basis, nq)
     q = length(node)

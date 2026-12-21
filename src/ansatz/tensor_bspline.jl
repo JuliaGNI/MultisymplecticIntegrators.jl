@@ -124,19 +124,23 @@ function TensorBSplineAnsatz(; degree, ncells = nothing, xspan = nothing,
         d, c, xsp, x_boundary, basis, quadrature, order[1])
 end
 
-function _parse_quadrature_order(n)
-    if n isa Bool
-        throw(ArgumentError("n must be an integer or a 2-tuple of integers ≥ 1, got $n"))
-    elseif n isa Integer
-        order = (Int(n), Int(n))
-    elseif n isa Tuple && length(n) == 2 &&
-           all(x -> x isa Integer && !(x isa Bool), n)
-        order = (Int(n[1]), Int(n[2]))
-    else
+function _parse_quadrature_axis(x, n)
+    if x isa Bool || !(x isa Integer)
         throw(ArgumentError("n must be an integer or a 2-tuple of integers ≥ 1, got $n"))
     end
-    all(>=(1), order) || throw(ArgumentError("n must be ≥ 1, got $order"))
-    return order
+    x ≥ 1 || throw(ArgumentError("n must be ≥ 1, got $n"))
+    x ≤ typemax(Int) || throw(ArgumentError("n must fit in Int, got $n"))
+    return Int(x)
+end
+
+function _parse_quadrature_order(n)
+    if n isa Tuple
+        length(n) == 2 ||
+            throw(ArgumentError("n must be an integer or a 2-tuple of integers ≥ 1, got $n"))
+        return (_parse_quadrature_axis(n[1], n), _parse_quadrature_axis(n[2], n))
+    end
+    v = _parse_quadrature_axis(n, n)
+    return (v, v)
 end
 
 # A basis of degree 0 is piecewise constant, and the slab core takes the space gradient `∂ₓu` from

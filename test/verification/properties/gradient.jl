@@ -60,14 +60,15 @@ end
     rng = Xoshiro(SEED + 101)
     # Pick general nonlinear entries (D = 1 and D = 2, non-dyadic spans, time-dependent side data)
     sample_entries = (entries[21], entries[22])
-    @testset "entry $k, p = $p, $(nameof(typeof(coupling)))" for (k, entry) in enumerate(
+    @testset "entry $k, p = $p, nt_cells = $nt_cells, $(nameof(typeof(coupling)))" for (k, entry) in enumerate(
             sample_entries),
         p in (1, 2),
+        nt_cells in (1, 2),
         coupling in COUPLINGS
         xb = coupling isa CoefficientRestriction ? entry.x_boundary :
              coupling isa WeakInitialCondition ? Dirichlet() : Free()
         # Construct with default n = nothing so interior time rule uses n_t = p
-        a = TensorBSplineAnsatz(degree = p, ncells = (1, 5),
+        a = TensorBSplineAnsatz(degree = p, ncells = (nt_cells, 5),
             xspan = xspan(entry.problem), x_boundary = xb)
         method = SpaceTimeGalerkin(a, coupling)
         int = GeometricIntegrator(entry.problem, method)
@@ -77,8 +78,8 @@ end
         next_slab!(slab, 1)
 
         oracle = ActionOracle(entry.problem, method)
-        @test length(oracle.t̂) == p
-        @test length(oracle.t̂_b) == p + 1
+        @test length(oracle.t̂) == nt_cells * p
+        @test length(oracle.t̂_b) == nt_cells * (p + 1)
         c = cache(int)
         params = parameters(entry.problem)
         N = length(c.x)

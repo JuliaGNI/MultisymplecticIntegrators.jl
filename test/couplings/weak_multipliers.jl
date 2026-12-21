@@ -2,6 +2,7 @@ using ForwardDiff
 using GeometricBase
 using GeometricIntegratorsBase
 using GeometricSolutions
+import GeometricSolvers
 using JET
 using LinearAlgebra: rank, svdvals
 using MultisymplecticIntegrators
@@ -1478,36 +1479,38 @@ end
                           T(bcs.right.u[1]) rtol = 8 * eps(T)
                 end
 
-                # edge_flux! populates all qt_full entries of traces.t_load at t_bnd.node
+                # edge_flux! populates all qt_full entries of traces.t_load at t_bnd.node on both edges
                 rng = Xoshiro(20261220 + p)
                 c.ansatz.coeffs .= T.(2 .* rand(rng, size(c.ansatz.coeffs)...) .- 1)
                 nx = M.nspace_functions(a)
                 nt = M.ntime_functions(a)
                 M.end_coefficients!(c.coupling, c.ansatz.coeffs, nx, nt, 1)
                 M.end_slopes!(c.coupling, c.ansatz.coeffs, nx, nt, 1)
-                fill!(c.coupling.traces.t_load, T(NaN))
-                M.edge_flux!(c.coupling, c, prob, 1, h)
-                @test all(isfinite, c.coupling.traces.t_load)
-                @test size(c.coupling.traces.t_load, 1) == qt_full
-                # Verify last row (index qt_full > qt_int) matches direct evaluation at t_bnd.node[qt_full]
                 xb_s = M.space_basis(a)
                 tb_s = M.time_basis(a)
                 t_last = t_bnd.node[qt_full]
-                x_left = xspan(prob)[1]
-                u_l = zero(T)
-                v_l = zero(T)
-                w_l = zero(T)
-                for ai in 1:nt, j in 1:nx
+                for (edge, x_end) in ((1, xspan(prob)[1]), (2, xspan(prob)[2]))
+                    fill!(c.coupling.traces.t_load, T(NaN))
+                    M.edge_flux!(c.coupling, c, prob, edge, h)
+                    @test all(isfinite, c.coupling.traces.t_load)
+                    @test size(c.coupling.traces.t_load, 1) == qt_full
+                    # Verify last row (index qt_full > qt_int) matches direct evaluation at t_bnd.node[qt_full]
+                    u_e = zero(T)
+                    v_e = zero(T)
+                    w_e = zero(T)
+                    for ai in 1:nt, j in 1:nx
 
-                    cij = c.ansatz.coeffs[ai, j, 1]
-                    u_l += cij * evaluate(tb_s, ai, t_last) * evaluate(xb_s, j, x_left)
-                    v_l += cij * evaluate(tb_s, ai, t_last, 1) * evaluate(xb_s, j, x_left) /
-                           h
-                    w_l += cij * evaluate(tb_s, ai, t_last) * evaluate(xb_s, j, x_left, 1)
+                        cij = c.ansatz.coeffs[ai, j, 1]
+                        u_e += cij * evaluate(tb_s, ai, t_last) * evaluate(xb_s, j, x_end)
+                        v_e += cij * evaluate(tb_s, ai, t_last, 1) *
+                               evaluate(xb_s, j, x_end) / h
+                        w_e += cij * evaluate(tb_s, ai, t_last) *
+                               evaluate(xb_s, j, x_end, 1)
+                    end
+                    dw_ref = M.derivative_w(prob.density, u_e, v_e, w_e, parameters(prob))
+                    @test abs(c.coupling.traces.t_load[qt_full, 1] - dw_ref) ≤
+                          16 * eps(T) * max(one(T), abs(dw_ref))
                 end
-                dw_ref = M.derivative_w(prob.density, u_l, v_l, w_l, parameters(prob))
-                @test abs(c.coupling.traces.t_load[qt_full, 1] - dw_ref) ≤
-                      16 * eps(T) * max(one(T), abs(dw_ref))
 
                 # slab_sparsity_pattern succeeds and covers every nonzero of dense Jacobian
                 P = M.slab_sparsity_pattern(m, int.caches)
@@ -1524,16 +1527,22 @@ end
                 @test eltype(J_dense) === T
                 @test all(j -> all(i -> iszero(J_dense[i, j]) || P[i, j], 1:n_unk), 1:n_unk)
 
-                # Integration converges without upcast, and sparse Newton matches dense Jacobian
+                # Integration converges without upcast, and solver Jacobian matches dense Jacobian at x_probe
                 res = integrate(int)
                 @test all(res.stats.converged)
                 assert_no_upcast(res.solution.u, T)
-                if label == "Wave"
-                    # Linear problem: sparse solver Jacobian equals dense Jacobian at any x
-                    J_sparse = Matrix(GeometricIntegratorsBase.solver(int).state.J)
-                    @test maximum(abs, J_sparse .- J_dense) ≤
-                          16 * eps(T) * max(one(T), maximum(abs, J_dense))
-                else
+                s = GeometricIntegratorsBase.solver(int)
+                J_solver = Matrix(GeometricSolvers.jacobian!!(
+                    copy(s.state.J), s.state.jacprep, s.prob, x_probe, s.p))
+                J_dense_post = ForwardDiff.jacobian(
+                    z -> begin
+                        out = similar(z)
+                        M.residual!(out, z, nothing, parameters(prob), int)
+                        out
+                    end, x_probe)
+                @test maximum(abs, J_solver .- J_dense_post) ≤
+                      16 * eps(T) * max(one(T), maximum(abs, J_dense_post))
+                if label == "SineGordon"
                     # SineGordon inhomogeneous side data: solution matches exact kink
                     grid = collect(xgrid(prob))
                     exact = [SineGordon.solution_u(T(0.1), xi, prob.params) for xi in grid]

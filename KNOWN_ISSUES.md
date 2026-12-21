@@ -1155,3 +1155,48 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   integration loop. The assertion holds at a cap of one iteration in every run so far.
 - kind: found late
 - found: 2026-12-19
+
+### K202 · `_coordinate_type` promotes a `Bool` bound of `xspan` to `Float64`.
+
+- location: `src/ansatz/tensor_bspline.jl` `function _coordinate_type(xspan)`
+- evidence: `_coordinate_type((true, 2))` returns `Float64` instead of throwing an
+  `ArgumentError`, because `float(promote_type(Bool, Int))` yields `Float64` and no guard refuses
+  `Bool` bounds (Julia 1.13.5, pre-existing on `33a0291`). Refusing `any(x -> x isa Bool, xspan)`
+  closes it.
+- kind: found late
+- found: 2026-12-21, the critic (pre-existing)
+
+### K203 · `AxisTabulation` produces non-finite `value` and `slope` on subnormal-width spans.
+
+- location: `src/core/weak_form.jl`
+  `function AxisTabulation(axis::SplineQuadrature{T}) where {T}`,
+  `function AxisTabulation(basis::BSplineBasis{T}, nq::Integer) where {T}`
+- evidence: on a 4-cell degree-2 `BSplineBasis` over the subnormal-width span `(0.0, 4.94e-322)`
+  in `Float64` (cell width `1.24e-322`), both `AxisTabulation(basis, 2)` and
+  `AxisTabulation(SplineQuadrature(basis; nq = 3))` return non-finite entries in `value` and
+  `slope` (`all(isfinite, value) == false`, `all(isfinite, slope) == false`; same on
+  `(0f0, 1.4f-43)` in `Float32`, Julia 1.13.5). `TensorBSplineAnsatz` only calls
+  `AxisTabulation(basis, nq)` on the normalised `[0, 1]` time basis. Refusing subnormal cell
+  widths at entry closes it.
+- kind: found late
+- found: 2026-12-21, the critic
+
+### K204 · `scripts/nonvlasov_benchmark.jl` still cites the closed known issue for the old B-spline CFL bound in its `"wave-k62-gauss2-w1"` benchmark entry.
+
+- location: `scripts/nonvlasov_benchmark.jl` `add!("wave-k62-gauss2-w1"`
+- evidence: the entry stem, label, and leading comment describe the legacy `n = (3, 3)` large-CFL
+  run by citing the removed `KNOWN_ISSUES.md` entry for the old `c·h/Δx ≤ 1` bound. Updating the
+  comment and label in `scripts/nonvlasov_benchmark.jl` closes it.
+- kind: docs
+- found: 2026-12-21, the critic
+
+### K205 · `uniform` in `test/helpers/problem_generator.jl` draws typed random numbers `rand(rng, T)`.
+
+- location: `test/helpers/problem_generator.jl`
+  `function uniform(rng::AbstractRNG, ::Type{T}, lo, hi) where {T}`
+- evidence: `uniform` computes `T(lo) + (T(hi) - T(lo)) * rand(rng, T)`, so `Float32` and
+  `Float64` problem-generator runs take different random streams rather than rounding one untyped
+  `rand(rng)` draw to `T` (pre-existing on `33a0291`). Replacing `rand(rng, T)` with
+  `T(rand(rng))` closes it.
+- kind: defect
+- found: 2026-12-21, the critic (pre-existing)

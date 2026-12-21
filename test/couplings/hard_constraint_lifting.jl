@@ -468,7 +468,7 @@ finite_states(x) = all(n -> all(isfinite, x[n]), eachindex(x))
 
     @testset "HardConstraintLifting with default reduced time rule, $T" for T in (
         Float64, Float32)
-        allocations(f::F, a...) where {F} = (f(a...); @allocated f(a...))
+        allocs(f::F, v::V) where {F, V} = (f(v); @allocated f(v))
         xa, xb = zero(T), one(T)
         h = T(0.05)
         bc_calls = Ref(0)
@@ -517,8 +517,10 @@ finite_states(x) = all(n -> all(isfinite, x[n]), eachindex(x))
             assert_no_upcast(b, T)
             assert_no_upcast(c.u, T)
             if Base.JLOptions().check_bounds != 1
-                @test allocations(collect, θ) > 0
-                @test allocations(M.residual!, b, θ, nothing, parameters(td_prob), int) == 0
+                pr = parameters(td_prob)
+                res(y) = M.residual!(b, y, nothing, pr, int)
+                @test allocs(collect, θ) > 0
+                @test allocs(res, θ) == 0
             end
         end
     end

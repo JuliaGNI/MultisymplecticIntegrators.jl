@@ -25,6 +25,16 @@ struct FixtureFit <: SlabFitMethod end
 
 M.default_fit(::NonlinearFixtureAnsatz) = FixtureFit()
 
+struct ZeroBasedArray3{T} <: AbstractArray{T, 3}
+    data::Array{T, 3}
+end
+Base.size(a::ZeroBasedArray3) = size(a.data)
+Base.axes(a::ZeroBasedArray3) = map(n -> 0:(n - 1), size(a.data))
+Base.getindex(a::ZeroBasedArray3, i::Int, j::Int, k::Int) = a.data[i + 1, j + 1, k + 1]
+function Base.setindex!(a::ZeroBasedArray3, v, i::Int, j::Int, k::Int)
+    return (a.data[i + 1, j + 1, k + 1] = v)
+end
+
 """The allocations of one extrapolation of the previous slab, after one warm-up call."""
 function extrapolation_allocations(sample, c, ansatz, problem)
     M.evaluate!(sample, PreviousSlab(), c, ansatz, problem, nothing)
@@ -316,6 +326,7 @@ end
                 FitTo(TargetFunction((t, x, pr) -> Wave.solution_u(t, x, pr));
                     method = Projection()))
             sols = Vector{Vector{T}}()
+            init_res = Vector{Vector{T}}()
             for opt in options
                 int = GeometricIntegrator(
                     problem, SpaceTimeGalerkin(ansatz, CoefficientRestriction();
@@ -325,13 +336,18 @@ end
                 @test datatype(result.solution) === T
                 assert_no_upcast(result.solution.u, T)
                 push!(sols, collect(result.solution.u[end]))
+                push!(init_res, copy(cache(int).initial_residuals))
             end
             for sol in sols[2:end]
                 @test maximum(abs, sol .- sols[1]) ≤
                       T(100) * newton_tolerance(T, SOLVER_OPTIONS)
             end
+            # ExactSolution and TargetFunction must start strictly below Continuation at every step
+            for r_exact in init_res[4:5]
+                @test all(r_exact .< init_res[1])
+            end
 
-            # evaluate!(sample, PreviousSlab(), ...) works allocation-free for both interior and full-rank sizes
+            # evaluate!(sample, target, ...) fills every row at both interior and full-rank sizes
             c = cache(GeometricIntegrator(problem,
                 SpaceTimeGalerkin(ansatz, CoefficientRestriction();
                     initial_guess = FitTo(PreviousSlab()))))
@@ -339,27 +355,104 @@ end
                 T.(range(-1, 1; length = length(c.ansatz.coeffs))),
                 size(c.ansatz.coeffs))
             c.steps = 1
-            qx = M.nquadrature(c.ansatz.tabulation.space)
-            qt_int = M.nquadrature(c.ansatz.tabulation.time)
-            qt_full = M.nquadrature(M.boundary_time_tabulation(c.ansatz))
+            x_tab = c.ansatz.tabulation.space
+            t_int = c.ansatz.tabulation.time
+            t_bnd = M.boundary_time_tabulation(c.ansatz)
+            qx = M.nquadrature(x_tab)
+            qt_int = M.nquadrature(t_int)
+            qt_full = M.nquadrature(t_bnd)
             @test qt_int == nt_cells * p
             @test qt_full == nt_cells * (p + 1)
-            for qt_sz in (qt_int, qt_full)
-                sample = fill(T(NaN), qt_sz, qx, 1)
-                M.evaluate!(sample, PreviousSlab(), c, ansatz, problem, nothing)
-                @test all(isfinite, sample) && any(!iszero, sample)
-                assert_no_upcast(sample, T)
+
+            sol_state = (t = T(0.1),)
+            t0 = M.slab_start(problem, sol_state)
+            h = GeometricBase.timestep(problem)
+            pr = parameters(problem)
+            tf_target = TargetFunction((t, x, params) -> Wave.solution_u(t, x, params))
+            nt = M.ntime_functions(ansatz)
+            top = c.ansatz.top_derivatives
+            for (qt_sz, t_tab) in ((qt_int, t_int), (qt_full, t_bnd))
+                # ExactSolution and TargetFunction fill every entry at t_tab.node
+                expected_u = Array{T, 3}(undef, qt_sz, qx, 1)
+                for q in 1:qt_sz, r in 1:qx
+
+                    expected_u[q, r, 1] = T(Wave.solution_u(
+                        t0 + h * t_tab.node[q], x_tab.node[r], pr))
+                end
+                scale_u = max(one(T), maximum(abs, expected_u))
+                for target in (ExactSolution(), tf_target)
+                    sample = fill(T(NaN), qt_sz, qx, 1)
+                    M.evaluate!(sample, target, c, ansatz, problem, sol_state)
+                    @test all(isfinite, sample)
+                    assert_no_upcast(sample, T)
+                    @test maximum(abs, sample .- expected_u) ≤ 8 * eps(T) * scale_u
+                end
+
+                # PreviousSlab matches direct Taylor expansion and stays allocation-free
+                sample_ps = fill(T(NaN), qt_sz, qx, 1)
+                M.evaluate!(sample_ps, PreviousSlab(), c, ansatz, problem, nothing)
+                @test all(isfinite, sample_ps)
+                assert_no_upcast(sample_ps, T)
+                expected_ps = zeros(T, qt_sz, qx, 1)
+                for q in 1:qt_sz, r in 1:qx
+
+                    δ = t_tab.node[q]
+                    val = zero(T)
+                    for l in axes(x_tab.index, 2)
+                        j = x_tab.index[r, l]
+                        j == 0 && continue
+                        poly = zero(T)
+                        for k in 0:p
+                            dk = sum(c.ansatz.coeffs[a, j, 1] * top[a, k + 1] for a in 1:nt)
+                            poly += dk * δ^k / T(factorial(k))
+                        end
+                        val += poly * x_tab.value[r, l]
+                    end
+                    expected_ps[q, r, 1] = val
+                end
+                scale_ps = max(one(T), maximum(abs, expected_ps))
+                @test maximum(abs, sample_ps .- expected_ps) ≤ 8 * eps(T) * scale_ps
                 if Base.JLOptions().check_bounds != 1
-                    @test extrapolation_allocations(sample, c, ansatz, problem) ≤ 64
+                    @test extrapolation_allocations(sample_ps, c, ansatz, problem) ≤ 64
                 end
             end
-            # Wrong row, column, or component count throws DimensionMismatch
+
+            # Wrong row, column, or component count throws DimensionMismatch without mutating state
+            fill!(c.ansatz.top_expansion, T(-99))
+            saved_te = copy(c.ansatz.top_expansion)
             @test_throws r"^DimensionMismatch: sample has \d+ time rows" M.evaluate!(
                 zeros(T, qt_full + 1, qx, 1), PreviousSlab(), c, ansatz, problem, nothing)
+            @test c.ansatz.top_expansion == saved_te
             @test_throws r"^DimensionMismatch: sample has \d+ space columns" M.evaluate!(
                 zeros(T, qt_full, qx + 1, 1), PreviousSlab(), c, ansatz, problem, nothing)
+            @test c.ansatz.top_expansion == saved_te
             @test_throws r"^DimensionMismatch: sample has \d+ components" M.evaluate!(
                 zeros(T, qt_full, qx, 2), PreviousSlab(), c, ansatz, problem, nothing)
+            @test c.ansatz.top_expansion == saved_te
+            zb_ps = ZeroBasedArray3(fill(T(-7), qt_full, qx, 1))
+            @test_throws r"^ArgumentError: offset arrays are not supported" M.evaluate!(
+                zb_ps, PreviousSlab(), c, ansatz, problem, nothing)
+            @test c.ansatz.top_expansion == saved_te
+            @test all(==(T(-7)), zb_ps.data)
+
+            for target in (ExactSolution(), tf_target)
+                bad_t = fill(T(-7), qt_full + 1, qx, 1)
+                @test_throws r"^DimensionMismatch: sample has \d+ time rows" M.evaluate!(
+                    bad_t, target, c, ansatz, problem, sol_state)
+                @test all(==(T(-7)), bad_t)
+                bad_x = fill(T(-7), qt_full, qx + 1, 1)
+                @test_throws r"^DimensionMismatch: sample has size" M.evaluate!(
+                    bad_x, target, c, ansatz, problem, sol_state)
+                @test all(==(T(-7)), bad_x)
+                bad_d = fill(T(-7), qt_full, qx, 2)
+                @test_throws r"^DimensionMismatch: sample has size" M.evaluate!(
+                    bad_d, target, c, ansatz, problem, sol_state)
+                @test all(==(T(-7)), bad_d)
+                zb_t = ZeroBasedArray3(fill(T(-7), qt_full, qx, 1))
+                @test_throws r"^ArgumentError: offset arrays are not supported" M.evaluate!(
+                    zb_t, target, c, ansatz, problem, sol_state)
+                @test all(==(T(-7)), zb_t.data)
+            end
         end
     end
 end

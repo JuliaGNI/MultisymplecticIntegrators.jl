@@ -723,10 +723,13 @@ end
                 @test M.time_quadrature_order(a_sc) == 3
 
                 for span in ((zero(T), T(1e8)), (zero(T), T(1e-8)), (-T(0.3), T(1.7)))
-                    a_ext = TensorBSplineAnsatz(degree = 2, ncells = (1, 4), xspan = span)
-                    tb_ext = M.AxisTabulation(M.time_basis(a_ext), 2)
-                    @test eltype(tb_ext.node) === T
-                    @test all(isfinite, tb_ext.value) && all(isfinite, tb_ext.slope)
+                    a_ext = TensorBSplineAnsatz(
+                        degree = 2, ncells = (1, 4), xspan = span, x_boundary = Free())
+                    sb_ext = M.AxisTabulation(M.space_basis(a_ext), 2)
+                    @test eltype(sb_ext.node) === T
+                    @test all(isfinite, sb_ext.value) && all(isfinite, sb_ext.slope)
+                    @test minimum(sb_ext.node) > span[1] && maximum(sb_ext.node) < span[2]
+                    @test isapprox(sum(sb_ext.weight), span[2] - span[1]; rtol = 8 * eps(T))
                 end
 
                 # CoMovingSplineAnsatz and WarpedSplineAnsatz keep p + 1 time quadrature
@@ -742,23 +745,49 @@ end
         end
 
         @testset "invalid n edges are refused cleanly, $T" for T in (Float64, Float32)
-            bad_n = (0, -1, (0, 2), (1, 0), (-1, 2), (2, -1), true, false,
-                (true, 2), (2, false), (true, 3), (2, true), 1.5, (1.5, 2), (1.0, 2),
-                :bad, (:a, :b), (1,), (1, 2, 3), ())
-            for p_deg in (1, 2), val in bad_n
-
-                @test_throws r"^ArgumentError: n\b" TensorBSplineAnsatz(
-                    degree = p_deg, ncells = (1, 4), xspan = (zero(T), one(T)), n = val)
+            bad_type_n = (true, false, (true, 2), (2, false), (true, 3), (2, true),
+                1.5, (1.5, 2), (1.0, 2), :bad, (:a, :b), (1,), (1, 2, 3), ())
+            bad_low_n = (0, -1, (0, 2), (1, 0), (-1, 2), (2, -1),
+                -Int128(10)^20, -BigInt(10)^30, (2, -BigInt(10)^30))
+            bad_high_n = (Int128(10)^20, Int128(10)^30, typemax(UInt64), BigInt(2)^100,
+                BigInt(-10)^30, (BigInt(2)^100, 2), (2, typemax(UInt64)),
+                (Int128(10)^30, 2))
+            for p_deg in (1, 2)
+                for val in bad_type_n
+                    @test_throws r"^ArgumentError: n must be an integer or a 2-tuple" TensorBSplineAnsatz(
+                        degree = p_deg, ncells = (1, 4), xspan = (zero(T), one(T)),
+                        n = val)
+                end
+                for val in bad_low_n
+                    @test_throws r"^ArgumentError: n must be ≥ 1" TensorBSplineAnsatz(
+                        degree = p_deg, ncells = (1, 4), xspan = (zero(T), one(T)),
+                        n = val)
+                end
+                for val in bad_high_n
+                    @test_throws r"^ArgumentError: n must fit in Int" TensorBSplineAnsatz(
+                        degree = p_deg, ncells = (1, 4), xspan = (zero(T), one(T)),
+                        n = val)
+                end
             end
             # Singular space mass matrix still throws ArgumentError from SimpleSplines
             @test_throws r"^ArgumentError: (?!n\b)" TensorBSplineAnsatz(
                 degree = (1, 2), ncells = (1, 1), xspan = (zero(T), one(T)),
                 x_boundary = Free(), n = (2, 1))
-            # Direct AxisTabulation refuses invalid nq
+            # Direct AxisTabulation refuses invalid or overflowing nq
             tb = M.time_basis(TensorBSplineAnsatz(
                 degree = 2, ncells = (1, 4), xspan = (zero(T), one(T))))
-            @test_throws r"^ArgumentError: nq\b" M.AxisTabulation(tb, 0)
-            @test_throws r"^ArgumentError: nq\b" M.AxisTabulation(tb, true)
+            @test_throws r"^ArgumentError: nq must be an integer ≥ 1" M.AxisTabulation(
+                tb, 0)
+            @test_throws r"^ArgumentError: nq must be an integer ≥ 1" M.AxisTabulation(
+                tb, true)
+            for big_nq in (typemax(Int), Int128(10)^20, BigInt(10)^30)
+                @test_throws r"^ArgumentError: nq is too large" M.AxisTabulation(
+                    tb, big_nq)
+            end
+            tb2 = M.time_basis(TensorBSplineAnsatz(
+                degree = 2, ncells = (2, 4), xspan = (zero(T), one(T))))
+            @test_throws r"^ArgumentError: nq is too large" M.AxisTabulation(
+                tb2, typemax(Int) ÷ sizeof(T))
         end
     end
 end

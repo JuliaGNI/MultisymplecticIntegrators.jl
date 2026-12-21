@@ -199,9 +199,17 @@ function evaluate!(sample::AbstractArray{ST, 3}, ::PreviousSlab,
     if c.steps == 0
         return evaluate!(sample, InitialCondition(), c, ansatz, problem, sol)
     end
+    Base.require_one_based_indexing(sample)
+    D = components(problem)
+    t = _sample_time_tabulation(c.ansatz, sample)
+    x = c.ansatz.tabulation.space
+    qt, qx = nquadrature(t), nquadrature(x)
+    size(sample, 2) == qx || throw(DimensionMismatch(
+        "sample has $(size(sample, 2)) space columns, expected $qx"))
+    size(sample, 3) == D || throw(DimensionMismatch(
+        "sample has $(size(sample, 3)) components, expected $D"))
     nt = ntime_functions(ansatz)
     nx = nspace_functions(ansatz)
-    D = components(problem)
     order = degree(time_basis(ansatz))
     coeffs = c.ansatz.coeffs
     top = c.ansatz.top_derivatives
@@ -214,13 +222,6 @@ function evaluate!(sample::AbstractArray{ST, 3}, ::PreviousSlab,
         end
         deriv[j, d, k + 1] = coefficient
     end
-    t = _sample_time_tabulation(c.ansatz, sample)
-    x = c.ansatz.tabulation.space
-    qt, qx = nquadrature(t), nquadrature(x)
-    size(sample, 2) == qx || throw(DimensionMismatch(
-        "sample has $(size(sample, 2)) space columns, expected $qx"))
-    size(sample, 3) == D || throw(DimensionMismatch(
-        "sample has $(size(sample, 3)) components, expected $D"))
     # Nested Horner evaluation of Σ_{k=0}^{order} (S_k(r, d) / k!) δ_q^k via
     # y_k = S_k + y_{k+1} * (δ_q / (k + 1)), hoisting S_k(r, d) out of the time loop.
     for k in order:-1:0
@@ -264,13 +265,17 @@ end
 function target_values!(sample::AbstractArray{ST, 3}, f, t::AxisTabulation,
         x::AxisTabulation, ansatz::TensorBSplineAnsatz,
         problem::LagrangianPDEProblem, sol) where {ST}
+    Base.require_one_based_indexing(sample)
+    qt, qx, D = nquadrature(t), nquadrature(x), components(problem)
+    size(sample) == (qt, qx, D) || throw(DimensionMismatch(
+        "sample has size $(size(sample)), expected ($qt, $qx, $D)"))
     t0 = slab_start(problem, sol)
     h = timestep(problem)
-    for q in 1:nquadrature(t), r in 1:nquadrature(x)
+    for q in 1:qt, r in 1:qx
 
         time = t0 + h * t.node[q]
         value = f(time, x.node[r], parameters(problem))
-        for d in axes(sample, 3)
+        for d in 1:D
             sample[q, r, d] = convert(ST, value isa Number ? value : value[d])
         end
     end
