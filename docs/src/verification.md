@@ -42,11 +42,11 @@ B-spline self-difference ladder, `h = 0.1` at `nx = 20`, is at `c·h/Δx = 1`, a
 
 ## The families with no table
 
-Two families have no convergence table: the symbolic family, [`SymbolicAnsatz`](@ref), and the
-fixed-boundary network, [`FixedBoundaryNetwork`](@ref). Their accuracy is set by the network or by
-the expression, not by the time step `h` and the space step `Δx`, so a table of orders in `h` and
-`Δx` would not measure it. Their tests check the implementation instead: the residual against the
-gradient of an independent discrete action, the Jacobian against central differences, and an
+Only the B-spline family and the box scheme have a convergence table; every other family has
+none. One of them is the fixed-boundary network, [`FixedBoundaryNetwork`](@ref). Its accuracy is
+set by the network, not by the time step `h` and the space step `Δx`, so a table of orders in `h`
+and `Δx` would not measure it. Its tests check the implementation instead: the residual against
+the gradient of an independent discrete action, the Jacobian against central differences, and an
 affine control.
 
 ## The scans and the benchmark matrix

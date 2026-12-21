@@ -313,10 +313,9 @@ dead branch.
 
 A row's `method` is its branch, its `resolution` its time step, and its `parameters` the bubble's
 form, the solve, the two networks' widths, the `steps` it integrates — the time step's ladder up to
-`t = 0.2`, the final time of every other family's rows of `Wave` and `SineGordon` but the symbolic
-family's, so that the rows of one problem compare errors at one time — and the name of its element
-type. Its `solver` is the solver method of its branch, which the matrix's runner hands to the
-integrator.
+`t = 0.2`, the final time of every other family's rows of `Wave` and `SineGordon`, so that the rows
+of one problem compare errors at one time — and the name of its element type. Its `solver` is the
+solver method of its branch, which the matrix's runner hands to the integrator.
 """
 const FIXED_BOUNDARY_MATRIX = vec([fixed_boundary_row(held, timestep, branch)
                                    for held in FIXED_BOUNDARY_PROBLEMS,
