@@ -80,9 +80,10 @@ The relative energy deviation of a fixed-boundary run: at the top of each slab,
 `Σ_r w_r E(u, u_t, u_x)` on the space rule of the network's basis, with `E = v ∂L/∂v − L` the
 [`energy_density`](@ref) of the problem's own density, relative to the first stored step. It reads
 the trace, whose `u_t` is the field's own derivative in time at the top of the slab; that velocity
-differs from the discrete Legendre velocity `Σ_j (p_{n+1,j} / c_kin) Φ_j + ∂_t ℓ` of the momentum
-the step hands on by the time discretisation, so this energy drifts by more than the discrete
-energy of `(q, p)`.
+differs from the discrete Legendre velocity of the momentum the step hands on by the time
+discretisation — for a density with diagonal quadratic kinetic term and `c_kin,d ≠ 0`,
+`Σ_j (p_{n+1,j,d} / c_kin,d) Φ_j + (I − Φ Φᵀ W) ∂_t ℓ_d` in component `d` — so this energy drifts
+by more than the discrete energy of `(q, p)`.
 """
 function energy_error(problem::LagrangianPDEProblem, ansatz::FixedBoundaryNetwork, traces)
     return quadrature_energy_error(problem, ansatz.weights, traces, ansatz.nodes)

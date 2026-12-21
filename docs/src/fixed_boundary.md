@@ -75,9 +75,10 @@ initial or boundary datum that is not finite is refused before the first solve.
 ## Energy
 
 [`energy_error`](@ref) of the network reads the trace at the top of each slab, whose velocity is
-the field's own `∂_t u` at `τ = 1`. That velocity differs from the discrete Legendre velocity
-`Σ_j (p_{n+1,j} / c_kin) Φ_j + ∂_t ℓ` of the momentum handed on by the time discretisation, so the
-diagnostic drifts by more than the discrete energy of `(q, p)`.
+the field's own `∂_t u` at `τ = 1`. That velocity differs from the discrete Legendre velocity of
+the momentum handed on by the time discretisation — for a density with diagonal quadratic kinetic
+term and `c_kin,d ≠ 0`, `Σ_j (p_{n+1,j,d} / c_kin,d) Φ_j + (I − Φ Φᵀ W) ∂_t ℓ_d` in component `d` —
+so the diagnostic drifts by more than the discrete energy of `(q, p)`.
 
 ## The controls
 
