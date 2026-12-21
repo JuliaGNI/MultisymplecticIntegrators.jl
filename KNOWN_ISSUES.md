@@ -99,16 +99,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: missing test
 - found: #72
 
-### K76 · `test/ansatz/tensor_bspline.jl` reaches the 60 s that a `core` file may take.
-
-- location: `test/ansatz/tensor_bspline.jl`
-- evidence: two cold runs of `run-tests.jl <repository> core` on Julia 1.13.4, 13 files, all pass:
-  196 s at load 6.25 and 188 s at load 7.39. The file took 61.1 s in the first run and less than
-  60 s in the second. It is a `core` file at `3cef8d8` too. Whether it is above the limit at the
-  machine's usual load is open.
-- kind: not verified
-- found: 2026-11-21
-
 ### K77 · The hard-constraint lifting on a Dirichlet B-spline ansatz does not converge on `Wave`: its slab Jacobian is singular to round-off.
 
 - location: `src/couplings/hard_constraint_lifting.jl`
@@ -989,9 +979,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: missing test
 - found: #153
 
-### K200 · The allocation bound of the periodic guess in `test/ansatz/nested_symbolic.jl` fails on Windows.
+### K200 · The allocation bound of the periodic guess in `test/ansatz/nested_symbolic_derivatives.jl` fails on Windows.
 
-- location: `test/ansatz/nested_symbolic.jl` `@test guess_alloc(x_g, nothing, ps_g, int_g) ≤`
+- location: `test/ansatz/nested_symbolic_derivatives.jl` `@test guess_alloc(x_g, nothing, ps_g, int_g) ≤`
 - evidence: the test asserts that the guess allocates at most 32 bytes more than one residual
   evaluation, `guess_alloc(…) ≤ res_alloc(…) + 32`. The job "Julia 1 - windows-latest" failed
   this assertion as `15781 ≤ 15765` in CI run 50333362029 on `main` and in CI run 50523547387 on a

@@ -1715,7 +1715,18 @@ keeping.
   with owner-annotated `ignore` lists and to cover `MultisymplecticIntegratorsPlots`.**
   `test_explicit_imports` now checks both `MultisymplecticIntegrators` and its `Makie` extension
   (loaded via `CairoMakie`) with both public-access checks enabled and explicit `ignore` tuples for
-  non-public upstream symbols.
+  non-public symbols.
+- **Enabled per-group CI splitting and rebalanced test groups for parallel execution.**
+  - `test/ci-groups.toml` sets `split = true` over six balanced groups (`core`, `quality`, `slow`,
+    `ansatz`, `couplings`, and `verification`), merging the rebuilt fixed-boundary tests into
+    `couplings` while keeping `once = ["quality", "verification"]`.
+  - Moved `test/ansatz/tensor_bspline.jl` into `ansatz` (closes K76; removed from
+    `KNOWN_ISSUES.md`) and `test/problems/low_vlasov_3d3v.jl` into `slow`.
+  - Split `test/core/slab_integrator.jl` into `test/core/slab_integrator.jl` (`core`) and
+    `test/core/slab_sparse_and_sumfact.jl` (`slow`), and split `test/ansatz/nested_symbolic.jl`
+    into `test/ansatz/nested_symbolic.jl` and `test/ansatz/nested_symbolic_derivatives.jl` (with
+    shared helpers in `test/helpers/nested_symbolic.jl`) so parallel workers execute each half
+    concurrently without changing test coverage.
 
 - **Preallocated `ZoomModel` pullback workspace, analytical `zoom_mass_matrix`, chunked and
   embedding-cached `TangentBubbleMethod`, and direct standard problem densities.**
