@@ -144,8 +144,15 @@ function problem(; T::Type = Float64, D::Integer = 1, params = default_parameter
         params = params)
 end
 
-function periodic_solution_u(t, x, params = default_parameters())
+@inline function _periodic_solution_type(t, x, params)
     T = float(promote_type(typeof(t), typeof(x)))
+    return promote_type(T, float(typeof(params.c)), float(typeof(params.l)),
+        float(typeof(params.A1)), float(typeof(params.A2)),
+        float(typeof(params.B1)), float(typeof(params.B2)))
+end
+
+function periodic_solution_u(t, x, params = default_parameters())
+    T = _periodic_solution_type(t, x, params)
     p = convert_parameters(T, params)
     ω₁ = 2 * T(π) * p.c / p.l
     return (p.A1 * cos(ω₁ * t) + p.B1 * sin(ω₁ * t + T(π) / 6)) * sin(2 * T(π) * x / p.l) +
@@ -154,7 +161,7 @@ function periodic_solution_u(t, x, params = default_parameters())
 end
 
 function periodic_solution_v(t, x, params = default_parameters())
-    T = float(promote_type(typeof(t), typeof(x)))
+    T = _periodic_solution_type(t, x, params)
     p = convert_parameters(T, params)
     ω₁ = 2 * T(π) * p.c / p.l
     return (-p.A1 * ω₁ * sin(ω₁ * t) + p.B1 * ω₁ * cos(ω₁ * t + T(π) / 6)) *
@@ -164,7 +171,7 @@ function periodic_solution_v(t, x, params = default_parameters())
 end
 
 function periodic_solution_w(t, x, params = default_parameters())
-    T = float(promote_type(typeof(t), typeof(x)))
+    T = _periodic_solution_type(t, x, params)
     p = convert_parameters(T, params)
     ω₁ = 2 * T(π) * p.c / p.l
     k₁ = 2 * T(π) / p.l
@@ -172,6 +179,17 @@ function periodic_solution_w(t, x, params = default_parameters())
            cos(2 * T(π) * x / p.l) +
            (p.A2 * cos(2 * ω₁ * t) + p.B2 * sin(2 * ω₁ * t + T(π) / 6)) * 2 * k₁ *
            cos(4 * T(π) * x / p.l)
+end
+
+function _check_wave_params(::Type{T}, fn::AbstractString, params) where {T}
+    for (k, v) in pairs(params)
+        v isa Bool && throw(ArgumentError("$fn: parameter :$k must not be Bool"))
+        v isa Real || throw(ArgumentError(
+            "$fn: parameter :$k must be a real number, got $(typeof(v))"))
+        isfinite(convert(T, v)) || throw(ArgumentError(
+            "$fn: parameter :$k must be finite in $T, got $v"))
+    end
+    return nothing
 end
 
 function periodic_solutions(D::Integer = 1)
@@ -192,6 +210,7 @@ converted to `T`.
 function periodic_problem(; T::Type = Float64, D::Integer = 1,
         params = default_parameters(), timespan = (zero(T), T(3)), timestep = T(0.3),
         xspan = (zero(T), T(params.l)), xstep = T(0.01))
+    _check_wave_params(T, "Wave.periodic_problem", params)
     params = map(T, params)
     d = density(; params = params)
     tspan = (T(timespan[1]), T(timespan[2]))
@@ -226,6 +245,7 @@ function multisymplectic_problem(; T::Type = Float64, D::Integer = 1,
         xspan = (zero(T), T(params.l)), xstep = T(0.01))
     (bc === :periodic || bc === :dirichlet) || throw(ArgumentError(
         "Wave.multisymplectic_problem: bc must be :periodic or :dirichlet, got $bc"))
+    _check_wave_params(T, "Wave.multisymplectic_problem", params)
     lag = bc === :periodic ?
           periodic_problem(; T = T, D = D, params = params, timespan = timespan,
         timestep = timestep, xspan = xspan, xstep = xstep) :
@@ -406,6 +426,35 @@ function angular_momentum(u₁, u₂, v₁, v₂, x::AbstractVector)
     return s
 end
 
+# Component-major exact helper evaluating a scalar wave solution function per component.
+function _vector_exact(f, ncomp::Int)
+    return function (t, x, p)
+        if x isa AbstractVector
+            return vec([f(t, xi, component_parameters(p, i)) for xi in x, i in 1:ncomp])
+        end
+        return [f(t, x, component_parameters(p, i)) for i in 1:ncomp]
+    end
+end
+
+function _vector_side_data(fu, fv, fw, t, xa, xb, p, D::Int)
+    lu = [fu(t, xa, component_parameters(p, i)) for i in 1:D]
+    lv = [fv(t, xa, component_parameters(p, i)) for i in 1:D]
+    lw = [fw(t, xa, component_parameters(p, i)) for i in 1:D]
+    ru = [fu(t, xb, component_parameters(p, i)) for i in 1:D]
+    rv = [fv(t, xb, component_parameters(p, i)) for i in 1:D]
+    rw = [fw(t, xb, component_parameters(p, i)) for i in 1:D]
+    return (left = (u = lu, v = lv, w = lw), right = (u = ru, v = rv, w = rw))
+end
+
+function _check_vector_scalar(::Type{T}, fn::AbstractString, name::AbstractString,
+        x) where {T}
+    x isa Bool && throw(ArgumentError("$fn: $name must not be Bool"))
+    x isa Real || throw(ArgumentError("$fn: $name must be a real number, got $(typeof(x))"))
+    xT = convert(T, x)
+    isfinite(xT) || throw(ArgumentError("$fn: $name must be finite in $T, got $x"))
+    return xT
+end
+
 """
     problem(; T = Float64, params = default_parameters(), timespan = (0.0, 3.0),
             timestep = 0.3, xspan = (0.0, 1.0), xstep = 0.01)
@@ -427,28 +476,12 @@ function problem(; T::Type = Float64, params = default_parameters(),
     params = map(value -> T.(value), params)
     tspan = (T(timespan[1]), T(timespan[2]))
     xsp = (T(xspan[1]), T(xspan[2]))
-    # Component-major exact helper evaluating `Wave.solution_*` directly per component.
-    function _vector_exact(f, ncomp::Int)
-        return function (t, x, p)
-            if x isa AbstractVector
-                return vec([f(t, xi, component_parameters(p, i)) for xi in x, i in 1:ncomp])
-            end
-            return [f(t, x, component_parameters(p, i)) for i in 1:ncomp]
-        end
-    end
     val_D = Val(D)
     xa, xb = xsp
     ics = (x, p) -> map(hcat,
         ntuple(i -> Wave.initial_data(x, component_parameters(p, i), 1, tspan[1]), val_D)...)
-    bcs = function (t, p)
-        lu = [Wave.solution_u(t, xa, component_parameters(p, i)) for i in 1:D]
-        lv = [Wave.solution_v(t, xa, component_parameters(p, i)) for i in 1:D]
-        lw = [Wave.solution_w(t, xa, component_parameters(p, i)) for i in 1:D]
-        ru = [Wave.solution_u(t, xb, component_parameters(p, i)) for i in 1:D]
-        rv = [Wave.solution_v(t, xb, component_parameters(p, i)) for i in 1:D]
-        rw = [Wave.solution_w(t, xb, component_parameters(p, i)) for i in 1:D]
-        return (left = (u = lu, v = lv, w = lw), right = (u = ru, v = rv, w = rw))
-    end
+    bcs = (t, p) -> _vector_side_data(
+        Wave.solution_u, Wave.solution_v, Wave.solution_w, t, xa, xb, p, D)
     s = (u = _vector_exact(Wave.solution_u, D),
         v = _vector_exact(Wave.solution_v, D),
         w = _vector_exact(Wave.solution_w, D))
@@ -484,36 +517,29 @@ function multisymplectic_problem(; T::Type = Float64, bc::Symbol = :dirichlet,
     D ≥ 1 || throw(ArgumentError("VectorWave.multisymplectic_problem: need D ≥ 1"))
     all(name -> length(getfield(params, name)) == D, (:A2, :B1, :B2)) ||
         throw(ArgumentError("A1, A2, B1 and B2 must hold one amplitude per component"))
+    for (k, val) in pairs(params)
+        if val isa Tuple || val isa AbstractVector
+            for x in val
+                _check_vector_scalar(T, "VectorWave.multisymplectic_problem", string(k), x)
+            end
+        else
+            _check_vector_scalar(T, "VectorWave.multisymplectic_problem", string(k), val)
+        end
+    end
     params = map(value -> T.(value), params)
-    mT = convert(T, m)
-    βT = convert(T, β)
+    mT = _check_vector_scalar(T, "VectorWave.multisymplectic_problem", "m", m)
+    βT = _check_vector_scalar(T, "VectorWave.multisymplectic_problem", "β", β)
     tspan = (T(timespan[1]), T(timespan[2]))
     xsp = (T(xspan[1]), T(xspan[2]))
     sol_u_fn = bc === :periodic ? Wave.periodic_solution_u : Wave.solution_u
     sol_v_fn = bc === :periodic ? Wave.periodic_solution_v : Wave.solution_v
     sol_w_fn = bc === :periodic ? Wave.periodic_solution_w : Wave.solution_w
-    function _vec_exact(f, ncomp::Int)
-        return function (t, x, p)
-            if x isa AbstractVector
-                return vec([f(t, xi, component_parameters(p, i)) for xi in x, i in 1:ncomp])
-            end
-            return [f(t, x, component_parameters(p, i)) for i in 1:ncomp]
-        end
-    end
-    s_raw = (u = _vec_exact(sol_u_fn, D),
-        v = _vec_exact(sol_v_fn, D),
-        w = _vec_exact(sol_w_fn, D))
+    s_raw = (u = _vector_exact(sol_u_fn, D),
+        v = _vector_exact(sol_v_fn, D),
+        w = _vector_exact(sol_w_fn, D))
     ics = (x, p) -> field_initial_data(s_raw, x, p, D, tspan[1])
     xa, xb = xsp
-    bcs = function (t, p)
-        lu = [sol_u_fn(t, xa, component_parameters(p, i)) for i in 1:D]
-        lv = [sol_v_fn(t, xa, component_parameters(p, i)) for i in 1:D]
-        lw = [sol_w_fn(t, xa, component_parameters(p, i)) for i in 1:D]
-        ru = [sol_u_fn(t, xb, component_parameters(p, i)) for i in 1:D]
-        rv = [sol_v_fn(t, xb, component_parameters(p, i)) for i in 1:D]
-        rw = [sol_w_fn(t, xb, component_parameters(p, i)) for i in 1:D]
-        return (left = (u = lu, v = lv, w = lw), right = (u = ru, v = rv, w = rw))
-    end
+    bcs = (t, p) -> _vector_side_data(sol_u_fn, sol_v_fn, sol_w_fn, t, xa, xb, p, D)
     dens = vector_density(; params = (c = params.c,), D = D, m = mT, β = βT)
     sol_out = (iszero(mT) && iszero(βT)) ? s_raw : nothing
     lag = LagrangianPDEProblem(dens;

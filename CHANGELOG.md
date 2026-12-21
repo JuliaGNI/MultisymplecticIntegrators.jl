@@ -501,7 +501,10 @@ keeping.
   `multisymplectic_momentum_density`, `multisymplectic_momentum_flux`, and
   `local_conservation_residuals`, verified across `Float64`, `Float32`, and `BigFloat` in
   `test/problems/multisymplectic_problem.jl` and `scripts/verify_multisymplectic_laws.jl`.
-  `docs/src/problems.md` includes `src/problems/multisymplectic_problem.jl`.
+  `docs/src/problems.md` includes `src/problems/multisymplectic_problem.jl`, and
+  `src/diagnostics.jl` moves to a dedicated `docs/src/diagnostics.md` page wired into
+  `docs/make.jl` so generated pages stay under Documenter's `200.0 KiB` size threshold.
+  `KNOWN_ISSUES.md` records pre-existing K207–K209.
 
 - **`TangentBubbleMethod`, the slab of a nested symbolic chain with a tangent-space Legendre
   bubble.** `TangentBubbleMethod(ansatz::NestedSymbolicAnsatz, θ⁰; μ = 0, anchor = :kinetic,

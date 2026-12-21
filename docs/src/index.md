@@ -28,8 +28,9 @@ the shell that drives an integrator over the slabs of the time span.
   [the Koopman–van Hove wavefunction](rational_chebyshev_kvh.md),
   [the method of lines](method_of_lines.md),
   [the moving-atom ansatz](moving_atoms.md),
-  [the couplings and initial guesses](couplings.md), and
-  [the example problems and diagnostics](problems.md).
+  [the couplings and initial guesses](couplings.md),
+  [the example problems and diagnostics](problems.md), and
+  [the diagnostics](diagnostics.md).
 
 ```@index
 ```

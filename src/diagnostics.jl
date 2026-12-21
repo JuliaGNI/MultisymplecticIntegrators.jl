@@ -1714,6 +1714,31 @@ function _ms_bilinear_form(
     return s
 end
 
+@inline _ms_half_val(x::AbstractFloat) = ldexp(x, -1)
+@inline _ms_half_val(x) = x / 2
+
+function _ms_half_bilinear_form(
+        ::Type{T}, M::AbstractMatrix, u::AbstractVector, v::AbstractVector) where {T}
+    n = size(M, 1)
+    s = zero(T)
+    for j in 1:n
+        vj = convert(T, v[j])
+        acc = zero(T)
+        for i in 1:n
+            acc += convert(T, u[i]) * convert(T, M[i, j])
+        end
+        a_mag = abs(value(acc))
+        v_mag = abs(value(vj))
+        term = if a_mag ≥ v_mag
+            a_mag > one(a_mag) ? _ms_half_val(acc) * vj : _ms_half_val(acc * vj)
+        else
+            v_mag > one(v_mag) ? acc * _ms_half_val(vj) : _ms_half_val(acc * vj)
+        end
+        s += term
+    end
+    return s
+end
+
 """
     multisymplectic_two_forms(problem::MultisymplecticPDEProblem, U, V) -> (; ω, κ)
 
@@ -1766,7 +1791,7 @@ function multisymplectic_energy_density(problem::MultisymplecticPDEProblem{TP},
     Tzx = _check_ms_diag_vector("multisymplectic_energy_density", "z_x", z_x, n)
     S_val = problem.hamiltonian(z, params)
     T = promote_type(TP, Tz, Tzx, typeof(S_val))
-    return convert(T, S_val) - _ms_bilinear_form(T, problem.L, z, z_x) / 2
+    return convert(T, S_val) - _ms_half_bilinear_form(T, problem.L, z, z_x)
 end
 
 """
@@ -1790,7 +1815,7 @@ function multisymplectic_energy_flux(problem::MultisymplecticPDEProblem{TP},
     Tz = _check_ms_diag_vector("multisymplectic_energy_flux", "z", z, n)
     Tzt = _check_ms_diag_vector("multisymplectic_energy_flux", "z_t", z_t, n)
     T = promote_type(TP, Tz, Tzt)
-    return _ms_bilinear_form(T, problem.L, z, z_t) / 2
+    return _ms_half_bilinear_form(T, problem.L, z, z_t)
 end
 
 """
@@ -1814,7 +1839,7 @@ function multisymplectic_momentum_density(problem::MultisymplecticPDEProblem{TP}
     Tz = _check_ms_diag_vector("multisymplectic_momentum_density", "z", z, n)
     Tzx = _check_ms_diag_vector("multisymplectic_momentum_density", "z_x", z_x, n)
     T = promote_type(TP, Tz, Tzx)
-    return _ms_bilinear_form(T, problem.K, z, z_x) / 2
+    return _ms_half_bilinear_form(T, problem.K, z, z_x)
 end
 
 """
@@ -1841,7 +1866,7 @@ function multisymplectic_momentum_flux(problem::MultisymplecticPDEProblem{TP},
     Tzt = _check_ms_diag_vector("multisymplectic_momentum_flux", "z_t", z_t, n)
     S_val = problem.hamiltonian(z, params)
     T = promote_type(TP, Tz, Tzt, typeof(S_val))
-    return convert(T, S_val) - _ms_bilinear_form(T, problem.K, z, z_t) / 2
+    return convert(T, S_val) - _ms_half_bilinear_form(T, problem.K, z, z_t)
 end
 
 """

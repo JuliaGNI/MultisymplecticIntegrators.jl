@@ -1214,3 +1214,36 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `evaluate!(sample, ::InitialCondition, ...)` closes it.
 - kind: found late
 - found: 2026-12-21, the critic (pre-existing)
+
+### K207 · `Wave.solution_u`, `Wave.solution_v`, and `Wave.solution_w` silently narrow `Float64` parameters when `t` or `x` is `Float32`.
+
+- location: `src/problems/wave.jl` `function solution_u(t, x, params = default_parameters())`
+- evidence: `Wave.solution_u`, `Wave.solution_v`, and `Wave.solution_w` compute
+  `T = float(promote_type(typeof(t), typeof(x)))` and call `convert_parameters(T, params)`, so
+  calling them with `Float32` coordinates and non-exact `Float64` parameters (such as `c = 0.7`,
+  `l = 1.7`) truncates the parameters to `Float32` (pre-existing on `02772fe`, Julia 1.13.5).
+  Promoting `T` across `params` as well as `(t, x)` closes it.
+- kind: defect
+- found: 2026-12-21, the critic (pre-existing)
+
+### K208 · `PeriodicVectorWave.check_wave_number` accepts `Bool` wave numbers (`k = true`).
+
+- location: `src/problems/periodic_vector_wave.jl` `function check_wave_number(params)`
+- evidence: `check_wave_number` tests `isinteger(params.k)`, which returns `true` for `Bool`
+  inputs, so `k = true` is accepted as wave number `1` rather than refused with an `ArgumentError`
+  (pre-existing on `02772fe`, Julia 1.13.5). Checking `!(params.k isa Bool) && isinteger(params.k)`
+  closes it.
+- kind: defect
+- found: 2026-12-21, the critic (pre-existing)
+
+### K209 · `VectorWave.vector_density` stores raw `β` without converting to the float type of `params.c`.
+
+- location: `src/problems/wave.jl`
+  `function vector_density(; params = default_parameters(), D::Integer = 2, m = 0.0, β = 0.0)`
+- evidence: unlike `Wave.density`, which converts `m` and `β` to `float(typeof(params.c))`,
+  `VectorWave.vector_density` forwards `β` unchanged to `VectorDensity`, so mixing `Float32`
+  `params = (c = 0.5f0,)` with a `Float64` `β` embeds a `Float64` coefficient and upcasts symbolic
+  Legendre transforms to `Float64` (pre-existing on `02772fe`, Julia 1.13.5). Converting `β` to
+  `float(typeof(params.c))` in `vector_density` closes it.
+- kind: defect
+- found: 2026-12-21, the critic (pre-existing)

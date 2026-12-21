@@ -21,12 +21,14 @@ allocation-free in-place gradient [`gradient_S!`](@ref).
 `S_expr` and the elements of `z_vars` are symbolic expressions from `Symbolics`. Both `S` and `∇S`
 are compiled once with vector-argument `Symbolics.build_function(…; expression = Val(false))`, and
 parameters are resolved statically from the `Names` type parameter. Element types (`Float32`,
-`Float64`, `BigFloat`, and `ForwardDiff.Dual`) are preserved without silent upcast.
+`Float64`, `BigFloat`, and `ForwardDiff.Dual`) are preserved without silent upcast; use exact
+integers or rationals (rather than `Float64` literals) in `S_expr` when evaluating in `Float32`.
 
-Throws `ArgumentError` if `z_vars` is empty or contains duplicates, if parameter names contain
-duplicates or collide with `z_vars`, or if invalid types are passed at evaluation time.
+Throws `ArgumentError` if `z_vars` is empty, contains non-variables or duplicates, if parameter
+names contain duplicates or collide with `z_vars`, or if invalid types are passed at construction
+or evaluation time.
 """
-struct MultisymplecticHamiltonian{ST, GO, GI, NT, PT, Names}
+struct MultisymplecticHamiltonian{ST, GO, GI, NT, PT, Names, LT}
     S::ST
     grad_oop::GO
     grad_iip!::GI
@@ -35,31 +37,46 @@ struct MultisymplecticHamiltonian{ST, GO, GI, NT, PT, Names}
     params::PT
     linear::Bool
     function MultisymplecticHamiltonian(S::ST, grad_oop::GO, grad_iip!::GI, n::Int,
-            names::NT, params::PT, linear::Bool) where {ST, GO, GI, NT, PT}
+            names::NT, params::PT, linear::Bool,
+            ::Type{LT} = Union{}) where {ST, GO, GI, NT, PT, LT}
         n ≥ 1 || throw(ArgumentError(
             "MultisymplecticHamiltonian: state dimension n must be ≥ 1, got $n"))
         name_tuple = Tuple(Symbol(nm) for nm in names)
         length(unique(name_tuple)) == length(name_tuple) || throw(ArgumentError(
             "MultisymplecticHamiltonian: duplicate parameter names in $name_tuple"))
-        return new{ST, GO, GI, NT, PT, name_tuple}(
+        return new{ST, GO, GI, NT, PT, name_tuple, LT}(
             S, grad_oop, grad_iip!, n, names, params, linear)
     end
 end
 
-function _normalize_hamiltonian_params(params::NamedTuple)
+function _expr_float_type(ex)
+    ex isa AbstractFloat && return typeof(ex)
+    if ex isa Expr
+        Tacc = Union{}
+        for a in ex.args
+            Tacc = promote_type(Tacc, _expr_float_type(a))
+        end
+        return Tacc
+    end
+    return Union{}
+end
+
+_fn_lit_type(fn) = hasproperty(fn, :body) ? _expr_float_type(fn.body) : Union{}
+
+function _normalize_hamiltonian_params(fn::AbstractString, params::NamedTuple)
     return Tuple(keys(params)), params
 end
 
-function _normalize_hamiltonian_params(params)
+function _normalize_hamiltonian_params(fn::AbstractString, params)
     if applicable(iterate, params)
         ks = Symbol[]
         vs = Any[]
         for entry in params
             entry isa Pair || throw(ArgumentError(
-                "MultisymplecticHamiltonian: params must be a NamedTuple or collection of Pairs, got $(typeof(params))"))
+                "$fn: params must be a NamedTuple or collection of Pairs, got $(typeof(params))"))
             k = Symbol(first(entry))
             k in ks && throw(ArgumentError(
-                "MultisymplecticHamiltonian: duplicate parameter name :$k"))
+                "$fn: duplicate parameter name :$k"))
             push!(ks, k)
             push!(vs, last(entry))
         end
@@ -67,7 +84,7 @@ function _normalize_hamiltonian_params(params)
         return nt_names, NamedTuple{nt_names}(Tuple(vs))
     end
     throw(ArgumentError(
-        "MultisymplecticHamiltonian: params must be a NamedTuple, got $(typeof(params))"))
+        "$fn: params must be a NamedTuple, got $(typeof(params))"))
 end
 
 function MultisymplecticHamiltonian(S_expr, z_vars; params = NamedTuple())
@@ -75,12 +92,19 @@ function MultisymplecticHamiltonian(S_expr, z_vars; params = NamedTuple())
     isempty(z_vec) && throw(ArgumentError(
         "MultisymplecticHamiltonian: z_vars must be non-empty"))
     n = length(z_vec)
+    for zv in z_vec
+        vs = Symbolics.get_variables(zv)
+        (length(vs) == 1 && isequal(Symbolics.unwrap(first(vs)), Symbolics.unwrap(zv))) ||
+            throw(ArgumentError(
+                "MultisymplecticHamiltonian: z_vars entry $zv is not a symbolic variable"))
+    end
     for i in 1:n, j in (i + 1):n
 
         isequal(z_vec[i], z_vec[j]) && throw(ArgumentError(
             "MultisymplecticHamiltonian: z_vars contains duplicate variable $(z_vec[i])"))
     end
-    names, p_nt = _normalize_hamiltonian_params(params)
+    names, p_nt = _normalize_hamiltonian_params("MultisymplecticHamiltonian", params)
+    _check_real_params("MultisymplecticHamiltonian", values(p_nt))
     psyms = map(name -> Symbolics.variable(name), names)
     for ps in psyms, zv in z_vec
 
@@ -92,7 +116,9 @@ function MultisymplecticHamiltonian(S_expr, z_vars; params = NamedTuple())
     S_fn = Symbolics.build_function(S_expr, z_vec, psyms...; expression = Val(false))
     grad_oop, grad_iip! = Symbolics.build_function(
         grad_expr, z_vec, psyms...; expression = Val(false))
-    return MultisymplecticHamiltonian(S_fn, grad_oop, grad_iip!, n, names, p_nt, linear)
+    LT = _fn_lit_type(grad_iip!)
+    return MultisymplecticHamiltonian(
+        S_fn, grad_oop, grad_iip!, n, names, p_nt, linear, LT)
 end
 
 function _is_sym_zero(expr)
@@ -131,10 +157,9 @@ is_linear_hamiltonian(::Any) = false
     return Tuple(NamedTuple{Names}(params))
 end
 
-@inline function _hamiltonian_param_values(
-        ::MultisymplecticHamiltonian{ST, GO, GI, NT, PT, Names},
-        params) where {ST, GO, GI, NT, PT, Names}
-    return ntuple(i -> getfield(params, Names[i]), Val(length(Names)))
+function _hamiltonian_param_values(::MultisymplecticHamiltonian, params)
+    throw(ArgumentError(
+        "MultisymplecticHamiltonian: params must be a NamedTuple, got $(typeof(params))"))
 end
 
 @inline _check_real_params(::AbstractString, ::Tuple{}) = Union{}
@@ -146,35 +171,11 @@ end
     return promote_type(typeof(x), _check_real_params(fn, Base.tail(pvals)))
 end
 
-@inline function _check_real_vector(fn::AbstractString, name::AbstractString,
-        v::AbstractVector{E}) where {E}
-    if E === Bool
-        throw(ArgumentError("$fn: $name must not have Bool element type"))
-    elseif isconcretetype(E)
-        E <: Real || throw(ArgumentError(
-            "$fn: $name must have real numeric entries, got element type $E"))
-        return E
-    end
-    return _check_real_abstract_vector(fn, name, v)
-end
-
-function _check_real_abstract_vector(
-        fn::AbstractString, name::AbstractString, v::AbstractVector)
-    Tacc = Union{}
-    for x in v
-        x isa Bool && throw(ArgumentError("$fn: $name must not contain Bool entries"))
-        x isa Real || throw(ArgumentError(
-            "$fn: $name must contain real numeric entries, got $(typeof(x))"))
-        Tacc = promote_type(Tacc, typeof(x))
-    end
-    return Tacc
-end
-
 function (H::MultisymplecticHamiltonian)(z::AbstractVector, params = H.params)
     Base.require_one_based_indexing(z)
     length(z) == H.n || throw(DimensionMismatch(
         "MultisymplecticHamiltonian: z has length $(length(z)), expected $(H.n)"))
-    Tz = _check_real_vector("MultisymplecticHamiltonian", "z", z)
+    Tz = _audit_raw_eltype("MultisymplecticHamiltonian", z)
     pvals = _hamiltonian_param_values(H, params)
     Tp = _check_real_params("MultisymplecticHamiltonian", pvals)
     val = H.S(z, pvals...)
@@ -196,7 +197,7 @@ function gradient_S(H::MultisymplecticHamiltonian, z::AbstractVector, params = H
     Base.require_one_based_indexing(z)
     length(z) == H.n || throw(DimensionMismatch(
         "gradient_S: z has length $(length(z)), expected $(H.n)"))
-    Tz = _check_real_vector("gradient_S", "z", z)
+    Tz = _audit_raw_eltype("gradient_S", z)
     pvals = _hamiltonian_param_values(H, params)
     Tp = _check_real_params("gradient_S", pvals)
     raw = H.grad_oop(z, pvals...)
@@ -213,10 +214,11 @@ vector `g` with zero heap allocations on warm calls.
 Validates all preconditions before writing to `g`: throws `DimensionMismatch` if `length(z) != H.n`
 or `length(g) != H.n`, and `ArgumentError` if `g` or `z` is not 1-based, if `Base.mightalias(g, z)`
 is true, if any input is `Bool` or non-real, or if `eltype(g)` would silently narrow the promoted
-input type.
+type of `z`, `params`, and any floating-point literals embedded in `∇S`.
 """
-function gradient_S!(g::AbstractVector, H::MultisymplecticHamiltonian,
-        z::AbstractVector, params = H.params)
+function gradient_S!(g::AbstractVector,
+        H::MultisymplecticHamiltonian{ST, GO, GI, NT, PT, Names, LT},
+        z::AbstractVector, params = H.params) where {ST, GO, GI, NT, PT, Names, LT}
     Base.require_one_based_indexing(g, z)
     length(z) == H.n || throw(DimensionMismatch(
         "gradient_S!: z has length $(length(z)), expected $(H.n)"))
@@ -229,10 +231,10 @@ function gradient_S!(g::AbstractVector, H::MultisymplecticHamiltonian,
         "gradient_S!: output buffer g must not have Bool element type"))
     (isconcretetype(Eg) && Eg <: Real) || throw(ArgumentError(
         "gradient_S!: output buffer g must have a concrete real element type, got $Eg"))
-    Tz = _check_real_vector("gradient_S!", "z", z)
+    Tz = _audit_raw_eltype("gradient_S!", z)
     pvals = _hamiltonian_param_values(H, params)
     Tp = _check_real_params("gradient_S!", pvals)
-    Treq = float(promote_type(Tz, Tp))
+    Treq = float(promote_type(Tz, Tp, LT))
     promote_type(Eg, Treq) === Eg || throw(ArgumentError(
         "gradient_S!: output buffer element type $Eg would silently narrow input type $Treq"))
     H.grad_iip!(g, z, pvals...)
@@ -245,6 +247,8 @@ function Base.show(io::IO, H::MultisymplecticHamiltonian)
 end
 
 # ---- MultisymplecticPDEProblem -----------------------------------------------
+
+struct _ValidatedMS end
 
 """
     MultisymplecticPDEProblem(K, L, hamiltonian; D = 1, bc = :periodic, ics_function,
@@ -292,6 +296,44 @@ struct MultisymplecticPDEProblem{T <: AbstractFloat, PT, HT, ICT, BCT, SOT, FT} 
     xspan::NTuple{2, T}
     xstep::T
     forcing::FT
+
+    function MultisymplecticPDEProblem{T, PT, HT, ICT, BCT, SOT, FT}(
+            ::_ValidatedMS, K::Matrix{T}, L::Matrix{T}, hamiltonian::HT, params::PT,
+            D::Int, bc::Symbol, ics_function::ICT, bcs_function::BCT, solutions::SOT,
+            ics::Matrix{T}, timespan::NTuple{2, T}, timestep::T, xspan::NTuple{2, T},
+            xstep::T, forcing::FT) where {T <: AbstractFloat, PT, HT, ICT, BCT, SOT, FT}
+        return new{T, PT, HT, ICT, BCT, SOT, FT}(
+            K, L, hamiltonian, params, D, bc, ics_function, bcs_function,
+            solutions, ics, timespan, timestep, xspan, xstep, forcing)
+    end
+
+    function MultisymplecticPDEProblem{T, PT, HT, ICT, BCT, SOT, FT}(
+            K::Matrix{T}, L::Matrix{T}, hamiltonian::HT, params::PT, D::Int, bc::Symbol,
+            ics_function::ICT, bcs_function::BCT, solutions::SOT, ics::Matrix{T},
+            timespan::NTuple{2, T}, timestep::T, xspan::NTuple{2, T}, xstep::T,
+            forcing::FT) where {T <: AbstractFloat, PT, HT, ICT, BCT, SOT, FT}
+        D_int, tspan, xsp, h, xh, grid = _validate_ms_geometry(
+            T, D, bc, timespan, timestep, xspan, xstep)
+        K_mat, L_mat, n = _validate_ms_matrices(T, K, L, hamiltonian)
+        _check_ms_dirichlet_present(bc, bcs_function)
+        Base.require_one_based_indexing(ics)
+        size(ics) == (length(grid), n) || throw(DimensionMismatch(
+            "MultisymplecticPDEProblem: ics has size $(size(ics)), expected ($(length(grid)), $n)"))
+        ics_mat = _copy_finite_real_matrix(T, "MultisymplecticPDEProblem", "ics", ics)
+        return new{T, PT, HT, ICT, BCT, SOT, FT}(
+            K_mat, L_mat, hamiltonian, params, D_int, bc, ics_function, bcs_function,
+            solutions, ics_mat, tspan, h, xsp, xh, forcing)
+    end
+end
+
+function MultisymplecticPDEProblem(K::Matrix{T}, L::Matrix{T}, hamiltonian::HT,
+        params::PT, D::Int, bc::Symbol, ics_function::ICT, bcs_function::BCT,
+        solutions::SOT, ics::Matrix{T}, timespan::NTuple{2, T}, timestep::T,
+        xspan::NTuple{2, T}, xstep::T,
+        forcing::FT) where {T <: AbstractFloat, PT, HT, ICT, BCT, SOT, FT}
+    return MultisymplecticPDEProblem{T, PT, HT, ICT, BCT, SOT, FT}(
+        K, L, hamiltonian, params, D, bc, ics_function, bcs_function,
+        solutions, ics, timespan, timestep, xspan, xstep, forcing)
 end
 
 _hamiltonian_params(H::MultisymplecticHamiltonian) = H.params
@@ -396,50 +438,105 @@ function _ms_xgrid(xsp::NTuple{2, T}, xh::T, bc::Symbol) where {T <: AbstractFlo
     end
 end
 
-function _check_ms_boundary_vec(v, side::Symbol, n::Int)
+function _check_ms_finite_real_collection(
+        ::Type{T}, v, label::AbstractString, n::Int) where {T <: AbstractFloat}
+    v isa AbstractArray && Base.require_one_based_indexing(v)
     if v isa Number || !(applicable(length, v) && applicable(getindex, v, 1))
         throw(ArgumentError(
-            "MultisymplecticPDEProblem: bcs_function().$side must be an indexable collection of length $n, got $(typeof(v))"))
+            "MultisymplecticPDEProblem: $label must be an indexable collection of length $n, got $(typeof(v))"))
     end
     length(v) == n || throw(DimensionMismatch(
-        "MultisymplecticPDEProblem: bcs_function().$side has length $(length(v)), expected $n"))
+        "MultisymplecticPDEProblem: $label has length $(length(v)), expected $n"))
     for x in v
         x isa Bool && throw(ArgumentError(
-            "MultisymplecticPDEProblem: bcs_function().$side must not contain Bool entries"))
+            "MultisymplecticPDEProblem: $label must not contain Bool entries"))
         x isa Real || throw(ArgumentError(
-            "MultisymplecticPDEProblem: bcs_function().$side must contain real numbers, got $(typeof(x))"))
-        isfinite(x) || throw(ArgumentError(
-            "MultisymplecticPDEProblem: bcs_function().$side must contain only finite entries"))
+            "MultisymplecticPDEProblem: $label must contain real numbers, got $(typeof(x))"))
+        val = convert(T, x)
+        isfinite(val) || throw(ArgumentError(
+            "MultisymplecticPDEProblem: $label must contain only finite entries in $T"))
     end
     return nothing
 end
 
-function _check_ms_bcs(bcs_function, t0, params, n::Int)
+function _check_ms_dirichlet_present(bc::Symbol, bcs_function)
+    if bc === :dirichlet
+        bcs_function === nothing && throw(ArgumentError(
+            "MultisymplecticPDEProblem: bc = :dirichlet requires a bcs_function"))
+    end
+    return nothing
+end
+
+function _check_ms_bcs(
+        ::Type{T}, bcs_function, t0, params, n::Int) where {T <:
+                                                            AbstractFloat}
     bcs = bcs_function(t0, params)
     (hasproperty(bcs, :left) && hasproperty(bcs, :right)) || throw(ArgumentError(
         "MultisymplecticPDEProblem: bcs_function must return a value with left and right fields"))
-    _check_ms_boundary_vec(bcs.left, :left, n)
-    _check_ms_boundary_vec(bcs.right, :right, n)
+    _check_ms_finite_real_collection(T, bcs.left, "bcs_function().left", n)
+    _check_ms_finite_real_collection(T, bcs.right, "bcs_function().right", n)
     return nothing
 end
 
-function _check_ms_forcing(forcing, t0, x0, params, n::Int)
+function _check_ms_forcing(
+        ::Type{T}, forcing, t0, x0, params, n::Int) where {T <: AbstractFloat}
     val = forcing(t0, x0, params)
-    if val isa Number || !(applicable(length, val) && applicable(getindex, val, 1))
-        throw(ArgumentError(
-            "MultisymplecticPDEProblem: forcing must return an indexable collection of length $n, got $(typeof(val))"))
-    end
-    length(val) == n || throw(DimensionMismatch(
-        "MultisymplecticPDEProblem: forcing returned length $(length(val)), expected $n"))
-    for x in val
-        x isa Bool && throw(ArgumentError(
-            "MultisymplecticPDEProblem: forcing must not contain Bool entries"))
-        x isa Real || throw(ArgumentError(
-            "MultisymplecticPDEProblem: forcing must contain real numbers, got $(typeof(x))"))
-        isfinite(x) || throw(ArgumentError(
-            "MultisymplecticPDEProblem: forcing must contain only finite entries"))
-    end
+    _check_ms_finite_real_collection(T, val, "forcing", n)
     return nothing
+end
+
+function _validate_ms_geometry(::Type{T}, D::Integer, bc, timespan, timestep, xspan,
+        xstep) where {T}
+    T <: AbstractFloat || throw(ArgumentError(
+        "MultisymplecticPDEProblem: the element type of timespan must be a float, got $T"))
+    isconcretetype(T) || throw(ArgumentError(
+        "MultisymplecticPDEProblem: the element type of timespan must be concrete, got $T"))
+    T === Float16 && throw(ArgumentError(
+        "MultisymplecticPDEProblem: Float16 problems are not supported"))
+    D isa Bool && throw(ArgumentError(
+        "MultisymplecticPDEProblem: D must not be Bool"))
+    (D ≥ 1 && D ≤ typemax(Int)) || throw(ArgumentError(
+        "MultisymplecticPDEProblem: D must be an integer in 1:$(typemax(Int)), got $D"))
+    D_int = Int(D)
+    (bc === :periodic || bc === :dirichlet) || throw(ArgumentError(
+        "MultisymplecticPDEProblem: bc must be :periodic or :dirichlet, got $bc"))
+
+    tspan = _ms_interval(T, timespan, :timespan)
+    xsp = _ms_interval(T, xspan, :xspan)
+    h = _ms_step(T, timestep, :timestep)
+    xh = _ms_step(T, xstep, :xstep)
+
+    dt_steps = (tspan[2] - tspan[1]) / h
+    (isfinite(dt_steps) && dt_steps < typemax(Int) ÷ 2) || throw(ArgumentError(
+        "MultisymplecticPDEProblem: timespan $tspan holds more steps of timestep $h than an Int counts"))
+    ntimesteps(tspan..., h) ≥ 1 || throw(ArgumentError(
+        "MultisymplecticPDEProblem: timespan $tspan holds no whole step of timestep $h"))
+
+    grid = _ms_xgrid(xsp, xh, bc)
+    return D_int, tspan, xsp, h, xh, grid
+end
+
+function _validate_ms_matrices(::Type{T}, K::AbstractMatrix, L::AbstractMatrix,
+        hamiltonian) where {T <: AbstractFloat}
+    Base.require_one_based_indexing(K, L)
+    size(K, 1) == size(K, 2) || throw(DimensionMismatch(
+        "MultisymplecticPDEProblem: K must be square, got size $(size(K))"))
+    size(L, 1) == size(L, 2) || throw(DimensionMismatch(
+        "MultisymplecticPDEProblem: L must be square, got size $(size(L))"))
+    size(K) == size(L) || throw(DimensionMismatch(
+        "MultisymplecticPDEProblem: K and L must have the same size, got $(size(K)) and $(size(L))"))
+    n = size(K, 1)
+    n ≥ 1 || throw(ArgumentError(
+        "MultisymplecticPDEProblem: structure matrices K and L must be non-empty"))
+    if hamiltonian isa MultisymplecticHamiltonian && hamiltonian.n != n
+        throw(DimensionMismatch(
+            "MultisymplecticPDEProblem: hamiltonian dimension $(hamiltonian.n) does not match structure matrix size $n"))
+    end
+    K_mat = _copy_finite_real_matrix(T, "MultisymplecticPDEProblem", "K", K)
+    L_mat = _copy_finite_real_matrix(T, "MultisymplecticPDEProblem", "L", L)
+    _check_skew_symmetric(K_mat, "K")
+    _check_skew_symmetric(L_mat, "L")
+    return K_mat, L_mat, n
 end
 
 function MultisymplecticPDEProblem(K::AbstractMatrix, L::AbstractMatrix, hamiltonian;
@@ -455,57 +552,13 @@ function MultisymplecticPDEProblem(K::AbstractMatrix, L::AbstractMatrix, hamilto
         params = _hamiltonian_params(hamiltonian),
         forcing = nothing)
     T = eltype(timespan)
-    T <: AbstractFloat || throw(ArgumentError(
-        "MultisymplecticPDEProblem: the element type of timespan must be a float, got $T"))
-    isconcretetype(T) || throw(ArgumentError(
-        "MultisymplecticPDEProblem: the element type of timespan must be concrete, got $T"))
-    T === Float16 && throw(ArgumentError(
-        "MultisymplecticPDEProblem: Float16 problems are not supported"))
-    D isa Bool && throw(ArgumentError(
-        "MultisymplecticPDEProblem: D must not be Bool"))
-    (D ≥ 1 && D ≤ typemax(Int)) || throw(ArgumentError(
-        "MultisymplecticPDEProblem: D must be an integer in 1:$(typemax(Int)), got $D"))
-    D_int = Int(D)
-    (bc === :periodic || bc === :dirichlet) || throw(ArgumentError(
-        "MultisymplecticPDEProblem: bc must be :periodic or :dirichlet, got $bc"))
+    D_int, tspan, xsp, h, xh, grid = _validate_ms_geometry(
+        T, D, bc, timespan, timestep, xspan, xstep)
+    K_mat, L_mat, n = _validate_ms_matrices(T, K, L, hamiltonian)
 
-    Base.require_one_based_indexing(K, L)
-    size(K, 1) == size(K, 2) || throw(DimensionMismatch(
-        "MultisymplecticPDEProblem: K must be square, got size $(size(K))"))
-    size(L, 1) == size(L, 2) || throw(DimensionMismatch(
-        "MultisymplecticPDEProblem: L must be square, got size $(size(L))"))
-    size(K) == size(L) || throw(DimensionMismatch(
-        "MultisymplecticPDEProblem: K and L must have the same size, got $(size(K)) and $(size(L))"))
-    n = size(K, 1)
-    n ≥ 1 || throw(ArgumentError(
-        "MultisymplecticPDEProblem: structure matrices K and L must be non-empty"))
-    if hamiltonian isa MultisymplecticHamiltonian && hamiltonian.n != n
-        throw(DimensionMismatch(
-            "MultisymplecticPDEProblem: hamiltonian dimension $(hamiltonian.n) does not match structure matrix size $n"))
-    end
-
-    K_mat = _copy_finite_real_matrix(T, "MultisymplecticPDEProblem", "K", K)
-    L_mat = _copy_finite_real_matrix(T, "MultisymplecticPDEProblem", "L", L)
-    _check_skew_symmetric(K_mat, "K")
-    _check_skew_symmetric(L_mat, "L")
-
-    tspan = _ms_interval(T, timespan, :timespan)
-    xsp = _ms_interval(T, xspan, :xspan)
-    h = _ms_step(T, timestep, :timestep)
-    xh = _ms_step(T, xstep, :xstep)
-
-    dt_steps = (tspan[2] - tspan[1]) / h
-    (isfinite(dt_steps) && dt_steps < typemax(Int) ÷ 2) || throw(ArgumentError(
-        "MultisymplecticPDEProblem: timespan $tspan holds more steps of timestep $h than an Int counts"))
-    ntimesteps(tspan..., h) ≥ 1 || throw(ArgumentError(
-        "MultisymplecticPDEProblem: timespan $tspan holds no whole step of timestep $h"))
-
-    grid = _ms_xgrid(xsp, xh, bc)
-
+    _check_ms_dirichlet_present(bc, bcs_function)
     if bc === :dirichlet
-        bcs_function === nothing && throw(ArgumentError(
-            "MultisymplecticPDEProblem: bc = :dirichlet requires a bcs_function"))
-        _check_ms_bcs(bcs_function, tspan[1], params, n)
+        _check_ms_bcs(T, bcs_function, tspan[1], params, n)
     end
 
     ics_raw = ics_function(collect(grid), params)
@@ -516,12 +569,12 @@ function MultisymplecticPDEProblem(K::AbstractMatrix, L::AbstractMatrix, hamilto
         "MultisymplecticPDEProblem: ics_function returned size $(size(ics_raw)), expected ($(length(grid)), $n)"))
     ics_mat = _copy_finite_real_matrix(T, "MultisymplecticPDEProblem", "ics", ics_raw)
 
-    forcing === nothing || _check_ms_forcing(forcing, tspan[1], xsp[1], params, n)
+    forcing === nothing || _check_ms_forcing(T, forcing, tspan[1], xsp[1], params, n)
 
     return MultisymplecticPDEProblem{T, typeof(params), typeof(hamiltonian),
         typeof(ics_function), typeof(bcs_function), typeof(solutions), typeof(forcing)}(
-        K_mat, L_mat, hamiltonian, params, D_int, bc, ics_function, bcs_function,
-        solutions, ics_mat, tspan, h, xsp, xh, forcing)
+        _ValidatedMS(), K_mat, L_mat, hamiltonian, params, D_int, bc, ics_function,
+        bcs_function, solutions, ics_mat, tspan, h, xsp, xh, forcing)
 end
 
 """
@@ -600,22 +653,9 @@ end
 
 # ---- image_basis -------------------------------------------------------------
 
-function _image_basis_eltype(M::AbstractMatrix{E}) where {E}
-    if E === Bool
-        throw(ArgumentError("image_basis: Bool entries are not supported"))
-    elseif isconcretetype(E)
-        E <: Real || throw(ArgumentError(
-            "image_basis: expected real numeric entries, got element type $E"))
-        return float(E)
-    end
-    Tacc = Union{}
-    for x in M
-        x isa Bool && throw(ArgumentError("image_basis: Bool entries are not supported"))
-        x isa Real || throw(ArgumentError(
-            "image_basis: expected real numeric entries, got $(typeof(x))"))
-        Tacc = promote_type(Tacc, typeof(x))
-    end
-    return Tacc === Union{} ? Float64 : float(Tacc)
+function _image_basis_eltype(M::AbstractMatrix)
+    R = _audit_raw_eltype("image_basis", M)
+    return R === Union{} ? Float64 : float(R)
 end
 
 function _image_basis_rtol(::Type{T}, rtol, dim_max::Int) where {T <: AbstractFloat}
@@ -882,12 +922,12 @@ function _check_numeric_hessian_invertible(
 
         val = convert(T, H_num_raw[i, j])
         isfinite(val) || throw(ArgumentError(
-            "covariant Legendre transform: (v, w) Hessian is not finite at the given parameters"))
+            "covariant Legendre transform: (v, w) Hessian is not finite at u = 0 and the given parameters"))
         H_num[i, j] = val
     end
     Q = image_basis(H_num)
     size(Q, 2) == m || throw(ArgumentError(
-        "covariant Legendre transform: (v, w) Hessian is numerically singular at the given parameters"))
+        "covariant Legendre transform: (v, w) Hessian is numerically singular at u = 0 and the given parameters"))
     return nothing
 end
 
@@ -911,9 +951,11 @@ K = \\begin{pmatrix} 0 & -I_D & 0 \\\\ I_D & 0 & 0 \\\\ 0 & 0 & 0 \\end{pmatrix}
 L = \\begin{pmatrix} 0 & 0 & -I_D \\\\ 0 & 0 & 0 \\\\ I_D & 0 & 0 \\end{pmatrix}.
 ```
 
-Returns `(; K, L, hamiltonian, D, state_dim)`. Throws `ArgumentError` naming `"Legendre transform"`
-if `(∂L/∂v, ∂L/∂w)` is not affine in `(v, w)` or if the `(2D) × (2D)` `(v, w)` Hessian is
-symbolically or numerically singular at `params`.
+Returns `(; K, L, hamiltonian, D, state_dim)`, with default parameters on `hamiltonian` converted
+to the target element type `T`. Throws `ArgumentError` naming `"Legendre transform"` if
+`(∂L/∂v, ∂L/∂w)` is not affine in `(v, w)`, if the `(2D) × (2D)` `(v, w)` Hessian is symbolically
+singular or numerically singular/non-finite at `u = 0` and `params`, or if `params` or `T` is
+invalid.
 """
 function covariant_legendre_transform(density, D::Integer = _default_density_dim(density);
         params = _density_param_defaults(density), T = nothing)
@@ -925,15 +967,19 @@ function covariant_legendre_transform(density, D::Integer = _default_density_dim
 
     p_defaults = _density_param_defaults(density)
     p_names = p_defaults isa NamedTuple ? Tuple(keys(p_defaults)) : ()
-    if params isa NamedTuple
-        p_used = NamedTuple{p_names}(params)
-    else
-        p_used = p_defaults isa NamedTuple ? p_defaults : NamedTuple()
+    _, p_all = _normalize_hamiltonian_params("covariant Legendre transform", params)
+    for nm in p_names
+        haskey(p_all, nm) || throw(ArgumentError(
+            "covariant Legendre transform: missing parameter :$nm"))
     end
+    p_used = NamedTuple{p_names}(p_all)
+    _check_real_params("covariant Legendre transform", values(p_used))
 
     T_mat = T === nothing ? _infer_param_float_type(p_used) : T
-    T_mat <: AbstractFloat || throw(ArgumentError(
+    (T_mat isa Type && T_mat <: AbstractFloat) || throw(ArgumentError(
         "covariant Legendre transform: element type must be a float, got $T_mat"))
+    isconcretetype(T_mat) || throw(ArgumentError(
+        "covariant Legendre transform: element type must be concrete, got $T_mat"))
     T_mat === Float16 && throw(ArgumentError(
         "covariant Legendre transform: Float16 is not supported"))
 
@@ -967,7 +1013,13 @@ function covariant_legendre_transform(density, D::Integer = _default_density_dim
     q_sol === nothing && throw(ArgumentError(
         "covariant Legendre transform: (v, w) Hessian is symbolically singular"))
 
-    p_vals_tuple = Tuple(convert(T_mat, v) for v in values(p_used))
+    p_vals_tuple = map(values(p_used)) do v
+        vt = convert(T_mat, v)
+        isfinite(vt) || throw(ArgumentError(
+            "covariant Legendre transform: parameter values must be finite in $T_mat, got $v"))
+        vt
+    end
+    p_typed = NamedTuple{p_names}(p_vals_tuple)
     _check_numeric_hessian_invertible(T_mat, H_vw, u_vars, psyms, p_vals_tuple)
 
     sub_dict = Dict(q_vars[i] => q_sol[i] for i in 1:m)
@@ -976,7 +1028,7 @@ function covariant_legendre_transform(density, D::Integer = _default_density_dim
     S_expr = pv_pw - L_sub
 
     z_vars = vcat(u_vars, p_vars, π_vars)
-    H_ms = MultisymplecticHamiltonian(S_expr, z_vars; params = p_used)
+    H_ms = MultisymplecticHamiltonian(S_expr, z_vars; params = p_typed)
     K_mat, L_mat = _canonical_structure_matrices(T_mat, D_int)
     return (K = K_mat, L = L_mat, hamiltonian = H_ms, D = D_int, state_dim = 3 * D_int)
 end
@@ -1073,24 +1125,22 @@ function multisymplectic_problem(prob::LagrangianPDEProblem{T}; bc = :dirichlet)
                 w_all = sw(t, x, p)
                 RT_base = promote_type(T, eltype(u_all), eltype(v_all), eltype(w_all))
                 nx == 0 && return Vector{RT_base}(undef, 0)
-                p1 = point_parameters(p, x[1])
-                u1 = ntuple(d -> u_all[(d - 1) * nx + 1], val_D)
-                v1 = ntuple(d -> v_all[(d - 1) * nx + 1], val_D)
-                w1 = ntuple(d -> w_all[(d - 1) * nx + 1], val_D)
-                pm1, πm1 = _lagrangian_momenta(dens, u1, v1, w1, p1, val_D)
-                RT = promote_type(RT_base, typeof(pm1[1]), typeof(πm1[1]))
-                out = Vector{RT}(undef, 3 * D * nx)
-                for d in 1:D
-                    out[(d - 1) * nx + 1] = convert(RT, u1[d])
-                    out[(D + d - 1) * nx + 1] = convert(RT, pm1[d])
-                    out[(2 * D + d - 1) * nx + 1] = convert(RT, πm1[d])
-                end
-                for j in 2:nx
+                RT = Union{}
+                out = Vector{RT_base}(undef, 0)
+                for j in 1:nx
                     pj = point_parameters(p, x[j])
                     uj = ntuple(d -> u_all[(d - 1) * nx + j], val_D)
                     vj = ntuple(d -> v_all[(d - 1) * nx + j], val_D)
                     wj = ntuple(d -> w_all[(d - 1) * nx + j], val_D)
                     pm, πm = _lagrangian_momenta(dens, uj, vj, wj, pj, val_D)
+                    RT_j = promote_type(RT_base, typeof(pm[1]), typeof(πm[1]))
+                    if j == 1
+                        RT = RT_j
+                        out = Vector{RT}(undef, 3 * D * nx)
+                    elseif promote_type(RT, RT_j) !== RT
+                        RT = promote_type(RT, RT_j)
+                        out = convert(Vector{RT}, out)
+                    end
                     for d in 1:D
                         out[(d - 1) * nx + j] = convert(RT, uj[d])
                         out[(D + d - 1) * nx + j] = convert(RT, pm[d])

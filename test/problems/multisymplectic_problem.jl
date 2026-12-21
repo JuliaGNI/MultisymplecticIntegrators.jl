@@ -158,6 +158,19 @@ end
                 @test isapprox(gvec, gvec_ref; rtol = 8 * eps(T), atol = 8 * eps(T))
                 @test isapprox(g6, gvec_ref; rtol = 8 * eps(T), atol = 8 * eps(T))
 
+                # Reordered NamedTuple parameters resolve by name, not by position
+                pvec_reord = (m = T(0.4), β = T(0.7), c = T(0.6))
+                g6_reord = zeros(T, 6)
+                Svec_reord = H_vec(z6v, pvec_reord)
+                gvec_reord = gradient_S(H_vec, z6v, pvec_reord)
+                gradient_S!(g6_reord, H_vec, z6v, pvec_reord)
+                assert_no_upcast(Svec_reord, T)
+                assert_no_upcast(gvec_reord, T)
+                assert_no_upcast(g6_reord, T)
+                @test isapprox(Svec_reord, Svec_ref; rtol = 8 * eps(T), atol = 8 * eps(T))
+                @test isapprox(gvec_reord, gvec_ref; rtol = 8 * eps(T), atol = 8 * eps(T))
+                @test isapprox(g6_reord, gvec_ref; rtol = 8 * eps(T), atol = 8 * eps(T))
+
                 # Spatially varying :x-dependent Hamiltonian via point_parameters
                 px0 = (c = T(0.7), x = zero(T))
                 xpt = T(0.43)
@@ -228,18 +241,37 @@ end
                     g6 = zeros(T, 6)
                     @test _measure_grad_allocs(
                         g6, H_vec, z6v, (c = T(0.6), m = T(0.4), β = T(0.7))) == 0
+                    @test _measure_grad_allocs(
+                        g3, H_x, z3, (c = T(0.7), x = T(0.43))) == 0
                 end
             end
+
+            # Valid Vector{Pair} params form at construction
+            H_pair = MultisymplecticHamiltonian(
+                (p^2 - πv^2 / c^2) / 2, [u, p, πv]; params = [:c => 0.7])
+            @test H_pair.params == (c = 0.7,)
+            @test isapprox(H_pair([0.0, 1.0, 0.7]), 0.0; atol = 8 * eps(Float64))
 
             # Strict guards
             @test_throws r"^ArgumentError:.*z_vars" MultisymplecticHamiltonian(
                 Symbolics.Num(0), Symbolics.Num[])
+            @test_throws r"^ArgumentError:.*not a symbolic variable" MultisymplecticHamiltonian(
+                u^2 + p^2, [u + p])
             @test_throws r"^ArgumentError:.*duplicate" MultisymplecticHamiltonian(
                 u^2, [u, u])
             @test_throws r"^ArgumentError:.*duplicate" MultisymplecticHamiltonian(
                 u^2 + c, [u]; params = [:c => 1.0, :c => 2.0])
             @test_throws r"^ArgumentError:.*collides" MultisymplecticHamiltonian(
                 u^2, [u]; params = (u = 1.0,))
+            @test_throws r"^ArgumentError:.*Bool" MultisymplecticHamiltonian(
+                u^2 + c, [u]; params = (c = true,))
+            @test_throws r"^ArgumentError:.*real" MultisymplecticHamiltonian(
+                u^2 + c, [u]; params = (c = 1.0 + 2.0im,))
+            @test_throws r"^ArgumentError:.*real" MultisymplecticHamiltonian(
+                u^2 + c, [u]; params = (c = "bad",))
+            @test_throws r"^ArgumentError:.*NamedTuple" H_const_grad([0.1, 0.2, 0.3], 123)
+            @test_throws r"^ArgumentError:.*NamedTuple" gradient_S(
+                H_const_grad, [0.1, 0.2, 0.3], "bad")
 
             z3 = [0.3, -1.2, 0.8]
             g3 = zeros(3)
@@ -282,6 +314,10 @@ end
             @test_throws r"^ArgumentError:.*narrow" gradient_S!(
                 g_narrow, H_wave, Float32[0.3, -1.2, 0.8], (c = 0.5,))
             @test g_narrow == Float32[7.5f0, -3.25f0, 1.5f0]
+            H_f64_lit = MultisymplecticHamiltonian(0.1 * u + 0.5 * p^2, [u, p, πv])
+            @test_throws r"^ArgumentError:.*narrow" gradient_S!(
+                g_narrow, H_f64_lit, Float32[0.3, -1.2, 0.8])
+            @test g_narrow == Float32[7.5f0, -3.25f0, 1.5f0]
             g_int = [11, 22, 33]
             @test_throws r"^ArgumentError:.*narrow" gradient_S!(
                 g_int, H_wave, [0.3, -1.2, 0.8], (c = 0.5,))
@@ -295,10 +331,16 @@ end
             @test_throws r"^ArgumentError:.*Bool" H_wave([true, false, true], (c = 0.5,))
             @test_throws r"^ArgumentError:.*real" H_wave(
                 ComplexF64[1, 2, 3], (c = 0.5,))
+            @test_throws r"^ArgumentError:.*Bool" H_wave(z3, (c = true,))
+            @test_throws r"^ArgumentError:.*real" H_wave(z3, (c = 1.0 + 2.0im,))
             @test_throws r"^ArgumentError:.*Bool" gradient_S(
                 H_wave, [true, false, true], (c = 0.5,))
             @test_throws r"^ArgumentError:.*real" gradient_S(
                 H_wave, ComplexF64[1, 2, 3], (c = 0.5,))
+            @test_throws r"^ArgumentError:.*Bool" gradient_S(
+                H_wave, z3, (c = true,))
+            @test_throws r"^ArgumentError:.*real" gradient_S(
+                H_wave, z3, (c = 1.0 + 2.0im,))
             @test_throws r"^ArgumentError:.*Bool" gradient_S!(
                 [true, false, true], H_wave, z3, (c = 0.5,))
             @test_throws r"^ArgumentError:.*real" gradient_S!(
@@ -391,6 +433,8 @@ end
             @test prob_p.K == K_copy
             @test prob_p.L == L_copy
             st0 = initialstate(prob_p)
+            @test any(!iszero, prob_p.ics)
+            @test st0.z == vec(prob_p.ics)
             st0.z[1] = T(123)
             @test prob_p.ics[1, 1] != T(123)
 
@@ -496,6 +540,21 @@ end
                 bc = :dirichlet, bcs = (t, p) -> (left = zeros(2), right = zeros(3)))
             @test_throws r"^ArgumentError:.*finite" mk(
                 bc = :dirichlet, bcs = (t, p) -> (left = [NaN, 0.0, 0.0], right = zeros(3)))
+            @test_throws r"^ArgumentError:.*Bool" mk(
+                bc = :dirichlet, bcs = (t, p) -> (
+                    left = [true, false, true], right = zeros(3)))
+            @test_throws r"^ArgumentError:.*real" mk(
+                bc = :dirichlet, bcs = (t, p) -> (
+                    left = ComplexF64[1, 2, 3], right = zeros(3)))
+            @test_throws r"^ArgumentError:.*offset arrays" mk(
+                bc = :dirichlet,
+                bcs = (t, p) -> (left = ZeroBasedVector([1.0, 2.0, 3.0]), right = zeros(3)))
+            @test_throws r"^ArgumentError:.*finite" mk(
+                K = Float32.(K), L = Float32.(L),
+                ics = (x, p) -> zeros(Float32, length(x), 3),
+                tspan = (0.0f0, 1.0f0), dt = 0.25f0, xspan = (0.0f0, 1.0f0), dx = 0.125f0,
+                params = (c = 0.5f0,), bc = :dirichlet,
+                bcs = (t, p) -> (left = [1e40, 0.0, 0.0], right = Float32[0, 0, 0]))
             @test_throws r"^ArgumentError:.*left" mk(
                 bc = :dirichlet, bcs = (t, p) -> (a = zeros(3), b = zeros(3)))
 
@@ -504,13 +563,38 @@ end
                 ics = (x, p) -> zeros(length(x), 2))
             @test_throws r"^ArgumentError:.*finite" mk(
                 ics = (x, p) -> fill(NaN, length(x), 3))
-            @test_throws r"^DimensionMismatch:.*forcing returned length" mk(
+            @test_throws r"^DimensionMismatch:.*forcing has length" mk(
                 forcing = (t, x, p) -> [1.0, 2.0])
             @test_throws r"^ArgumentError:.*collection" mk(forcing = (t, x, p) -> 1.0)
             @test_throws r"^ArgumentError:.*finite" mk(
                 forcing = (t, x, p) -> [1.0, NaN, 0.0])
             @test_throws r"^ArgumentError:.*Bool" mk(
                 forcing = (t, x, p) -> [true, false, true])
+            @test_throws r"^ArgumentError:.*offset arrays" mk(
+                forcing = (t, x, p) -> ZeroBasedVector([1.0, 2.0, 3.0]))
+            @test_throws r"^ArgumentError:.*finite" mk(
+                K = Float32.(K), L = Float32.(L),
+                ics = (x, p) -> zeros(Float32, length(x), 3),
+                tspan = (0.0f0, 1.0f0), dt = 0.25f0, xspan = (0.0f0, 1.0f0), dx = 0.125f0,
+                params = (c = 0.5f0,), forcing = (t, x, p) -> [1e40, 0.0, 0.0])
+
+            # Positional inner constructor enforces the same invariants
+            @test_throws r"^ArgumentError:.*skew-symmetric" MultisymplecticPDEProblem(
+                [0.0 1.0 0.0; 1.0 0.0 0.0; 0.0 0.0 0.0], L, H_wave, default_p, 1,
+                :periodic, ics_fn, nothing, nothing, zeros(8, 3), (0.0, 1.0), 0.25,
+                (0.0, 1.0), 0.125, nothing)
+            @test_throws r"^ArgumentError:.*D" MultisymplecticPDEProblem(
+                K, L, H_wave, default_p, 0, :periodic, ics_fn, nothing, nothing,
+                zeros(8, 3), (0.0, 1.0), 0.25, (0.0, 1.0), 0.125, nothing)
+            @test_throws r"^ArgumentError:.*bc" MultisymplecticPDEProblem(
+                K, L, H_wave, default_p, 1, :bogus, ics_fn, nothing, nothing,
+                zeros(8, 3), (0.0, 1.0), 0.25, (0.0, 1.0), 0.125, nothing)
+            @test_throws r"^ArgumentError:.*increase" MultisymplecticPDEProblem(
+                K, L, H_wave, default_p, 1, :periodic, ics_fn, nothing, nothing,
+                zeros(8, 3), (2.0, 1.0), 0.25, (0.0, 1.0), 0.125, nothing)
+            @test_throws r"^ArgumentError:.*positive" MultisymplecticPDEProblem(
+                K, L, H_wave, default_p, 1, :periodic, ics_fn, nothing, nothing,
+                zeros(8, 3), (0.0, 1.0), -0.1, (0.0, 1.0), 0.125, nothing)
         end
 
         @testset "image_basis across precisions, ranks, scales, and spectra" begin
@@ -545,6 +629,19 @@ end
                     @test isapprox(Qs' * Qs, Matrix{T}(I, 2, 2);
                         rtol = 16 * eps(T), atol = 16 * eps(T))
                     @test isapprox(Qs * (Qs' * K), K;
+                        rtol = 16 * eps(T), atol = 16 * eps(T))
+                end
+                if T === Float64 || T === Float32
+                    # Matrix whose Frobenius norm exceeds floatmax(T); fails without power-of-two rescaling
+                    a_big = T(0.8) * floatmax(T)
+                    K4_unit = T[0 -1 1 0; 1 0 0 -1; -1 0 0 1; 0 1 -1 0]
+                    M_big = a_big .* K4_unit
+                    Q_big = image_basis(M_big)
+                    @test Q_big isa Matrix{T} && size(Q_big) == (4, 2)
+                    @test all(isfinite, Q_big)
+                    @test isapprox(Q_big' * Q_big, Matrix{T}(I, 2, 2);
+                        rtol = 16 * eps(T), atol = 16 * eps(T))
+                    @test isapprox(Q_big * (Q_big' * K4_unit), K4_unit;
                         rtol = 16 * eps(T), atol = 16 * eps(T))
                 end
 
@@ -695,10 +792,18 @@ end
             if T === Float32
                 wp_ms_f32 = Wave.multisymplectic_problem(; T = Float32, bc = :periodic,
                     xstep = 0.25f0)
-                p_wide = merge(wp_ms_f32.params, (c = Float64(wp_ms_f32.params.c),))
+                p_wide = (c = 0.7, A1 = 0.8, A2 = 0.3, B1 = 0.5, B2 = 0.2, l = 1.7)
                 xg_w = collect(xgrid(wp_ms_f32))
-                @test eltype(wp_ms_f32.solutions(t_test, x_test, p_wide)) === Float64
-                @test eltype(wp_ms_f32.solutions(t_test, xg_w, p_wide)) === Float64
+                z_mix = wp_ms_f32.solutions(0.37f0, 0.23f0, p_wide)
+                z_ref64 = wp_ms_f32.solutions(Float64(0.37f0), Float64(0.23f0), p_wide)
+                @test eltype(z_mix) === Float64
+                @test isapprox(z_mix, z_ref64; rtol = 8 * eps(Float64), atol = 8 *
+                                                                               eps(Float64))
+                @test eltype(wp_ms_f32.solutions(0.37f0, xg_w, p_wide)) === Float64
+                res_mix = local_conservation_residuals(
+                    wp_ms_f32, wp_ms_f32.solutions, 0.2f0, 0.3f0; params = p_wide)
+                @test abs(res_mix.energy) ≤ 64 * eps(Float64)
+                @test abs(res_mix.momentum) ≤ 64 * eps(Float64)
             end
             # PDE residual K z_t + L z_x - ∇S(z) = 0
             zt = ForwardDiff.derivative(
@@ -709,7 +814,59 @@ end
                       gradient_S(ms_pvw.hamiltonian, z_pt, ms_pvw.params)
             @test norm(pde_res, Inf) ≤ 8 * eps(T) * max(one(T), norm(z_pt, Inf))
 
-            # Forced LagrangianPDEProblem conversion preserves -f sign in u-row
+            # Spatially varying :x-dependent LagrangianPDEProblem conversion (ics, bcs, solutions)
+            u_x, v_x, w_x, c_x, x_sym = Symbolics.variable(:u), Symbolics.variable(:v),
+            Symbolics.variable(:w), Symbolics.variable(:c), Symbolics.variable(:x)
+            d_xvar = LagrangianDensity(
+                (v_x^2 - (1 + x_sym) * c_x^2 * w_x^2) / 2, u_x, v_x, w_x;
+                params = (c = T(0.7), x = zero(T)))
+            xa_x, xb_x = T(0.2), T(1.3)
+            u_xsol = (t, x, pr) -> sin(x + t)
+            v_xsol = (t, x, pr) -> cos(x + t)
+            w_xsol = (t, x, pr) -> cos(x + t)
+            s_xvar = (u = field_exact(u_xsol, 1), v = field_exact(v_xsol, 1),
+                w = field_exact(w_xsol, 1))
+            lag_xvar = LagrangianPDEProblem(d_xvar;
+                D = 1,
+                ics_function = (xg_l, pr) -> field_initial_data(
+                    s_xvar, xg_l, pr, 1, zero(T)),
+                bcs_function = (t, pr) -> field_side_data(s_xvar, t, pr, 1, (xa_x, xb_x)),
+                solutions = s_xvar,
+                timespan = (zero(T), one(T)),
+                timestep = T(0.25),
+                xspan = (xa_x, xb_x),
+                xstep = (xb_x - xa_x) / 4,
+                params = (c = T(0.7), x = zero(T)))
+            ms_xvar = multisymplectic_problem(lag_xvar; bc = :dirichlet)
+            xg_xv = collect(xgrid(ms_xvar))
+            for (j, xj) in enumerate(xg_xv)
+                π_exp = -(one(T) + xj) * ms_xvar.params.c^2 * cos(xj)
+                @test isapprox(ms_xvar.ics[j, 3], π_exp; rtol = 8 * eps(T), atol = 8 *
+                                                                                   eps(T))
+            end
+            bcs_xv = ms_xvar.bcs_function(T(0.3), ms_xvar.params)
+            @test isapprox(
+                bcs_xv.left[3], -(one(T) + xa_x) * ms_xvar.params.c^2 * cos(xa_x + T(0.3));
+                rtol = 8 * eps(T), atol = 8 * eps(T))
+            @test isapprox(
+                bcs_xv.right[3], -(one(T) + xb_x) * ms_xvar.params.c^2 * cos(xb_x + T(0.3));
+                rtol = 8 * eps(T), atol = 8 * eps(T))
+            z_xv_pt = ms_xvar.solutions(T(0.3), T(0.75), ms_xvar.params)
+            @test isapprox(z_xv_pt[3],
+                -(one(T) + T(0.75)) * ms_xvar.params.c^2 * cos(T(0.75) + T(0.3));
+                rtol = 8 * eps(T), atol = 8 * eps(T))
+            z_xv_grid = ms_xvar.solutions(T(0.3), xg_xv, ms_xvar.params)
+            for (j, xj) in enumerate(xg_xv)
+                @test isapprox(z_xv_grid[2 * length(xg_xv) + j],
+                    -(one(T) + xj) * ms_xvar.params.c^2 * cos(xj + T(0.3));
+                    rtol = 8 * eps(T), atol = 8 * eps(T))
+            end
+            if T === Float64
+                ms_ll = multisymplectic_problem(LinearLayer.problem(; xstep = 0.25); bc = :dirichlet)
+                @test ms_ll isa MultisymplecticPDEProblem{Float64}
+            end
+
+            # Forced LagrangianPDEProblem conversion preserves -f sign in u-row (D = 1 and D = 2)
             lag_w = Wave.problem(; T = T, xstep = T(0.25))
             lag_forced = LagrangianPDEProblem(lag_w.density;
                 D = 1,
@@ -726,33 +883,78 @@ end
             f_val = ms_forced.forcing(zero(T), zero(T), ms_forced.params)
             assert_no_upcast(f_val, T)
             @test f_val == T[-T(1.25), zero(T), zero(T)]
+
+            lag_vw2 = VectorWave.problem(; T = T, xstep = T(0.25))
+            lag_forced2 = LagrangianPDEProblem(lag_vw2.density;
+                D = 2,
+                ics_function = lag_vw2.ics_function,
+                bcs_function = lag_vw2.bcs_function,
+                solutions = nothing,
+                timespan = lag_vw2.timespan,
+                timestep = lag_vw2.timestep,
+                xspan = lag_vw2.xspan,
+                xstep = lag_vw2.xstep,
+                params = lag_vw2.params,
+                forcing = (t, x, pr) -> T[T(1.25), T(-0.75)])
+            ms_forced2 = multisymplectic_problem(lag_forced2; bc = :dirichlet)
+            f_val2 = ms_forced2.forcing(zero(T), zero(T), ms_forced2.params)
+            assert_no_upcast(f_val2, T)
+            @test f_val2 == T[-T(1.25), T(0.75), zero(T), zero(T), zero(T), zero(T)]
         end
 
-        @testset "Degenerate and non-affine densities refused" begin
+        @testset "Degenerate, non-affine, and invalid Legendre transform inputs refused" begin
             u, v, w = Symbolics.variable(:u), Symbolics.variable(:v),
             Symbolics.variable(:w)
 
-            # LinearTransport (symbolic singular, generic fallback)
-            @test_throws r"^ArgumentError:.*Legendre transform" covariant_legendre_transform(
+            # LinearTransport (D = 1 fails symbolic evaluation; D = 2 is symbolically singular)
+            @test_throws r"^ArgumentError: covariant Legendre transform:.*cannot symbolically evaluate" covariant_legendre_transform(
                 LinearTransport.density())
-            @test_throws r"^ArgumentError:.*Legendre transform" covariant_legendre_transform(
+            @test_throws r"^ArgumentError: covariant Legendre transform:.*symbolically singular" covariant_legendre_transform(
                 LinearTransport.density(), 2)
 
             # Wave with c = 0 (numeric singular across precisions)
             for T in (Float64, Float32, BigFloat)
-                @test_throws r"^ArgumentError:.*Legendre transform" covariant_legendre_transform(
+                @test_throws r"^ArgumentError: covariant Legendre transform:.*numerically singular" covariant_legendre_transform(
                     Wave.density(; params = (c = zero(T),)))
             end
 
             # L = v^2 / 2 (symbolic singular: ∂L/∂w = 0)
             d_sing = LagrangianDensity(v^2 / 2, u, v, w)
-            @test_throws r"^ArgumentError:.*Legendre transform" covariant_legendre_transform(
+            @test_throws r"^ArgumentError: covariant Legendre transform:.*symbolically singular" covariant_legendre_transform(
                 d_sing)
+
+            # L = u^2 * v^2 / 2 - w^2 / 2 (numerically singular at u = 0)
+            d_u0 = LagrangianDensity(u^2 * v^2 / 2 - w^2 / 2, u, v, w)
+            @test_throws r"^ArgumentError: covariant Legendre transform:.*u = 0" covariant_legendre_transform(
+                d_u0)
 
             # L = v^4 / 4 - w^2 / 2 (non-affine in v)
             d_nonaff = LagrangianDensity(v^4 / 4 - w^2 / 2, u, v, w)
-            @test_throws r"^ArgumentError:.*Legendre transform" covariant_legendre_transform(
+            @test_throws r"^ArgumentError: covariant Legendre transform:.*not affine" covariant_legendre_transform(
                 d_nonaff)
+
+            # Non-NamedTuple params must be normalized (not silently ignored) or refused
+            for bad_params in (Dict(:c => 0.0), [:c => 0.0])
+                @test_throws r"^ArgumentError: covariant Legendre transform:.*numerically singular" covariant_legendre_transform(
+                    Wave.density(; params = (c = 0.5,)); params = bad_params)
+            end
+            @test_throws r"^ArgumentError: covariant Legendre transform:" covariant_legendre_transform(
+                Wave.density(; params = (c = 0.5,)); params = "bad")
+            lt_pair = covariant_legendre_transform(
+                Wave.density(; params = (c = 0.5,)); params = [:c => 0.7])
+            @test lt_pair.hamiltonian.params == (c = 0.7,)
+
+            # Non-concrete T, Bool/non-finite params, and T = Float32 default-param typing
+            @test_throws r"^ArgumentError: covariant Legendre transform:.*concrete" covariant_legendre_transform(
+                Wave.density(; params = (c = 0.5,)); T = AbstractFloat)
+            @test_throws r"^ArgumentError: covariant Legendre transform:.*Bool" covariant_legendre_transform(
+                Wave.density(; params = (c = 0.5,)); params = (c = true,))
+            @test_throws r"^ArgumentError: covariant Legendre transform:.*finite" covariant_legendre_transform(
+                Wave.density(; params = (c = 0.5,)); params = (c = NaN,))
+            lt32 = covariant_legendre_transform(Wave.density(; params = (c = 0.5,)), 1; T = Float32)
+            @test eltype(lt32.K) === Float32
+            @test typeof(lt32.hamiltonian.params.c) === Float32
+            @test typeof(lt32.hamiltonian(Float32[0.1, 0.2, 0.3])) === Float32
         end
     end
 
@@ -883,6 +1085,12 @@ end
         @testset "Parameter validation on example constructors" begin
             @test_throws r"^ArgumentError:.*kink needs" SineGordon.multisymplectic_problem(;
                 bc = :dirichlet, params = (c = 4.0, velocity = 0.5))
+            @test_throws r"^ArgumentError:.*velocity" SineGordon.multisymplectic_problem(;
+                bc = :dirichlet, params = (c = 4.0,))
+            @test_throws r"^ArgumentError:.*Bool" SineGordon.periodic_problem(;
+                params = (c = true,))
+            @test_throws r"^ArgumentError:.*Bool" Wave.periodic_problem(;
+                params = merge(Wave.default_parameters(), (c = true,)))
             @test_throws r"^ArgumentError:.*integer wave number" PeriodicVectorWave.multisymplectic_problem(;
                 params = (c = 0.5, m = 0.5, β = 1.0, a = 0.5, k = 1.5))
             @test_throws r"^ArgumentError:.*c²k²" PeriodicVectorWave.multisymplectic_problem(;
@@ -890,6 +1098,21 @@ end
             @test_throws r"^ArgumentError:.*one amplitude per component" VectorWave.multisymplectic_problem(;
                 params = (c = 0.5, l = 1.0, A1 = (0.8, 0.8), A2 = (0.0,),
                 B1 = (0.8, 0.0), B2 = (0.0, 0.0)))
+            for (kw, val) in ((:m, NaN), (:m, Inf), (:m, true), (:m, "bad"),
+                (:β, NaN), (:β, Inf), (:β, true), (:β, "bad"))
+                @test_throws r"^ArgumentError: VectorWave\.multisymplectic_problem:" VectorWave.multisymplectic_problem(;
+                    NamedTuple{(kw,)}((val,))..., xstep = 0.25)
+            end
+            # Wave.periodic_solution_u/v/w preserve Float64 params on Float32 (t, x)
+            p64 = (c = 0.7, A1 = 0.8, A2 = 0.3, B1 = 0.5, B2 = 0.2, l = 1.7)
+            for fn in (Wave.periodic_solution_u, Wave.periodic_solution_v,
+                Wave.periodic_solution_w)
+                v_mix = fn(0.37f0, 0.23f0, p64)
+                v_64 = fn(Float64(0.37f0), Float64(0.23f0), p64)
+                @test v_mix isa Float64
+                @test isapprox(v_mix, v_64; rtol = 8 * eps(Float64), atol = 8 *
+                                                                            eps(Float64))
+            end
         end
     end
 
@@ -1129,6 +1352,28 @@ end
                 wp, wp.solutions, NaN, 0.3)
             @test_throws r"^ArgumentError:.*Bool" local_conservation_residuals(
                 wp, wp.solutions, true, 0.3)
+
+            # Half-bilinear forms avoid premature overflow when ½ zᵀ M v is finite
+            wp64 = Wave.multisymplectic_problem(; bc = :periodic, xstep = 0.125)
+            wp32 = Wave.multisymplectic_problem(; T = Float32, bc = :periodic, xstep = 0.125f0)
+            F64_hi = multisymplectic_energy_flux(
+                wp64, [1.5e154, 0.0, 0.0], [0.0, 0.0, 1.5e154])
+            I64_hi = multisymplectic_momentum_density(
+                wp64, [1.5e154, 0.0, 0.0], [0.0, 1.5e154, 0.0])
+            E64_hi = multisymplectic_energy_density(
+                wp64, [1.5e154, 0.0, 0.0], [0.0, 0.0, 1.5e154])
+            G64_hi = multisymplectic_momentum_flux(
+                wp64, [1.5e154, 0.0, 0.0], [0.0, 1.5e154, 0.0])
+            @test isfinite(F64_hi) && isapprox(F64_hi, -1.125e308; rtol = 8 * eps(Float64))
+            @test isfinite(I64_hi) && isapprox(I64_hi, -1.125e308; rtol = 8 * eps(Float64))
+            @test isfinite(E64_hi) && isapprox(E64_hi, 1.125e308; rtol = 8 * eps(Float64))
+            @test isfinite(G64_hi) && isapprox(G64_hi, 1.125e308; rtol = 8 * eps(Float64))
+            F32_hi = multisymplectic_energy_flux(
+                wp32, Float32[2.0f19, 0.0f0, 0.0f0], Float32[0.0f0, 0.0f0, 2.0f19])
+            I32_hi = multisymplectic_momentum_density(
+                wp32, Float32[2.0f19, 0.0f0, 0.0f0], Float32[0.0f0, 2.0f19, 0.0f0])
+            @test isfinite(F32_hi) && isapprox(F32_hi, -2.0f38; rtol = 8 * eps(Float32))
+            @test isfinite(I32_hi) && isapprox(I32_hi, -2.0f38; rtol = 8 * eps(Float32))
 
             # Spatially varying :x-dependent Hamiltonian: ∂_t E + ∂_x F = 0, ∂_t I + ∂_x G = ∂S/∂x
             u_s, p_s, π_s, c_s, x_s = Symbolics.variable(:u), Symbolics.variable(:p),
