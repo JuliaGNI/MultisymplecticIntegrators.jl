@@ -578,7 +578,7 @@ end
                 tspan = (0.0f0, 1.0f0), dt = 0.25f0, xspan = (0.0f0, 1.0f0), dx = 0.125f0,
                 params = (c = 0.5f0,), forcing = (t, x, p) -> [1e40, 0.0, 0.0])
 
-            # Positional inner constructor enforces the same invariants
+            # Positional inner constructor enforces geometry, matrix, and stored-ics invariants
             @test_throws r"^ArgumentError:.*skew-symmetric" MultisymplecticPDEProblem(
                 [0.0 1.0 0.0; 1.0 0.0 0.0; 0.0 0.0 0.0], L, H_wave, default_p, 1,
                 :periodic, ics_fn, nothing, nothing, zeros(8, 3), (0.0, 1.0), 0.25,
