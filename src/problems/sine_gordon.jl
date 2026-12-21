@@ -25,6 +25,7 @@ export default_parameters, density, problem, periodic_problem, multisymplectic_p
 
 using Symbolics
 using MultisymplecticIntegrators
+import MultisymplecticIntegrators: _check_real_finite_params
 
 const DEFAULT_PARAMETERS = (c = 4.0, velocity = 0.25)
 
@@ -119,17 +120,6 @@ function problem(; T::Type = Float64, D::Integer = 1, params = default_parameter
         params = params)
 end
 
-function _check_sg_params(::Type{T}, fn::AbstractString, params) where {T}
-    for (k, v) in pairs(params)
-        v isa Bool && throw(ArgumentError("$fn: parameter :$k must not be Bool"))
-        v isa Real || throw(ArgumentError(
-            "$fn: parameter :$k must be a real number, got $(typeof(v))"))
-        isfinite(convert(T, v)) || throw(ArgumentError(
-            "$fn: parameter :$k must be finite in $T, got $v"))
-    end
-    return nothing
-end
-
 """
     periodic_problem(; T = Float64, D = 1, params = default_parameters(),
                      timespan = (0.0, 10.0), timestep = 1.0, xspan = (0.0, 1.0),
@@ -142,7 +132,7 @@ A [`LagrangianPDEProblem`](@ref) of the sine-Gordon equation on `xspan = (a, b)`
 function periodic_problem(; T::Type = Float64, D::Integer = 1,
         params = default_parameters(), timespan = (zero(T), T(10)), timestep = T(1.0),
         xspan = (zero(T), one(T)), xstep = T(0.01))
-    _check_sg_params(T, "SineGordon.periodic_problem", params)
+    _check_real_finite_params(T, "SineGordon.periodic_problem", params)
     params = map(T, params)
     d = density(; params = params)
     tspan = (T(timespan[1]), T(timespan[2]))
@@ -190,7 +180,7 @@ function multisymplectic_problem(; T::Type = Float64, D::Integer = 1,
         xstep = T(0.01))
     (bc === :periodic || bc === :dirichlet) || throw(ArgumentError(
         "SineGordon.multisymplectic_problem: bc must be :periodic or :dirichlet, got $bc"))
-    _check_sg_params(T, "SineGordon.multisymplectic_problem", params)
+    _check_real_finite_params(T, "SineGordon.multisymplectic_problem", params)
     if bc === :dirichlet
         hasproperty(params, :c) || throw(ArgumentError(
             "SineGordon.multisymplectic_problem: bc = :dirichlet requires parameter :c"))

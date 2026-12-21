@@ -39,7 +39,7 @@ makedocs(;
         "The moving-atom ansatz" => "moving_atoms.md",
         "Couplings and initial guesses" => "couplings.md",
         "Multisymplectic integrators" => "multisymplectic_integrators.md",
-        "Example problems and diagnostics" => "problems.md",
+        "Example problems and figures" => "problems.md",
         "Diagnostics" => "diagnostics.md"
     ]
 )

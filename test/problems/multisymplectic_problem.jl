@@ -44,6 +44,28 @@ function _measure_grad_allocs(g::G, H::HT, z::Z, p::P) where {G, HT, Z, P}
     end
     return best
 end
+function _measure_diag_allocs(f::F, prob::P, a::A, b::B) where {F, P, A, B}
+    f(prob, a, b)
+    best = typemax(Int)
+    for _ in 1:5
+        n = @allocated f(prob, a, b)
+        n < best && (best = n)
+    end
+    return best
+end
+
+# Custom D = 2 density whose derivatives return heterogeneous (Float32, Float64) momenta.
+struct _HetMomentumDensity end
+function (::_HetMomentumDensity)(u, v, w, p)
+    return (v[1]^2 + v[2]^2 - w[1]^2 - w[2]^2) / 2
+end
+function MultisymplecticIntegrators.derivatives(::_HetMomentumDensity, u, v, w, p)
+    return (
+        u = (zero(Float32), zero(Float64)),
+        v = (Float32(v[1]), Float64(v[2])),
+        w = (-Float32(w[1]), -Float64(w[2]))
+    )
+end
 
 @testset "Multisymplectic problem layer" begin
     @testset "MultisymplecticHamiltonian" begin
@@ -285,6 +307,8 @@ end
             @test_throws r"^ArgumentError:.*NamedTuple" H_const_grad([0.1, 0.2, 0.3], 123)
             @test_throws r"^ArgumentError:.*NamedTuple" gradient_S(
                 H_const_grad, [0.1, 0.2, 0.3], "bad")
+            @test_throws r"^ArgumentError:.*NamedTuple" gradient_S!(
+                zeros(3), H_const_grad, [0.1, 0.2, 0.3], 123)
 
             z3 = [0.3, -1.2, 0.8]
             g3 = zeros(3)
@@ -591,7 +615,22 @@ end
                 tspan = (0.0f0, 1.0f0), dt = 0.25f0, xspan = (0.0f0, 1.0f0), dx = 0.125f0,
                 params = (c = 0.5f0,), forcing = (t, x, p) -> [1e40, 0.0, 0.0])
 
-            # Positional inner constructor enforces geometry, matrix, and stored-ics invariants
+            # ForwardDiff.Dual inputs rejected with ArgumentError (never MethodError)
+            d1 = ForwardDiff.Dual(1.0, 1.0)
+            @test_throws r"^ArgumentError:.*real" mk(xspan = (0.0, d1))
+            @test_throws r"^ArgumentError:.*real" mk(dt = ForwardDiff.Dual(0.25, 1.0))
+            @test_throws r"^ArgumentError:.*real" mk(dx = ForwardDiff.Dual(0.125, 1.0))
+            K_dual = ForwardDiff.Dual.(K, 1.0)
+            @test_throws r"^ArgumentError:.*real" mk(K = K_dual)
+            @test_throws r"^ArgumentError:.*real" mk(L = ForwardDiff.Dual.(L, 1.0))
+            @test_throws r"^ArgumentError:.*real" mk(
+                ics = (x, p) -> fill(d1, length(x), 3))
+            @test_throws r"^ArgumentError:.*real" mk(
+                bc = :dirichlet, bcs = (t, p) -> (left = [d1, 0.0, 0.0], right = zeros(3)))
+            @test_throws r"^ArgumentError:.*real" mk(
+                forcing = (t, x, p) -> [d1, 0.0, 0.0])
+
+            # Positional inner constructor enforces geometry, matrix, stored-ics, bcs, and forcing invariants
             @test_throws r"^ArgumentError:.*skew-symmetric" MultisymplecticPDEProblem(
                 [0.0 1.0 0.0; 1.0 0.0 0.0; 0.0 0.0 0.0], L, H_wave, default_p, 1,
                 :periodic, ics_fn, nothing, nothing, zeros(8, 3), (0.0, 1.0), 0.25,
@@ -608,6 +647,22 @@ end
             @test_throws r"^ArgumentError:.*positive" MultisymplecticPDEProblem(
                 K, L, H_wave, default_p, 1, :periodic, ics_fn, nothing, nothing,
                 zeros(8, 3), (0.0, 1.0), -0.1, (0.0, 1.0), 0.125, nothing)
+            @test_throws r"^DimensionMismatch:.*bcs_function\(\)\.left" MultisymplecticPDEProblem(
+                K, L, H_wave, default_p, 1, :dirichlet, ics_fn,
+                (t, p) -> (left = zeros(2), right = zeros(3)), nothing,
+                zeros(9, 3), (0.0, 1.0), 0.25, (0.0, 1.0), 0.125, nothing)
+            @test_throws r"^ArgumentError:.*finite" MultisymplecticPDEProblem(
+                K, L, H_wave, default_p, 1, :dirichlet, ics_fn,
+                (t, p) -> (left = [NaN, 0.0, 0.0], right = zeros(3)), nothing,
+                zeros(9, 3), (0.0, 1.0), 0.25, (0.0, 1.0), 0.125, nothing)
+            @test_throws r"^DimensionMismatch:.*forcing has length" MultisymplecticPDEProblem(
+                K, L, H_wave, default_p, 1, :periodic, ics_fn, nothing, nothing,
+                zeros(8, 3), (0.0, 1.0), 0.25, (0.0, 1.0), 0.125,
+                (t, x, p) -> [1.0, 2.0])
+            @test_throws r"^ArgumentError:.*real" MultisymplecticPDEProblem(
+                K, L, H_wave, default_p, 1, :periodic, ics_fn, nothing, nothing,
+                zeros(8, 3), (0.0, 1.0), 0.25, (0.0, 1.0), 0.125,
+                (t, x, p) -> [d1, 0.0, 0.0])
         end
 
         @testset "image_basis across precisions, ranks, scales, and spectra" begin
@@ -685,6 +740,10 @@ end
             @test_throws r"^ArgumentError:.*offset arrays" image_basis(
                 ZeroBasedMatrix(zeros(2, 2)))
             @test_throws r"^ArgumentError:.*rtol" image_basis(zeros(2, 2); rtol = -1.0)
+            @test_throws r"^ArgumentError:.*rtol" image_basis(
+                [1.0 0.0; 0.0 1.0]; rtol = ForwardDiff.Dual(1e-8, 1.0))
+            @test_throws r"^ArgumentError:.*real" image_basis(
+                ForwardDiff.Dual.([1.0 0.0; 0.0 1.0], 1.0))
         end
     end
 
@@ -868,6 +927,26 @@ end
             @test isapprox(z_xv_pt[3],
                 -(one(T) + T(0.75)) * ms_xvar.params.c^2 * cos(T(0.75) + T(0.3));
                 rtol = 8 * eps(T), atol = 8 * eps(T))
+            # ForwardDiff through :x-dependent converted solutions and local_conservation_residuals
+            dz_dx_xv = ForwardDiff.derivative(
+                ξ -> ms_xvar.solutions(T(0.3), ξ, ms_xvar.params), T(0.75))
+            dπ_dx_exp = -ms_xvar.params.c^2 * cos(T(0.75) + T(0.3)) +
+                        (one(T) + T(0.75)) * ms_xvar.params.c^2 * sin(T(0.75) + T(0.3))
+            assert_no_upcast(dz_dx_xv, T)
+            @test isapprox(dz_dx_xv[3], dπ_dx_exp; rtol = 16 * eps(T), atol = 16 * eps(T))
+            res_xv = local_conservation_residuals(
+                ms_xvar, ms_xvar.solutions, T(0.3), T(0.75))
+            assert_no_upcast(res_xv.energy, T)
+            assert_no_upcast(res_xv.momentum, T)
+            @test isfinite(res_xv.energy) && isfinite(res_xv.momentum)
+            if T === Float32
+                x_wide = 0.7
+                z_xv_wide = ms_xvar.solutions(0.3f0, x_wide, ms_xvar.params)
+                @test eltype(z_xv_wide) === Float64
+                π_wide_ref = -(1.0 + x_wide) * Float64(ms_xvar.params.c^2) *
+                             cos(x_wide + Float64(0.3f0))
+                @test isapprox(z_xv_wide[3], π_wide_ref; rtol = 8 * eps(Float64))
+            end
             z_xv_grid = ms_xvar.solutions(T(0.3), xg_xv, ms_xvar.params)
             for (j, xj) in enumerate(xg_xv)
                 @test isapprox(z_xv_grid[2 * length(xg_xv) + j],
@@ -877,6 +956,47 @@ end
             if T === Float64
                 ms_ll = multisymplectic_problem(LinearLayer.problem(; xstep = 0.25); bc = :dirichlet)
                 @test ms_ll isa MultisymplecticPDEProblem{Float64}
+            end
+            if T === Float32
+                # Heterogeneous (Float32, Float64) momenta across D = 2 components promote without narrowing
+                d_het = _HetMomentumDensity()
+                s_het = (
+                    u = (t, x, pr) -> x isa AbstractVector ? fill(0.1f0, 2 * length(x)) :
+                                      (0.1f0, 0.2f0),
+                    v = (t, x, pr) -> x isa AbstractVector ?
+                                      vcat(fill(0.3f0, length(x)), fill(0.7, length(x))) :
+                                      (0.3f0, 0.7),
+                    w = (t, x, pr) -> x isa AbstractVector ?
+                                      vcat(fill(0.4f0, length(x)), fill(0.9, length(x))) :
+                                      (0.4f0, 0.9)
+                )
+                lag_het = LagrangianPDEProblem(d_het;
+                    D = 2,
+                    ics_function = (xg_h, pr) -> (
+                        u = zeros(Float32, length(xg_h), 2),
+                        v = zeros(Float32, length(xg_h), 2),
+                        w = zeros(Float32, length(xg_h), 2)
+                    ),
+                    bcs_function = (t, pr) -> (
+                        left = (u = Float32[0, 0], v = Float32[0, 0], w = Float32[0, 0]),
+                        right = (u = Float32[0, 0], v = Float32[0, 0], w = Float32[0, 0])
+                    ),
+                    solutions = s_het,
+                    timespan = (0.0f0, 1.0f0),
+                    timestep = 0.25f0,
+                    xspan = (0.0f0, 1.0f0),
+                    xstep = 0.25f0,
+                    params = NamedTuple())
+                ms_het = multisymplectic_problem(lag_het; bc = :periodic)
+                z_het_pt = ms_het.solutions(0.2f0, 0.5f0, ms_het.params)
+                @test eltype(z_het_pt) === Float64
+                @test z_het_pt[4] === 0.7
+                @test z_het_pt[6] === -0.9
+                xg_het = collect(xgrid(ms_het))
+                z_het_grid = ms_het.solutions(0.2f0, xg_het, ms_het.params)
+                @test eltype(z_het_grid) === Float64
+                @test z_het_grid[3 * length(xg_het) + 1] === 0.7
+                @test z_het_grid[5 * length(xg_het) + 1] === -0.9
             end
 
             # Forced LagrangianPDEProblem conversion preserves -f sign in u-row (D = 1 and D = 2)
@@ -962,6 +1082,8 @@ end
                 Wave.density(; params = (c = 0.5,)); T = AbstractFloat)
             @test_throws r"^ArgumentError: covariant Legendre transform:.*Bool" covariant_legendre_transform(
                 Wave.density(; params = (c = 0.5,)); params = (c = true,))
+            @test_throws r"^ArgumentError: covariant Legendre transform:.*Dual" covariant_legendre_transform(
+                Wave.density(; params = (c = 0.5,)); params = (c = ForwardDiff.Dual(0.5, 1.0),))
             @test_throws r"^ArgumentError: covariant Legendre transform: parameter values must be finite in Float64, got NaN$" covariant_legendre_transform(
                 Wave.density(; params = (c = 0.5,)); params = (c = NaN,))
 
@@ -1116,17 +1238,43 @@ end
                 bc = :dirichlet, params = (c = 4.0,))
             @test_throws r"^ArgumentError:.*Bool" SineGordon.periodic_problem(;
                 params = (c = true,))
+            @test_throws r"^ArgumentError:.*real" SineGordon.periodic_problem(;
+                params = (c = ForwardDiff.Dual(4.0, 1.0),))
+            @test_throws r"^ArgumentError:.*real" SineGordon.multisymplectic_problem(;
+                params = (c = ForwardDiff.Dual(4.0, 1.0),))
             @test_throws r"^ArgumentError:.*Bool" Wave.periodic_problem(;
                 params = merge(Wave.default_parameters(), (c = true,)))
+            # Non-real / Bool / Dual params.l with default xspan must throw ArgumentError (not MethodError)
+            for bad_l in ("bad", true, ForwardDiff.Dual(1.0, 1.0), NaN)
+                @test_throws r"^ArgumentError: Wave\.periodic_problem:" Wave.periodic_problem(;
+                    params = merge(Wave.default_parameters(), (l = bad_l,)))
+                @test_throws r"^ArgumentError: Wave\.multisymplectic_problem:" Wave.multisymplectic_problem(;
+                    params = merge(Wave.default_parameters(), (l = bad_l,)))
+                @test_throws r"^ArgumentError: VectorWave\.multisymplectic_problem:" VectorWave.multisymplectic_problem(;
+                    params = merge(VectorWave.default_parameters(), (l = bad_l,)))
+            end
             @test_throws r"^ArgumentError:.*integer wave number" PeriodicVectorWave.multisymplectic_problem(;
                 params = (c = 0.5, m = 0.5, β = 1.0, a = 0.5, k = 1.5))
             @test_throws r"^ArgumentError:.*c²k²" PeriodicVectorWave.multisymplectic_problem(;
                 params = (c = 0.0, m = 0.0, β = -1.0, a = 0.5, k = 1))
+            for bad_p in (
+                (c = true, m = 0.5, β = 1.0, a = 0.5, k = 1),
+                (c = 0.5, m = 0.5, β = 1.0, a = 0.5, k = true),
+                (c = NaN, m = 0.5, β = 1.0, a = 0.5, k = 1),
+                (c = Inf, m = 0.5, β = 1.0, a = 0.5, k = 1),
+                (c = "bad", m = 0.5, β = 1.0, a = 0.5, k = 1),
+                (c = ForwardDiff.Dual(0.5, 1.0), m = 0.5, β = 1.0, a = 0.5, k = 1)
+            )
+                @test_throws r"^ArgumentError: PeriodicVectorWave\.multisymplectic_problem:" PeriodicVectorWave.multisymplectic_problem(;
+                    params = bad_p, xstep = 2π / 16)
+            end
             @test_throws r"^ArgumentError:.*one amplitude per component" VectorWave.multisymplectic_problem(;
                 params = (c = 0.5, l = 1.0, A1 = (0.8, 0.8), A2 = (0.0,),
                 B1 = (0.8, 0.0), B2 = (0.0, 0.0)))
             for (kw, val) in ((:m, NaN), (:m, Inf), (:m, true), (:m, "bad"),
-                (:β, NaN), (:β, Inf), (:β, true), (:β, "bad"))
+                (:m, ForwardDiff.Dual(0.1, 1.0)),
+                (:β, NaN), (:β, Inf), (:β, true), (:β, "bad"),
+                (:β, ForwardDiff.Dual(0.1, 1.0)))
                 @test_throws r"^ArgumentError: VectorWave\.multisymplectic_problem:" VectorWave.multisymplectic_problem(;
                     NamedTuple{(kw,)}((val,))..., xstep = 0.25)
             end
@@ -1399,8 +1547,58 @@ end
                 wp32, Float32[2.0f19, 0.0f0, 0.0f0], Float32[0.0f0, 0.0f0, 2.0f19])
             I32_hi = multisymplectic_momentum_density(
                 wp32, Float32[2.0f19, 0.0f0, 0.0f0], Float32[0.0f0, 2.0f19, 0.0f0])
+            E32_hi = multisymplectic_energy_density(
+                wp32, Float32[2.0f19, 0.0f0, 0.0f0], Float32[0.0f0, 0.0f0, 2.0f19])
+            G32_hi = multisymplectic_momentum_flux(
+                wp32, Float32[2.0f19, 0.0f0, 0.0f0], Float32[0.0f0, 2.0f19, 0.0f0])
             @test isfinite(F32_hi) && isapprox(F32_hi, -2.0f38; rtol = 8 * eps(Float32))
             @test isfinite(I32_hi) && isapprox(I32_hi, -2.0f38; rtol = 8 * eps(Float32))
+            @test isfinite(E32_hi) && isapprox(E32_hi, 2.0f38; rtol = 8 * eps(Float32))
+            @test isfinite(G32_hi) && isapprox(G32_hi, 2.0f38; rtol = 8 * eps(Float32))
+
+            # Non-unit custom structure matrices with huge entries rescale (u, M, v) without overflow
+            u_b, p_b, π_b = Symbolics.variable(:u), Symbolics.variable(:p),
+            Symbolics.variable(:π)
+            H_b = MultisymplecticHamiltonian(Symbolics.Num(0), [u_b, p_b, π_b])
+            prob_big64 = MultisymplecticPDEProblem(
+                1e200 .* [0.0 -1.0 0.0; 1.0 0.0 0.0; 0.0 0.0 0.0],
+                1e200 .* [0.0 0.0 -1.0; 0.0 0.0 0.0; 1.0 0.0 0.0],
+                H_b; D = 1, bc = :periodic,
+                ics_function = (xg, pr) -> zeros(Float64, length(xg), 3),
+                timespan = (0.0, 1.0), timestep = 0.25, xspan = (0.0, 1.0), xstep = 0.25)
+            F_big64 = multisymplectic_energy_flux(
+                prob_big64, [1e200, 0.0, 0.0], [0.0, 0.0, 1e-100])
+            I_big64 = multisymplectic_momentum_density(
+                prob_big64, [1e200, 0.0, 0.0], [0.0, 1e-100, 0.0])
+            @test isfinite(F_big64) && isapprox(F_big64, -0.5e300; rtol = 8 * eps(Float64))
+            @test isfinite(I_big64) && isapprox(I_big64, -0.5e300; rtol = 8 * eps(Float64))
+            prob_big32 = MultisymplecticPDEProblem(
+                1.0f25 .* Float32[0 -1 0; 1 0 0; 0 0 0],
+                1.0f25 .* Float32[0 0 -1; 0 0 0; 1 0 0],
+                H_b; D = 1, bc = :periodic,
+                ics_function = (xg, pr) -> zeros(Float32, length(xg), 3),
+                timespan = (0.0f0, 1.0f0), timestep = 0.25f0,
+                xspan = (0.0f0, 1.0f0), xstep = 0.25f0)
+            F_big32 = multisymplectic_energy_flux(
+                prob_big32, Float32[1.0f25, 0.0f0, 0.0f0], Float32[0.0f0, 0.0f0, 1.0f-15])
+            @test isfinite(F_big32) && isapprox(F_big32, -0.5f35; rtol = 8 * eps(Float32))
+            # Zero-primal Dual with nonzero partial must preserve derivative through rescaling
+            d_zero_flux = ForwardDiff.derivative(
+                s -> multisymplectic_energy_flux(wp64, [s, 0.0, 0.0], [0.0, 0.0, 2.0]), 0.0)
+            @test isapprox(d_zero_flux, -1.0; rtol = 8 * eps(Float64))
+            # Zero-allocation warm check on rescaled half-bilinear diagnostics
+            if Base.JLOptions().check_bounds != 1
+                z64 = [0.3, -0.5, 0.7]
+                dz64 = [0.2, 0.4, -0.6]
+                @test _measure_diag_allocs(multisymplectic_energy_flux, wp64, z64, dz64) ==
+                      0
+                @test _measure_diag_allocs(multisymplectic_momentum_density, wp64, z64, dz64) ==
+                      0
+                @test _measure_diag_allocs(multisymplectic_energy_density, wp64, z64, dz64) ==
+                      0
+                @test _measure_diag_allocs(multisymplectic_momentum_flux, wp64, z64, dz64) ==
+                      0
+            end
 
             # Spatially varying :x-dependent Hamiltonian: ∂_t E + ∂_x F = 0, ∂_t I + ∂_x G = ∂S/∂x
             u_s, p_s, π_s, c_s, x_s = Symbolics.variable(:u), Symbolics.variable(:p),
