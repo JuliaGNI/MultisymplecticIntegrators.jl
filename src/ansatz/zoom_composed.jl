@@ -819,7 +819,8 @@ function zoom_step(problem::SeparableLagrangianPDEProblem, ansatz::ZoomComposedA
 end
 
 """
-    integrate(problem::SeparableLagrangianPDEProblem, ansatz::ZoomComposedAnsatz)
+    integrate(problem::SeparableLagrangianPDEProblem, ansatz::ZoomComposedAnsatz;
+        on_failure = :warn)
         -> (; times, q, p, energy, cond_M, R_perp, residual, bound, converged)
 
 Integrate the φ⁴ field of `problem`, a box of one or two dimensions with `x_boundary =
@@ -841,6 +842,10 @@ the fixed nodes along the velocity, and `P` the projection on the tangent space 
 initial data and does not compare two ansätze; read it beside that error.
 Every field but `converged` is in the element type `T` of the problem.
 
+A step that does not converge warns with `on_failure = :warn`, the default, and the run goes on;
+with `on_failure = :error` it throws an `ErrorException`. Both name the step, its residual and its
+bound. Any other value of `on_failure` throws an `ArgumentError` before the first step.
+
 Throws an `ArgumentError` for a problem with `x_boundary = Periodic()` or more than two
 dimensions, for `nq ≤ M`, for a `width`, `zoom_max` or `inertia` that leaves its range in `T`, for
 an entry that is not finite in `T`, for an action, an energy or a mass matrix that is not finite at
@@ -856,6 +861,7 @@ q̇₀ = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 result = integrate(problem, ZoomComposedAnsatz(q₀, q̇₀; nq = 32, width = 0.9))
 ```
 """
-function integrate(problem::SeparableLagrangianPDEProblem, ansatz::ZoomComposedAnsatz)
-    return vftt_run(vftt_step!, problem, ansatz)
+function integrate(problem::SeparableLagrangianPDEProblem, ansatz::ZoomComposedAnsatz;
+        on_failure = :warn)
+    return vftt_run(vftt_step!, problem, ansatz; on_failure)
 end

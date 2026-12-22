@@ -939,7 +939,7 @@ end
 
 """
     integrate(problem::SeparableLagrangianPDEProblem, ansatz::VariationalFTTAnsatz;
-        diagnostics_every::Integer = 1)
+        diagnostics_every::Integer = 1, on_failure = :warn)
         -> (; times, q, p, energy, cond_M, residual, bound, converged)
 
 Integrate the φ⁴ field of `problem` in the state of `ansatz` by the midpoint variational
@@ -962,8 +962,11 @@ recorded at step `0`, multiples of `diagnostics_every` and step `N` when `diagno
 and empty `T[]` when `diagnostics_every == 0`), `residual` (the max norm of `∂S/∂q_n + p_n` at the
 accepted `q_{n+1}` of each step), `bound` (the round-off bound of each step), all in `T`, and
 `converged`, `false` where the residual of any step lies above `8 eps(T)` plus its bound, the rule
-of [`step_converged`](@ref), whatever the solver's return code. A step that does not converge does
-not end the run.
+of [`step_converged`](@ref), whatever the solver's return code.
+
+A step that does not converge warns with `on_failure = :warn`, the default, and the run goes on;
+with `on_failure = :error` it throws an `ErrorException`. Both name the step, its residual and its
+bound. Any other value of `on_failure` throws an `ArgumentError` before the first step.
 
 Throws a `DimensionMismatch` for a state whose length is not `R(1 + 2d)`, and an `ArgumentError`
 for a problem with `x_boundary = Dirichlet()` or a nonzero trap, for a width that is not positive,
@@ -982,8 +985,8 @@ result = integrate(problem, ansatz)
 ```
 """
 function integrate(problem::SeparableLagrangianPDEProblem, ansatz::VariationalFTTAnsatz;
-        diagnostics_every::Integer = 1)
-    return vftt_run(vftt_step!, problem, ansatz; diagnostics_every)
+        diagnostics_every::Integer = 1, on_failure = :warn)
+    return vftt_run(vftt_step!, problem, ansatz; diagnostics_every, on_failure)
 end
 
 # The records of a run beside those of every model: none for the tensor train, whose run keeps the
@@ -1002,7 +1005,8 @@ end
 # what `vftt_step!` returns, so that a test can set the status of a step. The ansatz is a
 # `VariationalFTTAnsatz` or a `ZoomComposedAnsatz`, through its `vftt_start`.
 function vftt_run(step!::F, problem::SeparableLagrangianPDEProblem{d, T},
-        ansatz; diagnostics_every::Integer = 1) where {F, d, T}
+        ansatz; diagnostics_every::Integer = 1, on_failure = :warn) where {F, d, T}
+    check_on_failure(on_failure)
     diag_every = _diagnostics_every(diagnostics_every)
     q₀, q̇₀, model = vftt_start(problem, ansatz)
     n = length(q₀)
@@ -1057,6 +1061,8 @@ function vftt_run(step!::F, problem::SeparableLagrangianPDEProblem{d, T},
         end
         q_next, p_next, residual[k], success, bound[k] = step!(stepper, q_n, p_n, guess)
         converged &= success
+        success || report_unconverged(on_failure, k,
+            "residual $(residual[k]), with a round-off bound of $(bound[k]).")
         times[k + 1] = t₀ + k * h
         copyto!(view(q, :, k + 1), q_next)
         copyto!(view(p, :, k + 1), p_next)
