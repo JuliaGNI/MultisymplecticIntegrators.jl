@@ -992,6 +992,111 @@ function _mrk_residual_meta(method::LobattoIIIAIIIBMRK{S, R},
     return length(c.a), (R == 2 || c.p_L == 0), c.bt, c.bx
 end
 
+function _extract_mrk_time(state, label::AbstractString, ::Type{T}) where {T <:
+                                                                           AbstractFloat}
+    (state isa NamedTuple && hasfield(typeof(state), :t)) || return nothing
+    tv = getfield(state, :t)
+    tv isa Bool && throw(ArgumentError(
+        "multisymplectic_residual: $label.t must not be Bool"))
+    tv isa Dual && throw(ArgumentError(
+        "multisymplectic_residual: $label.t must not be Dual"))
+    tv isa Real || throw(ArgumentError(
+        "multisymplectic_residual: $label.t must be a real scalar of type $T, got $(typeof(tv))"))
+    typeof(tv) === T || throw(ArgumentError(
+        "multisymplectic_residual: $label.t has type $(typeof(tv)), expected $T"))
+    isfinite(tv) || throw(ArgumentError(
+        "multisymplectic_residual: $label.t must be finite, got $tv"))
+    return tv::T
+end
+
+function _resolve_mrk_step_t_end(::Type{T}, t0_state::Union{Nothing, T},
+        t1_state::Union{Nothing, T}, dt::T, fallback_t_end::T) where {T <: AbstractFloat}
+    if t0_state !== nothing && t1_state !== nothing
+        diff_t = t1_state - t0_state
+        tol_t = (T(64) * eps(T)) * max(one(T), abs(t0_state), abs(t1_state), abs(dt))
+        (isfinite(diff_t) && abs(diff_t - dt) ≤ tol_t) || throw(ArgumentError(
+            "multisymplectic_residual: step timestamps t0 = $t0_state and t1 = $t1_state " *
+            "are inconsistent with timestep dt = $dt"))
+        return t1_state
+    elseif t1_state !== nothing
+        return t1_state
+    elseif t0_state !== nothing
+        t_end = t0_state + dt
+        isfinite(t_end) || throw(ArgumentError(
+            "multisymplectic_residual: state timestamp $t0_state + dt = $dt is not finite in $T"))
+        return t_end
+    else
+        return fallback_t_end
+    end
+end
+
+function _mrk_step_form!(out::AbstractVector{T}, problem::MultisymplecticPDEProblem{T},
+        ::GaussLegendreMRK, c::GaussLegendreMRKCache{T, T},
+        bt::Vector{T}, bx::Vector{T}, x_star::Vector{T},
+        d1_0::AbstractVector{T}, d2_0::AbstractVector{T},
+        d1_1_in, d2_1_in, e1::Int, e2::Int) where {T <: AbstractFloat}
+    d1_prop, d2_prop, db1, db2 = _gauss_mrk_tangent_step(problem, c, x_star, d1_0, d2_0)
+    d1_1 = d1_1_in === nothing ? d1_prop : d1_1_in
+    d2_1 = d2_1_in === nothing ? d2_prop : d2_1_in
+    _gauss_mrk_form_residual!(
+        out, c, bt, bx, d1_0, d1_1, d2_0, d2_1, db1, db2; e1 = e1, e2 = e2)
+    return d1_1, d2_1
+end
+
+function _mrk_step_form!(out::AbstractVector{T}, problem::MultisymplecticPDEProblem{T},
+        ::LobattoIIIAIIIBMRK, c::LobattoIIIAIIIBMRKCache{T, T},
+        bt::Vector{T}, bx::Vector{T}, x_star::Vector{T},
+        d1_0::AbstractVector{T}, d2_0::AbstractVector{T},
+        d1_1_in, d2_1_in, e1::Int, e2::Int) where {T <: AbstractFloat}
+    d1_prop, d2_prop, dbQ1, dbP1, dbQ2, dbP2 = _lobatto_mrk_tangent_step(
+        problem, c, x_star, d1_0, d2_0)
+    d1_1 = d1_1_in === nothing ? d1_prop : d1_1_in
+    d2_1 = d2_1_in === nothing ? d2_prop : d2_1_in
+    _lobatto_mrk_form_residual!(
+        out, c, d1_0, d1_1, d2_0, d2_1, dbQ1, dbP1, dbQ2, dbP2; e1 = e1, e2 = e2)
+    return d1_1, d2_1
+end
+
+function _mrk_single_step_residual(problem::MultisymplecticPDEProblem{T},
+        method::Union{GaussLegendreMRK, LobattoIIIAIIIBMRK},
+        state0, state1, δz1_0, δz1_1, δz2_0, δz2_1) where {T}
+    int = GeometricIntegrator(problem, method)
+    c = cache(int)
+    N = c.N
+    ndyn, allow_z, bt, bx = _mrk_residual_meta(method, c)
+    a0 = _extract_mrk_state(state0, "state0", T, c, ndyn, allow_z)
+    _extract_mrk_state(state1, "state1", T, c, ndyn, allow_z)
+    t0_state = _extract_mrk_time(state0, "state0", T)
+    t1_state = _extract_mrk_time(state1, "state1", T)
+    dt = timestep(problem)
+    t_end = _resolve_mrk_step_t_end(
+        T, t0_state, t1_state, dt, first(timespan(problem)) + dt)
+    d1_0r = _extract_mrk_state(δz1_0, "δz1_0", T, c, ndyn, allow_z)
+    if δz1_1 === nothing
+        d2_0r = _extract_mrk_state(δz2_0, "δz2_0", T, c, ndyn, allow_z)
+        d1_0, e1, z1_zero = _ms_scale_vec(T, d1_0r)
+        d2_0, e2, z2_zero = _ms_scale_vec(T, d2_0r)
+        (z1_zero || z2_zero) && return zeros(T, N)
+        x_star = _mrk_solve_base_step!(int, a0, t_end)
+        out = Vector{T}(undef, N)
+        _mrk_step_form!(
+            out, problem, method, c, bt, bx, x_star, d1_0, d2_0, nothing, nothing, e1, e2)
+        return out
+    else
+        d1_1r = _extract_mrk_state(δz1_1, "δz1_1", T, c, ndyn, allow_z)
+        d2_0r = _extract_mrk_state(δz2_0, "δz2_0", T, c, ndyn, allow_z)
+        d2_1r = _extract_mrk_state(δz2_1, "δz2_1", T, c, ndyn, allow_z)
+        d1_0, d1_1, e1, z1_zero = _ms_scale_pair(T, d1_0r, d1_1r)
+        d2_0, d2_1, e2, z2_zero = _ms_scale_pair(T, d2_0r, d2_1r)
+        (z1_zero || z2_zero) && return zeros(T, N)
+        x_star = _mrk_solve_base_step!(int, a0, t_end)
+        out = Vector{T}(undef, N)
+        _mrk_step_form!(
+            out, problem, method, c, bt, bx, x_star, d1_0, d2_0, d1_1, d2_1, e1, e2)
+        return out
+    end
+end
+
 """
     multisymplectic_residual(problem::MultisymplecticPDEProblem, method::Union{GaussLegendreMRK, LobattoIIIAIIIBMRK}, state0, state1, δz1_0, δz2_0) -> Vector
     multisymplectic_residual(problem::MultisymplecticPDEProblem, method::Union{GaussLegendreMRK, LobattoIIIAIIIBMRK}, state0, state1, δz1_0, δz1_1, δz2_0, δz2_1) -> Vector
@@ -1008,76 +1113,38 @@ r_j = \\frac{1}{\\Delta t} \\sum_{m=1}^{r} b_m^x (\\omega_{j, m}^{n+1} - \\omega
 for [`GaussLegendreMRK`](@ref) or [`LobattoIIIAIIIBMRK`](@ref) on a periodic
 [`MultisymplecticPDEProblem`](@ref) of element type `T`.
 
-Each state or tangent input may be a `(; a)` `NamedTuple` trace, a flat dynamical vector `a` of
-exact length (`N * r * r_K` for `GaussLegendreMRK`, `M * 2 * p_K` for `LobattoIIIAIIIBMRK`), or
-(when `r == 1` for `GaussLegendreMRK` or `r == 2` / `L = 0` for `LobattoIIIAIIIBMRK`) a plain
-`N * state_dim(problem)` state vector `z` projected into the dynamical subspace. Tangents are
-power-of-two rescaled before propagation and bilinear evaluation so extreme opposing scales stay
-finite.
+Each state or tangent input may be a `(; a)` / `(; a, t)` `NamedTuple` trace (as returned by
+[`top_trace`](@ref) and `integrate`), a flat dynamical vector `a` of exact length (`N * r * r_K`
+for `GaussLegendreMRK`, `M * 2 * p_K` for `LobattoIIIAIIIBMRK`), or (when `r == 1` for
+`GaussLegendreMRK` or `r == 2` / `L = 0` for `LobattoIIIAIIIBMRK`) a plain
+`N * state_dim(problem)` state vector `z` projected into the dynamical subspace. Both `state0` and
+`state1` are validated for shape, element type, finiteness, and optional `.t` timestamp; the base
+nonlinear step is solved from `state0` at step end time `t_end` resolved from `state1.t`, else
+`state0.t + timestep(problem)`, else `first(timespan(problem)) + timestep(problem)` (6/8-argument
+forms) or `first(timespan(problem)) + T(step) * timestep(problem)` (5-argument form). When both
+consecutive states carry `.t`, their difference must match `timestep(problem)` within
+`64 * eps(T) * max(1, |t0|, |t1|, |dt|)`. Tangents are power-of-two rescaled before propagation and
+bilinear evaluation so extreme opposing scales stay finite.
 
 Throws `ArgumentError` if `problem` is not periodic, if `K` is zero, if a
 [`LobattoIIIAIIIBMRK`](@ref) splitting is invalid or violates `V_Lᵀ K == 0`, if fewer than two
-traces are given, or if any input has non-1-based indexing, non-real/`Bool`/mismatched element
-type, or non-finite entries; throws `DimensionMismatch` on wrong vector lengths.
+traces are given, if any input has non-1-based indexing, non-real/`Bool`/`Dual`/mismatched element
+type, or non-finite entries, if `.t` timestamps are invalid or inconsistent with
+`timestep(problem)`, or if the base nonlinear step fails to converge; throws `DimensionMismatch` on
+wrong vector lengths.
 """
 function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
         method::Union{GaussLegendreMRK, LobattoIIIAIIIBMRK},
         state0, state1, δz1_0, δz2_0) where {T}
-    int = GeometricIntegrator(problem, method)
-    c = cache(int)
-    N = c.N
-    ndyn, allow_z, bt, bx = _mrk_residual_meta(method, c)
-    a0 = _extract_mrk_state(state0, "state0", T, c, ndyn, allow_z)
-    _extract_mrk_state(state1, "state1", T, c, ndyn, allow_z)
-    d1_raw = _extract_mrk_state(δz1_0, "δz1_0", T, c, ndyn, allow_z)
-    d2_raw = _extract_mrk_state(δz2_0, "δz2_0", T, c, ndyn, allow_z)
-    d1_0, e1, z1_zero = _ms_scale_vec(T, d1_raw)
-    d2_0, e2, z2_zero = _ms_scale_vec(T, d2_raw)
-    (z1_zero || z2_zero) && return zeros(T, N)
-    x_star = _mrk_solve_base_step!(int, a0, first(timespan(problem)) + timestep(problem))
-    if method isa GaussLegendreMRK
-        d1_1, d2_1, db1, db2 = _gauss_mrk_tangent_step(problem, c, x_star, d1_0, d2_0)
-        return _gauss_mrk_form_residual!(
-            Vector{T}(undef, N), c, bt, bx, d1_0, d1_1, d2_0, d2_1, db1, db2;
-            e1 = e1, e2 = e2)
-    else
-        d1_1, d2_1, dbQ1, dbP1, dbQ2, dbP2 = _lobatto_mrk_tangent_step(
-            problem, c, x_star, d1_0, d2_0)
-        return _lobatto_mrk_form_residual!(
-            Vector{T}(undef, N), c, d1_0, d1_1, d2_0, d2_1, dbQ1, dbP1, dbQ2, dbP2;
-            e1 = e1, e2 = e2)
-    end
+    return _mrk_single_step_residual(
+        problem, method, state0, state1, δz1_0, nothing, δz2_0, nothing)
 end
 
 function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
         method::Union{GaussLegendreMRK, LobattoIIIAIIIBMRK},
         state0, state1, δz1_0, δz1_1, δz2_0, δz2_1) where {T}
-    int = GeometricIntegrator(problem, method)
-    c = cache(int)
-    N = c.N
-    ndyn, allow_z, bt, bx = _mrk_residual_meta(method, c)
-    a0 = _extract_mrk_state(state0, "state0", T, c, ndyn, allow_z)
-    _extract_mrk_state(state1, "state1", T, c, ndyn, allow_z)
-    d1_0r = _extract_mrk_state(δz1_0, "δz1_0", T, c, ndyn, allow_z)
-    d1_1r = _extract_mrk_state(δz1_1, "δz1_1", T, c, ndyn, allow_z)
-    d2_0r = _extract_mrk_state(δz2_0, "δz2_0", T, c, ndyn, allow_z)
-    d2_1r = _extract_mrk_state(δz2_1, "δz2_1", T, c, ndyn, allow_z)
-    d1_0, d1_1, e1, z1_zero = _ms_scale_pair(T, d1_0r, d1_1r)
-    d2_0, d2_1, e2, z2_zero = _ms_scale_pair(T, d2_0r, d2_1r)
-    (z1_zero || z2_zero) && return zeros(T, N)
-    x_star = _mrk_solve_base_step!(int, a0, first(timespan(problem)) + timestep(problem))
-    if method isa GaussLegendreMRK
-        _, _, db1, db2 = _gauss_mrk_tangent_step(problem, c, x_star, d1_0, d2_0)
-        return _gauss_mrk_form_residual!(
-            Vector{T}(undef, N), c, bt, bx, d1_0, d1_1, d2_0, d2_1, db1, db2;
-            e1 = e1, e2 = e2)
-    else
-        _, _, dbQ1, dbP1, dbQ2, dbP2 = _lobatto_mrk_tangent_step(
-            problem, c, x_star, d1_0, d2_0)
-        return _lobatto_mrk_form_residual!(
-            Vector{T}(undef, N), c, d1_0, d1_1, d2_0, d2_1, dbQ1, dbP1, dbQ2, dbP2;
-            e1 = e1, e2 = e2)
-    end
+    return _mrk_single_step_residual(
+        problem, method, state0, state1, δz1_0, δz1_1, δz2_0, δz2_1)
 end
 
 function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
@@ -1095,27 +1162,24 @@ function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
     d2_raw = _extract_mrk_state(δz2_0, "δz2_0", T, c, ndyn, allow_z)
     as = [_extract_mrk_state(traces[k], "traces[$k]", T, c, ndyn, allow_z)
           for k in eachindex(traces)]
+    ts = Union{Nothing, T}[_extract_mrk_time(traces[k], "traces[$k]", T)
+                           for k in eachindex(traces)]
+    t0 = first(timespan(problem))
+    dt = timestep(problem)
+    t_ends = Vector{T}(undef, nsteps)
+    for step in 1:nsteps
+        t_ends[step] = _resolve_mrk_step_t_end(
+            T, ts[step], ts[step + 1], dt, t0 + T(step) * dt)
+    end
     out = zeros(T, N, nsteps)
     d1, e1_acc, z1_zero = _ms_scale_vec(T, d1_raw)
     d2, e2_acc, z2_zero = _ms_scale_vec(T, d2_raw)
     (z1_zero || z2_zero) && return out
-    t0 = first(timespan(problem))
-    dt = timestep(problem)
     for step in 1:nsteps
-        x_star = _mrk_solve_base_step!(int, as[step], t0 + T(step) * dt)
-        if method isa GaussLegendreMRK
-            d1_next, d2_next, db1, db2 = _gauss_mrk_tangent_step(
-                problem, c, x_star, d1, d2)
-            _gauss_mrk_form_residual!(
-                view(out, :, step), c, bt, bx, d1, d1_next, d2, d2_next, db1, db2;
-                e1 = e1_acc, e2 = e2_acc)
-        else
-            d1_next, d2_next, dbQ1, dbP1, dbQ2, dbP2 = _lobatto_mrk_tangent_step(
-                problem, c, x_star, d1, d2)
-            _lobatto_mrk_form_residual!(
-                view(out, :, step), c, d1, d1_next, d2, d2_next, dbQ1, dbP1, dbQ2, dbP2;
-                e1 = e1_acc, e2 = e2_acc)
-        end
+        x_star = _mrk_solve_base_step!(int, as[step], t_ends[step])
+        d1_next, d2_next = _mrk_step_form!(
+            view(out, :, step), problem, method, c, bt, bx, x_star,
+            d1, d2, nothing, nothing, e1_acc, e2_acc)
         d1, de1, z1_zero = _ms_scale_vec(T, d1_next)
         d2, de2, z2_zero = _ms_scale_vec(T, d2_next)
         (z1_zero || z2_zero) && break

@@ -1,17 +1,17 @@
 using ForwardDiff
-using GeometricBase: State, interface_violations, parameters, timestep
+using GeometricBase: AlgebraicVariable, State, interface_violations, parameters, timespan,
+                     timestep
 using GeometricIntegratorsBase: GeometricIntegrator, cache, current, history,
-                                initial_guess!, integrate_step!, nlsolution, residual!,
-                                solutionstep, solver
+                                initial_guess!, integrate_step!, nlsolution, reset!,
+                                residual!, solutionstep, solver, update!
 using GeometricSolvers
 using GeometricSolutions: GeometricSolution
 using LinearAlgebra: I, norm, transpose
 using SparseArrays: SparseMatrixCSC
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: AutoForwardDiff, _ms_box_subspaces,
-                                  _resolve_lobatto_splittings, _tableau_gauss,
-                                  _tableau_lobatto, has_roundoff_bound, point_parameters,
-                                  roundoff_bound, slab_sparsity_pattern
+                                  has_roundoff_bound, point_parameters,
+                                  roundoff_bound, slab_sparsity_pattern, top_trace
 using Symbolics
 using Test
 
@@ -23,6 +23,7 @@ end
 Base.size(v::_MRKZeroBasedVector) = (length(v.data),)
 Base.axes(v::_MRKZeroBasedVector) = (0:(length(v.data) - 1),)
 Base.getindex(v::_MRKZeroBasedVector, i::Int) = v.data[i + 1]
+Base.setindex!(v::_MRKZeroBasedVector, val, i::Int) = (v.data[i + 1] = val)
 
 struct _MRKZeroBasedMatrix{T} <: AbstractMatrix{T}
     data::Matrix{T}
@@ -224,14 +225,50 @@ function _mrk_ode_problem(::Type{T}; timespan = (zero(T), T(4) / 10),
         timespan = timespan, timestep = timestep, xspan = xspan, xstep = xstep)
 end
 
+# Textbook Gauss–Legendre Butcher tableaus (S = 1, 2) for independent oracle checks.
+function _oracle_gauss_tableau(::Type{T}, s::Int) where {T <: AbstractFloat}
+    if s == 1
+        return T[T(1) / 2;;], T[one(T)], T[T(1) / 2]
+    elseif s == 2
+        s3 = sqrt(T(3)) / T(6)
+        a = T[(T(1) / 4) (T(1) / 4 - s3); (T(1) / 4 + s3) (T(1) / 4)]
+        b = T[T(1) / 2, T(1) / 2]
+        c = T[T(1) / 2 - s3, T(1) / 2 + s3]
+        return a, b, c
+    end
+    error("oracle supports s ∈ (1, 2), got $s")
+end
+
+# Textbook Lobatto IIIA–IIIB Butcher tableaus (S = 2, 3) for independent oracle checks.
+function _oracle_lobatto_tableau(::Type{T}, s::Int) where {T <: AbstractFloat}
+    if s == 2
+        aA = T[0 0; T(1) / 2 T(1) / 2]
+        aB = T[T(1) / 2 0; T(1) / 2 0]
+        b = T[T(1) / 2, T(1) / 2]
+        c = T[zero(T), one(T)]
+        return aA, aB, b, c
+    elseif s == 3
+        aA = T[0 0 0;
+               T(5) / 24 T(1) / 3 -T(1) / 24;
+               T(1) / 6 T(2) / 3 T(1) / 6]
+        aB = T[T(1) / 6 -T(1) / 6 0;
+               T(1) / 6 T(1) / 3 0;
+               T(1) / 6 T(5) / 6 0]
+        b = T[T(1) / 6, T(2) / 3, T(1) / 6]
+        c = T[zero(T), T(1) / 2, one(T)]
+        return aA, aB, b, c
+    end
+    error("oracle supports s ∈ (2, 3), got $s")
+end
+
 # Independent 1-step residual oracle for `GaussLegendreMRK`: directly evaluates the RK stage
 # equations and spatial face continuity from the solved stage vector `x` without calling `residual!`.
 function _independent_gauss_mrk_residual(prob::MultisymplecticPDEProblem{T},
         method::GaussLegendreMRK{S, R}, x::AbstractVector{T},
         a0::Array{T, 3}, t0::T) where {T <: AbstractFloat, S, R}
     Q_K, Q_L, K_tilde, L_tilde = _ms_box_subspaces(prob, "oracle")
-    at, _, ct = _tableau_gauss(T, Val(S))
-    ax, bx, cx = _tableau_gauss(T, Val(R))
+    at, _, ct = _oracle_gauss_tableau(T, S)
+    ax, bx, cx = _oracle_gauss_tableau(T, R)
     at_inv = inv(at)
     ax_inv = inv(ax)
     bet_x = vec(transpose(bx) * ax_inv)
@@ -303,159 +340,131 @@ function _independent_gauss_mrk_residual(prob::MultisymplecticPDEProblem{T},
     return res
 end
 
-# Independent 1-step residual oracle for `LobattoIIIAIIIBMRK`: directly evaluates all shared-node
-# PDE, time Lobatto IIIA/IIIB, space Lobatto IIIA, and space Lobatto IIIB face continuity equations.
+# Independent 1-step residual oracle for `LobattoIIIAIIIBMRK` on canonical Wave / SineGordon
+# (`K = [0 -1 0; 1 0 0; 0 0 0]`, `L = [0 0 -1; 0 0 0; 1 0 0]`): uses explicit textbook Lobatto
+# IIIA/IIIB tableaus and explicit canonical splittings (no calls to `_tableau_lobatto` or
+# `_resolve_lobatto_splittings`), decoding the solved unknown vector into physical `(u, p, π)`
+# variables after verifying the cache's splitting factorization against canonical `(K_plus, L_plus)`.
 function _independent_lobatto_mrk_residual(prob::MultisymplecticPDEProblem{T},
-        method::LobattoIIIAIIIBMRK{S, R}, x::AbstractVector{T},
+        method::LobattoIIIAIIIBMRK{S, R}, c, x::AbstractVector{T},
         a0::Matrix{T}, t0::T) where {T <: AbstractFloat, S, R}
-    sub = _resolve_lobatto_splittings(prob, method, "oracle")
-    U_K, V_K, C_K = sub.U_K, sub.V_K, sub.C_K
-    U_L, V_L, C_L, W_L = sub.U_L, sub.V_L, sub.C_L, sub.W_L
-    atA, atB, _, ct = _tableau_lobatto(T, Val(S))
-    axA, axB, bx, cx = _tableau_lobatto(T, Val(R))
+    Kp_canon = T[0 -1 0; 0 0 0; 0 0 0]
+    Lp_canon = T[0 0 -1; 0 0 0; 0 0 0]
+    @test maximum(abs, c.U_K * c.C_K * transpose(c.V_K) .- Kp_canon) ≤ T(32) * eps(T)
+    @test maximum(abs, c.U_L * c.C_L * transpose(c.V_L) .- Lp_canon) ≤ T(32) * eps(T)
+    @test maximum(abs, transpose(c.W_L) * c.W_L .- Matrix{T}(I, 2, 2)) ≤ T(32) * eps(T)
+    @test maximum(abs, transpose(c.W_L) * c.V_L) ≤ T(32) * eps(T)
+
+    atA, atB, _, ct = _oracle_lobatto_tableau(T, S)
+    axA, axB, bx, cx = _oracle_lobatto_tableau(T, R)
     grid = collect(xgrid(prob))
     N = length(grid)
-    n = state_dim(prob)
-    p_K = size(U_K, 2)
-    p_L = size(U_L, 2)
-    n_w = n - p_L
-    M = p_L > 0 ? N * (R - 1) : N
+    M = N * (R - 1)
     dt = timestep(prob)
     dx = (xspan(prob)[2] - xspan(prob)[1]) / T(N)
-    CLt_inv = p_L > 0 ? inv(Matrix{T}(transpose(C_L))) : zeros(T, 0, 0)
-    node_idx(j, m) = p_L == 0 ? j :
-                     (m == R ? (mod1(j + 1, N) - 1) * (R - 1) + 1 : (j - 1) * (R - 1) + m)
-    st_iq = n + 2 * p_K
+    node_idx(j, m) = m == R ? (mod1(j + 1, N) - 1) * (R - 1) + 1 : (j - 1) * (R - 1) + m
+    st_iq = 5  # n + 2 * p_K = 3 + 2
     off_bP = S * M * st_iq
-    nunk = off_bP + N * S * p_L
     idx_iq(i, q) = ((q - 1) * S + (i - 1)) * st_iq
-    idx_bP(j, i) = off_bP + ((j - 1) * S + (i - 1)) * p_L
+    idx_bP(j, i) = off_bP + ((j - 1) * S + (i - 1))
 
-    res = zeros(T, nunk)
+    # Decode physical `(u, p, ku, kp, lpi)` at each shared node `(i, q)` and `bpi` at cell left face.
+    u_iq = Matrix{T}(undef, S, M)
+    p_iq = Matrix{T}(undef, S, M)
+    ku_iq = Matrix{T}(undef, S, M)
+    kp_iq = Matrix{T}(undef, S, M)
+    lpi_iq = Matrix{T}(undef, S, M)
+    u0_q = Vector{T}(undef, M)
+    p0_q = Vector{T}(undef, M)
+    for q in 1:M
+        u0_q[q] = (c.U_K * a0[1:1, q])[1]
+        p0_q[q] = (c.V_K * a0[2:2, q])[2]
+        for i in 1:S
+            base = idx_iq(i, q)
+            w_phys = c.W_L * [x[base + 1], x[base + 2]]
+            u_iq[i, q] = w_phys[1]
+            p_iq[i, q] = w_phys[2]
+            ku_iq[i, q] = (c.U_K * [x[base + 3]])[1]
+            kp_iq[i, q] = (c.V_K * [x[base + 4]])[2]
+            lpi_iq[i, q] = (c.V_L * [x[base + 5]])[3]
+        end
+    end
+    bpi_ji = Matrix{T}(undef, S, N)
+    for j in 1:N, i in 1:S
+
+        bpi_ji[i, j] = (c.V_L * [x[idx_bP(j, i) + 1]])[3]
+    end
+
     H = hamiltonian(prob)
     params = parameters(prob)
-    grad_w_acc = zeros(T, n_w, S, M)
-    grad_w_cnt = zeros(Int, M)
-    lQ_cell = zeros(T, p_L, R, S, N)
+    g1_acc = zeros(T, S, M)
+    g2_acc = zeros(T, S, M)
+    g_cnt = zeros(Int, M)
+    lu_cell = zeros(T, R, S, N)
 
-    if p_L > 0
-        for j in 1:N, i in 1:S
+    for j in 1:N, i in 1:S
 
-            bP_ji = [x[idx_bP(j, i) + c] for c in 1:p_L]
-            ti = t0 + ct[i] * dt
-            for m in 1:R
-                q = node_idx(j, m)
-                w_iq = [x[idx_iq(i, q) + c] for c in 1:n_w]
-                bP_ijm = copy(bP_ji)
-                for mp in 1:R
-                    qp = node_idx(j, mp)
-                    lp_off = idx_iq(i, qp) + n_w + 2 * p_K
-                    for c in 1:p_L
-                        bP_ijm[c] += dx * axB[m, mp] * x[lp_off + c]
-                    end
-                end
-                Z_ijm = W_L * w_iq .+ V_L * bP_ijm
-                xm = grid[j] + cx[m] * dx
-                g = gradient_S(H, Z_ijm, point_parameters(params, xm))
-                if prob.forcing !== nothing
-                    fv = prob.forcing(ti, xm, params)
-                    for k in 1:n
-                        g[k] += convert(T, fv[k])
-                    end
-                end
-                lQ_cell[:, m, i, j] .= -(CLt_inv * (transpose(V_L) * g))
-                grad_w_acc[:, i, q] .+= transpose(W_L) * g
-                if i == 1
-                    grad_w_cnt[q] += 1
-                end
+        ti = t0 + ct[i] * dt
+        for m in 1:R
+            q = node_idx(j, m)
+            pi_ijm = bpi_ji[i, j]
+            for mp in 1:R
+                pi_ijm += dx * axB[m, mp] * lpi_iq[i, node_idx(j, mp)]
             end
-        end
-    else
-        for q in 1:M, i in 1:S
-
-            ti = t0 + ct[i] * dt
-            Z_iq = [x[idx_iq(i, q) + c] for c in 1:n]
-            g = gradient_S(H, Z_iq, point_parameters(params, grid[q]))
+            Z_ijm = T[u_iq[i, q], p_iq[i, q], pi_ijm]
+            xm = grid[j] + cx[m] * dx
+            g = gradient_S(H, Z_ijm, point_parameters(params, xm))
             if prob.forcing !== nothing
-                fv = prob.forcing(ti, grid[q], params)
-                for k in 1:n
+                fv = prob.forcing(ti, xm, params)
+                for k in 1:3
                     g[k] += convert(T, fv[k])
                 end
             end
-            grad_w_acc[:, i, q] .= g
+            # Canonical π-row: u_x = ∂S/∂π + f_3
+            lu_cell[m, i, j] = g[3]
+            g1_acc[i, q] += g[1]
+            g2_acc[i, q] += g[2]
             if i == 1
-                grad_w_cnt[q] = 1
+                g_cnt[q] += 1
             end
         end
     end
 
+    res = T[]
     for q in 1:M
-        inv_cnt = inv(T(grad_w_cnt[q]))
-        aQ_q = a0[1:p_K, q]
-        aP_q = a0[(p_K + 1):(2 * p_K), q]
+        inv_cnt = inv(T(g_cnt[q]))
         for i in 1:S
-            base = idx_iq(i, q)
-            w_iq = [x[base + c] for c in 1:n_w]
-            kQ_iq = [x[base + n_w + c] for c in 1:p_K]
-            kP_iq = [x[base + n_w + p_K + c] for c in 1:p_K]
-            lP_iq = [x[base + n_w + 2 * p_K + c] for c in 1:p_L]
-            lhs_full = U_K * (C_K * kP_iq) .- V_K * (transpose(C_K) * kQ_iq)
-            if p_L > 0
-                lhs_full .+= U_L * (C_L * lP_iq)
-            end
-            lhs = transpose(W_L) * lhs_full
-            rhs_w = grad_w_acc[:, i, q] .* inv_cnt
-            for c in 1:n_w
-                res[base + c] = lhs[c] - rhs_w[c]
-            end
-            z_w = W_L * w_iq
-            r_aQ = transpose(U_K) * z_w .- aQ_q
-            r_aP = transpose(V_K) * z_w .- aP_q
+            # Canonical u-row: -p_t - π_x = ∂S/∂u + f_1; p-row: u_t = ∂S/∂p + f_2
+            push!(res, -kp_iq[i, q] - lpi_iq[i, q] - g1_acc[i, q] * inv_cnt)
+            push!(res, ku_iq[i, q] - g2_acc[i, q] * inv_cnt)
+            # Time Lobatto IIIA (u) and IIIB (p)
+            ru = u_iq[i, q] - u0_q[q]
+            rp = p_iq[i, q] - p0_q[q]
             for ip in 1:S
-                bp = idx_iq(ip, q)
-                for c in 1:p_K
-                    r_aQ[c] -= dt * atA[i, ip] * x[bp + n_w + c]
-                    r_aP[c] -= dt * atB[i, ip] * x[bp + n_w + p_K + c]
-                end
+                ru -= dt * atA[i, ip] * ku_iq[ip, q]
+                rp -= dt * atB[i, ip] * kp_iq[ip, q]
             end
-            for c in 1:p_K
-                res[base + n_w + c] = r_aQ[c]
-                res[base + n_w + p_K + c] = r_aP[c]
-            end
+            push!(res, ru)
+            push!(res, rp)
         end
     end
+    for j in 1:N, i in 1:S
 
-    if p_L > 0
-        for j in 1:N, i in 1:S
-
-            q1 = node_idx(j, 1)
-            w1 = [x[idx_iq(i, q1) + c] for c in 1:n_w]
-            bQ1 = transpose(U_L) * (W_L * w1)
-            for m in 2:R
-                qm = node_idx(j, m)
-                wm = [x[idx_iq(i, qm) + c] for c in 1:n_w]
-                bQm = transpose(U_L) * (W_L * wm)
-                r_bQ = bQm .- bQ1
-                for mp in 1:R
-                    r_bQ .-= dx * axA[m, mp] .* lQ_cell[:, mp, i, j]
-                end
-                slot = idx_iq(i, node_idx(j, m - 1)) + n_w + 2 * p_K
-                for c in 1:p_L
-                    res[slot + c] = r_bQ[c]
-                end
-            end
-            j_next = mod1(j + 1, N)
-            r_bP = [x[idx_bP(j_next, i) + c] - x[idx_bP(j, i) + c] for c in 1:p_L]
+        q1 = node_idx(j, 1)
+        for m in 2:R
+            qm = node_idx(j, m)
+            ru_x = u_iq[i, qm] - u_iq[i, q1]
             for mp in 1:R
-                lp_off = idx_iq(i, node_idx(j, mp)) + n_w + 2 * p_K
-                for c in 1:p_L
-                    r_bP[c] -= dx * bx[mp] * x[lp_off + c]
-                end
+                ru_x -= dx * axA[m, mp] * lu_cell[mp, i, j]
             end
-            for c in 1:p_L
-                res[idx_bP(j, i) + c] = r_bP[c]
-            end
+            push!(res, ru_x)
         end
+        j_next = mod1(j + 1, N)
+        r_bpi = bpi_ji[i, j_next] - bpi_ji[i, j]
+        for mp in 1:R
+            r_bpi -= dx * bx[mp] * lpi_iq[i, node_idx(j, mp)]
+        end
+        push!(res, r_bpi)
     end
     return res
 end
@@ -476,12 +485,21 @@ end
 
         @test_throws r"^ArgumentError: GaussLegendreMRK: s must not be Bool" GaussLegendreMRK(true)
         @test_throws r"^ArgumentError: GaussLegendreMRK: r must not be Bool" GaussLegendreMRK(2, false)
-        @test_throws r"^ArgumentError: GaussLegendreMRK: s must be an integer ≥ 1" GaussLegendreMRK(0)
-        @test_throws r"^ArgumentError: GaussLegendreMRK: s must be an integer ≥ 1" GaussLegendreMRK(-2)
-        @test_throws r"^ArgumentError: GaussLegendreMRK: r must be an integer ≥ 1" GaussLegendreMRK(2, 0)
-        @test_throws r"^ArgumentError: GaussLegendreMRK: s must be an integer ≥ 1" GaussLegendreMRK(1.5)
-        @test_throws r"^ArgumentError: GaussLegendreMRK: r must be an integer ≥ 1" GaussLegendreMRK(;
+        @test_throws r"^ArgumentError: GaussLegendreMRK: s must be an integer in 1:16" GaussLegendreMRK(0)
+        @test_throws r"^ArgumentError: GaussLegendreMRK: s must be an integer in 1:16" GaussLegendreMRK(-2)
+        @test_throws r"^ArgumentError: GaussLegendreMRK: r must be an integer in 1:16" GaussLegendreMRK(2, 0)
+        @test_throws r"^ArgumentError: GaussLegendreMRK: s must be an integer in 1:16" GaussLegendreMRK(1.5)
+        @test_throws r"^ArgumentError: GaussLegendreMRK: r must be an integer in 1:16" GaussLegendreMRK(;
             s = 2, r = "2")
+        # Upper stage-count boundary (construction only — no solve at s = r = 16)
+        g16 = GaussLegendreMRK(16, 16)
+        @test g16.s == 16 && g16.r == 16
+        for bad_hi in (17, Int(1) << 32, typemax(Int), big(10)^50)
+            @test_throws r"^ArgumentError: GaussLegendreMRK: s must be an integer in 1:16" GaussLegendreMRK(
+                bad_hi, 2)
+            @test_throws r"^ArgumentError: GaussLegendreMRK: r must be an integer in 1:16" GaussLegendreMRK(
+                2, bad_hi)
+        end
 
         l_def = LobattoIIIAIIIBMRK()
         @test l_def isa SpaceTimeMethod
@@ -511,9 +529,19 @@ end
 
         @test_throws r"^ArgumentError: LobattoIIIAIIIBMRK: s must not be Bool" LobattoIIIAIIIBMRK(true)
         @test_throws r"^ArgumentError: LobattoIIIAIIIBMRK: r must not be Bool" LobattoIIIAIIIBMRK(2, false)
-        @test_throws r"^ArgumentError: LobattoIIIAIIIBMRK: s must be an integer ≥ 2" LobattoIIIAIIIBMRK(1)
-        @test_throws r"^ArgumentError: LobattoIIIAIIIBMRK: r must be an integer ≥ 2" LobattoIIIAIIIBMRK(2, 1)
-        @test_throws r"^ArgumentError: LobattoIIIAIIIBMRK: s must be an integer ≥ 2" LobattoIIIAIIIBMRK(2.5)
+        @test_throws r"^ArgumentError: LobattoIIIAIIIBMRK: s must be an integer in 2:16" LobattoIIIAIIIBMRK(1)
+        @test_throws r"^ArgumentError: LobattoIIIAIIIBMRK: r must be an integer in 2:16" LobattoIIIAIIIBMRK(
+            2, 1)
+        @test_throws r"^ArgumentError: LobattoIIIAIIIBMRK: s must be an integer in 2:16" LobattoIIIAIIIBMRK(2.5)
+        # Upper stage-count boundary (construction only — no solve at s = r = 16)
+        l16 = LobattoIIIAIIIBMRK(16, 16)
+        @test l16.s == 16 && l16.r == 16
+        for bad_hi in (17, Int(1) << 32, typemax(Int), big(10)^50)
+            @test_throws r"^ArgumentError: LobattoIIIAIIIBMRK: s must be an integer in 2:16" LobattoIIIAIIIBMRK(
+                bad_hi, 2)
+            @test_throws r"^ArgumentError: LobattoIIIAIIIBMRK: r must be an integer in 2:16" LobattoIIIAIIIBMRK(
+                2, bad_hi)
+        end
         @test_throws r"^ArgumentError: LobattoIIIAIIIBMRK: K_plus must be a square real matrix or nothing" LobattoIIIAIIIBMRK(;
             K_plus = [1.0, 2.0])
         @test_throws r"^DimensionMismatch: LobattoIIIAIIIBMRK: K_plus must be square" LobattoIIIAIIIBMRK(;
@@ -599,14 +627,79 @@ end
         @test_throws r"^ArgumentError: LobattoIIIAIIIBMRK: 1 / Δx is not finite" GeometricIntegrator(
             prob_bad_dx, LobattoIIIAIIIBMRK())
 
-        # Aliasing and runtime forcing validation (including Dual) for both MRK methods
+        # Subnormal C_L rescaling and overflow refusal in LobattoIIIAIIIBMRK
+        for (T, s_ok, s_ovf) in ((Float64, 1e-308, 1e-310), (Float32, 1.0f-38, 1.0f-40))
+            wp_t = Wave.multisymplectic_problem(; T = T, bc = :periodic,
+                timespan = (zero(T), T(1) / 10), timestep = T(1) / 20,
+                xspan = (zero(T), one(T)), xstep = one(T) / 4)
+            p_sub_ok = MultisymplecticPDEProblem(s_ok .* wp_t.K, s_ok .* wp_t.L,
+                hamiltonian(wp_t); D = 1, bc = :periodic,
+                ics_function = wp_t.ics_function, timespan = wp_t.timespan,
+                timestep = wp_t.timestep, xspan = wp_t.xspan, xstep = wp_t.xstep,
+                params = parameters(wp_t))
+            c_sub = cache(GeometricIntegrator(p_sub_ok, LobattoIIIAIIIBMRK(2, 2)))
+            @test all(isfinite, c_sub.CLt_inv_VLt)
+            @test maximum(abs, c_sub.CLt_inv_VLt * (c_sub.V_L * transpose(c_sub.C_L)) .-
+                               Matrix{T}(I, 1, 1)) ≤ T(16) * eps(T)
+
+            p_sub_ovf = MultisymplecticPDEProblem(s_ovf .* wp_t.K, s_ovf .* wp_t.L,
+                hamiltonian(wp_t); D = 1, bc = :periodic,
+                ics_function = wp_t.ics_function, timespan = wp_t.timespan,
+                timestep = wp_t.timestep, xspan = wp_t.xspan, xstep = wp_t.xstep,
+                params = parameters(wp_t))
+            @test_throws r"^ArgumentError: LobattoIIIAIIIBMRK: \(C_Lᵀ\)⁻¹ V_Lᵀ is not finite" GeometricIntegrator(
+                p_sub_ovf, LobattoIIIAIIIBMRK(2, 2))
+        end
+
+        # D1 length/indexing guards, aliasing, and atomic runtime forcing validation for both MRKs
         for m in (GaussLegendreMRK(2, 2), LobattoIIIAIIIBMRK(2, 2))
             int = GeometricIntegrator(prob_wave, m)
-            x = copy(nlsolution(cache(int)))
+            c = cache(int)
+            x = copy(nlsolution(c))
+            nunk = length(x)
+            b_short = fill(7.5, nunk - 1)
+            @test_throws r"^DimensionMismatch: residual!: output vector b has length" residual!(
+                b_short, x, nothing, parameters(prob_wave), int)
+            @test all(==(7.5), b_short)
+            b_long = fill(7.5, nunk + 1)
+            @test_throws r"^DimensionMismatch: residual!: output vector b has length" residual!(
+                b_long, x, nothing, parameters(prob_wave), int)
+            @test all(==(7.5), b_long)
+            b_ok = fill(7.5, nunk)
+            @test_throws r"^DimensionMismatch: residual!: input vector x has length" residual!(
+                b_ok, x[1:(nunk - 1)], nothing, parameters(prob_wave), int)
+            @test all(==(7.5), b_ok)
+            @test_throws r"^DimensionMismatch: residual!: input vector x has length" residual!(
+                b_ok, zeros(nunk + 1), nothing, parameters(prob_wave), int)
+            @test all(==(7.5), b_ok)
+            b_off = _MRKZeroBasedVector(fill(7.5, nunk))
+            @test_throws r"^ArgumentError: offset arrays are not supported" residual!(
+                b_off, x, nothing, parameters(prob_wave), int)
+            @test all(==(7.5), b_off.data)
+            @test_throws r"^ArgumentError: offset arrays are not supported" residual!(
+                b_ok, _MRKZeroBasedVector(x), nothing, parameters(prob_wave), int)
+            @test all(==(7.5), b_ok)
+
+            x_alias = fill(3.25, nunk)
             @test_throws r"^ArgumentError: residual!: output vector b must not alias input vector x" residual!(
-                x, x, nothing, parameters(prob_wave), int)
+                x_alias, x_alias, nothing, parameters(prob_wave), int)
+            @test all(==(3.25), x_alias)
             @test_throws r"^ArgumentError: residual!: output vector b must not alias input vector x" residual!(
-                view(x, :), x, nothing, parameters(prob_wave), int)
+                view(x_alias, :), x_alias, nothing, parameters(prob_wave), int)
+            @test all(==(3.25), x_alias)
+
+            # D1 guards in update! before any mutation of c.a or c.t
+            ss_u = solutionstep(int, GeometricSolution(prob_wave)[0])
+            sol_u = State(0.1, (z = current(ss_u).z,))
+            a_before = copy(c.a)
+            t_before = c.t
+            @test_throws r"^DimensionMismatch: update!: input vector x has length" update!(
+                sol_u, parameters(prob_wave), x[1:(nunk - 1)], int)
+            @test_throws r"^DimensionMismatch: update!: input vector x has length" update!(
+                sol_u, parameters(prob_wave), zeros(nunk + 1), int)
+            @test_throws r"^ArgumentError: offset arrays are not supported" update!(
+                sol_u, parameters(prob_wave), _MRKZeroBasedVector(x), int)
+            @test c.a == a_before && c.t == t_before
 
             prob_f = _mrk_forced_wave(Float64; timespan = (0.0, 0.2), timestep = 0.1,
                 xspan = (0.0, 1.0), xstep = 0.25)
@@ -626,7 +719,7 @@ end
                 r"^DimensionMismatch: residual!: forcing returned length 2, expected 3"),
                 (() -> (true, 0.0, 0.0),
                 r"^ArgumentError: residual!: forcing must not return Bool entries"),
-                (() -> (ForwardDiff.Dual(1.0, 1.0), 0.0, 0.0),
+                (() -> (1.5, ForwardDiff.Dual(0.0, 1.0), 0.0),
                 r"^ArgumentError: residual!: forcing must not return Dual entries"),
                 (() -> (1.0 + 2.0im, 0.0, 0.0),
                 r"^ArgumentError: residual!: forcing must return real numeric entries")
@@ -637,9 +730,10 @@ end
                 ss = solutionstep(int_badf, GeometricSolution(prob_badf)[0])
                 sol_cur = State(0.2, (z = current(ss).z,))
                 xbf = copy(nlsolution(cache(int_badf)))
-                bbf = similar(xbf)
+                bbf = fill(7.5, length(xbf))
                 @test_throws err_pat residual!(
                     bbf, xbf, sol_cur, parameters(prob_badf), int_badf)
+                @test all(==(7.5), bbf)
             end
             # Also verify Dual forcing rejection under ST <: ForwardDiff.Dual (Jacobian path)
             bad_f_dual = (t, xpt, p) -> t == 0.0 ? (0.0, 0.0, 0.0) :
@@ -662,10 +756,18 @@ end
         for T in (Float64, Float32)
             tol_factor = T(64) * eps(T)
             cases = [
-                ("Wave",
+                ("Wave (odd N = 7)",
                     Wave.multisymplectic_problem(; T = T, bc = :periodic,
                         timespan = (zero(T), T(2) / 10), timestep = T(1) / 20,
                         xspan = (zero(T), one(T)), xstep = one(T) / 7)),
+                ("Wave (even N = 6)",
+                    Wave.multisymplectic_problem(; T = T, bc = :periodic,
+                        timespan = (zero(T), T(2) / 10), timestep = T(1) / 20,
+                        xspan = (zero(T), one(T)), xstep = one(T) / 6)),
+                ("PeriodicVectorWave (even N = 4)",
+                    PeriodicVectorWave.multisymplectic_problem(; T = T,
+                        timespan = (zero(T), T(2) / 10), timestep = T(1) / 10,
+                        xstep = 2 * T(π) / 4)),
                 ("SineGordon",
                     SineGordon.multisymplectic_problem(; T = T, bc = :periodic,
                         timespan = (zero(T), T(2) / 10), timestep = T(1) / 20,
@@ -714,7 +816,6 @@ end
                 c = cache(int)
                 sol = GeometricSolution(prob)
                 ss = solutionstep(int, sol[0])
-                a0_saved = copy(c.a)
                 # Populate initial a0 by calling initial_guess!
                 sol_cur = State(prob.timespan[1] + timestep(prob), (z = current(ss).z,))
                 initial_guess!(
@@ -730,8 +831,9 @@ end
             end
         end
 
-        # Order 4 simultaneous (Δt, Δx) refinement on periodic Wave (even and odd N)
-        errs_even = Float64[]
+        # Per-component orders on periodic Wave (even and odd N):
+        # dynamical im(K) components (u, p) converge at order 4; extrapolated im(K)^⊥ (π) at ≥ 1.8.
+        eu_even, ep_even, epi_even = Float64[], Float64[], Float64[]
         for (N, ns) in ((6, 6), (12, 12), (24, 24))
             prob = Wave.multisymplectic_problem(; T = Float64, bc = :periodic,
                 timespan = (0.0, 0.4), timestep = 0.4 / ns, xspan = (0.0, 1.0), xstep = 1.0 /
@@ -739,36 +841,64 @@ end
             res = integrate(prob, GaussLegendreMRK(2, 2); on_failure = :error)
             assert_no_upcast(res.solution.z[end], Float64)
             assert_no_upcast(res.traces[end], Float64)
-            z_ex = prob.solutions(0.4, collect(xgrid(prob)), parameters(prob))
-            # u and p (im(K)) error
-            err_up = maximum(abs, res.solution.z[end][1:(2 * N)] .- z_ex[1:(2 * N)])
-            push!(errs_even, err_up)
+            g = collect(xgrid(prob))
+            z_ex = prob.solutions(0.4, g, parameters(prob))
+            push!(eu_even, maximum(abs, res.solution.z[end][1:N] .- z_ex[1:N]))
+            push!(ep_even,
+                maximum(abs, res.solution.z[end][(N + 1):(2 * N)] .- z_ex[(N + 1):(2 * N)]))
+            max_epi = maximum(1:ns) do k
+                z_k = prob.solutions(k * (0.4 / ns), g, parameters(prob))
+                maximum(abs,
+                    res.solution.z[k][(2 * N + 1):(3 * N)] .- z_k[(2 * N + 1):(3 * N)])
+            end
+            push!(epi_even, max_epi)
         end
-        @test log2(errs_even[2] / errs_even[3]) ≥ 3.8
+        @test log2(eu_even[2] / eu_even[3]) ≥ 3.8
+        @test log2(ep_even[2] / ep_even[3]) ≥ 3.8
+        @test log2(epi_even[2] / epi_even[3]) ≥ 1.8
 
-        errs_odd = Float64[]
+        eu_odd, ep_odd, epi_odd = Float64[], Float64[], Float64[]
         for (N, ns) in ((5, 5), (10, 10), (20, 20))
             prob = Wave.multisymplectic_problem(; T = Float64, bc = :periodic,
                 timespan = (0.0, 0.4), timestep = 0.4 / ns, xspan = (0.0, 1.0), xstep = 1.0 /
                                                                                         N)
             res = integrate(prob, GaussLegendreMRK(2, 2); on_failure = :error)
-            z_ex = prob.solutions(0.4, collect(xgrid(prob)), parameters(prob))
-            err_u = maximum(abs, res.solution.z[end][1:N] .- z_ex[1:N])
-            push!(errs_odd, err_u)
+            g = collect(xgrid(prob))
+            z_ex = prob.solutions(0.4, g, parameters(prob))
+            push!(eu_odd, maximum(abs, res.solution.z[end][1:N] .- z_ex[1:N]))
+            push!(ep_odd,
+                maximum(abs, res.solution.z[end][(N + 1):(2 * N)] .- z_ex[(N + 1):(2 * N)]))
+            max_epi = maximum(1:ns) do k
+                z_k = prob.solutions(k * (0.4 / ns), g, parameters(prob))
+                maximum(abs,
+                    res.solution.z[k][(2 * N + 1):(3 * N)] .- z_k[(2 * N + 1):(3 * N)])
+            end
+            push!(epi_odd, max_epi)
         end
-        @test log2(errs_odd[2] / errs_odd[3]) ≥ 3.8
+        @test log2(eu_odd[2] / eu_odd[3]) ≥ 3.8
+        @test log2(ep_odd[2] / ep_odd[3]) ≥ 3.8
+        @test log2(epi_odd[2] / epi_odd[3]) ≥ 1.8
 
-        # Separate Δt and Δx order-4 checks on Wave
-        errs_dt = Float64[]
+        # Separate Δt (u, p order 4; π stage-order extrapolation ≥ 1.8) and Δx (u order 4) checks
+        eu_dt, ep_dt, epi_dt = Float64[], Float64[], Float64[]
         for ns in (2, 4, 8)
             prob = Wave.multisymplectic_problem(; T = Float64, bc = :periodic,
                 timespan = (0.0, 0.8), timestep = 0.8 / ns, xspan = (0.0, 1.0), xstep = 1.0 /
                                                                                         32)
             res = integrate(prob, GaussLegendreMRK(2, 2); on_failure = :error)
-            z_ex = prob.solutions(0.8, collect(xgrid(prob)), parameters(prob))
-            push!(errs_dt, maximum(abs, res.solution.z[end][1:32] .- z_ex[1:32]))
+            g = collect(xgrid(prob))
+            z_ex = prob.solutions(0.8, g, parameters(prob))
+            push!(eu_dt, maximum(abs, res.solution.z[end][1:32] .- z_ex[1:32]))
+            push!(ep_dt, maximum(abs, res.solution.z[end][33:64] .- z_ex[33:64]))
+            max_epi = maximum(1:ns) do k
+                z_k = prob.solutions(k * (0.8 / ns), g, parameters(prob))
+                maximum(abs, res.solution.z[k][65:96] .- z_k[65:96])
+            end
+            push!(epi_dt, max_epi)
         end
-        @test log2(errs_dt[2] / errs_dt[3]) ≥ 3.8
+        @test log2(eu_dt[2] / eu_dt[3]) ≥ 3.8
+        @test log2(ep_dt[2] / ep_dt[3]) ≥ 3.8
+        @test log2(epi_dt[2] / epi_dt[3]) ≥ 1.8
 
         errs_dx = Float64[]
         for N in (4, 8, 16)
@@ -801,6 +931,12 @@ end
             assert_no_upcast(r_sg.solution.z[end], T)
             assert_no_upcast(r_sg.traces[end], T)
             @test all(r_sg.stats.converged)
+            sg_ref = SineGordon.multisymplectic_problem(; T = T, bc = :periodic,
+                timespan = (zero(T), T(2) / 10), timestep = T(1) / 40,
+                xspan = (zero(T), one(T)), xstep = one(T) / 16)
+            r_sg_ref = integrate(sg_ref, LobattoIIIAIIIBMRK(3, 3); on_failure = :error)
+            @test maximum(abs, r_sg.solution.z[end][1:8] .-
+                               r_sg_ref.solution.z[end][1:2:15]) < T(2e-2)
 
             pvw = PeriodicVectorWave.multisymplectic_problem(; T = T,
                 timespan = (zero(T), T(2) / 10), timestep = T(1) / 20,
@@ -819,6 +955,10 @@ end
             assert_no_upcast(r_xd.solution.z[end], T)
             assert_no_upcast(r_xd.traces[end], T)
             @test all(r_xd.stats.converged)
+            xd_ref = _mrk_xdep_wave(T; timestep = T(1) / 40, xstep = 2 * T(π) / 16)
+            r_xd_ref = integrate(xd_ref, LobattoIIIAIIIBMRK(3, 3); on_failure = :error)
+            @test maximum(abs, r_xd.solution.z[end][1:8] .-
+                               r_xd_ref.solution.z[end][1:2:15]) < T(2e-2)
 
             ode = _mrk_ode_problem(T)
             r_ode = integrate(ode, GaussLegendreMRK(2, 1); on_failure = :error)
@@ -866,7 +1006,8 @@ end
     end
 
     @testset "LobattoIIIAIIIBMRK(2, 2) and (3, 3): oracle, orders 2 & 4, models, rotation, BigFloat" begin
-        # Independent 1-step residual oracle on forced Wave (t0 != 0) and SineGordon
+        # Independent 1-step residual oracle on forced Wave (t0 != 0) for BOTH (2, 2) and (3, 3)
+        # and on nonlinear SineGordon (3, 3).
         for T in (Float64, Float32)
             for (prob, m) in (
                 (
@@ -874,6 +1015,11 @@ end
                     T; timespan = (T(3) / 10, T(4) / 10), timestep = T(1) / 20,
                     xspan = (T(1) / 5, T(17) / 10), xstep = T(3) / 10),
                 LobattoIIIAIIIBMRK(2, 2)),
+                (
+                _mrk_forced_wave(
+                    T; timespan = (T(3) / 10, T(4) / 10), timestep = T(1) / 20,
+                    xspan = (T(1) / 5, T(17) / 10), xstep = T(3) / 10),
+                LobattoIIIAIIIBMRK(3, 3)),
                 (
                 SineGordon.multisymplectic_problem(; T = T, bc = :periodic,
                     timespan = (zero(T), T(1) / 10), timestep = T(1) / 20,
@@ -892,7 +1038,7 @@ end
                     sol_cur, history(ss), parameters(prob), int)
                 x_star = copy(nlsolution(c))
                 r_oracle = _independent_lobatto_mrk_residual(
-                    prob, m, x_star, a0_saved, prob.timespan[1])
+                    prob, m, c, x_star, a0_saved, prob.timespan[1])
                 scale = max(one(T), maximum(abs, x_star))
                 @test maximum(abs, r_oracle) ≤ T(512) * eps(T) * scale
             end
@@ -924,8 +1070,9 @@ end
             @test log2(errs2[2] / errs2[3]) ≥ 1.85
         end
 
-        # Order 4 for LobattoIIIAIIIBMRK(3, 3) on Wave (trajectory-max over steps to average optical phase)
-        errs4 = Float64[]
+        # Per-component orders for LobattoIIIAIIIBMRK(3, 3) on Wave (trajectory-max over steps):
+        # interface u and π converge at order 2r - 2 = 4; p converges at order 2r - 3 = 3.
+        eu4, ep4, epi4 = Float64[], Float64[], Float64[]
         for (N, ns) in ((6, 12), (12, 24), (24, 48))
             prob = Wave.multisymplectic_problem(; T = Float64, bc = :periodic,
                 timespan = (0.0, 0.4), timestep = 0.4 / ns, xspan = (0.0, 1.0), xstep = 1.0 /
@@ -934,17 +1081,26 @@ end
             assert_no_upcast(res.solution.z[end], Float64)
             assert_no_upcast(res.traces[end], Float64)
             g = collect(xgrid(prob))
-            max_eu = 0.0
+            max_eu = max_ep = max_epi = 0.0
             for k in 1:ns
                 z_ex = prob.solutions(k * (0.4 / ns), g, parameters(prob))
-                eu = maximum(abs, res.solution.z[k][1:N] .- z_ex[1:N])
-                eu > max_eu && (max_eu = eu)
+                zk = res.solution.z[k]
+                max_eu = max(max_eu, maximum(abs, zk[1:N] .- z_ex[1:N]))
+                max_ep = max(max_ep, maximum(abs, zk[(N + 1):(2 * N)] .-
+                                                  z_ex[(N + 1):(2 * N)]))
+                max_epi = max(
+                    max_epi, maximum(abs, zk[(2 * N + 1):(3 * N)] .-
+                                          z_ex[(2 * N + 1):(3 * N)]))
             end
-            push!(errs4, max_eu)
+            push!(eu4, max_eu)
+            push!(ep4, max_ep)
+            push!(epi4, max_epi)
         end
-        @test log2(errs4[2] / errs4[3]) ≥ 3.8
+        @test log2(eu4[2] / eu4[3]) ≥ 3.8
+        @test log2(epi4[2] / epi4[3]) ≥ 3.8
+        @test log2(ep4[2] / ep4[3]) ≥ 2.8
 
-        # Forced Wave accuracy for both (2, 2) and (3, 3) (all 3 forcing components nonzero)
+        # Forced Wave convergence for BOTH (2, 2) and (3, 3) (all 3 forcing components nonzero)
         errs_lf = Float64[]
         for (N, ns) in ((6, 6), (12, 12), (24, 24))
             prob = _mrk_forced_wave(Float64; timespan = (0.3, 0.7), timestep = 0.4 / ns,
@@ -955,8 +1111,40 @@ end
         end
         @test log2(errs_lf[2] / errs_lf[3]) ≥ 1.85
 
+        feu3, fep3, fepi3 = Float64[], Float64[], Float64[]
+        for (N, ns) in ((8, 12), (16, 24), (32, 48))
+            prob = _mrk_forced_wave(Float64; timespan = (0.3, 0.7), timestep = 0.4 / ns,
+                xspan = (0.2, 1.7), xstep = 1.5 / N)
+            res = integrate(prob, LobattoIIIAIIIBMRK(3, 3); on_failure = :error)
+            g = collect(xgrid(prob))
+            max_eu = max_ep = max_epi = 0.0
+            for k in 1:ns
+                z_ex = prob.solutions(0.3 + k * (0.4 / ns), g, parameters(prob))
+                zk = res.solution.z[k]
+                max_eu = max(max_eu, maximum(abs, zk[1:N] .- z_ex[1:N]))
+                max_ep = max(max_ep, maximum(abs, zk[(N + 1):(2 * N)] .-
+                                                  z_ex[(N + 1):(2 * N)]))
+                max_epi = max(
+                    max_epi, maximum(abs, zk[(2 * N + 1):(3 * N)] .-
+                                          z_ex[(2 * N + 1):(3 * N)]))
+            end
+            push!(feu3, max_eu)
+            push!(fep3, max_ep)
+            push!(fepi3, max_epi)
+        end
+        @test log2(feu3[2] / feu3[3]) ≥ 3.8
+        @test log2(fepi3[2] / fepi3[3]) ≥ 3.8
+        @test log2(fep3[2] / fep3[3]) ≥ 2.8
+
         # Nonlinear SineGordon, PeriodicVectorWave (D=2), x-dependent Wave, L=0 ODE, and rotation
         for T in (Float64, Float32)
+            sg_ref = SineGordon.multisymplectic_problem(; T = T, bc = :periodic,
+                timespan = (zero(T), T(2) / 10), timestep = T(1) / 40,
+                xspan = (zero(T), one(T)), xstep = one(T) / 12)
+            r_sg_ref = integrate(sg_ref, GaussLegendreMRK(2, 2); on_failure = :error)
+            xd_ref = _mrk_xdep_wave(T; timestep = T(1) / 40, xstep = 2 * T(π) / 12)
+            r_xd_ref = integrate(xd_ref, GaussLegendreMRK(2, 2); on_failure = :error)
+
             for m in (LobattoIIIAIIIBMRK(2, 2), LobattoIIIAIIIBMRK(3, 3))
                 sg = SineGordon.multisymplectic_problem(; T = T, bc = :periodic,
                     timespan = (zero(T), T(2) / 10), timestep = T(1) / 20,
@@ -965,6 +1153,9 @@ end
                 assert_no_upcast(r_sg.solution.z[end], T)
                 assert_no_upcast(r_sg.traces[end], T)
                 @test all(r_sg.stats.converged)
+                @test maximum(abs, r_sg.solution.z[end][1:6] .-
+                                   r_sg_ref.solution.z[end][1:2:11]) <
+                      (m.s == 3 ? T(3e-2) : T(1e-1))
 
                 pvw = PeriodicVectorWave.multisymplectic_problem(; T = T,
                     timespan = (zero(T), T(2) / 10), timestep = T(1) / 20,
@@ -973,12 +1164,20 @@ end
                 assert_no_upcast(r_pvw.solution.z[end], T)
                 assert_no_upcast(r_pvw.traces[end], T)
                 @test all(r_pvw.stats.converged)
+                N_pvw = length(xgrid(pvw))
+                z_pvw_ex = pvw.solutions(T(2) / 10, collect(xgrid(pvw)), parameters(pvw))
+                @test maximum(abs, r_pvw.solution.z[end][1:(2 * N_pvw)] .-
+                                   z_pvw_ex[1:(2 * N_pvw)]) <
+                      (m.s == 3 ? T(5e-4) : T(1e-3))
 
                 xd = _mrk_xdep_wave(T; xstep = 2 * T(π) / 6)
                 r_xd = integrate(xd, m; on_failure = :error)
                 assert_no_upcast(r_xd.solution.z[end], T)
                 assert_no_upcast(r_xd.traces[end], T)
                 @test all(r_xd.stats.converged)
+                @test maximum(abs, r_xd.solution.z[end][1:6] .-
+                                   r_xd_ref.solution.z[end][1:2:11]) <
+                      (m.s == 3 ? T(1e-3) : T(2e-2))
 
                 ode = _mrk_ode_problem(T)
                 r_ode = integrate(ode, m; on_failure = :error)
@@ -1295,6 +1494,110 @@ end
             @test maximum(abs, R_bad) > 1e-2
         end
 
+        # Forced nonlinear SineGordon step-time propagation via top_trace.t in Float64 and Float32
+        # (t0 != 0, non-power-of-two dt = 0.1): 5-arg traces, 6-arg steps 2 & 3, 8-arg FD at step 2,
+        # and reset!(c) restoring top_trace(c).t == first(timespan(problem)).
+        for T in (Float64, Float32)
+            base_sg = SineGordon.multisymplectic_problem(; T = T, bc = :periodic,
+                timespan = (T(3) / 10, T(6) / 10), timestep = T(1) / 10,
+                xspan = (T(1) / 5, T(17) / 10), xstep = T(3) / 10)
+            Lx_sg = base_sg.xspan[2] - base_sg.xspan[1]
+            k_sg = 2 * T(π) / Lx_sg
+            xa_sg = base_sg.xspan[1]
+            f_sg = (t, xpt, p) -> (
+                (T(7) / 10) * sin(k_sg * (xpt - xa_sg) + (T(19) / 10) * t),
+                (T(3) / 10) * cos(k_sg * (xpt - xa_sg) - (T(11) / 10) * t),
+                (T(1) / 2) * sin(2 * k_sg * (xpt - xa_sg) + (T(23) / 10) * t)
+            )
+            prob_fsg = MultisymplecticPDEProblem(
+                base_sg.K, base_sg.L, hamiltonian(base_sg);
+                D = 1, bc = :periodic, ics_function = base_sg.ics_function,
+                timespan = base_sg.timespan, timestep = base_sg.timestep,
+                xspan = base_sg.xspan, xstep = base_sg.xstep,
+                params = parameters(base_sg), forcing = f_sg)
+            tol_fsg = T(256) * eps(T)
+            for m in (GaussLegendreMRK(2, 2), LobattoIIIAIIIBMRK(2, 2))
+                int_fsg = GeometricIntegrator(prob_fsg, m)
+                c_fsg = cache(int_fsg)
+                @test top_trace(c_fsg).t === first(timespan(prob_fsg))
+                r_fsg = integrate(int_fsg; on_failure = :error)
+                @test length(r_fsg.traces) == 3
+                for k in 1:3
+                    @test r_fsg.traces[k].t isa T
+                    @test isapprox(
+                        r_fsg.traces[k].t, first(timespan(prob_fsg)) +
+                                           T(k) * timestep(prob_fsg);
+                        atol = T(16) * eps(T))
+                end
+                reset!(c_fsg)
+                @test top_trace(c_fsg).t === first(timespan(prob_fsg))
+
+                ndyn = length(r_fsg.traces[1].a)
+                d1_0 = Vector{T}(undef, ndyn)
+                d2_0 = Vector{T}(undef, ndyn)
+                if m isa GaussLegendreMRK
+                    for j in 1:c_fsg.N, mp in 1:c_fsg.r
+
+                        θ = k_sg * (c_fsg.x_nodes[mp, j] - xa_sg)
+                        bidx = ((j - 1) * c_fsg.r + (mp - 1)) * c_fsg.r_K
+                        for q in 1:c_fsg.r_K
+                            ph = T(q) * T(7) / 10
+                            d1_0[bidx + q] = sin(θ + ph) + (T(3) / 10) * cos(2 * θ - ph)
+                            d2_0[bidx + q] = cos(θ - ph) - (T(1) / 4) * sin(2 * θ + ph)
+                        end
+                    end
+                else
+                    for qnode in 1:c_fsg.M
+                        θ = k_sg * (c_fsg.xs[qnode] - xa_sg)
+                        bidx = (qnode - 1) * 2 * c_fsg.p_K
+                        for col in 1:(2 * c_fsg.p_K)
+                            ph = T(col) * T(7) / 10
+                            d1_0[bidx + col] = sin(θ + ph) + (T(3) / 10) * cos(2 * θ - ph)
+                            d2_0[bidx + col] = cos(θ - ph) - (T(1) / 4) * sin(2 * θ + ph)
+                        end
+                    end
+                end
+                scale = max(one(T), inv(timestep(prob_fsg)) * norm(d1_0) * norm(d2_0))
+
+                R5_f = multisymplectic_residual(prob_fsg, m, r_fsg.traces, d1_0, d2_0)
+                @test eltype(R5_f) === T && size(R5_f) == (length(xgrid(prob_fsg)), 2)
+                @test maximum(abs, R5_f) ≤ tol_fsg * scale
+
+                R6_12 = multisymplectic_residual(
+                    prob_fsg, m, r_fsg.traces[1], r_fsg.traces[2], d1_0, d2_0)
+                R6_23 = multisymplectic_residual(
+                    prob_fsg, m, r_fsg.traces[2], r_fsg.traces[3], d1_0, d2_0)
+                @test eltype(R6_12) === T && maximum(abs, R6_12) ≤ tol_fsg * scale
+                @test eltype(R6_23) === T && maximum(abs, R6_23) ≤ tol_fsg * scale
+                @test maximum(abs, R6_12 .- R5_f[:, 1]) ≤ T(16) * eps(T) * scale
+
+                # Independent central-FD step tangents at step 2 (t_end = t0 + 2*dt)
+                a1 = copy(r_fsg.traces[1].a)
+                t_end_s2 = first(timespan(prob_fsg)) + T(2) * timestep(prob_fsg)
+                function _step_a_forced(a_in)
+                    int_s = GeometricIntegrator(prob_fsg, m)
+                    c_s = cache(int_s)
+                    copyto!(c_s.a, a_in)
+                    c_s.steps = 1
+                    sol_s = State(t_end_s2,
+                        (z = AlgebraicVariable(zeros(T, c_s.N * c_s.n)),))
+                    initial_guess!(sol_s, nothing, parameters(prob_fsg), int_s)
+                    integrate_step!(sol_s, nothing, parameters(prob_fsg), int_s)
+                    return copy(vec(c_s.a))
+                end
+                eps_fd = T === Float64 ? 1e-6 : 5.0f-3
+                d1_1_fd = (_step_a_forced(a1 .+ eps_fd .* d1_0) .-
+                           _step_a_forced(a1 .- eps_fd .* d1_0)) ./ (T(2) * eps_fd)
+                d2_1_fd = (_step_a_forced(a1 .+ eps_fd .* d2_0) .-
+                           _step_a_forced(a1 .- eps_fd .* d2_0)) ./ (T(2) * eps_fd)
+                R8_s2 = multisymplectic_residual(
+                    prob_fsg, m, r_fsg.traces[1], r_fsg.traces[2],
+                    d1_0, d1_1_fd, d2_0, d2_1_fd)
+                @test eltype(R8_s2) === T
+                @test maximum(abs, R8_s2) < (T === Float64 ? 1e-6 : 5.0f-2)
+            end
+        end
+
         # BigFloat smoke (< 1e-30)
         setprecision(BigFloat, 256) do
             p_big = SineGordon.multisymplectic_problem(; T = BigFloat, bc = :periodic,
@@ -1311,15 +1614,62 @@ end
             end
         end
 
-        # Validation refusals in multisymplectic_residual
+        # Validation refusals in multisymplectic_residual (including base-step failures,
+        # timestamps, problem/splitting guards, 8-arg δz1_1/δz2_1, traces[2], and z-vector limits)
         wp = Wave.multisymplectic_problem(; bc = :periodic,
+            timespan = (0.0, 0.15), timestep = 0.05, xspan = (0.0, 1.0), xstep = 0.25)
+        wp_dir = Wave.multisymplectic_problem(; bc = :dirichlet,
             timespan = (0.0, 0.1), timestep = 0.05, xspan = (0.0, 1.0), xstep = 0.25)
+        wp_zeroK = MultisymplecticPDEProblem(zeros(3, 3), wp.L, hamiltonian(wp);
+            D = 1, bc = :periodic, ics_function = wp.ics_function,
+            timespan = (0.0, 0.1), timestep = 0.05, xspan = (0.0, 1.0), xstep = 0.25,
+            params = parameters(wp))
+
+        # Base nonlinear step failures: NONFINITE (ends_run) and MAXITERS (non-ends_run)
+        H_nan = let u = Symbolics.variable(:up_mrk), p = Symbolics.variable(:pp_mrk),
+            pi = Symbolics.variable(:pip_mrk)
+
+            MultisymplecticHamiltonian(exp(u^2) + (p^2 - pi^2) / 2, [u, p, pi])
+        end
+        prob_fail_nf = MultisymplecticPDEProblem(
+            [0.0 -1.0 0.0; 1.0 0.0 0.0; 0.0 0.0 0.0],
+            [0.0 0.0 -1.0; 0.0 0.0 0.0; 1.0 0.0 0.0],
+            H_nan; D = 1, bc = :periodic,
+            ics_function = (xs, p) -> hcat(
+                fill(100.0, length(xs)), zeros(length(xs)), zeros(length(xs))),
+            timespan = (0.0, 0.1), timestep = 0.05, xspan = (0.0, 1.0), xstep = 0.25)
+        H_noroot = let u = Symbolics.variable(:uq_nr), p = Symbolics.variable(:pq_nr)
+            MultisymplecticHamiltonian(p^2 / 2 - u^3 / 3 - 100 * u, [u, p])
+        end
+        prob_fail_mi = MultisymplecticPDEProblem(
+            [0.0 -1.0; 1.0 0.0], zeros(2, 2), H_noroot;
+            D = 1, bc = :periodic, ics_function = (xs, p) -> zeros(length(xs), 2),
+            timespan = (0.0, 2.0), timestep = 2.0, xspan = (0.0, 1.0), xstep = 0.5)
+
+        for (m_nf, nd_nf) in ((GaussLegendreMRK(2, 2), 16), (LobattoIIIAIIIBMRK(2, 2), 8))
+            a_nf = fill(100.0, nd_nf)
+            @test_throws r"^ArgumentError: multisymplectic_residual: base nonlinear step failed with status" multisymplectic_residual(
+                prob_fail_nf, m_nf, a_nf, a_nf, ones(nd_nf), collect(1.0:nd_nf))
+        end
+        for m_mi in (GaussLegendreMRK(1, 1), LobattoIIIAIIIBMRK(2, 2))
+            a_mi = zeros(4)
+            @test_throws r"^ArgumentError: multisymplectic_residual: base nonlinear step failed to converge \(status MAXITERS" multisymplectic_residual(
+                prob_fail_mi, m_mi, a_mi, a_mi, ones(4), collect(1.0:4.0))
+        end
+
         for m in (GaussLegendreMRK(2, 2), LobattoIIIAIIIBMRK(2, 2))
             r = integrate(wp, m; on_failure = :error)
             ndyn = length(r.traces[1].a)
             d1 = ones(Float64, ndyn)
             d2 = collect(1.0:ndyn)
-            @test_throws r"^ArgumentError: multisymplectic_residual: needs at least 2 traces" multisymplectic_residual(
+
+            @test_throws r"^ArgumentError: .* requires bc === :periodic" multisymplectic_residual(
+                wp_dir, m, r.traces[1], r.traces[2], d1, d2)
+            @test_throws r"^ArgumentError: .* requires a nonzero time structure matrix K" multisymplectic_residual(
+                wp_zeroK, m, r.traces[1], r.traces[2], d1, d2)
+            @test_throws r"^ArgumentError: multisymplectic_residual: needs at least 2 traces, got 0" multisymplectic_residual(
+                wp, m, Any[], d1, d2)
+            @test_throws r"^ArgumentError: multisymplectic_residual: needs at least 2 traces, got 1" multisymplectic_residual(
                 wp, m, [r.traces[1]], d1, d2)
             @test_throws r"^ArgumentError: offset arrays are not supported" multisymplectic_residual(
                 wp, m, _MRKZeroBasedVector(r.traces), d1, d2)
@@ -1345,7 +1695,80 @@ end
                 wp, m, r.traces[1], r.traces[2], ones(Float64, ndyn + 1), d2)
             @test_throws r"^ArgumentError: multisymplectic_residual: state0 must carry field" multisymplectic_residual(
                 wp, m, (foo = d1,), r.traces[2], d1, d2)
+
+            # 8-arg δz1_1 and δz2_1 validation (NaN, Float32, offset, wrong length)
+            @test_throws r"^ArgumentError: multisymplectic_residual: δz1_1 contains non-finite values" multisymplectic_residual(
+                wp, m, r.traces[1], r.traces[2], d1, d_nan, d2, d2)
+            @test_throws r"^ArgumentError: multisymplectic_residual: δz2_1 has element type" multisymplectic_residual(
+                wp, m, r.traces[1], r.traces[2], d1, d1, d2, Float32.(d2))
+            @test_throws r"^ArgumentError: offset arrays are not supported" multisymplectic_residual(
+                wp, m, r.traces[1], r.traces[2], d1, _MRKZeroBasedVector(d1), d2, d2)
+            @test_throws r"^DimensionMismatch: multisymplectic_residual: δz2_1 has length" multisymplectic_residual(
+                wp, m, r.traces[1], r.traces[2], d1, d1, d2, ones(Float64, ndyn + 1))
+
+            # traces[2] validation
+            bad_tr2_a = (a = d_nan, t = r.traces[2].t)
+            @test_throws r"^ArgumentError: multisymplectic_residual: traces\[2\]\.a contains non-finite values" multisymplectic_residual(
+                wp, m, [r.traces[1], bad_tr2_a], d1, d2)
+            bad_tr2_t = (a = r.traces[2].a, t = NaN)
+            @test_throws r"^ArgumentError: multisymplectic_residual: traces\[2\]\.t must be finite" multisymplectic_residual(
+                wp, m, [r.traces[1], bad_tr2_t], d1, d2)
+
+            # Timestamp validation (.t type/finiteness, inconsistent pairs, overflow-safe large t0)
+            for (bad_t, pat) in (
+                (true,
+                r"^ArgumentError: multisymplectic_residual: state0\.t must not be Bool"),
+                (ForwardDiff.Dual(0.05, 1.0),
+                r"^ArgumentError: multisymplectic_residual: state0\.t must not be Dual"),
+                (0.05f0,
+                r"^ArgumentError: multisymplectic_residual: state0\.t has type Float32, expected Float64"),
+                (
+                NaN, r"^ArgumentError: multisymplectic_residual: state0\.t must be finite"),
+                (
+                Inf, r"^ArgumentError: multisymplectic_residual: state0\.t must be finite"),
+                (1.0 + 0.0im,
+                r"^ArgumentError: multisymplectic_residual: state0\.t must be a real scalar")
+            )
+                @test_throws pat multisymplectic_residual(
+                    wp, m, (a = r.traces[1].a, t = bad_t), r.traces[2], d1, d2)
+            end
+            @test_throws r"^ArgumentError: multisymplectic_residual: step timestamps .* are inconsistent" multisymplectic_residual(
+                wp, m, r.traces[2], r.traces[1], d1, d2)
+            @test_throws r"^ArgumentError: multisymplectic_residual: step timestamps .* are inconsistent" multisymplectic_residual(
+                wp, m, r.traces[1], r.traces[3], d1, d2)
+            @test_throws r"^ArgumentError: multisymplectic_residual: step timestamps .* are inconsistent" multisymplectic_residual(
+                wp, m, [r.traces[1], r.traces[3]], d1, d2)
+
+            # Large t0 = 1e8 and near-floatmax timestamp consistency without overflow
+            t_big = 1e8
+            R_big = multisymplectic_residual(
+                wp, m, (a = r.traces[1].a, t = t_big),
+                (a = r.traces[2].a, t = t_big + timestep(wp)), d1, d2)
+            @test all(isfinite, R_big)
+            @test_throws r"^ArgumentError: multisymplectic_residual: step timestamps .* are inconsistent" multisymplectic_residual(
+                wp, m, (a = r.traces[1].a, t = t_big),
+                (a = r.traces[2].a, t = t_big + 2 * timestep(wp)), d1, d2)
+            t_huge = floatmax(Float64) / 2
+            R_huge = multisymplectic_residual(
+                wp, m, (a = r.traces[1].a, t = t_huge),
+                (a = r.traces[2].a, t = t_huge), d1, d2)
+            @test all(isfinite, R_huge)
+            @test_throws r"^ArgumentError: multisymplectic_residual: step timestamps .* are inconsistent" multisymplectic_residual(
+                wp, m, (a = r.traces[1].a, t = -t_huge),
+                (a = r.traces[2].a, t = t_huge), d1, d2)
         end
+
+        # Invalid splitting / V_L^T K != 0 refusal and plain z-vector refusal on r >= 2 / r >= 3
+        Lp_rev_d = Matrix(-transpose([0.0 0.0 -1.0; 0.0 0.0 0.0; 0.0 0.0 0.0]))
+        @test_throws r"^ArgumentError: LobattoIIIAIIIBMRK: requires V_Lᵀ K == 0" multisymplectic_residual(
+            wp, LobattoIIIAIIIBMRK(; L_plus = Lp_rev_d), ones(8), ones(8), ones(8), ones(8))
+        @test_throws r"^ArgumentError: LobattoIIIAIIIBMRK: K_plus must satisfy K_plus - K_plusᵀ ≈ K" multisymplectic_residual(
+            wp, LobattoIIIAIIIBMRK(; K_plus = zeros(3, 3)), ones(8), ones(8), ones(8), ones(8))
+        ntot_wp = length(xgrid(wp)) * state_dim(wp)
+        @test_throws r"^DimensionMismatch: multisymplectic_residual: state0 has length" multisymplectic_residual(
+            wp, GaussLegendreMRK(2, 2), zeros(ntot_wp), zeros(ntot_wp), zeros(16), ones(16))
+        @test_throws r"^DimensionMismatch: multisymplectic_residual: state0 has length" multisymplectic_residual(
+            wp, LobattoIIIAIIIBMRK(3, 3), zeros(ntot_wp), zeros(ntot_wp), zeros(16), ones(16))
     end
 
     @testset "Warm 0 B residual! and roundoff_bound allocations" begin
@@ -1358,7 +1781,11 @@ end
                     xspan = (zero(T), one(T)), xstep = one(T) / 6)
                 prob_f = _mrk_forced_wave(T; timespan = (zero(T), T(2) / 10),
                     timestep = T(1) / 20, xspan = (zero(T), one(T)), xstep = one(T) / 6)
-                for m in (GaussLegendreMRK(), LobattoIIIAIIIBMRK())
+                prob_pvw = PeriodicVectorWave.multisymplectic_problem(; T = T,
+                    timespan = (zero(T), T(2) / 10), timestep = T(1) / 20,
+                    xstep = 2 * T(π) / 6)
+                for m in (GaussLegendreMRK(1, 1), GaussLegendreMRK(),
+                    LobattoIIIAIIIBMRK(), LobattoIIIAIIIBMRK(3, 3))
                     int_u = GeometricIntegrator(prob_u, m)
                     x_u = copy(nlsolution(cache(int_u)))
                     b_u = similar(x_u)
@@ -1371,11 +1798,21 @@ end
                     x_f = copy(nlsolution(cache(int_f)))
                     b_f = similar(x_f)
                     ss_f = solutionstep(int_f, GeometricSolution(prob_f)[0])
-                    sol_f = current(ss_f)
+                    sol_f = State(first(timespan(prob_f)) + timestep(prob_f),
+                        (z = current(ss_f).z,))
                     @test _mrk_min_allocated(
                         residual!, b_f, x_f, sol_f, parameters(prob_f), int_f) == 0
                     @test _mrk_min_allocated(
                         roundoff_bound, x_f, sol_f, parameters(prob_f), int_f) == 0
+                end
+                for m in (GaussLegendreMRK(), LobattoIIIAIIIBMRK())
+                    int_p = GeometricIntegrator(prob_pvw, m)
+                    x_p = copy(nlsolution(cache(int_p)))
+                    b_p = similar(x_p)
+                    @test _mrk_min_allocated(
+                        residual!, b_p, x_p, nothing, parameters(prob_pvw), int_p) == 0
+                    @test _mrk_min_allocated(
+                        roundoff_bound, x_p, nothing, parameters(prob_pvw), int_p) == 0
                 end
             end
         end

@@ -1,24 +1,28 @@
 # Arbitrary-order multisymplectic Runge–Kutta integrators on periodic
 # `MultisymplecticPDEProblem`:
-# 1. `GaussLegendreMRK{S, R}` (Reich 2000, doi:10.1006/jcph.1999.6372) using `RungeKutta`'s
-#    `TableauGauss` in the `im(K)`/`im(L)` cell-face formulation (`N * (s * r * n + s * r_L)`
-#    unknowns, order `2s` in time and `2r` in space; matches `BoxScheme()` at `s = r = 1`).
-# 2. `LobattoIIIAIIIBMRK{S, R, KP, LP}` using `RungeKutta`'s `TableauLobattoIIIAIIIB` and
-#    nilpotent skew-symmetric splittings `K = K_+ - K_+^T`, `L = L_+ - L_+^T` (`K_+^2 = 0`,
-#    `L_+^2 = 0`, `V_L^T K = 0`) with shared interface spatial Lobatto nodes
-#    (`s * M * (n + 2 * p_K) + N * s * p_L` unknowns, order `2s - 2` in time and `2r - 2` in space).
+# 1. `GaussLegendreMRK{S, R}` (Reich 2000, doi:10.1006/jcph.1999.6372; `1 ≤ S, R ≤ 16`) using
+#    `RungeKutta`'s `TableauGauss` in the `im(K)`/`im(L)` cell-face formulation
+#    (`N * (s * r * n + s * r_L)` unknowns; order `2s` in time and `2r` in space for dynamical
+#    `im(K)` components, stage-order extrapolation in `im(K)^⊥`; matches `BoxScheme()` at `s = r = 1`).
+# 2. `LobattoIIIAIIIBMRK{S, R, KP, LP}` (`2 ≤ S, R ≤ 16`) using `RungeKutta`'s
+#    `TableauLobattoIIIAIIIB` and nilpotent skew-symmetric splittings `K = K_+ - K_+^T`,
+#    `L = L_+ - L_+^T` (`K_+^2 = 0`, `L_+^2 = 0`, `V_L^T K = 0`) with shared interface spatial
+#    Lobatto nodes (`s * M * (n + 2 * p_K) + N * s * p_L` unknowns; order `2s - 2` in time and
+#    `2r - 2` in space for interface `u`, `π`, and spatial order `2r - 3` for `p` at `r ≥ 3`).
 # 3. Exact linearised tangent propagators and cellwise discrete multisymplectic 2-form residuals
 #    for both families in native precision `T` (`Float64`, `Float32`, `BigFloat`).
 
 # ---- Shared MRK helpers ------------------------------------------------------
 
+const _MAX_MRK_STAGES = 16
+
 function _validate_stage_count(val, name::AbstractString, min_stages::Int,
         label::AbstractString)
     val isa Bool && throw(ArgumentError("$label: $name must not be Bool"))
     val isa Integer || throw(ArgumentError(
-        "$label: $name must be an integer ≥ $min_stages, got $(typeof(val))"))
-    (val ≥ min_stages && val ≤ typemax(Int)) || throw(ArgumentError(
-        "$label: $name must be an integer ≥ $min_stages, got $val"))
+        "$label: $name must be an integer in $min_stages:$_MAX_MRK_STAGES, got $(typeof(val))"))
+    (min_stages ≤ val ≤ _MAX_MRK_STAGES) || throw(ArgumentError(
+        "$label: $name must be an integer in $min_stages:$_MAX_MRK_STAGES, got $val"))
     return Int(val)
 end
 
@@ -101,20 +105,24 @@ function _eval_mrk_ics(::Type{T}, problem::MultisymplecticPDEProblem{T},
     Base.require_one_based_indexing(raw)
     size(raw) == (nx, n) || throw(DimensionMismatch(
         "$label: ics_function returned size $(size(raw)), expected ($nx, $n)"))
-    out = Matrix{T}(undef, nx, n)
-    for j in 1:n, i in 1:nx
+    return _copy_finite_real_matrix(T, label, "ics_function", raw)
+end
 
-        val = raw[i, j]
-        val isa Bool && throw(ArgumentError("$label: ics_function returned Bool entry"))
-        val isa Dual && throw(ArgumentError("$label: ics_function returned Dual entry"))
-        val isa Real || throw(ArgumentError(
-            "$label: ics_function must return real numeric entries, got $(typeof(val))"))
-        vT = convert(T, val)
-        isfinite(vT) || throw(ArgumentError(
-            "$label: ics_function returned non-finite entry at ($i, $j)"))
-        out[i, j] = vT
+@inline function _eval_ms_neg_forcing!(f_neg_buf::Vector{ST}, forcing::F,
+        ti::T, xm::T, params, n::Int) where {ST, T, F}
+    fill!(f_neg_buf, zero(ST))
+    fval = forcing(ti, xm, params)
+    _subtract_ms_forcing!(f_neg_buf, 0, fval, n)
+    return nothing
+end
+
+@inline function _add_ms_forcing_to_grad!(grad_buf::Vector{ST}, f_neg_buf::Vector{ST},
+        forcing::F, ti::T, xm::T, params, n::Int) where {ST, T, F}
+    _eval_ms_neg_forcing!(f_neg_buf, forcing, ti, xm, params, n)
+    for k in 1:n
+        grad_buf[k] -= f_neg_buf[k]
     end
-    return out
+    return nothing
 end
 
 # Orthonormal basis of `im(B)^⊥` in `ℝ^m`, working for `Float32`, `Float64`, and `BigFloat`.
@@ -136,13 +144,16 @@ end
 Tensor-product Gauss–Legendre multisymplectic Runge–Kutta integrator (Reich 2000,
 doi:10.1006/jcph.1999.6372) for periodic [`MultisymplecticPDEProblem`](@ref) problems.
 
-Uses `s ≥ 1` Gauss–Legendre stages in time and `r ≥ 1` Gauss–Legendre stages in space, with all
-Butcher tableaus sourced from `RungeKutta.TableauGauss`. Achieves order `2s` in time and `2r` in
-space in the non-singular `im(K)`/`im(L)` cell-face formulation (`N * (s * r * n + s * r_L)`
-unknowns per step). At `s = r = 1`, cell `j` is centered at `xgrid(problem)[j]` and the scheme
-matches [`BoxScheme`](@ref) on periodic [`MultisymplecticPDEProblem`](@ref) to machine round-off.
+Uses `1 ≤ s ≤ 16` Gauss–Legendre stages in time and `1 ≤ r ≤ 16` Gauss–Legendre stages in space,
+with all Butcher tableaus sourced from `RungeKutta.TableauGauss`. Integrates in the non-singular
+`im(K)`/`im(L)` cell-face formulation (`N * (s * r * n + s * r_L)` unknowns per step): dynamical
+`im(K)` components (`u`, `p`) converge on `xgrid(problem)` at order `2s` in time and `2r` in space,
+while algebraic `im(K)^⊥` components (`π`) reconstructed via `s`-stage time extrapolation at
+`t^{n+1}` are limited by stage-order extrapolation `O(Δt^s)` and degree-`r` initialization
+`O(Δx^r)`. At `s = r = 1`, cell `j` is centered at `xgrid(problem)[j]` and the scheme matches
+[`BoxScheme`](@ref) on periodic [`MultisymplecticPDEProblem`](@ref) to machine round-off.
 
-Throws `ArgumentError` if `s` or `r` is a `Bool`, not an integer, or `< 1`.
+Throws `ArgumentError` if `s` or `r` is a `Bool`, not an integer, or outside `1:16`.
 """
 struct GaussLegendreMRK{S, R} <: SpaceTimeMethod
     s::Int
@@ -197,11 +208,11 @@ mutable struct GaussLegendreMRKCache{ST, T} <: IntegratorCache{ST}
     bet_t::Vector{ST}
     bet_x::Vector{ST}
     ct_T::Vector{T}
-    cx_T::Vector{T}
     w_sym::Vector{ST}
     w_time_s::Vector{ST}
     Z_buf::Vector{ST}
     grad_buf::Vector{ST}
+    f_neg_buf::Vector{ST}
     qZ_K::Matrix{ST}
     qZ_L::Matrix{ST}
     k_buf::Vector{ST}
@@ -221,7 +232,8 @@ mutable struct GaussLegendreMRKCache{ST, T} <: IntegratorCache{ST}
     bounds::Vector{ST}
     converged::Vector{Bool}
     steps::Int
-    grid::Vector{T}
+    t::T
+    t0_T::T
     x_nodes::Matrix{T}
     N::Int
     n::Int
@@ -329,6 +341,7 @@ function Cache{ST}(problem::MultisymplecticPDEProblem{T},
     nscratch = ST === T ? nunk : 0
     QK_Kt_T = Q_K_T * K_tilde_T
     QL_Lt_T = Q_L_T * L_tilde_T
+    t0_T = first(timespan(problem))
 
     return GaussLegendreMRKCache{ST, T}(
         zeros(ST, N, n),
@@ -346,9 +359,9 @@ function Cache{ST}(problem::MultisymplecticPDEProblem{T},
         convert(Vector{ST}, bet_t_T),
         convert(Vector{ST}, bet_x_T),
         ct_T,
-        cx_T,
         convert(Vector{ST}, w_sym_T),
         convert(Vector{ST}, w_time_s_T),
+        zeros(ST, n),
         zeros(ST, n),
         zeros(ST, n),
         zeros(ST, r_K, S * R),
@@ -370,7 +383,8 @@ function Cache{ST}(problem::MultisymplecticPDEProblem{T},
         ST[],
         Bool[],
         0,
-        grid,
+        t0_T,
+        t0_T,
         x_nodes,
         N,
         n,
@@ -471,6 +485,12 @@ end
 function _gauss_mrk_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
         c::GaussLegendreMRKCache{ST, T}, problem::MultisymplecticPDEProblem{T},
         sol) where {ST, T}
+    Base.require_one_based_indexing(b, x)
+    nunk = length(c.x)
+    length(b) == nunk || throw(DimensionMismatch(
+        "residual!: output vector b has length $(length(b)), expected $nunk"))
+    length(x) == nunk || throw(DimensionMismatch(
+        "residual!: input vector x has length $(length(x)), expected $nunk"))
     mightalias(b, x) && throw(ArgumentError(
         "residual!: output vector b must not alias input vector x"))
     N, n, s, r, r_K, r_L = c.N, c.n, c.s, c.r, c.r_K, c.r_L
@@ -485,6 +505,7 @@ function _gauss_mrk_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
     a = c.a
     Z_buf = c.Z_buf
     grad_buf = c.grad_buf
+    f_neg_buf = c.f_neg_buf
     qZ_K = c.qZ_K
     qZ_L = c.qZ_L
     k_buf = c.k_buf
@@ -561,6 +582,10 @@ function _gauss_mrk_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
                     l_buf[q] = inv_dx * acc
                 end
 
+                if problem.forcing !== nothing
+                    _eval_ms_neg_forcing!(f_neg_buf, problem.forcing, ti, xm, params, n)
+                end
+
                 for k in 1:n
                     t_term = zero(ST)
                     for q in 1:r_K
@@ -570,12 +595,11 @@ function _gauss_mrk_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
                     for q in 1:r_L
                         s_term += QL_Lt[k, q] * l_buf[q]
                     end
-                    b[z_off + k] = t_term + s_term - grad_buf[k]
-                end
-
-                if problem.forcing !== nothing
-                    fval = problem.forcing(ti, xm, params)
-                    _subtract_ms_forcing!(b, z_off, fval, n)
+                    val = t_term + s_term - grad_buf[k]
+                    if problem.forcing !== nothing
+                        val += f_neg_buf[k]
+                    end
+                    b[z_off + k] = val
                 end
             end
 
@@ -613,7 +637,15 @@ function update!(sol, params, x::AbstractVector{ST},
         int::GeometricIntegrator{<:GaussLegendreMRK, <:MultisymplecticPDEProblem}) where {
         ST}
     c = cache(int, ST)
+    Base.require_one_based_indexing(x)
+    nunk = length(c.x)
+    length(x) == nunk || throw(DimensionMismatch(
+        "update!: input vector x has length $(length(x)), expected $nunk"))
     N, n, s, r, r_K, r_L = c.N, c.n, c.s, c.r, c.r_K, c.r_L
+    sz = sol.z
+    Base.require_one_based_indexing(sz)
+    length(sz) == N * n || throw(DimensionMismatch(
+        "update!: sol.z has length $(length(sz)), expected $(N * n)"))
     bs = s * r * n + s * r_L
     Q_K = c.Q_K
     Q_L = c.Q_L
@@ -628,7 +660,6 @@ function update!(sol, params, x::AbstractVector{ST},
     z_stage = c.z_stage
     a_grid = c.a_grid
     two = ST(2)
-    sz = sol.z
 
     # Pass 1: advance time-face dynamical state `a[:, m, j]` to `t^{n+1}`.
     for j in 1:N
@@ -743,6 +774,7 @@ function update!(sol, params, x::AbstractVector{ST},
             sz[(k - 1) * N + j] = z_new[k]
         end
     end
+    c.t = convert(typeof(c.t), first(sol.t))
     c.steps += 1
     return nothing
 end
@@ -757,16 +789,20 @@ end
 Partitioned Lobatto IIIA–IIIB multisymplectic Runge–Kutta integrator for splittable periodic
 [`MultisymplecticPDEProblem`](@ref) problems.
 
-Uses `s ≥ 2` Lobatto IIIA–IIIB stages in time and `r ≥ 2` Lobatto IIIA–IIIB stages in space,
-sourced from `RungeKutta.TableauLobattoIIIAIIIB`, together with nilpotent skew-symmetric
+Uses `2 ≤ s ≤ 16` Lobatto IIIA–IIIB stages in time and `2 ≤ r ≤ 16` Lobatto IIIA–IIIB stages in
+space, sourced from `RungeKutta.TableauLobattoIIIAIIIB`, together with nilpotent skew-symmetric
 splittings `K = K₊ - K₊ᵀ` (`K₊² = 0`) and `L = L₊ - L₊ᵀ` (`L₊² = 0`) satisfying the orthogonally
 invariant subspace separation condition `V_Lᵀ K = 0` (`V_L = image_basis(L₊ᵀ)`). Integrates via
 shared interface spatial Lobatto nodes (`M = N * (r - 1)` when `L ≠ 0`, `M = N` when `L = 0`),
-giving a non-singular step Jacobian for all even and odd `N ≥ 2` and order `2s - 2` in time and
-`2r - 2` in space. Caller-supplied `K_plus` and `L_plus` are validated and copied on construction.
+giving a non-singular step Jacobian for all even and odd `N ≥ 2`. On `xgrid(problem)`, interface
+`u` and `π` components converge at order `2s - 2` in time and `2r - 2` in space, while canonical
+momentum `p` at `r ≥ 3` converges at spatial order `2r - 3` (`3` for `r = 3`) because spatial
+Lobatto IIIB has stage order `r - 2` (`C(r - 2)`), exciting an `O(Δx^{2r-2})` optical mode with
+`ω_opt ~ O(1/Δx)` whose time derivative `p = ∂_t u` scales as `O(Δx^{2r-3})`. Caller-supplied
+`K_plus` and `L_plus` are validated and copied on construction.
 
-Throws `ArgumentError` or `DimensionMismatch` on invalid stage counts (`< 2`, `Bool`, non-integer)
-or invalid splitting matrices.
+Throws `ArgumentError` or `DimensionMismatch` on invalid stage counts (`Bool`, non-integer, outside
+`2:16`) or invalid splitting matrices.
 """
 struct LobattoIIIAIIIBMRK{S, R, KP, LP} <: SpaceTimeMethod
     s::Int
@@ -914,7 +950,6 @@ mutable struct LobattoIIIAIIIBMRKCache{ST, T} <: IntegratorCache{ST}
     z::Matrix{ST}
     a::Matrix{ST}
     a_init::Matrix{T}
-    z0_nodes::Matrix{T}
     x::Vector{ST}
     U_K::Matrix{ST}
     V_K::Matrix{ST}
@@ -957,6 +992,8 @@ mutable struct LobattoIIIAIIIBMRKCache{ST, T} <: IntegratorCache{ST}
     bounds::Vector{ST}
     converged::Vector{Bool}
     steps::Int
+    t::T
+    t0_T::T
     grid::Vector{T}
     xs::Vector{T}
     N::Int
@@ -1010,13 +1047,11 @@ function Cache{ST}(problem::MultisymplecticPDEProblem{T},
         pts
     end
 
-    # Precompute `z0_nodes` and `a_init` for `R >= 3 && p_L > 0` so `integrate_step!` never
-    # invokes user `ics_function`.
-    z0_nodes = zeros(T, M, n)
+    # Precompute `a_init` for `R >= 3 && p_L > 0` so `integrate_step!` never invokes user
+    # `ics_function`.
     a_init = zeros(T, 2 * p_K, M)
     if p_L > 0 && R ≥ 3
         Z0 = _eval_mrk_ics(T, problem, xs, "LobattoIIIAIIIBMRK")
-        copyto!(z0_nodes, Z0)
         for q in 1:M
             for c in 1:p_K
                 aq = zero(T)
@@ -1039,8 +1074,18 @@ function Cache{ST}(problem::MultisymplecticPDEProblem{T},
     UKt_WL_T = transpose(sub.U_K) * sub.W_L
     VKt_WL_T = transpose(sub.V_K) * sub.W_L
     ULt_WL_T = p_L > 0 ? transpose(sub.U_L) * sub.W_L : zeros(T, 0, n_w)
-    CLt_inv_VLt_T = p_L > 0 ? (inv(Matrix{T}(transpose(sub.C_L))) * transpose(sub.V_L)) :
-                    zeros(T, 0, n)
+    CLt_inv_VLt_T = if p_L > 0
+        e_cl, cl_zero = _ms_pow2_shift(T, sub.C_L)
+        cl_zero && throw(ArgumentError(
+            "LobattoIIIAIIIBMRK: reduced spatial splitting factor C_L is zero"))
+        CLt_scaled = ldexp.(Matrix{T}(transpose(sub.C_L)), e_cl)
+        res_cl = ldexp.(inv(CLt_scaled) * transpose(sub.V_L), e_cl)
+        all(isfinite, res_cl) || throw(ArgumentError(
+            "LobattoIIIAIIIBMRK: (C_Lᵀ)⁻¹ V_Lᵀ is not finite in $T"))
+        res_cl
+    else
+        zeros(T, 0, n)
+    end
 
     grad_w_inv_cnt = Vector{ST}(undef, M)
     if p_L == 0
@@ -1057,12 +1102,12 @@ function Cache{ST}(problem::MultisymplecticPDEProblem{T},
     st_iq = n + 2 * p_K
     nunk = S * M * st_iq + N * S * p_L
     nscratch = ST === T ? nunk : 0
+    t0_T = first(timespan(problem))
 
     return LobattoIIIAIIIBMRKCache{ST, T}(
         zeros(ST, N, n),
         zeros(ST, 2 * p_K, M),
         a_init,
-        z0_nodes,
         zeros(ST, nunk),
         convert(Matrix{ST}, sub.U_K),
         convert(Matrix{ST}, sub.V_K),
@@ -1105,6 +1150,8 @@ function Cache{ST}(problem::MultisymplecticPDEProblem{T},
         ST[],
         Bool[],
         0,
+        t0_T,
+        t0_T,
         grid,
         xs,
         N,
@@ -1217,6 +1264,12 @@ end
 function _lobatto_mrk_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
         c::LobattoIIIAIIIBMRKCache{ST, T}, problem::MultisymplecticPDEProblem{T},
         sol) where {ST, T}
+    Base.require_one_based_indexing(b, x)
+    nunk = length(c.x)
+    length(b) == nunk || throw(DimensionMismatch(
+        "residual!: output vector b has length $(length(b)), expected $nunk"))
+    length(x) == nunk || throw(DimensionMismatch(
+        "residual!: input vector x has length $(length(x)), expected $nunk"))
     mightalias(b, x) && throw(ArgumentError(
         "residual!: output vector b must not alias input vector x"))
     N, M, n, s, r, p_K, p_L, n_w = c.N, c.M, c.n, c.s, c.r, c.p_K, c.p_L, c.n_w
@@ -1300,12 +1353,8 @@ function _lobatto_mrk_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
                 xm = grid[j] + cx_T[m] * dx_T
                 gradient_S!(grad_buf, H, Z_buf, point_parameters(params, xm))
                 if problem.forcing !== nothing
-                    fill!(f_neg_buf, zero(ST))
-                    fval = problem.forcing(ti, xm, params)
-                    _subtract_ms_forcing!(f_neg_buf, 0, fval, n)
-                    for k in 1:n
-                        grad_buf[k] -= f_neg_buf[k]
-                    end
+                    _add_ms_forcing_to_grad!(
+                        grad_buf, f_neg_buf, problem.forcing, ti, xm, params, n)
                 end
 
                 # l_{Q; i, j, m} = -(C_L^T)^{-1} V_L^T (∇S + f)
@@ -1337,12 +1386,8 @@ function _lobatto_mrk_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
             end
             gradient_S!(grad_buf, H, Z_buf, point_parameters(params, xs[q]))
             if problem.forcing !== nothing
-                fill!(f_neg_buf, zero(ST))
-                fval = problem.forcing(ti, xs[q], params)
-                _subtract_ms_forcing!(f_neg_buf, 0, fval, n)
-                for k in 1:n
-                    grad_buf[k] -= f_neg_buf[k]
-                end
+                _add_ms_forcing_to_grad!(
+                    grad_buf, f_neg_buf, problem.forcing, ti, xs[q], params, n)
             end
             for row in 1:n_w
                 acc = zero(ST)
@@ -1468,7 +1513,15 @@ function update!(sol, params, x::AbstractVector{ST},
         int::GeometricIntegrator{<:LobattoIIIAIIIBMRK, <:MultisymplecticPDEProblem}) where {
         ST}
     c = cache(int, ST)
+    Base.require_one_based_indexing(x)
+    nunk = length(c.x)
+    length(x) == nunk || throw(DimensionMismatch(
+        "update!: input vector x has length $(length(x)), expected $nunk"))
     N, M, n, s, r, p_K, p_L, n_w = c.N, c.M, c.n, c.s, c.r, c.p_K, c.p_L, c.n_w
+    sz = sol.z
+    Base.require_one_based_indexing(sz)
+    length(sz) == N * n || throw(DimensionMismatch(
+        "update!: sol.z has length $(length(sz)), expected $(N * n)"))
     st_iq = n + 2 * p_K
     off_bP = s * M * st_iq
     U_K = c.U_K
@@ -1480,7 +1533,6 @@ function update!(sol, params, x::AbstractVector{ST},
     a = c.a
     z = c.z
     z_s = c.z_s_buf
-    sz = sol.z
 
     # Advance shared-node time-face state `(a_Q, a_P)` to `t^{n+1}`.
     for q in 1:M
@@ -1535,6 +1587,7 @@ function update!(sol, params, x::AbstractVector{ST},
             sz[(k - 1) * N + j] = z_s[k]
         end
     end
+    c.t = convert(typeof(c.t), first(sol.t))
     c.steps += 1
     return nothing
 end
@@ -1556,6 +1609,7 @@ end
 
 function reset!(c::_MSRKCache)
     c.steps = 0
+    c.t = c.t0_T
     empty!(c.iterations)
     empty!(c.residuals)
     empty!(c.initial_residuals)
@@ -1569,7 +1623,7 @@ function solve_stats(c::_MSRKCache)
         initial_residuals = c.initial_residuals, bounds = c.bounds, converged = c.converged)
 end
 
-top_trace(c::_MSRKCache) = (z = vec(c.z), a = vec(c.a))
+top_trace(c::_MSRKCache) = (z = vec(c.z), a = vec(c.a), t = c.t)
 
 function integrate_step!(sol, history, params,
         int::GeometricIntegrator{
@@ -1615,10 +1669,15 @@ function _mrk_solve_base_step!(
     sol_state = State(t_end, (z = AlgebraicVariable(vec(copy(c.z))),))
     initial_guess!(sol_state, nothing, prob.params, int)
     x = nlsolution(int)
-    _, β = step_residual_and_bound(x, sol_state, prob.params, int)
+    r₀, β = step_residual_and_bound(x, sol_state, prob.params, int)
     status = solve_bounded!(int, sol_state, prob.params, β)
     ends_run(status) && throw(ArgumentError(
-        "multisymplectic_residual: base nonlinear step failed with status $(status.retcode)"))
+        "multisymplectic_residual: base nonlinear step failed with status $(status.code)"))
+    rf = step_residual(solver(int).prob, status, x, sol_state, prob.params, int)
+    converged = status.code == GeometricSolvers.SUCCESS && all(isfinite, x) &&
+                step_converged(rf, r₀, β, solver(int).options)
+    converged || throw(ArgumentError(
+        "multisymplectic_residual: base nonlinear step failed to converge (status $(status.code), residual $rf)"))
     return copy(x)
 end
 
@@ -2247,6 +2306,34 @@ function _lobatto_mrk_tangent_step(problem::MultisymplecticPDEProblem{T},
     return δa1_1, δa2_1, δbQ1, δbP1, δbQ2, δbP2
 end
 
+@inline function _lobatto_node_omega_diff(C_K::Matrix{T},
+        δa1_0::AbstractVector{T}, δa1_1::AbstractVector{T},
+        δa2_0::AbstractVector{T}, δa2_1::AbstractVector{T},
+        a_base::Int, p_K::Int) where {T <: AbstractFloat}
+    ω0 = zero(T)
+    ω1 = zero(T)
+    for col in 1:p_K
+        p2_0 = δa2_0[a_base + p_K + col]
+        p1_0 = δa1_0[a_base + p_K + col]
+        p2_1 = δa2_1[a_base + p_K + col]
+        p1_1 = δa1_1[a_base + p_K + col]
+        t1_0 = zero(T)
+        t2_0 = zero(T)
+        t1_1 = zero(T)
+        t2_1 = zero(T)
+        for row in 1:p_K
+            crc = C_K[row, col]
+            t1_0 += δa1_0[a_base + row] * crc
+            t2_0 += δa2_0[a_base + row] * crc
+            t1_1 += δa1_1[a_base + row] * crc
+            t2_1 += δa2_1[a_base + row] * crc
+        end
+        ω0 += t1_0 * p2_0 - t2_0 * p1_0
+        ω1 += t1_1 * p2_1 - t2_1 * p1_1
+    end
+    return ω1 - ω0
+end
+
 # Cellwise discrete multisymplectic 2-form residual for `LobattoIIIAIIIBMRK`:
 #   r_j = (1/Δt) ∑_{m=1}^r b_m^x (ω_{j, m}^{n+1} - ω_{j, m}^n)
 #       + (1/Δx) ∑_{i=1}^s b_i^t (κ_{j+1, i} - κ_{j, i})
@@ -2290,55 +2377,13 @@ function _lobatto_mrk_form_residual!(out::AbstractVector{T},
         j_next = j == N ? 1 : j + 1
         t_sum = zero(T)
         if p_L == 0
-            a_base = (j - 1) * 2 * p_K
-            ω0 = zero(T)
-            ω1 = zero(T)
-            for col in 1:p_K
-                p2_0 = δa2_0[a_base + p_K + col]
-                p1_0 = δa1_0[a_base + p_K + col]
-                p2_1 = δa2_1[a_base + p_K + col]
-                p1_1 = δa1_1[a_base + p_K + col]
-                t1_0 = zero(T)
-                t2_0 = zero(T)
-                t1_1 = zero(T)
-                t2_1 = zero(T)
-                for row in 1:p_K
-                    crc = C_K[row, col]
-                    t1_0 += δa1_0[a_base + row] * crc
-                    t2_0 += δa2_0[a_base + row] * crc
-                    t1_1 += δa1_1[a_base + row] * crc
-                    t2_1 += δa2_1[a_base + row] * crc
-                end
-                ω0 += t1_0 * p2_0 - t2_0 * p1_0
-                ω1 += t1_1 * p2_1 - t2_1 * p1_1
-            end
-            t_sum = ω1 - ω0
+            t_sum = _lobatto_node_omega_diff(
+                C_K, δa1_0, δa1_1, δa2_0, δa2_1, (j - 1) * 2 * p_K, p_K)
         else
             for m in 1:r
                 q = _lobatto_node_index(j, m, N, r, p_L)
-                a_base = (q - 1) * 2 * p_K
-                ω0 = zero(T)
-                ω1 = zero(T)
-                for col in 1:p_K
-                    p2_0 = δa2_0[a_base + p_K + col]
-                    p1_0 = δa1_0[a_base + p_K + col]
-                    p2_1 = δa2_1[a_base + p_K + col]
-                    p1_1 = δa1_1[a_base + p_K + col]
-                    t1_0 = zero(T)
-                    t2_0 = zero(T)
-                    t1_1 = zero(T)
-                    t2_1 = zero(T)
-                    for row in 1:p_K
-                        crc = C_K[row, col]
-                        t1_0 += δa1_0[a_base + row] * crc
-                        t2_0 += δa2_0[a_base + row] * crc
-                        t1_1 += δa1_1[a_base + row] * crc
-                        t2_1 += δa2_1[a_base + row] * crc
-                    end
-                    ω0 += t1_0 * p2_0 - t2_0 * p1_0
-                    ω1 += t1_1 * p2_1 - t2_1 * p1_1
-                end
-                t_sum += bx[m] * (ω1 - ω0)
+                t_sum += bx[m] * _lobatto_node_omega_diff(
+                    C_K, δa1_0, δa1_1, δa2_0, δa2_1, (q - 1) * 2 * p_K, p_K)
             end
         end
         x_sum = zero(T)
