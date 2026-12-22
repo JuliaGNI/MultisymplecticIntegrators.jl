@@ -212,6 +212,7 @@ end
 
 @inline function weighted_partials(energy, largest, ::Val{D}) where {D}
     ∂E = dual_partials(EnergyScaleTag, energy)
+    isempty(∂E) && return zero(promote_type(eltype(∂E), eltype(largest)))
     return sum(ntuple(i -> abs(∂E[i]) * largest[(i - 1) ÷ D + 1], Val(3 * D)))
 end
 

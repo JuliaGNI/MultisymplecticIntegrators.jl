@@ -1103,7 +1103,7 @@ first stored step, one value per stored step, the first of which is zero. The en
 `Σ_r ω_r J_r (v ∂L/∂v - L)(u_r, v_r, w_r) + ½ ε_α ‖ġ‖²` from its trace, with the density at the
 physical point `x_r` of each node where its parameters carry a key `:x`. The deviation is the
 absolute one where the magnitude of the first energy, the mesh energy included, is at most
-`64 eps(T) S`, with the round-off scale `S = Σ_r ω_r J_r Σ_{f, d} |∂E/∂f_d|(r) max |f|` of the first
+`64 eps(T) S`, with the round-off scale `S = Σ_r |ω_r J_r| Σ_{f, d} |∂E/∂f_d|(r) max |f|` of the first
 trace, as for the other slab methods; `S` holds no term of the mesh energy, so a mesh energy above
 the bound sets a relative scale. A run that stored no trace raises an `ArgumentError`.
 """

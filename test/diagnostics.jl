@@ -57,6 +57,17 @@ function MultisymplecticIntegrators.derivatives(density::AutodiffDensity, u, v, 
         v = ForwardDiff.derivative(s -> density(u, s, w, params), v), w = zero(w))
 end
 
+# A density whose custom `energy_density` method returns a plain scalar independent of the fields,
+# so `ForwardDiff.partials` returns an empty `Partials{0}` tuple.
+struct ConstantEnergyDensity{T}
+    c::T
+end
+
+function MultisymplecticIntegrators.energy_density(
+        density::ConstantEnergyDensity, u, v, w, params)
+    return density.c
+end
+
 # Zero-based AbstractVector fixture to verify `solution_data` rejects non-1-based states.
 struct ZeroBasedDiagState{T} <: AbstractVector{T}
     data::Vector{T}
@@ -608,6 +619,30 @@ GeometricBase.ntime(s::FakeDiagSolution) = s.nt
         @test energy_error(problem, a, [trace(1), trace(2)]) ≈ T[0, 3]
         @test MultisymplecticIntegrators.energy_roundoff_scale(
             density, nothing, ω, trace(3), Val(1)) ≈ T(81) / 2
+    end
+
+    @testset "a custom energy_density returning a plain scalar" for T in (Float64, Float32)
+        a = TensorBSplineAnsatz(degree = 2, ncells = (1, 20), xspan = (zero(T), one(T)), n = 3)
+        ω = space_quadrature_weights(a)
+        nq = length(ω)
+        trace1 = (u = fill(one(T), nq), v = fill(T(2), nq), w = fill(T(3), nq))
+        trace2 = (u = fill(one(T), 2 * nq), v = fill(T(2), 2 * nq), w = fill(T(3), 2 * nq))
+        for c in (zero(T), T(3))
+            density = ConstantEnergyDensity(c)
+            problem = LagrangianPDEProblem(density; D = 1,
+                ics_function = (x, p) -> (u = zeros(T, length(x), 1),
+                    v = zeros(T, length(x), 1), w = zeros(T, length(x), 1)),
+                bcs_function = (t, p) -> nothing,
+                timespan = (zero(T), one(T)), timestep = T(0.1),
+                xspan = (zero(T), one(T)), xstep = T(0.1))
+            scale1 = @inferred MultisymplecticIntegrators.energy_roundoff_scale(
+                density, nothing, ω, trace1, Val(1))
+            scale2 = @inferred MultisymplecticIntegrators.energy_roundoff_scale(
+                density, nothing, ω, trace2, Val(2))
+            @test scale1 === zero(T)
+            @test scale2 === zero(T)
+            @test energy_error(problem, a, [trace1, trace1]) == zeros(T, 2)
+        end
     end
 
     @testset "the error of a run against the exact solution" begin
