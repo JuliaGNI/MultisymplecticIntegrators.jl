@@ -1855,6 +1855,19 @@ keeping.
 
 ### Changed
 
+- **Eliminated per-step and per-point runtime allocations in `vftt_step!`, `zoom_field`,
+  `zoom_inverse`, `zoom_map`, and `_zoom_perp`.**
+  - `_build_vftt_stepper` preallocates `RunningError` dual scratch buffers for `running_bound`, and
+    `vftt_step!` evaluates both the round-off bound and the final residual/momentum (`p_{n+1}`) via
+    buffered `_VFTTBottomAction` and `_VFTTTopAction` gradients instead of unbuffered `2n`-variable
+    `VFTTAction` passes.
+  - `zoom_map`, `zoom_inverse`, and `zoom_field` use a stack-allocated `_ZoomGeometry` instead of
+    rebuilding `vftt_model` quadrature tables, and `_zoom_value` evaluates the 1D and 2D sine series
+    without temporary basis vectors.
+  - `_zoom_perp` reuses a `_ZoomPerpWorkspace` across `vftt_run` and evaluates `a_curv` via
+    separable 1D nested `ForwardDiff.Dual` inverse-warp corrections and `_tensor_apply!` instead of
+    nested `ForwardDiff.jacobian` calls over every grid node.
+
 - **Standardised `test/quality/explicit_imports.jl` to enable `all_explicit_imports_are_public`
   with owner-annotated `ignore` lists and to cover `MultisymplecticIntegratorsPlots`.**
   `test_explicit_imports` now checks both `MultisymplecticIntegrators` and its `Makie` extension

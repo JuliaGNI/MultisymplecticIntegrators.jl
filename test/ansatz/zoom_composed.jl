@@ -1118,10 +1118,28 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
                 @test_throws r"^ArgumentError: _zoom_energies: scratch element type Float32 would narrow Float64" MultisymplecticIntegrators._zoom_energies(
                     model, q, q̇, narrow)
             end
+            x_pt = d == 1 ? (T(2.5),) : (T(2.5), T(3.1))
+            @test_throws r"^DimensionMismatch: zoom_field: q has length " zoom_field(
+                problem, ansatz, q[1:(end - 1)], x_pt)
+            ws = MultisymplecticIntegrators._ZoomPerpWorkspace(model)
+            @test MultisymplecticIntegrators._zoom_perp(model, q, q̇, ws) ===
+                  MultisymplecticIntegrators._zoom_perp(model, q, q̇)
         end
 
         # skipped where a run forces `--check-bounds=yes`
         if Base.JLOptions().check_bounds != 1
+            function min_alloc(f::F, args::A; n::Int = 5) where {F, A}
+                f(args...)
+                best = typemax(Int)
+                for _ in 1:n
+                    b = @allocated f(args...)
+                    b < best && (best = b)
+                end
+                return best
+            end
+
+            @test min_alloc(collect, (Float64[1.0, 2.0, 3.0, 4.0],)) > 0
+
             @testset "warm size-scaling allocations, d = $d, T = $T" for d in (1, 2),
                 T in (Float64, Float32)
 
@@ -1141,6 +1159,34 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
                 end
                 @test abs(b_large - b_small) <= 64
                 @test b_large <= 64
+
+                # Point queries build no quadrature tables and allocate zero bytes.
+                ansatz = ZoomComposedAnsatz(q, q̇; nq = 16, width = T(0.9),
+                    inertia = T(2e-3))
+                x_pt = d == 1 ? (T(2.5),) : (T(2.5), T(3.1))
+                @test typeof(zoom_field(problem, ansatz, q, x_pt)) === T
+                @test min_alloc(zoom_field, (problem, ansatz, q, x_pt)) <= 64
+                @test min_alloc(zoom_inverse, (problem, ansatz, q, 1, x_pt[1])) <= 64
+                @test min_alloc(zoom_map, (problem, ansatz, q, 1, x_pt[1])) <= 64
+                if T === Float32
+                    q64 = Float64.(q)
+                    @test typeof(zoom_field(problem, ansatz, q64, x_pt)) === Float32
+                    @test min_alloc(zoom_field, (problem, ansatz, q64, x_pt)) <= 64
+                end
+
+                # vftt_step! reuses buffered bottom/top action gradients and RunningError scratch.
+                s_small, s_large = map((12, 24)) do nq
+                    ans = ZoomComposedAnsatz(q, q̇; nq = nq, width = T(0.9),
+                        inertia = T(2e-3))
+                    mod = MultisymplecticIntegrators.vftt_model(problem, ans)
+                    h = timestep(problem)
+                    stp = MultisymplecticIntegrators.vftt_stepper(mod, h, length(q))
+                    p0 = MultisymplecticIntegrators._vftt_mass_matrix(mod, q) * q̇
+                    g0 = q .+ h .* q̇
+                    min_alloc(MultisymplecticIntegrators.vftt_step!, (stp, q, p0, g0))
+                end
+                @test abs(s_large - s_small) <= 64
+                @test s_large < (T === Float64 ? 4_096 : 2_048)
             end
         end
     end
