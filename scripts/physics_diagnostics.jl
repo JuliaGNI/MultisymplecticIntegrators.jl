@@ -1417,12 +1417,12 @@ The bounds and their sources (measured values on Julia 1.13.5):
   `time_reversibility_defect < 1e-11`, `max_inertia_fraction > 1e-6`): measured `1.2e-11`,
   `6.0e-16`, and `9.3e-3`; the damped map gives `5.0e-2` and `3.0e-2`, above `1e-2`.
 - `atol = 1e-14` for `transport_drift_diagnostics`: 45 `eps(1.0)`, for differences of sums of
-  three terms of order 1. A drift relative to the exact initial data gives `2.0e-2` for equal traces, and equal
-  weights give `0.1` in place of `0.05` for the changed node.
+  three terms of order 1. A drift relative to the exact initial data gives `2.0e-2` for equal
+  traces, and equal weights give `0.1` in place of `0.05` for the changed node.
 
 The Wave, VectorWave and SineGordon diagnostics and `linear_transport_physics_diagnostics` are not
-checked here; the benchmark archives their values on each case's exact solution as `<key>_exact` beside the
-values of the run.
+checked here; the benchmark archives their values on each case's exact solution as `<key>_exact`
+beside the values of the run.
 """
 function selfcheck_physics_diagnostics()
     @testset "Physics diagnostics & negative controls" begin

@@ -1095,19 +1095,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-21, the critic (pre-existing)
 
-### K221 · The two long-time V-FTT cases of the benchmark driver use 20 nodes per axis, which do not resolve their Gaussians, and record no field error.
-
-- location: `scripts/nonvlasov_benchmark.jl` `notes = "Variational midpoint on 10-DOF VFTT manifold"`
-- evidence: the factors have the standard deviation 0.036. On the initial state the energy is 0.4258 with
-  `nq = 20` and 0.4724 with `nq = 48` and with 256. Over the run to `t = 0.9` the maximum relative energy
-  deviation of `integrate` (`maximum(energy_error(...))`) is 2.68e-2 with 20 nodes and 5.61e-3 with 48 (detrended
-  `osc_amplitude`: 2.53e-2 and 3.77e-3). The relative L² error against
-  `yoshida4_periodic_2d` is 4.28 and 3.73; the zero field has 1. `longtime-vftt-rk4-control` has the same
-  `nq = 20`, so the comparison of the midpoint rule with RK4 is between two under-resolved runs (Julia 1.13.5, `ed07d659`).
-  `nq = 48`, as in `sep-2d-vftt-smoke`, and the oracle error in both rows close it.
-- kind: defect
-- found: 2026-12-21, audit
-
 ### K222 · `PoincareGeneratingVlasov(order = 4)` is of second order in a self-consistent run, and its docstring does not say so.
 
 - location: `src/couplings/vlasov_genfun.jl` `The Poincaré generating-function slab coupling of a`
@@ -1123,28 +1110,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: docs
 - found: 2026-12-21, audit
 
-### K223 · `energy_error` of a transport density with `ψ ≡ 0` divides round-off by round-off.
-
-- location: `src/diagnostics.jl` `return iszero(reference) ? abs.(energies .- reference) :`
-- evidence: the canonical energy `-c ψ u_x` is zero for `ψ ≡ 0`. On a moving mesh its first value is
-  round-off and not exactly zero, so the function returns the relative form. Runs of `WarpedSplineAnsatz` and
-  `CoMovingSplineAnsatz` with a mass drift below 2e-15 return maxima between 0.24 and 6.9. The exception is
-  `TangentAdjoint()` with `eps_alpha = 1e-2`, with 7.1e-15, where the mesh energy `½ ε_α ṡ²` of the moving
-  shift sets the reference. Static runs return 0. The driver archives the value as `energy_max_rel`. A
-  comparison of the reference with the round-off scale of its terms closes it.
-- kind: defect
-- found: 2026-12-21, audit
-
-### K224 · The mass and L² drifts that the benchmark driver archives for transport include the projection error of the initial data and the error of the output grid, which can hide the drift of the run.
-
-- location: `scripts/physics_diagnostics.jl` `mass_rel_drift = maximum(abs, mass .- mass[1])`
-- evidence: `mass[1]` is that of the exact initial data on the output grid. The smoke case
-  `transport-per-bspline-smoke` gives 6.45e-5 for the mass and 2.18e-3 for the L² norm, and nearly the same for
-  `T = 5`. With the traces of the slabs and the rule of the method the same run gives 2.6e-15 and 8.2e-5. The
-  stored traces and `space_quadrature_weights`, with the projection error in a column of its own, close it.
-- kind: defect
-- found: 2026-12-21, audit
-
 ### K225 · With `n_t = p + 1` time nodes, `TensorBSplineAnsatz` does not conserve the L² norm on `LinearTransport` and at `p = 1` is unstable at large steps; the documentation states a bound for the wave equation only.
 
 - location: `docs/src/bspline.md` `recovers the Newmark scheme with`
@@ -1153,10 +1118,8 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   space derivative on the spline space. It has a real `φ` only for `|θ| ≤ √3`. Degree `(1, 3)`, 24
   periodic cells, `c = 1`, `T = 2`: the largest `θ` is 1.08 at `h = 0.02`, where the L² drift is 1.8e-2, and
   2.70 at `h = 0.05`, where the field error is 9e10. The default rule gives an L² drift of 1.5e-15 and
-  8.4e-16. Degree `(3, 3)` with `n = 4` stays bounded at `h = 0.1`, with an L² drift of 2.8e-2. The case
-  `transport-per-bspline-smoke` of the benchmark driver sets `n = 4`; without it its L² drift falls
-  from 8.2e-5 to 8.4e-16. A sentence on transport in `docs/src/bspline.md`, and the default rule in the
-  case, close it.
+  8.4e-16. Degree `(3, 3)` with `n = 4` stays bounded at `h = 0.1`, with an L² drift of 2.8e-2. A
+  sentence on transport in `docs/src/bspline.md` closes it.
 - kind: docs
 - found: 2026-12-21, audit
 
@@ -1186,29 +1149,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `VlasovMaxwellSplitting` the residual is a test of the run, because the field evolves by the current.
   A sentence in the docstrings, and a check of the discrete continuity equation, close it.
 - kind: docs
-- found: 2026-12-21, audit
-
-### K228 · The V-FTT cases of the benchmark driver in 2, 4 and 6 dimensions, `sep-…d-vftt-w1`, record no field error.
-
-- location: `scripts/nonvlasov_benchmark.jl` `"sep-$(d_dim)d-vftt-w1", "Separable`
-- evidence: `_run_vftt_case` gets no oracle there. For `d = 2` the relative L² error against
-  `yoshida4_periodic_2d` is 0.191, and the best approximation of the reference by two atoms has 0.173. A 2D oracle in
-  the case, and the text "no reference" for 4 and 6 dimensions, close it.
-- kind: missing test
-- found: 2026-12-21, audit
-
-### K229 · The case "Separable 2D φ⁴ Collision" has no collision, and the best fit found of its two atoms to the solution has a relative L² error of 0.71.
-
-- location: `scripts/nonvlasov_benchmark.jl`
-  `label = "Separable 2D φ⁴ Collision · VariationalFTT", tag = :smoke,`
-- evidence: the humps are 0.51 apart and a signal moves by `c T = 0.15`. The initial speed of the centres is
-  0.72, above `c = 0.5`. The field error of the run is 1.73 at `t = 0.3`, and the best approximation of the
-  reference by two atoms has 0.71, by four 0.54, by six 0.45 (multi-start fits, so upper bounds). The run
-  leaves its best approximation: 0.044 against 0.042 at `t = 0.03`, 0.78 against 0.53 at `t = 0.15`. The term `φ⁴`
-  changes the reference by 1.7e-3. The error stays between 1.726 and 1.731 for `h` from 0.015 to 0.00375, for
-  48 and 96 nodes and for an inertia from 0 to 1e-4. Wide atoms with speeds below `c` and a time that reaches
-  the encounter, or another name, close it.
-- kind: defect
 - found: 2026-12-21, audit
 
 ### K230 · The documentation of the normal residual of `ZoomComposedAnsatz` does not say that it cannot compare two ansätze.
