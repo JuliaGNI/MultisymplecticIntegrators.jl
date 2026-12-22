@@ -1,73 +1,16 @@
 using GeometricBase
 using GeometricIntegratorsBase
 using GeometricSolutions
+using LinearAlgebra: I, opnorm
 using MultisymplecticIntegrators
-using SimpleSplines
+using SimpleSplines: Dirichlet, Free, Periodic
 using Test
 
-import GeometricIntegratorsBase: GeometricIntegrator, cache, current, reset!, solutionstep
+import GeometricIntegratorsBase: GeometricIntegrator, cache, current, history, reset!,
+                                 solutionstep
 
 include("../helpers/testsetup.jl")
-include("../helpers/action_oracle.jl")
-include("../helpers/network_setup.jl")
-
-# ---- the fixed-boundary ansatz -------------------------------------------------------
-#
-# The spatial-and-bubble network of `FixedBoundaryNetwork`: its two charts and its field map, read
-# here from their own formulas. Its slab is built with the coupling, which only carries the datum.
-
-"""A fixed-boundary ansatz on `Wave`'s span at the family's coarse rule."""
-function fixed_boundary_ansatz(::Type{T}; Sx = 8, St = 4, form = :abg, mode = :all,
-        ncells = 3, nq = (4, 3)) where {T}
-    return FixedBoundaryNetwork(Sx = Sx, St = St, bubble_form = form, mode = mode,
-        xspan = (zero(T), one(T)), ncells = ncells, nq = nq, D = 1)
-end
-
-"""
-The field of a fixed-boundary slab at one node, from its formula alone: the two levels' networks,
-the lift of the side data, and the bubble.
-"""
-function fixed_boundary_field(problem, a, φ0, φ1, Θ, t̂, x, h)
-    xa, xb = xspan(problem)
-    L, span = xb - xa, xb - xa
-    ŝ = (x - xa) / span
-    bump = (x - xa) * (xb - x)
-    slope = xa + xb - 2x
-    p = parameters(problem)
-    at0 = problem.bcs_function(0.0, p)
-    at1 = problem.bcs_function(h, p)
-    bcs = problem.bcs_function(h * t̂, p)
-    ga0, gb0 = at0.left.u[1], at0.right.u[1]
-    ga1, gb1 = at1.left.u[1], at1.right.u[1]
-    ga, gb = bcs.left.u[1], bcs.right.u[1]
-    dga = ForwardDiff.derivative(τ -> problem.bcs_function(τ, p).left.u[1], h * t̂)
-    dgb = ForwardDiff.derivative(τ -> problem.bcs_function(τ, p).right.u[1], h * t̂)
-    level(φ, ga_, gb_) = begin
-        m, mŝ = M.spatial_values(φ, a.Sx, a.D, 1, ŝ)
-        ((1 - ŝ) * ga_ + ŝ * gb_ + bump * m,
-            (gb_ - ga_) / span + slope * m + bump * mŝ / span)
-    end
-    n0, n0x = level(φ0, ga0, gb0)
-    n1, n1x = level(φ1, ga1, gb1)
-    ψ, ψt, ψŝ = zero(eltype(Θ)), zero(eltype(Θ)), zero(eltype(Θ))
-    for k in 1:a.St
-        α, β, γ, _ = M.bubble_unit(a, Θ, k)
-        ak = Θ[3a.St + k]
-        s = tanh(α * t̂ + β * ŝ + γ)
-        ψ += ak * s
-        ψt += ak * α * (1 - s^2)
-        ψŝ += ak * β * (1 - s^2)
-    end
-    ra = ga - (1 - t̂) * ga0 - t̂ * ga1
-    rb = gb - (1 - t̂) * gb0 - t̂ * gb1
-    rat = h * dga + ga0 - ga1
-    rbt = h * dgb + gb0 - gb1
-    b = t̂ * (1 - t̂)
-    u = (1 - t̂) * n0 + t̂ * n1 + (1 - ŝ) * ra + ŝ * rb + b * bump * ψ
-    ut = n1 - n0 + (1 - ŝ) * rat + ŝ * rbt + bump * ((1 - 2t̂) * ψ + b * ψt)
-    ux = (1 - t̂) * n0x + t̂ * n1x + (rb - ra) / L + b * (slope * ψ + bump * ψŝ / L)
-    return u, ut / h, ux
-end
+include("../helpers/fixed_boundary_setup.jl")
 
 @testset "the fixed-boundary ansatz's Gauss rule" begin
     # The rule of the slab's own quadrature, at the two counts the family uses and at three element
@@ -90,117 +33,200 @@ end
     end
 end
 
-@testset "the fixed-boundary ansatz's two charts" begin
-    for form in (:abg, :tsr)
-        a = fixed_boundary_ansatz(Float64; form = form)
-        Θ = M.bubble_start(a, Float64)
-        # one unit, read in its own coordinates, has the radius those coordinates carry
-        for k in 1:a.St
-            α, β, γ, r = M.bubble_unit(a, Θ, k)
-            @test r == sqrt(α^2 + β^2)
-            @test isfinite(α) && isfinite(β) && isfinite(γ)
+@testset "B2 element type and inference" begin
+    # the element type of the network is that of its span, promoted as `SpatialELMAnsatz` does
+    for (span, T) in (((0.0f0, 1.0f0), Float32), ((0.0, 1.0), Float64), ((0, 1), Float64),
+        ((0.0f0, 1), Float32))
+        a = FixedBoundaryNetwork(xspan = span)
+        @test a isa FixedBoundaryNetwork{T}
+        for field in (a.nodes, a.weights, a.Φ, a.Φx, a.tnode, a.tweight, a.η0, a.τc0)
+            @test eltype(field) === T
         end
-        # the chart of an `:abg` atom is `:tsr`'s and back
-        grid = M.bubble_start(fixed_boundary_ansatz(Float64; form = :abg), Float64)
-        for k in 1:a.St
-            θ, s, ρ = M.bubble_chart(grid[k], grid[a.St + k], grid[2a.St + k], k)
-            @test exp(ρ) * cos(θ) ≈ grid[k]
-            @test exp(ρ) * sin(θ) ≈ grid[a.St + k]
-            @test -exp(ρ) * s ≈ grid[2a.St + k]
+        @test a.mu_anchor isa T
+    end
+    alloc_barrier(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
+    for T in (Float32, Float64)
+        problem = fb_problem(:wave, T; steps = 2)
+        a = fb_network(problem)
+        result = integrate(problem, SpaceTimeGalerkin(a, FixedBoundary()))
+        @test result.solution.retcode == ReturnCode.Success
+        @test eltype(result.solution.u[end]) === T
+        @test eltype(result.stats.residuals) === T
+        @test eltype(result.stats.bounds) === T
+        @test eltype(result.traces[end].u) === T
+        slab = fb_slab(problem, a)
+        @test slab.c.coupling.mu isa T
+        M.initial_guess!(current(slab.solstep), nothing, parameters(problem), slab.int)
+        x = copy(slab.c.x)
+        b = similar(x)
+        params = parameters(problem)
+        @test (@inferred M.residual!(b, x, nothing, params, slab.int)) === nothing
+        @test eltype(b) === T
+        @test all(isfinite, b)
+        if Base.JLOptions().check_bounds != 1
+            @test alloc_barrier(collect, (T[one(T)],)) > 0
+            @test alloc_barrier(M.residual!, (b, x, nothing, params, slab.int)) == 0
         end
-        # no `(θ, s, ρ)` writes a unit at `r = 0`, and the refusal names it
-        @test_throws r"^ArgumentError: the bubble's unit 3 has α = β = 0" M.bubble_chart(
-            0.0, 0.0, 0.5, 3)
+    end
+    # An accumulator that starts from a float literal sums a `Float32` slab in `Float64` and
+    # rounds on its store into the typed residual, which the result type and `@inferred` above
+    # cannot see; no statement of the network's sources assigns a float literal.
+    sources = joinpath.(pkgdir(M), "src",
+        ("ansatz/network.jl", "couplings/fixed_boundary.jl",
+            "couplings/fixed_boundary_types.jl"))
+    literal = r"^\s*[\w\[\], ]+ =\s*-?\d+\.\d*(e-?\d+)?(f0)?\s*$"
+    @test isempty([line for file in sources
+                   for line in eachline(file) if occursin(literal, line)])
+    @test occursin(literal, "        r0 = 0.0")
+    @test !occursin(literal, "        r0 = zero(ST)")
+end
+
+@testset "B2 argument guards" begin
+    span = (0.0, 1.0)
+    cases = (
+        ((St = 0,), r"^ArgumentError: St must be ≥ 1, got 0"),
+        ((St = -1,), r"^ArgumentError: St must be ≥ 1, got -1"),
+        ((St = true,), r"^ArgumentError: St must be an integer, not a Bool, got true"),
+        ((nfeatures = 0,), r"^ArgumentError: nfeatures must be ≥ 1, got 0"),
+        ((xspan = (1.0, 1.0),), r"^ArgumentError: xspan must increase, got \(1\.0, 1\.0\)"),
+        ((xspan = (0.0, Inf),), r"^ArgumentError: xspan must be finite, got \(0\.0, Inf\)"),
+        ((mu_anchor = -1e-4,),
+            r"^ArgumentError: mu_anchor must be finite and > 0 in Float64, got -0\.0001$"),
+        ((mu_anchor = NaN,),
+            r"^ArgumentError: mu_anchor must be finite and > 0 in Float64, got NaN$"),
+        ((mu_anchor = Inf,),
+            r"^ArgumentError: mu_anchor must be finite and > 0 in Float64, got Inf$"),
+        ((activation = :sin,), r"^ArgumentError: activation must be one of .*, got :sin$"),
+        ((activation = :fourier,),
+            r"^ArgumentError: activation must be one of .*, got :fourier$"),
+        ((x_boundary = Free(),),
+            r"^ArgumentError: x_boundary must be Dirichlet\(\) or Periodic\(\), got Free\(\)"),
+        ((xspan = (big(0.0), big(1.0)),),
+            r"^ArgumentError: xspan must be of Float32 or Float64, got BigFloat in"),
+        ((xspan = (Float16(0), Float16(1)),),
+            r"^ArgumentError: xspan must be of Float32 or Float64, got Float16 in"))
+    for (keywords, message) in cases
+        @test_throws message FixedBoundaryNetwork(; xspan = span, keywords...)
+    end
+    # a zero anchor leaves the gauge of the hidden parameters free, and its steps do not converge
+    # in `Float64`; it is refused in either type, as a signed zero and as a positive value that
+    # rounds to zero in `T`
+    for (T, refused) in ((Float64, (0, 0.0, -0.0, big"1e-400")),
+        (Float32, (0, 0.0f0, -0.0f0, -0.0, 1e-50)))
+        for μ in refused
+            message = Regex("^ArgumentError: mu_anchor must be finite and > 0 in $T, got \\Q$(μ)\\E\$")
+            @test_throws message FixedBoundaryNetwork(xspan = (zero(T), one(T)), mu_anchor = μ)
+        end
+        # the smallest anchor that is positive in `T` constructs
+        @test FixedBoundaryNetwork(xspan = (zero(T), one(T)),
+            mu_anchor = nextfloat(zero(T))).mu_anchor === nextfloat(zero(T))
+    end
+    # the last refused value of each type is positive and rounds to zero in it
+    @test big"1e-400" > 0 && Float64(big"1e-400") === 0.0
+    @test 1e-50 > 0 && Float32(1e-50) === 0.0f0
+    @test FixedBoundaryNetwork(xspan = span, St = 1).St == 1
+    # an initial datum that holds a NaN or an Inf is refused before the first solve
+    for bad in (NaN, Inf)
+        problem = WF.problem(
+            params = (c = 0.5, A1 = bad, A2 = 0.0, B1 = 0.8, B2 = 0.0, l = 1.0),
+            timespan = (0.0, 0.5), timestep = 0.25, xstep = 0.05)
+        method = SpaceTimeGalerkin(fb_network(problem), FixedBoundary())
+        @test_throws r"^ArgumentError: the initial data of a FixedBoundaryNetwork must be finite" integrate(
+            problem, method)
+    end
+    # and so is boundary data that holds one at the initial time
+    for T in (Float32, Float64), bad in (T(NaN), T(Inf))
+
+        wave = fb_problem(:wave, T)
+        bcs = (t, p) -> (b = wave.bcs_function(t, p);
+            (left = (u = b.left.u .+ bad, v = b.left.v, w = b.left.w), right = b.right))
+        problem = M.LagrangianPDEProblem(wave.density; D = wave.D,
+            ics_function = wave.ics_function, bcs_function = bcs, solutions = wave.solutions,
+            timespan = wave.timespan, timestep = wave.timestep, xspan = wave.xspan,
+            xstep = wave.xstep, params = wave.params, forcing = wave.forcing)
+        method = SpaceTimeGalerkin(fb_network(problem), FixedBoundary())
+        @test_throws r"^ArgumentError: the boundary data of a FixedBoundaryNetwork must be finite" integrate(
+            problem, method)
+    end
+    # a problem of another element type, span or component count
+    problem = fb_problem(:wave, Float64)
+    @test_throws r"^ArgumentError: the ansatz element type Float32 does not match the problem's Float64" GeometricIntegrator(
+        problem, SpaceTimeGalerkin(FixedBoundaryNetwork(xspan = (0.0f0, 1.0f0)),
+            FixedBoundary()))
+    @test_throws r"^ArgumentError: the ansatz xspan \(0\.0, 2\.0\) does not match" GeometricIntegrator(
+        problem, SpaceTimeGalerkin(FixedBoundaryNetwork(xspan = (0.0, 2.0)), FixedBoundary()))
+    @test_throws r"^ArgumentError: the network has 2 component\(s\) where the problem has 1" GeometricIntegrator(
+        problem, SpaceTimeGalerkin(FixedBoundaryNetwork(xspan = span, D = 2), FixedBoundary()))
+end
+
+@testset "B2 the spatial basis" begin
+    for T in (Float32, Float64)
+        for (span, boundary, nfeatures) in (((zero(T), one(T)), Dirichlet(), 8),
+            ((zero(T), 2 * T(π)), Periodic(), 9))
+            a = FixedBoundaryNetwork(xspan = span, x_boundary = boundary, nfeatures = nfeatures)
+            elm = SpatialELMAnsatz(
+                xspan = span, x_boundary = boundary, nfeatures = nfeatures,
+                features = :silu)
+            # the basis is the one `SpatialELMAnsatz` builds with the same keywords
+            @test a.Φ == elm.Φ
+            @test a.Φx == elm.Φx
+            @test a.nodes == elm.nodes && a.weights == elm.qweights
+            W = a.weights
+            @test opnorm(a.Φ' * (W .* a.Φ) - I) ≤ length(a.nodes) * eps(T)
+            ends = [T(span[1]), T(span[2])]
+            F, Fx = M._feature_matrices(a.raw, a.x_boundary, 1, ends)
+            ends_value = F * a.transform
+            ends_slope = Fx * a.transform
+            if boundary isa Dirichlet
+                @test maximum(abs, ends_value) ≤ 10 * eps(T) * maximum(abs, a.Φ)
+            else
+                # the periodic features take the half-turn argument `y = 2s − 2(j − 1)/nfeatures` in
+                # `cospi` and `sinpi`, `−r` at `s = 0` and `2 − r` at `s = 1`, so each feature
+                # rounds on its own at the two ends, at the scale of its slope, and the transform
+                # carries these roundings into the basis with cancellation; the scale of the second
+                # derivative is the difference of the slopes at neighbouring nodes. Measured, in
+                # `eps(T)` times the scales: values 3.8 (`Float64`) and 1.9 (`Float32`), slopes 0.55.
+                L = span[2] - span[1]
+                Φxx = diff(a.Φx; dims = 1) ./ diff(a.nodes)
+                @test maximum(abs, ends_value[1, :] - ends_value[2, :]) ≤
+                      10 * eps(T) * (maximum(abs, a.Φ) + L * maximum(abs, a.Φx))
+                @test maximum(abs, ends_slope[1, :] - ends_slope[2, :]) ≤
+                      10 * eps(T) * (maximum(abs, a.Φx) + L * maximum(abs, Φxx))
+            end
+        end
+        # the lift equals the side data at both ends, at the top of the first slab
+        problem = fb_problem(:sine_gordon, T)
+        a = fb_network(problem; mu_anchor = 1e-3)
+        slab = fb_slab(problem, a)
+        ends = [M.xspan(problem)...]
+        u, v, w = (zeros(T, 1, 2, 1) for _ in 1:3)
+        M.transform_field!(u, v, w, slab.c.coupling, slab.c.ansatz, (one(T),), ends,
+            T(timestep(problem)), problem)
+        bc = problem.bcs_function(T(timestep(problem)), parameters(problem))
+        data = (bc.left.u[1], bc.right.u[1])
+        @test maximum(abs, u[1, :, 1] .- data) ≤ 10 * eps(T) * maximum(abs, data)
     end
 end
 
-@testset "the fixed-boundary ansatz's field and its top" begin
-    problem = wave_problem(Float64)
-    for form in (:abg, :tsr)
-        a = fixed_boundary_ansatz(Float64; form = form)
-        method = SpaceTimeGalerkin(a, FixedBoundary())
-        int = GeometricIntegrator(problem, method)
-        c = cache(int)
-        solution = GeometricSolution(problem)
-        solstep = solutionstep(int, solution[0])
-        reset!(solstep, timesteps(solution)[1])
-        M.slab_bottom!(c, c.coupling, problem, a, current(solstep))
-        M.initial_guess!(current(solstep), nothing, parameters(problem), int)
-        M.residual!(zeros(length(c.x)), c.x, nothing, parameters(problem), int)
-        h = timestep(problem)
-        φ0 = copy(c.coupling.phi)
-        φ1 = copy(c.ansatz.params[1:M.nspatial(a)])
-        Θ = copy(M.bubble_parameters(c.ansatz))
-        tb = a.tabulation
-        worst = (u = 0.0, v = 0.0, w = 0.0)
-        for q in eachindex(tb.tnode), r in eachindex(tb.xnode)
+@testset "B2 the seeds" begin
+    for T in (Float32, Float64), St in 1:6
 
-            u, v, w = fixed_boundary_field(problem, a, φ0, φ1, Θ, tb.tnode[q],
-                tb.xnode[r], h)
-            worst = (u = max(worst.u, abs(u - c.u[q, r, 1])),
-                v = max(worst.v, abs(v - c.v[q, r, 1])),
-                w = max(worst.w, abs(w - c.w[q, r, 1])))
+        a = FixedBoundaryNetwork(xspan = (zero(T), one(T)), St = St)
+        for k in 1:St
+            # each seed is the formula rounded once to `T`
+            @test isapprox(a.η0[k], 1.2 + 0.7 * (k - 1); rtol = eps(T))
+            @test isapprox(a.τc0[k], 0.22 + 0.56 * (k - 1) / St; rtol = eps(T))
         end
-        @test worst.u ≤ 1e3 * eps(Float64) * max(1, maximum(abs, c.u))
-        @test worst.v ≤ 1e3 * eps(Float64) * max(1, maximum(abs, c.v))
-        @test worst.w ≤ 1e3 * eps(Float64) * max(1, maximum(abs, c.w))
-        # the top of the slab is the solved level's network: the bubble's weights vanish there
-        ev = M.output_evaluation(c.ansatz)
-        u = zeros(length(ev.points), 1)
-        v = similar(u)
-        w = similar(u)
-        M.top_values!(u, v, w, c.ansatz, ev, h)
-        at1 = problem.bcs_function(h, parameters(problem))
-        for (i, x) in enumerate(ev.points)
-            ŝ = (x - xspan(problem)[1]) / (xspan(problem)[2] - xspan(problem)[1])
-            m, _ = M.spatial_values(φ1, a.Sx, a.D, 1, ŝ)
-            expect = (1 - ŝ) * at1.left.u[1] + ŝ * at1.right.u[1] +
-                     (x - xspan(problem)[1]) * (xspan(problem)[2] - x) * m
-            @test abs(u[i, 1] - expect) ≤ 1e3 * eps(Float64) * max(1, abs(expect))
-        end
+    end
+    for T in (Float32, Float64)
+        a = FixedBoundaryNetwork(xspan = (zero(T), one(T)), St = 2)
+        @test a.η0 ≈ T[1.2, 1.9] atol = eps(T)
+        @test a.τc0 ≈ T[0.22, 0.5] atol = eps(T)
+        @test minimum(abs(a.τc0[k] + a.τc0[l] - 1) for k in 1:2 for l in (k + 1):2) ≥ 0.25
     end
 end
 
-"""
-The sums of the magnitudes of the terms of `fixed_boundary_field`'s `u`, `v` and `w` at the top of
-the slab, `t̂ = 1`, at one node: the scale of the rounding of each of the three sums.
-"""
-function fixed_boundary_top_scale(problem, a, φ0, φ1, Θ, x, h)
-    xa, xb = xspan(problem)
-    span = xb - xa
-    ŝ = (x - xa) / span
-    bump = (x - xa) * (xb - x)
-    slope = xa + xb - 2x
-    p = parameters(problem)
-    at0 = problem.bcs_function(0.0, p)
-    at1 = problem.bcs_function(h, p)
-    ga0, gb0 = at0.left.u[1], at0.right.u[1]
-    ga1, gb1 = at1.left.u[1], at1.right.u[1]
-    dga = ForwardDiff.derivative(τ -> problem.bcs_function(τ, p).left.u[1], h)
-    dgb = ForwardDiff.derivative(τ -> problem.bcs_function(τ, p).right.u[1], h)
-    level(φ, ga_, gb_) = begin
-        m, mŝ = zero(eltype(φ)), zero(eltype(φ))
-        for i in 1:a.Sx
-            t = tanh(φ[i] * ŝ + φ[a.Sx + i])
-            m += abs(φ[2a.Sx + i] * t)
-            mŝ += abs(φ[2a.Sx + i] * φ[i] * (1 - t^2))
-        end
-        (abs((1 - ŝ) * ga_) + abs(ŝ * gb_) + bump * m,
-            (abs(ga_) + abs(gb_)) / span + abs(slope) * m + bump * mŝ / span)
-    end
-    n0, _ = level(φ0, ga0, gb0)
-    n1, n1x = level(φ1, ga1, gb1)
-    ψ = zero(eltype(Θ))
-    for k in 1:a.St
-        α, β, γ, _ = M.bubble_unit(a, Θ, k)
-        ψ += abs(Θ[3a.St + k] * tanh(α + β * ŝ + γ))
-    end
-    lift = (1 - ŝ) * (abs(h * dga) + abs(ga0) + abs(ga1)) +
-           ŝ * (abs(h * dgb) + abs(gb0) + abs(gb1))
-    return n1, (n1 + n0 + lift + bump * ψ) / h, n1x
-end
-
-@testset "side_derivative and FixedBoundaryNetwork residual! allocations and edge cases" begin
+@testset "side_derivative allocations and edge cases" begin
     alloc_barrier(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
     for T in (Float64, Float32)
         # side_derivative accuracy, element type, hostile inputs, and zero heap allocation
@@ -233,104 +259,6 @@ end
             @test alloc_barrier(collect, (T[one(T)],)) > 0
             @test alloc_barrier(M.side_derivative, (sin2, T(0.3))) == 0
             @test alloc_barrier(M.side_derivative, (zero_fn, T(0.3))) == 0
-        end
-
-        # FixedBoundaryNetwork residual! in both forms: 0 B warm allocation, NaN propagation,
-        # 3e±8 scales, element-type preservation, and full top_values! (u, v, w) agreement
-        problem = Wave.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
-            xstep = T(0.05), xspan = (zero(T), one(T)))
-        p = parameters(problem)
-        h = timestep(problem)
-        for form in (:abg, :tsr)
-            a = fixed_boundary_ansatz(T; form = form)
-            method = SpaceTimeGalerkin(a, FixedBoundary())
-            int = GeometricIntegrator(problem, method)
-            c = cache(int)
-            solution = GeometricSolution(problem)
-            solstep = solutionstep(int, solution[0])
-            reset!(solstep, timesteps(solution)[1])
-            M.slab_bottom!(c, c.coupling, problem, a, current(solstep))
-            M.initial_guess!(current(solstep), nothing, p, int)
-            x0 = copy(c.x)
-            b = zeros(T, length(x0))
-            M.residual!(b, x0, nothing, p, int)
-            @test eltype(b) === T
-            @test all(isfinite, b)
-            if Base.JLOptions().check_bounds != 1
-                @test alloc_barrier(M.residual!, (b, x0, nothing, p, int)) == 0
-            end
-
-            # NaN and Inf propagate into residual!
-            x_nan = copy(x0)
-            x_nan[end] = T(NaN)
-            b_nan = zeros(T, length(x0))
-            M.residual!(b_nan, x_nan, nothing, p, int)
-            @test any(isnan, b_nan)
-            x_inf = copy(x0)
-            x_inf[end] = T(Inf)
-            b_inf = zeros(T, length(x0))
-            M.residual!(b_inf, x_inf, nothing, p, int)
-            @test any(!isfinite, b_inf)
-
-            # 3e-8 and 3e8 scaled output weights remain finite and match ForwardDiff action oracle
-            oracle = ActionOracle(problem, method; block = c.ansatz)
-            datum = (; phi = copy(c.coupling.phi), momentum = copy(c.coupling.momentum),
-                start = c.coupling.start)
-            nnodes = length(a.tabulation.tnode) * length(a.tabulation.xnode)
-            for scale_val in (T(3e-8), T(3e8))
-                x_s = copy(x0)
-                x_s[(end - a.St + 1):end] .= scale_val .* T[1, -0.7, 0.5, -0.3]
-                b_s = zeros(T, length(x0))
-                M.residual!(b_s, x_s, nothing, p, int)
-                ∇S = oracle_residual(oracle, datum, x_s)
-                @test eltype(b_s) === T
-                @test all(isfinite, b_s)
-                # rounding of each entry's sum over the slab's `nnodes = 36` quadrature nodes,
-                # whose terms' magnitudes sum to at most 1.7 maximum(abs, ∇S) here; worst
-                # measured 2.4 eps(T) times maximum(abs, ∇S), Float32 and Float64, both forms
-                @test maximum(abs, b_s - ∇S) ≤ nnodes * eps(T) * maximum(abs, ∇S)
-                # the oracle at every parameter 128 eps(T) relative off, 7 to 150 bounds away,
-                # fails the bound
-                ∇S_off = oracle_residual(oracle, datum, x_s .* (1 + 128 * eps(T)))
-                @test !(maximum(abs, b_s - ∇S_off) ≤ nnodes * eps(T) * maximum(abs, ∇S))
-            end
-
-            # top_values! agrees on all three outputs (u, v, w) including -bump * ψ in v
-            x_nonzero = copy(x0)
-            x_nonzero[(2 * a.Sx + 1):(3 * a.Sx)] .+= T(0.2)
-            x_nonzero[(end - a.St + 1):end] .= T[0.3, -0.2, 0.4, -0.1]
-            M.residual!(b, x_nonzero, nothing, p, int)
-            ev = M.output_evaluation(c.ansatz)
-            utop, vtop, wtop = (zeros(T, length(ev.points), 1) for _ in 1:3)
-            M.top_values!(utop, vtop, wtop, c.ansatz, ev, h)
-            φ0 = copy(c.coupling.phi)
-            φ1 = copy(c.ansatz.params[1:M.nspatial(a)])
-            Θ = copy(M.bubble_parameters(c.ansatz))
-            # the field of the solved level's output weights 512 eps(T) relative off
-            φ1_off = copy(φ1)
-            φ1_off[(2a.Sx + 1):end] .*= 1 + 512 * eps(T)
-            off = [fixed_boundary_field(problem, a, φ0, φ1_off, Θ, one(T), xi, h)
-                   for xi in ev.points]
-            scales = [fixed_boundary_top_scale(problem, a, φ0, φ1, Θ, xi, h)
-                      for xi in ev.points]
-            for (i, xi) in enumerate(ev.points)
-                eu, ev_ref, ew = fixed_boundary_field(problem, a, φ0, φ1, Θ, one(T), xi, h)
-                su, sv, sw = scales[i]
-                # top_values! sums the terms of the formula in another order, so each output
-                # agrees up to the rounding of its terms' magnitudes; worst measured 0 eps(T)
-                # times su and sw and 0.2 eps(T) times sv, Float32 and Float64, both forms
-                @test abs(utop[i, 1] - eu) ≤ 8 * eps(T) * su
-                @test abs(vtop[i, 1] - ev_ref) ≤ 8 * eps(T) * sv
-                @test abs(wtop[i, 1] - ew) ≤ 8 * eps(T) * sw
-            end
-            # the off field, 20 to 60 bounds away at its worst node, fails each bound
-            @test !all(i -> abs(utop[i, 1] - off[i][1]) ≤ 8 * eps(T) * scales[i][1],
-                eachindex(ev.points))
-            @test !all(i -> abs(vtop[i, 1] - off[i][2]) ≤ 8 * eps(T) * scales[i][2],
-                eachindex(ev.points))
-            @test !all(i -> abs(wtop[i, 1] - off[i][3]) ≤ 8 * eps(T) * scales[i][3],
-                eachindex(ev.points))
-            @test eltype(utop) === T && eltype(vtop) === T && eltype(wtop) === T
         end
     end
 end

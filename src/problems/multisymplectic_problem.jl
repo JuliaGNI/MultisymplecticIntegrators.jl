@@ -767,23 +767,40 @@ function image_basis(M::AbstractMatrix; rtol = nothing)
     tol_rel = _image_basis_rtol(T, rtol, max(m, n))
     A = _copy_finite_real_matrix(T, "image_basis", "M", M)
     (m == 0 || n == 0) && return Matrix{T}(undef, m, 0)
-    maxabs = zero(T)
-    for x in A
-        ax = abs(x)
-        if ax > maxabs
-            maxabs = ax
+    if iszero(tol_rel)
+        # Exact column-space mode (rtol == 0): per-column power-of-two rescaling preserves
+        # im(M) without underflowing small columns paired with much larger ones.
+        any_nonzero = false
+        for j in 1:n
+            col_max = zero(T)
+            for i in 1:m
+                ax = abs(A[i, j])
+                if ax > col_max
+                    col_max = ax
+                end
+            end
+            iszero(col_max) && continue
+            any_nonzero = true
+            exp_shift = -exponent(col_max)
+            for i in 1:m
+                A[i, j] = ldexp(A[i, j], exp_shift)
+            end
         end
-    end
-    iszero(maxabs) && return Matrix{T}(undef, m, 0)
-    # Power-of-two rescaling preserves im(M) and avoids rounding error.
-    exp_shift = -exponent(maxabs)
-    if T === Float32 || T === Float64
-        max_exp = exponent(floatmax(T))
-        exp_shift = clamp(exp_shift, -max_exp, max_exp)
-    end
-    scale = ldexp(one(T), exp_shift)
-    for idx in eachindex(A)
-        A[idx] *= scale
+        any_nonzero || return Matrix{T}(undef, m, 0)
+    else
+        maxabs = zero(T)
+        for x in A
+            ax = abs(x)
+            if ax > maxabs
+                maxabs = ax
+            end
+        end
+        iszero(maxabs) && return Matrix{T}(undef, m, 0)
+        # Uniform power-of-two rescaling preserves im(M) and relative singular values.
+        exp_shift = -exponent(maxabs)
+        for idx in eachindex(A)
+            A[idx] = ldexp(A[idx], exp_shift)
+        end
     end
     return _image_basis_scaled(T, A, tol_rel)
 end
@@ -794,17 +811,18 @@ _default_density_dim(density) = hasproperty(density, :D) ? Int(density.D) : 1
 _density_param_defaults(density::LagrangianDensity) = density.params
 function _density_param_defaults(density)
     hasproperty(density, :params) && return density.params
-    return NamedTuple()
+    return nothing
 end
 
 function _symbolic_lagrangian(density::LagrangianDensity, D::Integer,
-        u_vars, v_vars, w_vars, psyms)
+        u_vars, v_vars, w_vars, psyms, p_names::Tuple = Tuple(keys(density.params)))
     return sum(d -> density.L(u_vars[d], v_vars[d], w_vars[d], psyms...), 1:D)
 end
 
-function _symbolic_lagrangian(density, D::Integer, u_vars, v_vars, w_vars, psyms)
-    p_defaults = _density_param_defaults(density)
-    p_names = p_defaults isa NamedTuple ? Tuple(keys(p_defaults)) : ()
+function _symbolic_lagrangian(density, D::Integer, u_vars, v_vars, w_vars, psyms,
+        p_names::Tuple = let d = _density_param_defaults(density)
+            d isa NamedTuple ? Tuple(keys(d)) : ()
+        end)
     p_nt = NamedTuple{p_names}(Tuple(psyms))
     u_arg = D == 1 ? u_vars[1] : u_vars
     v_arg = D == 1 ? v_vars[1] : v_vars
@@ -853,7 +871,15 @@ function _canonical_structure_matrices(::Type{T}, D::Int) where {T <: AbstractFl
     return K, L
 end
 
-function _symbolic_linear_solve_no_upcast(M::AbstractMatrix, rhs::AbstractVector)
+function _symbolic_pivot_rank(expr, u_set)
+    vars = Symbolics.get_variables(expr)
+    isempty(vars) && return 2
+    any(v -> Symbolics.unwrap(v) in u_set, vars) && return 0
+    return 1
+end
+
+function _symbolic_linear_solve_no_upcast(M::AbstractMatrix, rhs::AbstractVector,
+        u_vars = ())
     m = size(M, 1)
     # Fast path for diagonal (v, w) Hessians, preserving raw symbolic terms without Float64 upcast.
     is_diag = true
@@ -875,14 +901,21 @@ function _symbolic_linear_solve_no_upcast(M::AbstractMatrix, rhs::AbstractVector
     end
 
     # General Gaussian elimination using simplify only for zero tests (never replacing expressions).
+    # Prefer numeric, then u-independent, pivots to avoid artificial divisions by state variables.
+    u_set = Set(Symbolics.unwrap(uv) for uv in u_vars)
     A = Any[M[i, j] for i in 1:m, j in 1:m]
     b = Any[rhs[i] for i in 1:m]
     for k in 1:m
         piv = 0
+        best_rank = -1
         for i in k:m
             if !_is_sym_zero(A[i, k])
-                piv = i
-                break
+                rk = _symbolic_pivot_rank(A[i, k], u_set)
+                if rk > best_rank
+                    best_rank = rk
+                    piv = i
+                    rk == 2 && break
+                end
             end
         end
         piv == 0 && return nothing
@@ -972,11 +1005,20 @@ function covariant_legendre_transform(density, D::Integer = _default_density_dim
     D_int = Int(D)
 
     p_defaults = _density_param_defaults(density)
-    p_names = p_defaults isa NamedTuple ? Tuple(keys(p_defaults)) : ()
-    _, p_all = _normalize_hamiltonian_params("covariant Legendre transform", params)
-    for nm in p_names
-        haskey(p_all, nm) || throw(ArgumentError(
-            "covariant Legendre transform: missing parameter :$nm"))
+    has_defaults = p_defaults isa NamedTuple
+    if params === nothing && !has_defaults
+        p_all = NamedTuple()
+    else
+        _, p_all = _normalize_hamiltonian_params("covariant Legendre transform", params)
+    end
+    if has_defaults
+        p_names = Tuple(keys(p_defaults))
+        for nm in p_names
+            haskey(p_all, nm) || throw(ArgumentError(
+                "covariant Legendre transform: missing parameter :$nm"))
+        end
+    else
+        p_names = Tuple(keys(p_all))
     end
     p_used = NamedTuple{p_names}(p_all)
     _check_real_params("covariant Legendre transform", values(p_used))
@@ -1000,7 +1042,7 @@ function covariant_legendre_transform(density, D::Integer = _default_density_dim
     π_vars = [Symbolics.variable(:π, d) for d in 1:D_int]
     psyms = [Symbolics.variable(nm) for nm in p_names]
 
-    L_expr = _symbolic_lagrangian(density, D_int, u_vars, v_vars, w_vars, psyms)
+    L_expr = _symbolic_lagrangian(density, D_int, u_vars, v_vars, w_vars, psyms, p_names)
     q_vars = vcat(v_vars, w_vars)
     η_vars = vcat(p_vars, π_vars)
     m = 2 * D_int
@@ -1019,7 +1061,7 @@ function covariant_legendre_transform(density, D::Integer = _default_density_dim
     b_vec = [Symbolics.substitute(grad_q[i], zero_sub) for i in 1:m]
     rhs = [_is_sym_zero(b_vec[i]) ? η_vars[i] : η_vars[i] - b_vec[i] for i in 1:m]
 
-    q_sol = _symbolic_linear_solve_no_upcast(H_vw, rhs)
+    q_sol = _symbolic_linear_solve_no_upcast(H_vw, rhs, u_vars)
     q_sol === nothing && throw(ArgumentError(
         "covariant Legendre transform: (v, w) Hessian is symbolically singular"))
 
@@ -1248,6 +1290,6 @@ function multisymplectic_problem(prob::LagrangianPDEProblem{T}; bc = :dirichlet)
         timestep = prob.timestep,
         xspan = prob.xspan,
         xstep = prob.xstep,
-        params = prob.params,
+        params = prob.params === nothing ? NamedTuple() : prob.params,
         forcing = forcing_fn)
 end

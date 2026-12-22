@@ -3,7 +3,6 @@ using GeometricIntegratorsBase
 using GeometricSolutions
 using GeometricSolvers: GeometricSolvers
 using MultisymplecticIntegrators
-using Symbolics
 using Test
 
 import GeometricIntegratorsBase: cache, solutionstep, solver
@@ -20,13 +19,12 @@ function sine_gordon_slab(::Type{T}) where {T}
     return problem, method
 end
 
-# A fixed-boundary network on a short wave, on the coarse rule of the family's tests.
+# A fixed-boundary network on a short wave.
 function fixed_boundary_slab(::Type{T}; steps = 2) where {T}
     problem = Wave.problem(
         T = T, timespan = (zero(T), T(0.05) * steps), timestep = T(0.05),
         xstep = T(0.05), xspan = (zero(T), one(T)))
-    ansatz = FixedBoundaryNetwork(Sx = 8, St = 10, xspan = (zero(T), one(T)), ncells = 3,
-        nq = (6, 4), D = 1)
+    ansatz = FixedBoundaryNetwork(xspan = (zero(T), one(T)))
     return problem, SpaceTimeGalerkin(ansatz, FixedBoundary())
 end
 
@@ -37,32 +35,18 @@ function comoving_slab(::Type{T}) where {T}
         CoefficientRestriction())
 end
 
-# The travelling wave `sin(x − ct)` of K99 in `KNOWN_ISSUES.md`, of `test/ansatz/symbolic.jl`, on
-# `x ∈ (0, 2π)` over five slabs of `4π`.
-function travelling_problem(::Type{T}) where {T}
-    c = T(1) / 2
-    span = (zero(T), T(2) * T(π))
-    field(t, x, params) = sin(x - c * t)
-    velocity(t, x, params) = -c * cos(x - c * t)
-    slope(t, x, params) = cos(x - c * t)
-    timespan = (zero(T), T(20) * T(π))
-    params = (c = c,)
-    solutions = (u = field_exact(field, 1), v = field_exact(velocity, 1),
-        w = field_exact(slope, 1))
-    return LagrangianPDEProblem(Wave.density(; params = params);
-        D = 1,
-        ics_function = (x, p) -> field_initial_data(solutions, x, p, 1, timespan[1]),
-        bcs_function = (t, p) -> field_side_data(solutions, t, p, 1, span),
-        solutions = solutions,
-        timespan = timespan, timestep = T(4) * T(π), xspan = span, xstep = T(π) / 10,
-        params = params)
-end
-
-# The ansatz `p₁ sin(p₂x − p₃t̂)` of the same case, whose exact parameters are `[1, 1, 2π]`.
-function travelling_ansatz(::Type{T}; start = T[1, 1, 2π]) where {T}
-    @variables t x p[1:3]
-    return SymbolicAnsatz(p[1] * sin(p[2] * x - p[3] * t), t, x, p;
-        xspan = (zero(T), T(2) * T(π)), start = start)
+# The wave on `[0, 1]` from the zero field, `u ≡ 0`, `v = 0` and `w = 0`, at rest on its two sides,
+# over two steps. Its spatial derivative `∂ₓu` vanishes identically, so the shift column of a
+# co-moving spline slab's Jacobian is exactly zero at the first step.
+function zero_field_problem(::Type{T}) where {T}
+    wave = Wave.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+        xstep = T(0.1))
+    zero_data(xs, _) = (u = zeros(T, length(xs), 1), v = zeros(T, length(xs), 1),
+        w = zeros(T, length(xs), 1))
+    at_rest(t, _) = (left = (u = T[0], v = T[0]), right = (u = T[0], v = T[0]))
+    return LagrangianPDEProblem(wave.density; D = 1, ics_function = zero_data,
+        bcs_function = at_rest, timespan = (zero(T), T(0.1)), timestep = T(0.05),
+        xspan = (zero(T), one(T)), xstep = T(0.1), params = parameters(wave))
 end
 
 @testset "A step returns its status to the run, $T" for T in (Float64, Float32)
@@ -138,19 +122,14 @@ end
 # `f_reltol = 0` by default, and its steps converge at their round-off bound; every other
 # space-time method keeps `f_abstol = 8 eps(T)` beside `f_reltol = √eps(T)`, with no bound.
 @testset "each family's default options, $T" for T in (Float64, Float32)
-    @variables t x p[1:3]
     problem, slab = sine_gordon_slab(T)
     tbs = ansatz(slab)
-    symbolic = SymbolicAnsatz(p[1] * sin(p[2] * x - p[3] * t), t, x, p;
-        xspan = (zero(T), one(T)), start = T[1, 1, 2π])
     # the direct solve takes a linear density
     wave = Wave.problem(T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05),
         xstep = T(0.05))
     options(method, on = problem) = solver(GeometricIntegrator(on, method)).options
     @testset "$name" for (name, method, on) in (
         ("tensor B-spline slab", slab, problem),
-        ("symbolic slab", SpaceTimeGalerkin(symbolic, WeakInitialAndBoundaryConditions()),
-        problem),
         ("box scheme", BoxScheme(), problem),
         ("direct solve", SpaceTimeGalerkin(tbs; linear_solver = true), wave))
         @test M.has_roundoff_bound(method)
@@ -172,16 +151,17 @@ end
         fb_problem, fb = fixed_boundary_slab(T)
         @test M.has_roundoff_bound(fb)
         bounded(; kw...) = M.roundoff_bounded(GeometricIntegrator(fb_problem, fb; kw...))
-        # its defaults hand `f_reltol` on as `nothing` outside `Float32`, resolved to the measured
-        # value; a caller's `f_reltol` of another value turns the bound off
-        @test M.default_tolerances(fb, fb_problem) ==
-              (zero(T), T === Float32 ? zero(T) : M.fixed_boundary_f_reltol(T))
+        # its defaults are the round-off family's, with its own cap on the iterations; a caller's
+        # tolerance of another value turns the bound off
+        @test M.default_tolerances(fb, fb_problem) == (8 * eps(T), zero(T))
+        o = solver(GeometricIntegrator(fb_problem, fb)).options
+        @test o isa GeometricSolvers.Options{T}
+        @test o.min_iterations == 1
+        @test o.max_iterations == 75
         @test bounded()
         @test !bounded(f_reltol = T(1e-3))
         @test !bounded(f_abstol = T(1e-5))
-        # at an element type the family has not measured the default is `nothing`, which no
-        # tolerance equals
-        @test M.measured_f_reltol(BigFloat) === nothing
+        @test bounded(f_abstol = 8 * eps(T), f_reltol = zero(T))
     end
     @testset "a method outside the families" begin
         method = comoving_slab(T)
@@ -258,14 +238,12 @@ end
 end
 
 @testset "a step at SINGULAR ends the run before its record" for T in (Float64, Float32)
-    # The travelling wave of K99 in `KNOWN_ISSUES.md` from the zero-amplitude start `[0, 1, 2π]`,
-    # at which the Jacobian columns of `p₂` and `p₃` are exactly zero, with a caller's
-    # `GeometricSolvers.Newton()`, whose LU factorisation fails at the first step: the run ends
-    # there under `:warn`, and GeometricIntegratorsBase throws under `:error`; neither stores a
-    # trace or a record.
-    problem = travelling_problem(T)
-    method = SpaceTimeGalerkin(travelling_ansatz(T; start = T[0, 1, 2π]),
-        WeakInitialAndBoundaryConditions())
+    # A co-moving spline slab on the zero field, whose shift column of the Jacobian is exactly
+    # zero, with a caller's `GeometricSolvers.Newton()`, whose LU factorisation (UMFPACK's sparse
+    # LU in `Float64`) fails at the first step: the run ends there under `:warn`, and
+    # GeometricIntegratorsBase throws under `:error`; neither stores a trace or a record.
+    problem = zero_field_problem(T)
+    method = comoving_slab(T)
     int = GeometricIntegrator(problem, method; solver = GeometricSolvers.Newton())
     stopped = @test_logs (:warn,
         r"^Nonlinear solver failed at timestep n=1: GeometricSolvers returned SINGULAR") match_mode=:any integrate(

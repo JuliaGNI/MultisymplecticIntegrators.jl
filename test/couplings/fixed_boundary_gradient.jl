@@ -1,107 +1,149 @@
-# The fixed-boundary coupling: the residual against the action's gradient. One of the files of
+# The fixed-boundary coupling: the residual against the gradient of the anchored action, and the
+# units at the signed zero and at a non-finite value of their argument. One of the files of
 # `test/couplings/fixed_boundary*.jl`, which share `test/helpers/fixed_boundary_setup.jl`.
+using ForwardDiff
 using GeometricBase: parameters, timestep, timespan
 using GeometricIntegratorsBase
 using GeometricSolutions
-using LinearAlgebra: BLAS, ColumnNorm, diag, norm, qr
 using MultisymplecticIntegrators
 using Random
 using Test
 
-import GeometricIntegratorsBase: GeometricIntegrator, cache, current, integrate!, reset!,
-                                 solutionstep, solver
-import GeometricBase: ntime, timesteps
+import GeometricIntegratorsBase: GeometricIntegrator, cache, current, history, reset!,
+                                 solutionstep
 
-include("../helpers/problem_generator.jl")
 include("../helpers/action_oracle.jl")
-include("../helpers/testsetup.jl")
-# The registry of the scripts and no part of the package: the family's rows are built here.
-include(joinpath(@__DIR__, "..", "..", "scripts", "experiments.jl"))
 include("../helpers/fixed_boundary_setup.jl")
 
-# ---- FB1 -----------------------------------------------------------------------------
+"""
+The residual of the first slab of `a` on `problem` and the momentum it hands on, at the guess moved
+by `0.3` times a seeded normal draw of `Float64`, rounded to `T`, and the oracle's at the same vector.
+"""
+function oracle_comparison(problem, a, seed)
+    slab = fb_slab(problem, a)
+    M.initial_guess!(current(slab.solstep), nothing, parameters(problem), slab.int)
+    x0 = copy(slab.c.x)
+    T = eltype(x0)
+    rng = Xoshiro(seed)
+    x = T[x0[i] + 0.3 * randn(rng) for i in eachindex(x0)]
+    b = fb_residual(slab, x)
+    momentum = copy(slab.c.ansatz.momentum)
+    d = slab.c.coupling
+    datum = (q = copy(d.q0), p = copy(d.momentum), start = d.start)
+    R, P = oracle_residual(FixedBoundaryOracle(problem, a), datum, x)
+    return (; b, momentum, R, P, datum, x)
+end
 
-@testset "FB1 the residual is the action's gradient" begin
-    rng = Xoshiro(7)
-    # N4 and N18's first check: all 24 seeded entries at both element types, in both forms and both
-    # modes, on the first and the second slab, at the clause's rule of 20 cells.
-    @testset "generated entry, $T, $form, $mode" for T in (Float64, Float32),
-        (i, entry) in enumerate(generate_problems(T; rng = Xoshiro(SEED))), form in (:abg, :tsr),
-        mode in (:all, :last_layer)
-
-        ansatz = clause_ansatz(entry.problem; form = form, mode = mode)
-        problem = entry.problem
-        # the step is capped: the second slab's datum is a step's final iterate, converged or not,
-        # so the cap changes which datum the second slab carries and not the identity asserted on it
-        slab = fixed_slab(problem, ansatz; max_iterations = 3)
-        c = cache(slab.int)
-        oracle = ActionOracle(problem, slab.method; block = c.ansatz)
-        @test length(c.x) == unknown_count(oracle)
-        θ = 2 .* rand(rng, T, length(c.x)) .- 1
-        datum = fixed_datum(c)
-        label = (; entry = i, form = form, mode = mode)
-        compare_gradient(slab_residual(slab.int, θ, parameters(problem)),
-            oracle_residual(oracle, datum, θ), T;
-            oracle = oracle, datum = datum, θ = θ, label = (; label..., slab = 1))
-        integrate!(slab.solstep, slab.int)
-        next_fixed_slab!(slab, 2)
-        θ₂ = 2 .* rand(rng, T, length(c.x)) .- 1
-        datum₂ = fixed_datum(c)
-        compare_gradient(slab_residual(slab.int, θ₂, parameters(problem)),
-            oracle_residual(oracle, datum₂, θ₂), T;
-            oracle = oracle, datum = datum₂, θ = θ₂, label = (; label..., slab = 2))
+@testset "B2 the action oracle" begin
+    # the house comparison of an oracle and a slab that evaluate the same quadrature in the same
+    # precision: `100 eps(T)` times the oracle's largest entry. Measured: at most 38 of the 100.
+    for T in (Float32, Float64), kind in (:wave, :sine_gordon, :periodic),
+        activation in M.FIXED_BOUNDARY_ACTIVATIONS, μ in (1e-4, 1e-3)
+        problem = fb_problem(kind, T)
+        a = fb_network(problem; activation = activation, mu_anchor = μ)
+        for seed in 1:3
+            r = oracle_comparison(problem, a, seed)
+            scale = maximum(abs, r.R)
+            @test all(isfinite, r.b) && all(isfinite, r.R)
+            @test scale ≥ 1 / 100
+            @test maximum(abs, r.b - r.R) ≤ 100 * eps(T) * scale
+            @test maximum(abs, r.momentum - r.P) ≤ 100 * eps(T) * scale
+        end
     end
-    @testset "the two problems, first and second slab, $name, $form, $mode" for name in (:wave, :sinegordon),
-        form in (:abg, :tsr), mode in (:all, :last_layer)
+    # the oracle without the datum's momentum `p₀`, the residual of another step, fails the bound
+    problem = fb_problem(:wave, Float64)
+    a = fb_network(problem)
+    r = oracle_comparison(problem, a, 1)
+    off, _ = oracle_residual(
+        FixedBoundaryOracle(problem, a), merge(r.datum, (p = 0 * r.datum.p,)),
+        r.x)
+    @test !(maximum(abs, r.b - off) ≤ 100 * eps(Float64) * maximum(abs, off))
+end
 
-        problem = clause_problem(name; steps = 2)
-        slab = fixed_slab(problem, clause_ansatz(problem; form = form, mode = mode);
-            max_iterations = 3)
-        c = cache(slab.int)
-        oracle = ActionOracle(problem, slab.method; block = c.ansatz)
-        θ = 2 .* rand(rng, Float64, length(c.x)) .- 1
-        datum = fixed_datum(c)
-        label = (; entry = name, form = form, mode = mode)
-        compare_gradient(slab_residual(slab.int, θ, parameters(problem)),
-            oracle_residual(oracle, datum, θ), Float64;
-            oracle = oracle, datum = datum, θ = θ, label = (; label..., slab = 1))
-        integrate!(slab.solstep, slab.int)
-        next_fixed_slab!(slab, 2)
-        θ₂ = 2 .* rand(rng, Float64, length(c.x)) .- 1
-        datum₂ = fixed_datum(c)
-        compare_gradient(slab_residual(slab.int, θ₂, parameters(problem)),
-            oracle_residual(oracle, datum₂, θ₂), Float64;
-            oracle = oracle, datum = datum₂, θ = θ₂, label = (; label..., slab = 2))
+@testset "B2 the signed zero of the units" begin
+    # The tables of a one-unit slab hold the unit `σ(η (τ − τc))`, its slope in `τ` and their
+    # derivatives in `η` and `τc`: the entries of the Hessian of `c σ(η (τ − τc))` in `(c, η, τc)`
+    # and of its slope. Each is a product of `σ`, `σ'` or `σ''` and the parameters, rounded a few
+    # times: `16 eps` of its scale.
+    # `σ` is the closed form of the activation's name, not the network's function, and its
+    # `σ'(0)` and `σ''(0)` are those that AbstractNeuralNetworks 0.11 gives.
+    T = Float64
+    problem = fb_problem(:wave, T)
+    derivatives_at_zero = Dict(:silu => (0.5, 0.5), :swish => (0.5, 1.0),
+        :mish => (0.6, 0.64), :snake => (1.0, 1.6), :rational => (1.0, 1.0),
+        :tanh => (1.0, 0.0))
+    for activation in M.FIXED_BOUNDARY_ACTIVATIONS
+        a = fb_network(problem; St = 1, activation = activation)
+        σ = oracle_activation(activation, T)
+        σ1(z) = ForwardDiff.derivative(σ, z)
+        σ2(z) = ForwardDiff.derivative(σ1, z)
+        d1, d2 = derivatives_at_zero[activation]
+        @test abs(σ1(0.0) - d1) ≤ 16 * eps(T) && abs(σ2(0.0) - d2) ≤ 16 * eps(T)
+        # the second derivative at the two zeros agrees, and so do the values of the package's own
+        for z in (0.0, -0.0)
+            v, s, c = M.unit_derivatives(a.σ, z)
+            @test !isnan(v) && !isnan(s) && !isnan(c)
+            @test (v, s, c) == M.unit_derivatives(a.σ, -z)
+            @test abs(c - σ2(0.0)) ≤ 16 * eps(T) * max(1, abs(σ2(0.0)))
+            @test abs(s - σ1(0.0)) ≤ 16 * eps(T) * max(1, abs(σ1(0.0)))
+        end
+        slab = fb_slab(problem, a)
+        M.initial_guess!(current(slab.solstep), nothing, parameters(problem), slab.int)
+        off = M.hidden_offset(a)
+        for η in (-1.2, 1.2), q in (1, 3)
+            # the unit's centre at the time node `q`, so that `τ − τc` is an exact zero there
+            x = copy(slab.c.x)
+            x[off + 1] = η
+            x[off + 2] = a.tnode[q]
+            fb_residual(slab, x)
+            s = slab.c.ansatz
+            c = 0.7
+            H = ForwardDiff.hessian(y -> y[1] * σ(y[2] * (a.tnode[q] - y[3])), [
+                c, η, a.tnode[q]])
+            @test all(isfinite, H)
+            # at the centre, the closed forms from `σ'(0)` and `σ''(0)`
+            @test abs(H[1, 3] - (-σ1(0.0) * η)) ≤ 16 * eps(T) * abs(σ1(0.0) * η)
+            @test abs(H[2, 3] - (-c * σ1(0.0))) ≤ 16 * eps(T) * abs(c * σ1(0.0))
+            @test abs(H[3, 3] - c * σ2(0.0) * η^2) ≤
+                  16 * eps(T) * max(abs(c * σ2(0.0) * η^2), 1)
+            @test H[1, 2] == 0 && H[2, 2] == 0
+            # and the package's tables carry them
+            @test abs(s.unit_dc[q, 1] - H[1, 3]) ≤ 16 * eps(T) * abs(H[1, 3])
+            @test abs(-c * s.unit_slope_dη[q, 1] - H[2, 3]) ≤ 16 * eps(T) * abs(H[2, 3])
+            @test abs(-c * s.unit_slope_dc[q, 1] - H[3, 3]) ≤
+                  16 * eps(T) * max(abs(H[3, 3]), 1)
+            @test s.unit_dη[q, 1] == 0
+            # at every other node, where `τ − τc` is not zero, the unit and its derivatives are
+            # those of `σ(η (τ − τc))`, the sign of `η` kept
+            for (r, τ) in enumerate(a.tnode)
+                r == q && continue
+                z = η * (τ - a.tnode[q])
+                @test abs(s.unit_value[r, 1] - σ(z)) ≤ 16 * eps(T) * max(abs(σ(z)), 1)
+                @test abs(s.unit_slope[r, 1] - σ1(z) * η) ≤
+                      16 * eps(T) * max(abs(σ1(z) * η), 1)
+                @test abs(s.unit_dc[r, 1] + σ1(z) * η) ≤
+                      16 * eps(T) * max(abs(σ1(z) * η), 1)
+            end
+        end
     end
 end
 
-@testset "FB1b repeated residual! calls agree and preserve precision" begin
-    rng = Xoshiro(23)
-    for T in (Float64, Float32), form in (:abg, :tsr), mode in (:all, :last_layer)
-        problem = clause_problem(:wave; T = T)
-        ansatz = fixed_ansatz(problem; Sx = 4, St = 4, form = form, mode = mode)
-        slab = fixed_slab(problem, ansatz)
-        c = cache(slab.int)
-        p = parameters(problem)
-        M.initial_guess!(current(slab.solstep), nothing, p, slab.int)
-        θ = T.(2 .* rand(rng, length(c.x)) .- 1)
-        θ_other = T.(2 .* rand(rng, length(c.x)) .- 1)
-        b1 = zeros(T, length(c.x))
-        b2 = zeros(T, length(c.x))
-        b3 = zeros(T, length(c.x))
-        M.residual!(b1, θ, nothing, p, slab.int)
-        m1 = copy(c.ansatz.momentum)
-        M.residual!(b2, θ, nothing, p, slab.int)
-        m2 = copy(c.ansatz.momentum)
-        M.residual!(zeros(T, length(c.x)), θ_other, nothing, p, slab.int)
-        M.residual!(b3, θ, nothing, p, slab.int)
-        m3 = copy(c.ansatz.momentum)
-        @test eltype(b1) === T
-        @test b2 == b1
-        @test b3 == b1
-        @test m2 == m1
-        @test m3 == m1
-        @test maximum(abs, b1) > zero(T)
-        @test maximum(abs, m1) > zero(T)
+@testset "B2 a non-finite argument of the units" begin
+    # every activation gives `NaN` for the unit and its derivatives, in the solver's precision and
+    # on the dual numbers of its Jacobian, so that a diverged `η` ends the step as non-finite
+    for T in (Float32, Float64), activation in M.FIXED_BOUNDARY_ACTIVATIONS
+
+        problem = fb_problem(:wave, T)
+        a = fb_network(problem; St = 1, activation = activation)
+        for z in (T(Inf), T(-Inf), T(NaN))
+            @test all(isnan, M.unit_derivatives(a.σ, z))
+            dual = ForwardDiff.Dual{Nothing}(z, one(T))
+            @test all(d -> isnan(ForwardDiff.value(d)), M.unit_derivatives(a.σ, dual))
+        end
+        slab = fb_slab(problem, a)
+        M.initial_guess!(current(slab.solstep), nothing, parameters(problem), slab.int)
+        x = copy(slab.c.x)
+        x[M.hidden_offset(a) + 1] = T(Inf)
+        @test !all(isfinite, fb_residual(slab, x))
     end
 end

@@ -1,15 +1,14 @@
 # A GeometricSolvers method as the solver of the B-spline slab and of the box scheme: the record of
 # each step, the steps that the seam of GeometricIntegratorsBase stops, and the options that the
 # GeometricSolvers path refuses; and the default solver of each family, its linear solve and its
-# cut. The fixed-boundary family's runs are tested in `test/couplings/fixed_boundary_steps.jl`, the
-# symbolic family's cut on a caller's method in `test/ansatz/symbolic.jl`.
+# cut, here also on a caller's method. The fixed-boundary family's runs are tested in
+# `test/couplings/fixed_boundary_steps.jl`.
 using GeometricIntegratorsBase
 import GeometricEquations
 import GeometricSolvers
 using LinearAlgebra: I
 using MultisymplecticIntegrators
 using SimpleSplines: Dirichlet
-using Symbolics
 using Test
 
 import GeometricIntegratorsBase: default_solver, solver
@@ -205,27 +204,24 @@ end
         (key => value,)...)
 end
 
-@variables t x p[1:3]
-
 """
 The four families on `wave(T)`, each with its default solver: the B-spline slab, the box scheme,
-a symbolic slab and a fixed-boundary network slab.
+a co-moving spline slab and a fixed-boundary network slab.
 """
 function families(::Type{T}) where {T}
     span = (zero(T), one(T))
-    symbolic = SymbolicAnsatz(p[1] * sin(p[2] * x - p[3] * t), t, x, p;
-        xspan = span, start = T[1, 1, 1])
-    fixed = FixedBoundaryNetwork(Sx = 8, St = 10, bubble_form = :abg, mode = :all,
-        xspan = span, nq = (6, 4), ncells = 3, D = 1)
+    comoving = CoMovingSplineAnsatz(degree = 2, ncells = (1, 8), xspan = span)
+    fixed = FixedBoundaryNetwork(xspan = span)
     return (bspline = bspline(T), box = BoxScheme(),
-        symbolic = SpaceTimeGalerkin(symbolic, WeakInitialAndBoundaryConditions()),
+        comoving = SpaceTimeGalerkin(comoving, CoefficientRestriction()),
         fixed = SpaceTimeGalerkin(fixed, FixedBoundary()))
 end
 
-# The linear solve of a family's step: LU where the Jacobian is square and of full rank, the SVD
-# where it is a saddle point that can be rank deficient.
+# The linear solve of a family's Newton step: LU where the Jacobian is square and of full rank, the
+# SVD where it can be rank deficient. The fixed-boundary network takes a `Fallback` of three Newton
+# methods instead.
 const LU_FAMILIES = (:bspline, :box)
-const SVD_FAMILIES = (:symbolic, :fixed)
+const SVD_FAMILIES = (:comoving,)
 
 @testset "the default solver of each family" begin
     methods = families(Float64)
@@ -242,14 +238,20 @@ const SVD_FAMILIES = (:symbolic, :fixed)
         @test newton.linsolve isa GS.SVDFactorization
         @test newton.linsolve.rtol === nothing
     end
+    @test default_solver(methods.fixed) isa GS.Fallback
 end
 
 @testset "the solver each family builds, $T" for T in (Float32, Float64)
-    cut = (bspline = nothing, box = nothing, symbolic = sqrt(eps(T)),
-        fixed = MultisymplecticIntegrators.fixed_boundary_qr_cut(T))
-    cap = (bspline = 100, box = 100, symbolic = 100, fixed = 300)
+    cut = (bspline = nothing, box = nothing, comoving = sqrt(eps(T)))
+    cap = (bspline = 100, box = 100, comoving = 100)
     for (family, method) in pairs(families(T))
         s = solver(GeometricIntegrator(wave(T), method))
+        if family === :fixed
+            @test s.method isa GS.Fallback
+            @test s.options isa GS.Options{T}
+            @test s.options.max_iterations == 75
+            continue
+        end
         @test s.method isa GS.Newton
         @test s.method.globalization isa GS.DogLeg
         if family in LU_FAMILIES
@@ -296,6 +298,35 @@ end
     @test linsolve(int) isa GS.LUFactorization
 end
 
+# The cut of a GeometricSolvers `Newton` on the co-moving spline slab: an SVD with no cut of its own
+# takes the family's cut `√eps(T)`, in place of GeometricSolvers' default cut; a cut of the
+# caller's own, the factor type of the caller's SVD and a linear solve other than the SVD are kept.
+# The caller's `linear_solver_method` replaces the method's linear solve before the cut.
+@testset "A4c the cut of a GeometricSolvers Newton, $T" for T in (Float64, Float32)
+    method = families(T).comoving
+    family_cut = sqrt(eps(T))
+    function linsolve(; keywords...)
+        return solver(GeometricIntegrator(wave(T), method; keywords...)).method.linsolve
+    end
+    cut = linsolve(solver = GS.Newton(; linsolve = GS.SVDFactorization()))
+    @test cut isa GS.SVDFactorization{Nothing}
+    @test cut.rtol == family_cut
+    own = linsolve(solver = GS.Newton(; linsolve = GS.SVDFactorization(; rtol = 1e-3)))
+    # GeometricSolvers' `init` holds the caller's cut in the element type of the problem
+    @test own.rtol == T(1e-3)
+    typed = linsolve(solver = GS.Newton(; linsolve = GS.SVDFactorization(Float64)))
+    @test typed isa GS.SVDFactorization{Float64}
+    @test typed.rtol == family_cut
+    # the slab has a sparsity pattern, so a `Float64` LU becomes UMFPACK's sparse LU
+    @test linsolve(solver = GS.Newton()) isa
+          (T === Float64 ? GS.UMFPACKFactorization : GS.LUFactorization)
+    # linear_solver_method on the family's default
+    @test linsolve(linear_solver_method = GS.LUFactorization()) isa GS.LUFactorization
+    mapped = linsolve(linear_solver_method = GS.SVDFactorization())
+    @test mapped isa GS.SVDFactorization
+    @test mapped.rtol == family_cut
+end
+
 # A caller's `Newton` keeps every field but its linear solve when `linear_solver_method` replaces
 # that solve and when the cut rebuilds it. Each field takes a value other than its default; a
 # refinement and a Broyden update exclude each other, so two methods cover them. GeometricSolvers
@@ -317,14 +348,14 @@ end
         factor = caller.update === nothing ? Float64 : T
         bspline_int = GeometricIntegrator(wave(T), bspline(T); solver = caller,
             linear_solver_method = GS.SVDFactorization(factor))
-        symbolic_int = GeometricIntegrator(wave(T), families(T).symbolic;
+        comoving_int = GeometricIntegrator(wave(T), families(T).comoving;
             solver = GS.Newton(
                 GS.SVDFactorization(), caller.globalization, caller.jacobian,
                 caller.refinement, caller.regularization, caller.reuse, caller.best,
                 caller.keep_factor, caller.update))
         @test solver(bspline_int).method.linsolve isa GS.SVDFactorization{factor}
-        @test solver(symbolic_int).method.linsolve.rtol == sqrt(eps(T))
-        for int in (bspline_int, symbolic_int), field in fieldnames(typeof(caller))
+        @test solver(comoving_int).method.linsolve.rtol == sqrt(eps(T))
+        for int in (bspline_int, comoving_int), field in fieldnames(typeof(caller))
 
             field === :linsolve && continue
             @test same(getfield(solver(int).method, field), getfield(caller, field))
@@ -343,7 +374,7 @@ end
 end
 
 @testset "a problem that a family has no cache for, $family" for family in (
-    :bspline, :box, :symbolic, :fixed)
+    :bspline, :box, :comoving, :fixed)
     # the refusal of the ecosystem's solver, on the default and on a caller's Newton
     ode = GeometricEquations.ODEProblem((v, t, x, params) -> (v .= x),
         (0.0, 1.0), 0.1, [1.0])

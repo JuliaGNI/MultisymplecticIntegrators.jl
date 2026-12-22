@@ -112,7 +112,7 @@ const MultiplierWork{ST} = @NamedTuple{
     target::Matrix{ST}, boundary_target::Matrix{ST}, guess_multiplier::Matrix{ST},
     left_coefficients::Matrix{ST}, right_coefficients::Matrix{ST}, left_slopes::Matrix{ST},
     right_slopes::Matrix{ST}, space_row::Vector{ST}, time_row::Vector{ST},
-    lambda_bottom::Matrix{ST}, space_coupling::SparseMatrixCSC{ST, Int},
+    space_coupling::SparseMatrixCSC{ST, Int},
     time_coupling::SparseMatrixCSC{ST, Int}, target_proj::Matrix{ST},
     boundary_target_proj::Matrix{ST}, left_space_idx::Vector{Int},
     right_space_idx::Vector{Int}, space_weights::Vector{ST}, time_weights::Vector{ST}}
@@ -160,7 +160,7 @@ function coupling_data(c::MultiplierCoupling, a::TensorBSplineAnsatz{T},
     work = (target = zm(qx), boundary_target = zm(2 * qt), guess_multiplier = zm(nλ),
         left_coefficients = zm(nt), right_coefficients = zm(nt), left_slopes = zm(nt),
         right_slopes = zm(nt), space_row = zeros(ST, nx), time_row = zeros(ST, nt),
-        lambda_bottom = zm(qx), space_coupling = space_coupling,
+        space_coupling = space_coupling,
         time_coupling = time_coupling, target_proj = zm(nλ),
         boundary_target_proj = zm(2 * nμ), left_space_idx = left_space_idx,
         right_space_idx = right_space_idx, space_weights = space_weights,
@@ -564,14 +564,8 @@ function coupling_guess!(data::MultiplierData{ST}, c::SpaceTimeGalerkinCache{ST}
     return nothing
 end
 
-# The B-spline basis whose quadrature the coupling's rows live on: the ansatz's own, or the trace
-# basis of a symbolic ansatz.
-multiplier_space_basis(ansatz::TensorBSplineAnsatz) = ansatz
-multiplier_space_basis(ansatz::SymbolicAnsatz) = ansatz.trace
-
 # What the bottom multiplier contributes once per slab: its load on the coefficient rows of a
-# B-spline ansatz, and its values at the space nodes for a symbolic ansatz, whose rows are its
-# parameters.
+# B-spline ansatz.
 function bottom_multiplier!(data::MultiplierData{ST}, ::SpaceTimeGalerkinCache{ST},
         ::TensorBSplineAnsatz) where {ST}
     Mλ = data.work.space_coupling
@@ -581,19 +575,13 @@ function bottom_multiplier!(data::MultiplierData{ST}, ::SpaceTimeGalerkinCache{S
     end
     return nothing
 end
-function bottom_multiplier!(data::MultiplierData, ::SpaceTimeGalerkinCache, ::SymbolicAnsatz)
-    multiplier_values!(data.work.lambda_bottom, data.initial_multiplier, data.multiplier_basis)
-    return nothing
-end
 
 function slab_bottom!(c::SpaceTimeGalerkinCache{ST}, data::MultiplierData{ST},
-        problem::LagrangianPDEProblem, ansatz::Union{TensorBSplineAnsatz, SymbolicAnsatz},
-        sol) where {ST}
+        problem::LagrangianPDEProblem, ansatz::TensorBSplineAnsatz, sol) where {ST}
     tr, w = data.traces, data.work
     if c.steps == 0
-        basis = multiplier_space_basis(ansatz)
-        w.target .= initial_condition_sample(ST, problem, basis)
-        ics = problem.ics_function(collect(space_quadrature_nodes(basis)), parameters(problem))
+        w.target .= initial_condition_sample(ST, problem, ansatz)
+        ics = problem.ics_function(collect(space_quadrature_nodes(ansatz)), parameters(problem))
         tr.x_u .= ics.u
         tr.x_v .= ics.v
         tr.x_w .= ics.w
@@ -656,187 +644,6 @@ function copy_coupling_data!(
                 w.boundary_target, 0)
             _project_target!(w.boundary_target_proj, nμ, c.boundary_basis, w.time_weights,
                 w.boundary_target, qt)
-        end
-    end
-    c.work.lambda_bottom .= data.work.lambda_bottom
-    return nothing
-end
-
-# ---- the symbolic ansatz ---------------------------------------------------
-#
-# A symbolic ansatz fixes no bottom row and holds no coefficient array: its slab carries the
-# parameter vector itself, and its field is a closed-form expression. The block's tables, its
-# targets and its multipliers are the trace basis's, so every function that builds or reads them
-# delegates to the ansatz's trace basis. The residual terms and the guesses read the field at the
-# slab's nodes and at its four boundary sets, which the ansatz's block evaluates.
-
-"""The free rows of a symbolic slab are its parameters."""
-free_rows(::MultiplierCoupling, a::SymbolicAnsatz) = a.num_params
-
-function coupling_data(c::MultiplierCoupling, a::SymbolicAnsatz,
-        p::LagrangianPDEProblem, ::Type{ST}) where {ST}
-    return coupling_data(c, a.trace, p, ST)
-end
-
-function coupling_data_type(c::MultiplierCoupling, a::SymbolicAnsatz,
-        p::LagrangianPDEProblem, ::Type{ST}) where {ST}
-    return coupling_data_type(c, a.trace, p, ST)
-end
-
-function coupling_unknowns(c::MultiplierCoupling, a::SymbolicAnsatz,
-        p::LagrangianPDEProblem)
-    return coupling_unknowns(c, a.trace, p)
-end
-
-"""
-    check_coupling(problem, coupling, ansatz)
-
-Refuse a coupling that a symbolic ansatz cannot take.
-
-A parameter ansatz has no bottom coefficient row, so its interior weak form alone is not the
-gradient of the slab's action; the weak initial-and-boundary coupling adds the four boundary
-terms that complete it. The refusals of the other couplings name the one that is taken.
-"""
-function check_coupling(problem::LagrangianPDEProblem, c::MultiplierCoupling,
-        a::SymbolicAnsatz)
-    return check_coupling(problem, c, a.trace)
-end
-
-# A symbolic ansatz has no bottom coefficient row, so a coupling that fixes one has nothing to
-# fix and the interior weak form alone is not the gradient of the slab's action.
-function check_coupling(::LagrangianPDEProblem, ::CoefficientRestriction,
-        ::SymbolicAnsatz)
-    throw(ArgumentError("CoefficientRestriction cannot pair with a SymbolicAnsatz; a " *
-                        "SymbolicAnsatz takes WeakInitialAndBoundaryConditions"))
-end
-
-# The field is free at both ends of `xspan`, so a coupling that imposes the initial condition
-# alone leaves those ends unconstrained.
-function check_coupling(::LagrangianPDEProblem, ::WeakInitialCondition,
-        ::SymbolicAnsatz)
-    throw(ArgumentError("WeakInitialCondition cannot pair with a SymbolicAnsatz; a " *
-                        "SymbolicAnsatz takes WeakInitialAndBoundaryConditions"))
-end
-
-function coupling_internal(c::MultiplierCoupling, a::SymbolicAnsatz,
-        p::LagrangianPDEProblem)
-    return coupling_internal(c, a.trace, p)
-end
-
-# The multiplier's value at each node of a rule, from its coefficients in the coupling's basis.
-function multiplier_values!(value::AbstractMatrix{ST}, coefficients::AbstractMatrix{ST},
-        basis::AbstractMatrix{ST}) where {ST}
-    for d in axes(value, 2), r in axes(value, 1)
-
-        s = zero(ST)
-        for p in axes(coefficients, 1)
-            s += coefficients[p, d] * basis[p, r]
-        end
-        value[r, d] = s
-    end
-    return nothing
-end
-
-function coupling_term!(
-        b::AbstractVector{ST}, x::AbstractVector{ST}, data::MultiplierData{ST},
-        c::SpaceTimeGalerkinCache{ST}, ansatz::SymbolicAnsatz,
-        problem::LagrangianPDEProblem) where {ST}
-    s = c.ansatz
-    np, D = ansatz.num_params, length(ansatz.expr)
-    nλ, nμ = size(data.initial_multiplier, 1), size(data.boundary_basis, 1)
-    tq, xq = s.tabulation.time, s.tabulation.space
-    qt, qx = nquadrature(tq), nquadrature(xq)
-    hh = convert(ST, timestep(problem))
-    lb = data.work.lambda_bottom
-    coupling_unknowns!(data, x, D)
-    multiplier_values!(s.lambda_top, data.top_multiplier, data.multiplier_basis)
-    multiplier_values!(s.mu_left, view(data.boundary_multiplier, 1:nμ, :),
-        data.boundary_basis)
-    multiplier_values!(
-        s.mu_right, view(data.boundary_multiplier, (nμ + 1):(2 * nμ), :),
-        data.boundary_basis)
-    # the four boundary loads on the parameter rows
-    for i in 1:np
-        total = zero(ST)
-        for d in 1:D, r in 1:qx
-
-            total += xq.weight[r] * (lb[r, d] * s.bottom_J[r, d, i] -
-                      s.lambda_top[r, d] * s.top_J[r, d, i])
-        end
-        for d in 1:D, q in 1:qt
-
-            total += hh * tq.weight[q] *
-                     (s.mu_left[q, d] * s.left_J[q, d, i] -
-                      s.mu_right[q, d] * s.right_J[q, d, i])
-        end
-        b[i] += total
-    end
-    # the bottom constraint, in the rows of the top multiplier: the coupling's carried unknown
-    for d in 1:D
-        base_top = multiplier_index(np, D, nλ, nμ, :top, d, 1) - 1
-        for p in 1:nλ
-            b[base_top + p] = zero(ST)
-        end
-        for r in 1:qx
-            w_diff = xq.weight[r] * (s.bottom_u[r, d] - data.work.target[r, d])
-            for p in 1:nλ
-                b[base_top + p] -= data.multiplier_basis[p, r] * w_diff
-            end
-        end
-    end
-    # the two side constraints
-    for d in 1:D
-        base_left = multiplier_index(np, D, nλ, nμ, :left, d, 1) - 1
-        base_right = multiplier_index(np, D, nλ, nμ, :right, d, 1) - 1
-        for p in 1:nμ
-            b[base_left + p] = zero(ST)
-            b[base_right + p] = zero(ST)
-        end
-        for q in 1:qt
-            ω = hh * tq.weight[q]
-            wl = ω * (s.left_u[q, d] - data.work.boundary_target[q, d])
-            wr = ω * (s.right_u[q, d] - data.work.boundary_target[qt + q, d])
-            for p in 1:nμ
-                μ_pq = data.boundary_basis[p, q]
-                b[base_left + p] -= μ_pq * wl
-                b[base_right + p] -= μ_pq * wr
-            end
-        end
-    end
-    return nothing
-end
-
-function coupling_guess!(data::MultiplierData{ST}, c::SpaceTimeGalerkinCache{ST},
-        ansatz::SymbolicAnsatz, problem::LagrangianPDEProblem, sol) where {ST}
-    s = c.ansatz
-    np, D = ansatz.num_params, length(ansatz.expr)
-    nλ, nμ = size(data.initial_multiplier, 1), size(data.boundary_basis, 1)
-    hh, tr = convert(ST, timestep(problem)), data.traces
-    s.params .= view(c.x, 1:np)
-    top_values!(tr.x_u, tr.x_v, tr.x_w, s, trace_evaluation(s), hh)
-    project_momentum!(data.work.guess_multiplier, data, problem, s.tabulation.space.node)
-    for d in 1:D, p in 1:nλ
-
-        c.x[multiplier_index(np, D, nλ, nμ, :top, d, p)] = data.work.guess_multiplier[p, d]
-    end
-    tq = s.tabulation.time
-    for (eidx, edge, end_of_span) in ((1, :left, xspan(ansatz)[1]),
-        (2, :right, xspan(ansatz)[2]))
-        for q in 1:nquadrature(tq)
-            evaluate_at!(s, tq.node[q], convert(ST, end_of_span))
-            for d in 1:D
-                tr.t_u[q, d] = s.ubuf[d]
-                tr.t_v[q, d] = s.utbuf[d] / hh
-                tr.t_w[q, d] = s.uxbuf[d]
-            end
-        end
-        flux_load!(tr.t_load, problem.density, tr.t_u, tr.t_v, tr.t_w,
-            point_parameters(parameters(problem), end_of_span))
-        offset = (eidx - 1) * nμ
-        project!(data.boundary_multiplier, offset + 1, data.boundary_projection, tr.t_load)
-        for d in 1:D, p in 1:nμ
-
-            c.x[multiplier_index(np, D, nλ, nμ, edge, d, p)] = data.boundary_multiplier[offset + p, d]
         end
     end
     return nothing

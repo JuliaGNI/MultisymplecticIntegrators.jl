@@ -215,10 +215,12 @@ end
 
             @testset "FixedBoundaryNetwork" begin
                 m_small = SpaceTimeGalerkin(
-                    FixedBoundaryNetwork(; Sx = 4, St = 4, xspan = (zero(T), one(T)),
+                    FixedBoundaryNetwork(;
+                        nfeatures = 4, St = 2, xspan = (zero(T), one(T)),
                         ncells = 8, D = 1), FixedBoundary())
                 m_large = SpaceTimeGalerkin(
-                    FixedBoundaryNetwork(; Sx = 8, St = 8, xspan = (zero(T), one(T)),
+                    FixedBoundaryNetwork(;
+                        nfeatures = 16, St = 6, xspan = (zero(T), one(T)),
                         ncells = 32, D = 1), FixedBoundary())
                 b_small = _residual_alloc(wave_prob, m_small, T)
                 b_large = _residual_alloc(wave_prob, m_large, T)

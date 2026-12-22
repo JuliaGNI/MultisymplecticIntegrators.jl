@@ -412,8 +412,9 @@ end
                 end
                 scale_ps = max(one(T), maximum(abs, expected_ps))
                 @test maximum(abs, sample_ps .- expected_ps) ≤ 8 * eps(T) * scale_ps
+                # skipped where a run forces --check-bounds=yes
                 if Base.JLOptions().check_bounds != 1
-                    @test extrapolation_allocations(sample_ps, c, ansatz, problem) ≤ 64
+                    @test extrapolation_allocations(sample_ps, c, ansatz, problem) == 0
                 end
             end
 

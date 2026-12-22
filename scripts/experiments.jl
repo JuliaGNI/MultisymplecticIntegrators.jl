@@ -269,97 +269,51 @@ end
 # under any driver that includes the registry.
 using MultisymplecticIntegrators: Continuation, FixedBoundary, FixedBoundaryNetwork,
                                   SpaceTimeGalerkin, integrate
-import GeometricSolvers
-
-"""
-The branch of the fixed-boundary family: the dead branch — the previous level continued and solved
-by the family's default GeometricSolvers `Newton` in `(α, β, γ)`.
-"""
-const FIXED_BOUNDARY_BRANCHES = ((name = "dead", form = :abg, solve = :newton),)
 
 # The problems of the family, as the symbol a row selects on and the name its stem carries.
 const FIXED_BOUNDARY_PROBLEMS = ((problem = :wave, name = "wave"),
     (problem = :sine_gordon, name = "sinegordon"))
 const FIXED_BOUNDARY_STEPS = (0.1, 0.05, 0.025)
 
-"""
-    fixed_boundary_solver_method(solve)
-
-The solver method of a branch's solve: the family's default solver for `:newton`, GeometricSolvers'
-`Newton` with the truncated SVD of `SVDFactorization` and the dogleg trust region of `DogLeg`,
-which the family's `initsolver` cuts at `fixed_boundary_qr_cut`.
-"""
-function fixed_boundary_solver_method(solve::Symbol)
-    solve === :newton && return GeometricSolvers.Newton(;
-        linsolve = GeometricSolvers.SVDFactorization(), globalization = GeometricSolvers.DogLeg())
-    throw(ArgumentError("the fixed-boundary family has no solve `$(solve)`; it takes :newton"))
-end
-
-# One row of the matrix: a problem of the family, a time step and a branch.
-function fixed_boundary_row(held, timestep, branch)
-    return (stem = "$(held.name)-fixed-boundary-$(branch.name)-h$(timestep)",
-        label = "$(held.name), $(branch.name), h = $(timestep)",
-        method = Symbol("fixed_boundary_", replace(branch.name, "-" => "_")),
+# One row of the matrix: a problem of the family and a time step.
+function fixed_boundary_row(held, timestep)
+    return (stem = "$(held.name)-fixed-boundary-h$(timestep)",
+        label = "$(held.name), fixed boundary, h = $(timestep)",
+        method = :fixed_boundary,
         problem = held.problem, problem_label = matrix_problem_label(held.problem), tag = :matrix,
         resolution = (timestep = timestep,),
-        parameters = (form = branch.form, solve = branch.solve, Sx = 8, St = 10,
-            steps = round(Int, 0.2 / timestep), T = :Float64),
-        solver = (solver = fixed_boundary_solver_method(branch.solve),))
+        parameters = (
+            nfeatures = 8, St = 2, steps = round(Int, 0.2 / timestep), T = :Float64))
 end
 
 """
-The fixed-boundary family's rows of the matrix: `Wave` and `SineGordon` at three time steps, on the
-dead branch.
+The fixed-boundary family's rows of the matrix: `Wave` and `SineGordon` at three time steps.
 
-A row's `method` is its branch, its `resolution` its time step, and its `parameters` the bubble's
-form, the solve, the two networks' widths, the `steps` it integrates — the time step's ladder up to
-`t = 0.2`, the final time of every other family's rows of `Wave` and `SineGordon` but the symbolic
-family's, so that the rows of one problem compare errors at one time — and the name of its element
-type. Its `solver` is the solver method of its branch, which the matrix's runner hands to the
-integrator.
+A row's `resolution` is its time step, and its `parameters` the network's number of features and of
+units, the `steps` it integrates — the time step's ladder up to `t = 0.2`, the final time of every
+other family's rows of `Wave` and `SineGordon`, so that the rows of one problem compare errors at
+one time — and the name of its element type. A row names no solver: it runs at the family's
+default solver and options.
 """
-const FIXED_BOUNDARY_MATRIX = vec([fixed_boundary_row(held, timestep, branch)
+const FIXED_BOUNDARY_MATRIX = vec([fixed_boundary_row(held, timestep)
                                    for held in FIXED_BOUNDARY_PROBLEMS,
-timestep in FIXED_BOUNDARY_STEPS, branch in FIXED_BOUNDARY_BRANCHES])
+timestep in FIXED_BOUNDARY_STEPS])
 
 """
-The fixed-boundary family's runs: the two entries of the plateau probe.
-
-`steps` is what an entry integrates, and the extended-precision entry takes one step. `f_reltol` is
-the tolerance an entry names for its solver: the extended-precision entry names `big"1e-8"`, because
-the family measures none at `BigFloat`, and the other names none, so its solver is built at the
-tolerance the family measures at its own element type.
-
-An entry's `solve` is its branch's solve, the symbol a row holds in its `parameters`; a row's
-`solver` is the solver method that solve names.
-
-The two entries share their time step, so the cheapest entry is no answer to which one a driver
-given no stem runs: the family names its `default`, [`FIXED_BOUNDARY_DEFAULT`](@ref), the `Float64`
-entry, and not the `BigFloat` entry, which cannot run (K53 in `KNOWN_ISSUES.md`).
+The fixed-boundary family's run: `Wave` over forty steps of `h = 0.025`, in `Float64`.
 """
-const FIXED_BOUNDARY = (
-    (stem = "wave-fixed-boundary-plateau-extended",
-        label = "wave, plateau, extended precision",
-        problem = :wave, timestep = 0.025, steps = 1, form = :tsr, solve = :newton,
-        Sx = 8, St = 10, T = BigFloat, f_reltol = big"1e-8"),
-    (stem = "wave-fixed-boundary-plateau-h0.025", label = "wave, plateau, h = 0.025",
-        problem = :wave, timestep = 0.025, steps = 40, form = :tsr, solve = :newton,
-        Sx = 12, St = 16, T = Float64, f_reltol = nothing))
-
-"""
-The stem of the plateau entry that `run_family.jl fixed_boundary` runs when it is given no stem.
-"""
-const FIXED_BOUNDARY_DEFAULT = "wave-fixed-boundary-plateau-h0.025"
+const FIXED_BOUNDARY = ((
+    stem = "wave-fixed-boundary-run-h0.025", label = "wave, h = 0.025",
+    problem = :wave, timestep = 0.025, steps = 40, nfeatures = 8, St = 2, T = Float64),)
 
 # The settings of either kind of entry, as one named tuple: a row of the matrix holds them in its
-# `resolution` and its `parameters`, and an entry of the plateau runs at its top level.
+# `resolution` and its `parameters`, and an entry of the run at its top level.
 function fixed_boundary_settings(entry)
     haskey(entry, :resolution) || return entry
     held = entry.parameters
     return (
         problem = entry.problem, timestep = entry.resolution.timestep, steps = held.steps,
-        form = held.form, solve = held.solve, Sx = held.Sx, St = held.St,
-        T = getfield(Base, held.T))
+        nfeatures = held.nfeatures, St = held.St, T = getfield(Base, held.T))
 end
 
 """
@@ -386,8 +340,8 @@ fixed-boundary coupling, and the `Continuation()` guess.
 function fixed_boundary_method(entry)
     settings = fixed_boundary_settings(entry)
     T = settings.T
-    ansatz = FixedBoundaryNetwork(Sx = settings.Sx, St = settings.St,
-        bubble_form = settings.form, xspan = (zero(T), one(T)), ncells = 20, nq = (6, 4))
+    ansatz = FixedBoundaryNetwork(nfeatures = settings.nfeatures, St = settings.St,
+        xspan = (zero(T), one(T)))
     return SpaceTimeGalerkin(ansatz, FixedBoundary(); initial_guess = Continuation())
 end
 
@@ -402,36 +356,18 @@ function fixed_boundary_benchmark(entry)
 end
 
 """
-    fixed_boundary_solver_keywords(entry)
-
-The solver keywords of a fixed-boundary entry: the tolerance the entry names, and nothing else.
-
-An entry that names none is solved at the tolerance the family measures at its element type, which
-the family resolves when the integrator is built; the extended-precision entry names `big"1e-8"`,
-because the family measures no tolerance at `BigFloat`. The entry's driver and the build-only
-testset both build their keywords here, so an entry's `f_reltol` reaches its solver by one path.
-"""
-function fixed_boundary_solver_keywords(entry)
-    entry.f_reltol === nothing && return (;)
-    return (; f_reltol = entry.f_reltol)
-end
-
-"""
     fixed_boundary_run(entry) -> Dict{String, Any}
 
-The registry's `run` for the fixed-boundary family: integrate one entry with the solver its branch
-names and return the archive of its per-step record.
+The registry's `run` for the fixed-boundary family: integrate one entry at the family's default
+solver and options, and return the archive of its per-step record.
 
-The solver is the family's default GeometricSolvers `Newton` on the dead branch. The convergence
-flags are the run's own record and not an assertion: an entry that did not converge is a result of
-the probe.
+The convergence flags are the run's own record and not an assertion: an entry that did not converge
+is a result of the run.
 """
 function fixed_boundary_run(entry)
     problem = fixed_boundary_problem(entry)
     method = fixed_boundary_method(entry)
-    solvermethod = fixed_boundary_solver_method(entry.solve)
-    seconds = @elapsed result = integrate(problem, method; solver = solvermethod,
-        fixed_boundary_solver_keywords(entry)...)
+    seconds = @elapsed result = integrate(problem, method)
     stats = result.stats
     report(entry.label, "$(length(result.traces)) steps, " *
                         "$(count(stats.converged)) converged")
@@ -453,6 +389,5 @@ function fixed_boundary_run(entry)
         "seconds" => seconds)
 end
 
-register_family!(:fixed_boundary, FIXED_BOUNDARY; run = fixed_boundary_run,
-    default = FIXED_BOUNDARY_DEFAULT)
+register_family!(:fixed_boundary, FIXED_BOUNDARY; run = fixed_boundary_run)
 register_family!(:fixed_boundary_matrix, FIXED_BOUNDARY_MATRIX; benchmark = fixed_boundary_benchmark)

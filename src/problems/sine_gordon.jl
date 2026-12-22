@@ -23,13 +23,20 @@ module SineGordon
 export default_parameters, density, problem, periodic_problem, multisymplectic_problem,
        solution_u, solution_v, solution_w, lorentz_factor
 
-using Symbolics
 using MultisymplecticIntegrators
 import MultisymplecticIntegrators: _check_real_finite_params
 
 const DEFAULT_PARAMETERS = (c = 4.0, velocity = 0.25)
 
 default_parameters() = DEFAULT_PARAMETERS
+
+@inline _sg_cos(u) = isfinite(u) ? cos(u) : zero(u) / zero(u)
+@inline _sg_sin(u) = isfinite(u) ? sin(u) : zero(u) / zero(u)
+
+_sg_L(u, v, w, c) = (c * v^2 - w^2) / 2 - (1 - _sg_cos(u))
+_sg_du(u, v, w, c) = -_sg_sin(u)
+_sg_dv(u, v, w, c) = c * v
+_sg_dw(u, v, w, c) = -w
 
 """
     lorentz_factor(params)
@@ -51,12 +58,7 @@ density `½(c v² + w²) + 1 − cos(u)` is zero at the vacua `u = 2πn`, `v = w
 elsewhere.
 """
 function density(; params = default_parameters())
-    u = Symbolics.variable(:u)
-    v = Symbolics.variable(:v)
-    w = Symbolics.variable(:w)
-    c = Symbolics.variable(:c)
-    L = (c * v^2 - w^2) / 2 - (1 - cos(u))
-    return LagrangianDensity(L, u, v, w; params = (c = params.c,))
+    return LagrangianDensity(_sg_L, _sg_du, _sg_dv, _sg_dw, (:c,), (c = params.c,), false)
 end
 
 function solution_u(t, x, params = default_parameters())

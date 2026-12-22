@@ -22,13 +22,44 @@ module Wave
 export default_parameters, density, problem, periodic_problem, multisymplectic_problem,
        solution_u, solution_v, solution_w, initial_data, side_data
 
-using Symbolics
 using MultisymplecticIntegrators
 import MultisymplecticIntegrators: _check_real_finite_params
 
 const DEFAULT_PARAMETERS = (c = 0.5, A1 = 0.8, A2 = 0.0, B1 = 0.8, B2 = 0.0, l = 1.0)
 
 default_parameters() = DEFAULT_PARAMETERS
+
+_wave_L(u, v, w, c) = v^2 / 2 - c^2 * w^2 / 2
+_wave_du(u, v, w, c) = 0
+_wave_dv(u, v, w, c) = v
+_wave_dw(u, v, w, c) = -c^2 * w
+
+struct _WavePotentialL{T}
+    m²::T
+    β::T
+end
+
+function (f::_WavePotentialL)(u, v, w, c)
+    L = v^2 / 2 - c^2 * w^2 / 2
+    iszero(f.m²) || (L -= f.m² * u^2 / 2)
+    iszero(f.β) || (L -= f.β * u^4 / 4)
+    return L
+end
+
+struct _WavePotentialDu{T}
+    m²::T
+    β::T
+end
+
+function (f::_WavePotentialDu)(u, v, w, c)
+    if iszero(f.m²)
+        return -f.β * u^3
+    elseif iszero(f.β)
+        return -f.m² * u
+    else
+        return -f.m² * u - f.β * u^3
+    end
+end
 
 """
     density(; params = default_parameters(), m = 0.0, β = 0.0)
@@ -41,14 +72,14 @@ function density(; params = default_parameters(), m = 0.0, β = 0.0)
     T = float(typeof(params.c))
     mT = convert(T, m)
     βT = convert(T, β)
-    u = Symbolics.variable(:u)
-    v = Symbolics.variable(:v)
-    w = Symbolics.variable(:w)
-    c = Symbolics.variable(:c)
-    L = v^2 / 2 - c^2 * w^2 / 2
-    iszero(mT) || (L -= mT^2 * u^2 / 2)
-    iszero(βT) || (L -= βT * u^4 / 4)
-    return LagrangianDensity(L, u, v, w; params = (c = params.c,))
+    p = (c = params.c,)
+    m² = mT^2
+    if iszero(m²) && iszero(βT)
+        return LagrangianDensity(_wave_L, _wave_du, _wave_dv, _wave_dw, (:c,), p, true)
+    end
+    return LagrangianDensity(
+        _WavePotentialL{T}(m², βT), _WavePotentialDu{T}(m², βT), _wave_dv, _wave_dw,
+        (:c,), p, iszero(βT))
 end
 
 function solution_u(t, x, params = default_parameters())
@@ -188,14 +219,32 @@ function periodic_solutions(D::Integer = 1)
         w = field_exact(periodic_solution_w, D))
 end
 
+function _check_periodic_xspan(
+        ::Type{T}, fn::AbstractString, xsp::NTuple{2, T}, l::T) where {T}
+    (isfinite(l) && l > zero(T)) || throw(ArgumentError(
+        "$fn: parameter :l must be positive for periodic harmonics, got $l"))
+    a, b = xsp
+    (isfinite(a) && isfinite(b) && a < b) || return nothing
+    width = b - a
+    ratio = width / l
+    k = round(ratio)
+    scale = max(abs(a), abs(b), width, l)
+    if !isfinite(ratio) || k < one(T) || !isfinite(k * l) ||
+       abs(width - k * l) > 16 * eps(T) * scale
+        throw(ArgumentError(
+            "$fn: xspan width ($width) must be a positive integer multiple of params.l ($l) for periodic harmonics"))
+    end
+    return nothing
+end
+
 """
     periodic_problem(; T = Float64, D = 1, params = default_parameters(),
                      timespan = (0.0, 3.0), timestep = 0.3,
                      xspan = (0.0, params.l), xstep = 0.01)
 
-A [`LagrangianPDEProblem`](@ref) of the wave equation on `x ∈ [a, a + l]` with `l`-periodic
-standing-wave harmonics `sin(2πx/l)` and `sin(4πx/l)` as its exact solution. Every parameter is
-converted to `T`.
+A [`LagrangianPDEProblem`](@ref) of the wave equation on `x ∈ [a, a + k l]` (`k ∈ ℤ⁺`) with
+`l`-periodic standing-wave harmonics `sin(2πx/l)` and `sin(4πx/l)` as its exact solution. Every
+parameter is converted to `T`.
 """
 function periodic_problem(; T::Type = Float64, D::Integer = 1,
         params = default_parameters(), timespan = (zero(T), T(3)), timestep = T(0.3),
@@ -205,6 +254,7 @@ function periodic_problem(; T::Type = Float64, D::Integer = 1,
     d = density(; params = params)
     tspan = (T(timespan[1]), T(timespan[2]))
     xsp = xspan === nothing ? (zero(T), params.l) : (T(xspan[1]), T(xspan[2]))
+    _check_periodic_xspan(T, "Wave.periodic_problem", xsp, params.l)
     s = periodic_solutions(D)
     ics = (x, p) -> field_initial_data(s, x, p, D, tspan[1])
     bcs = (t, p) -> field_side_data(s, t, p, D, xsp)
@@ -333,7 +383,8 @@ function MultisymplecticIntegrators._density_param_defaults(density::VectorDensi
 end
 
 function MultisymplecticIntegrators._symbolic_lagrangian(
-        density::VectorDensity, D::Integer, u_vars, v_vars, w_vars, psyms)
+        density::VectorDensity, D::Integer, u_vars, v_vars, w_vars, psyms,
+        p_names::Tuple = Tuple(keys(density.density.params)))
     D == density.D || throw(ArgumentError(
         "covariant Legendre transform: VectorDensity has D = $(density.D), got D = $D"))
     L = sum(i -> density.density.L(u_vars[i], v_vars[i], w_vars[i], psyms...), 1:D)
@@ -342,6 +393,13 @@ function MultisymplecticIntegrators._symbolic_lagrangian(
         L = L - density.β * r²^2 / 4
     end
     return L
+end
+
+function MultisymplecticIntegrators._lagrangian_momenta(
+        density::VectorDensity{DT, BT, D}, u, v, w, params, ::Val{D}) where {DT, BT, D}
+    p = ntuple(d -> derivative_v(density.density, u[d], v[d], w[d], params), Val(D))
+    πv = ntuple(d -> derivative_w(density.density, u[d], v[d], w[d], params), Val(D))
+    return p, πv
 end
 
 function (density::VectorDensity{DT, BT, D})(u, v, w, params) where {DT, BT, D}
@@ -506,6 +564,8 @@ function multisymplectic_problem(; T::Type = Float64, bc::Symbol = :dirichlet,
     βT = _check_real_finite_scalar(T, "VectorWave.multisymplectic_problem", "β", β)
     tspan = (T(timespan[1]), T(timespan[2]))
     xsp = xspan === nothing ? (zero(T), params.l) : (T(xspan[1]), T(xspan[2]))
+    bc === :periodic &&
+        Wave._check_periodic_xspan(T, "VectorWave.multisymplectic_problem", xsp, params.l)
     sol_u_fn = bc === :periodic ? Wave.periodic_solution_u : Wave.solution_u
     sol_v_fn = bc === :periodic ? Wave.periodic_solution_v : Wave.solution_v
     sol_w_fn = bc === :periodic ? Wave.periodic_solution_w : Wave.solution_w

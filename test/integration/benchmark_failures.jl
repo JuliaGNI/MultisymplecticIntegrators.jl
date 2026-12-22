@@ -114,43 +114,31 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
         @test occursin("code", ghosted["message"])
         @test ghosted["steps"] == 0
         @test load(joinpath(selection_dir, "wave-box-h0.1.jld2"))["status"] == :ok
-        # The child's own exit code reaches the archive. A row whose benchmark ends its process
-        # cannot be registered in the tree's own registry, so the driver reads the row from a copy
-        # of the scripts, and its child ends on code 3 — which no guess of the parent's makes.
-        copy = mktempdir()
-        cp(joinpath(@__DIR__, "..", "..", "scripts"), joinpath(copy, "scripts"))
-        mkpath(joinpath(copy, "test"))
-        cp(joinpath(@__DIR__, "..", "helpers"), joinpath(copy, "test", "helpers"))
-        write(joinpath(copy, "scripts", "zz_exiting_model.jl"), """
-            const EXITING = ((stem = "exits-three", label = "exits", method = :exiting,
-                problem = :wave, problem_label = "Wave", tag = :matrix,
-                resolution = (timestep = $(T(1) / 20),), parameters = (k = 1,)),)
-            register_family!(:exiting, EXITING; benchmark = entry -> exit(3))
-            """)
-        Base.include(ExitingRow, joinpath(copy, "scripts", "run_benchmark.jl"))
-        copied_runs = joinpath(copy, "runs")
-        mkpath(copied_runs)
-        @test Base.invokelatest(ExitingRow.main, [
-            "--runs-dir", copied_runs, "exits-three"]) == 0
-        exited = load(joinpath(copied_runs, "exits-three.jld2"))
+        # `child_command` disables inherited coverage instrumentation after `Base.julia_cmd()`.
+        cov_flags = filter(
+            startswith("--code-coverage="), child_command("wave-box-h0.1").exec)
+        @test !isempty(cov_flags) && last(cov_flags) == "--code-coverage=none"
+        # The child's own exit code reaches the archive: pass a stub `command` so the child
+        # exits with code 3 directly without cold-loading the package stack.
+        exiting = row("exits-three", :exiting, :wave, :matrix, (timestep = T(1) / 20,))
+        register_family!(:exiting, (exiting,); benchmark = identity)
+        failure_runs = mktempdir()
+        exit_cmd = _ -> `$(Base.julia_cmd()) --startup-file=no --code-coverage=none -e "exit(3)"`
+        @test main(["--runs-dir", failure_runs, "exits-three"]; command = exit_cmd) == 0
+        exited = load(joinpath(failure_runs, "exits-three.jld2"))
         @test exited["status"] == :failed
         @test occursin("code 3", exited["message"])
         @test exited["steps"] == 0
         # A child the operating system kills is archived as a signal rather than as a code, and the
         # driver still returns 0. Windows has no signal to raise, so the arm is Unix's.
         if !Sys.iswindows()
-            write(
-                joinpath(copy, "scripts", "zz_signalled_model.jl"), """
-              const SIGNALLED = ((stem = "killed-nine", label = "killed", method = :signalled,
-                  problem = :wave, problem_label = "Wave", tag = :matrix,
-                  resolution = (timestep = $(T(1) / 20),), parameters = (k = 1,)),)
-              register_family!(:signalled, SIGNALLED;
-                  benchmark = entry -> ccall(:raise, Cint, (Cint,), 9))
-              """)
-            Base.include(SignalledRow, joinpath(copy, "scripts", "run_benchmark.jl"))
-            @test Base.invokelatest(SignalledRow.main, [
-                "--runs-dir", copied_runs, "killed-nine"]) == 0
-            killed = load(joinpath(copied_runs, "killed-nine.jld2"))
+            signalled = row("killed-nine", :signalled, :wave, :matrix,
+                (timestep = T(1) / 20,))
+            register_family!(:signalled, (signalled,); benchmark = identity)
+            signal_cmd = _ -> `$(Base.julia_cmd()) --startup-file=no --code-coverage=none -e "ccall(:raise, Cint, (Cint,), 9)"`
+            @test main(["--runs-dir", failure_runs, "killed-nine"];
+                command = signal_cmd) == 0
+            killed = load(joinpath(failure_runs, "killed-nine.jld2"))
             @test killed["status"] == :failed
             @test occursin("killed by signal 9", killed["message"])
             @test killed["steps"] == 0
@@ -167,7 +155,7 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
             mkpath(runs_dir)
             jldsave(joinpath(runs_dir, "undrawable.jld2"); kind = "phase-portrait")
             script = joinpath(@__DIR__, "..", "..", "scripts", "figures.jl")
-            command = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $(script) --runs-dir $(runs_dir) --results-dir $(joinpath(directory, "results"))`
+            command = `$(Base.julia_cmd()) --startup-file=no --code-coverage=none --project=$(Base.active_project()) $(script) --runs-dir $(runs_dir) --results-dir $(joinpath(directory, "results"))`
             out = IOBuffer()
             err = IOBuffer()
             process = run(pipeline(ignorestatus(command); stdout = out, stderr = err))
@@ -187,20 +175,17 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
     @testset "the driver writes the backtrace of a child it cannot start" begin
         directory = mktempdir()
         try
-            Base.include(UnstartableRow,
-                joinpath(@__DIR__, "..", "..", "scripts", "run_benchmark.jl"))
             nowhere = joinpath(directory, "no-such-julia")
-            Core.eval(UnstartableRow, :(child_command(stem) = Cmd([$nowhere, stem])))
-            UnstartableRow.RUNS_DIR[] = joinpath(directory, "runs")
-            mkpath(UnstartableRow.RUNS_DIR[])
+            RUNS_DIR[] = joinpath(directory, "runs")
+            mkpath(RUNS_DIR[])
             entry = row("unstartable-row", :box, :wave, :matrix, (timestep = 1 / 20,))
             out = joinpath(directory, "stdout.txt")
             err = joinpath(directory, "stderr.txt")
             archived = open(out, "w") do stdout_io
                 open(err, "w") do stderr_io
                     redirect_stdio(; stdout = stdout_io, stderr = stderr_io) do
-                        Base.invokelatest(UnstartableRow.run_row,
-                            (family = :box, entry = entry, benchmark = identity))
+                        run_row((family = :box, entry = entry, benchmark = identity);
+                            command = stem -> Cmd([nowhere, stem]))
                     end
                 end
             end
@@ -212,7 +197,7 @@ include(joinpath(@__DIR__, "..", "helpers", "benchmark_setup.jl"))
             @test occursin(r"Stacktrace:.*run_benchmark\.jl:\d+"s, errors)
             # The trace is the one of the spawn that threw, not one taken where the catch prints.
             @test occursin(r"Stacktrace:.*process\.jl:\d+"s, errors)
-            on_disk = load(joinpath(UnstartableRow.RUNS_DIR[], "unstartable-row.jld2"))
+            on_disk = load(joinpath(RUNS_DIR[], "unstartable-row.jld2"))
             @test on_disk["status"] == :failed
             @test occursin("code 1", on_disk["message"])
         finally
