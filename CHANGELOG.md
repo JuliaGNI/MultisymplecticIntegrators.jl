@@ -1746,7 +1746,7 @@ keeping.
     `test/helpers/step_allocations.jl` to use it while keeping `later_step_allocations` over steps
     `2:end` (aggregated by `minimum` in `test/core/roundoff.jl` and
     `test/couplings/fixed_boundary.jl`).
-  - Converted all single-reading, local `min`, and bare `@allocated` assertions across the 28
+  - Converted all single-reading, local `min`, and bare `@allocated` assertions across 27
     allocation-testing files under `test/` to `min_allocated`, leaving zero bare `@allocated`
     inside `@test` and keeping all `Base.JLOptions().check_bounds` guards intact.
 
