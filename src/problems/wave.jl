@@ -19,10 +19,11 @@ problem = Wave.problem(timespan = (0.0, 3.0), timestep = 0.3, xstep = 0.01)
 """
 module Wave
 
-export default_parameters, density, problem, solution_u, solution_v, solution_w,
-       initial_data, side_data
+export default_parameters, density, problem, periodic_problem, multisymplectic_problem,
+       solution_u, solution_v, solution_w, initial_data, side_data
 
 using MultisymplecticIntegrators
+import MultisymplecticIntegrators: _check_real_finite_params
 
 const DEFAULT_PARAMETERS = (c = 0.5, A1 = 0.8, A2 = 0.0, B1 = 0.8, B2 = 0.0, l = 1.0)
 
@@ -175,6 +176,125 @@ function problem(; T::Type = Float64, D::Integer = 1, params = default_parameter
         params = params)
 end
 
+@inline function _periodic_solution_type(t, x, params)
+    T = float(promote_type(typeof(t), typeof(x)))
+    return promote_type(T, float(typeof(params.c)), float(typeof(params.l)),
+        float(typeof(params.A1)), float(typeof(params.A2)),
+        float(typeof(params.B1)), float(typeof(params.B2)))
+end
+
+function periodic_solution_u(t, x, params = default_parameters())
+    T = _periodic_solution_type(t, x, params)
+    p = convert_parameters(T, params)
+    ω₁ = 2 * T(π) * p.c / p.l
+    return (p.A1 * cos(ω₁ * t) + p.B1 * sin(ω₁ * t + T(π) / 6)) * sin(2 * T(π) * x / p.l) +
+           (p.A2 * cos(2 * ω₁ * t) + p.B2 * sin(2 * ω₁ * t + T(π) / 6)) *
+           sin(4 * T(π) * x / p.l)
+end
+
+function periodic_solution_v(t, x, params = default_parameters())
+    T = _periodic_solution_type(t, x, params)
+    p = convert_parameters(T, params)
+    ω₁ = 2 * T(π) * p.c / p.l
+    return (-p.A1 * ω₁ * sin(ω₁ * t) + p.B1 * ω₁ * cos(ω₁ * t + T(π) / 6)) *
+           sin(2 * T(π) * x / p.l) +
+           (-2 * p.A2 * ω₁ * sin(2 * ω₁ * t) + 2 * p.B2 * ω₁ * cos(2 * ω₁ * t + T(π) / 6)) *
+           sin(4 * T(π) * x / p.l)
+end
+
+function periodic_solution_w(t, x, params = default_parameters())
+    T = _periodic_solution_type(t, x, params)
+    p = convert_parameters(T, params)
+    ω₁ = 2 * T(π) * p.c / p.l
+    k₁ = 2 * T(π) / p.l
+    return (p.A1 * cos(ω₁ * t) + p.B1 * sin(ω₁ * t + T(π) / 6)) * k₁ *
+           cos(2 * T(π) * x / p.l) +
+           (p.A2 * cos(2 * ω₁ * t) + p.B2 * sin(2 * ω₁ * t + T(π) / 6)) * 2 * k₁ *
+           cos(4 * T(π) * x / p.l)
+end
+
+function periodic_solutions(D::Integer = 1)
+    return (u = field_exact(periodic_solution_u, D),
+        v = field_exact(periodic_solution_v, D),
+        w = field_exact(periodic_solution_w, D))
+end
+
+function _check_periodic_xspan(
+        ::Type{T}, fn::AbstractString, xsp::NTuple{2, T}, l::T) where {T}
+    (isfinite(l) && l > zero(T)) || throw(ArgumentError(
+        "$fn: parameter :l must be positive for periodic harmonics, got $l"))
+    a, b = xsp
+    (isfinite(a) && isfinite(b) && a < b) || return nothing
+    width = b - a
+    ratio = width / l
+    k = round(ratio)
+    scale = max(abs(a), abs(b), width, l)
+    if !isfinite(ratio) || k < one(T) || !isfinite(k * l) ||
+       abs(width - k * l) > 16 * eps(T) * scale
+        throw(ArgumentError(
+            "$fn: xspan width ($width) must be a positive integer multiple of params.l ($l) for periodic harmonics"))
+    end
+    return nothing
+end
+
+"""
+    periodic_problem(; T = Float64, D = 1, params = default_parameters(),
+                     timespan = (0.0, 3.0), timestep = 0.3,
+                     xspan = (0.0, params.l), xstep = 0.01)
+
+A [`LagrangianPDEProblem`](@ref) of the wave equation on `x ∈ [a, a + k l]` (`k ∈ ℤ⁺`) with
+`l`-periodic standing-wave harmonics `sin(2πx/l)` and `sin(4πx/l)` as its exact solution. Every
+parameter is converted to `T`.
+"""
+function periodic_problem(; T::Type = Float64, D::Integer = 1,
+        params = default_parameters(), timespan = (zero(T), T(3)), timestep = T(0.3),
+        xspan = nothing, xstep = T(0.01))
+    _check_real_finite_params(T, "Wave.periodic_problem", params)
+    params = map(T, params)
+    d = density(; params = params)
+    tspan = (T(timespan[1]), T(timespan[2]))
+    xsp = xspan === nothing ? (zero(T), params.l) : (T(xspan[1]), T(xspan[2]))
+    _check_periodic_xspan(T, "Wave.periodic_problem", xsp, params.l)
+    s = periodic_solutions(D)
+    ics = (x, p) -> field_initial_data(s, x, p, D, tspan[1])
+    bcs = (t, p) -> field_side_data(s, t, p, D, xsp)
+    return LagrangianPDEProblem(d;
+        D = D,
+        ics_function = ics,
+        bcs_function = bcs,
+        solutions = s,
+        timespan = tspan,
+        timestep = T(timestep),
+        xspan = xsp,
+        xstep = T(xstep),
+        params = params)
+end
+
+"""
+    multisymplectic_problem(; T = Float64, D = 1, bc = :periodic,
+                            params = default_parameters(), timespan = (0.0, 3.0),
+                            timestep = 0.3, xspan = (0.0, params.l), xstep = 0.01)
+
+A first-order [`MultisymplecticPDEProblem`](@ref) of the wave equation obtained via
+[`covariant_legendre_transform`](@ref), with periodic (`bc = :periodic`) or Dirichlet
+(`bc = :dirichlet`) boundary conditions and exact solution in `z = (u, p, π)`.
+"""
+function multisymplectic_problem(; T::Type = Float64, D::Integer = 1,
+        bc::Symbol = :periodic, params = default_parameters(),
+        timespan = (zero(T), T(3)), timestep = T(0.3),
+        xspan = nothing, xstep = T(0.01))
+    (bc === :periodic || bc === :dirichlet) || throw(ArgumentError(
+        "Wave.multisymplectic_problem: bc must be :periodic or :dirichlet, got $bc"))
+    _check_real_finite_params(T, "Wave.multisymplectic_problem", params)
+    xsp = xspan === nothing ? (zero(T), T(params.l)) : xspan
+    lag = bc === :periodic ?
+          periodic_problem(; T = T, D = D, params = params, timespan = timespan,
+        timestep = timestep, xspan = xsp, xstep = xstep) :
+          problem(; T = T, D = D, params = params, timespan = timespan,
+        timestep = timestep, xspan = xsp, xstep = xstep)
+    return MultisymplecticIntegrators.multisymplectic_problem(lag; bc = bc)
+end
+
 end
 
 """
@@ -201,10 +321,11 @@ problem = VectorWave.problem(timespan = (0.0, 1.0), timestep = 0.1, xstep = 0.05
 module VectorWave
 
 export default_parameters, component_parameters, density, vector_density, problem,
-       angular_momentum
+       multisymplectic_problem, angular_momentum
 
 using MultisymplecticIntegrators
-import MultisymplecticIntegrators: derivatives
+import MultisymplecticIntegrators: derivatives, _check_real_finite_params,
+                                   _check_real_finite_scalar
 import ..Wave
 
 const DEFAULT_PARAMETERS = (
@@ -253,6 +374,32 @@ VectorDensity(density; D::Integer = 2, β = 0.0) = VectorDensity(density, Int(D)
 function MultisymplecticIntegrators.is_linear_density(density::VectorDensity)
     iszero(density.β) &&
         MultisymplecticIntegrators.is_linear_density(density.density)
+end
+
+MultisymplecticIntegrators._default_density_dim(density::VectorDensity) = density.D
+
+function MultisymplecticIntegrators._density_param_defaults(density::VectorDensity)
+    return density.density.params
+end
+
+function MultisymplecticIntegrators._symbolic_lagrangian(
+        density::VectorDensity, D::Integer, u_vars, v_vars, w_vars, psyms,
+        p_names::Tuple = Tuple(keys(density.density.params)))
+    D == density.D || throw(ArgumentError(
+        "covariant Legendre transform: VectorDensity has D = $(density.D), got D = $D"))
+    L = sum(i -> density.density.L(u_vars[i], v_vars[i], w_vars[i], psyms...), 1:D)
+    if !iszero(density.β)
+        r² = sum(ui -> ui^2, u_vars)
+        L = L - density.β * r²^2 / 4
+    end
+    return L
+end
+
+function MultisymplecticIntegrators._lagrangian_momenta(
+        density::VectorDensity{DT, BT, D}, u, v, w, params, ::Val{D}) where {DT, BT, D}
+    p = ntuple(d -> derivative_v(density.density, u[d], v[d], w[d], params), Val(D))
+    πv = ntuple(d -> derivative_w(density.density, u[d], v[d], w[d], params), Val(D))
+    return p, πv
 end
 
 function (density::VectorDensity{DT, BT, D})(u, v, w, params) where {DT, BT, D}
@@ -329,6 +476,26 @@ function angular_momentum(u₁, u₂, v₁, v₂, x::AbstractVector)
     return s
 end
 
+# Component-major exact helper evaluating a scalar wave solution function per component.
+function _vector_exact(f, ncomp::Int)
+    return function (t, x, p)
+        if x isa AbstractVector
+            return vec([f(t, xi, component_parameters(p, i)) for xi in x, i in 1:ncomp])
+        end
+        return [f(t, x, component_parameters(p, i)) for i in 1:ncomp]
+    end
+end
+
+function _vector_side_data(fu, fv, fw, t, xa, xb, p, D::Int)
+    lu = [fu(t, xa, component_parameters(p, i)) for i in 1:D]
+    lv = [fv(t, xa, component_parameters(p, i)) for i in 1:D]
+    lw = [fw(t, xa, component_parameters(p, i)) for i in 1:D]
+    ru = [fu(t, xb, component_parameters(p, i)) for i in 1:D]
+    rv = [fv(t, xb, component_parameters(p, i)) for i in 1:D]
+    rw = [fw(t, xb, component_parameters(p, i)) for i in 1:D]
+    return (left = (u = lu, v = lv, w = lw), right = (u = ru, v = rv, w = rw))
+end
+
 """
     problem(; T = Float64, params = default_parameters(), timespan = (0.0, 3.0),
             timestep = 0.3, xspan = (0.0, 1.0), xstep = 0.01)
@@ -350,28 +517,12 @@ function problem(; T::Type = Float64, params = default_parameters(),
     params = map(value -> T.(value), params)
     tspan = (T(timespan[1]), T(timespan[2]))
     xsp = (T(xspan[1]), T(xspan[2]))
-    # Component-major exact helper evaluating `Wave.solution_*` directly per component.
-    function _vector_exact(f, ncomp::Int)
-        return function (t, x, p)
-            if x isa AbstractVector
-                return vec([f(t, xi, component_parameters(p, i)) for xi in x, i in 1:ncomp])
-            end
-            return [f(t, x, component_parameters(p, i)) for i in 1:ncomp]
-        end
-    end
     val_D = Val(D)
     xa, xb = xsp
     ics = (x, p) -> map(hcat,
         ntuple(i -> Wave.initial_data(x, component_parameters(p, i), 1, tspan[1]), val_D)...)
-    bcs = function (t, p)
-        lu = [Wave.solution_u(t, xa, component_parameters(p, i)) for i in 1:D]
-        lv = [Wave.solution_v(t, xa, component_parameters(p, i)) for i in 1:D]
-        lw = [Wave.solution_w(t, xa, component_parameters(p, i)) for i in 1:D]
-        ru = [Wave.solution_u(t, xb, component_parameters(p, i)) for i in 1:D]
-        rv = [Wave.solution_v(t, xb, component_parameters(p, i)) for i in 1:D]
-        rw = [Wave.solution_w(t, xb, component_parameters(p, i)) for i in 1:D]
-        return (left = (u = lu, v = lv, w = lw), right = (u = ru, v = rv, w = rw))
-    end
+    bcs = (t, p) -> _vector_side_data(
+        Wave.solution_u, Wave.solution_v, Wave.solution_w, t, xa, xb, p, D)
     s = (u = _vector_exact(Wave.solution_u, D),
         v = _vector_exact(Wave.solution_v, D),
         w = _vector_exact(Wave.solution_w, D))
@@ -385,6 +536,58 @@ function problem(; T::Type = Float64, params = default_parameters(),
         xspan = xsp,
         xstep = T(xstep),
         params = params)
+end
+
+"""
+    multisymplectic_problem(; T = Float64, bc = :dirichlet, params = default_parameters(),
+                            m = zero(T), β = zero(T), timespan = (0.0, 3.0),
+                            timestep = 0.3, xspan = (0.0, params.l), xstep = 0.01)
+
+A first-order [`MultisymplecticPDEProblem`](@ref) of the `D`-component vector wave equation with
+optional mass `m` and quartic coupling `β` (`D = length(params.A1)`). Sets `solutions = nothing`
+whenever `!iszero(m) || !iszero(β)` because the standing-wave exact solution holds only for the
+uncoupled massless case.
+"""
+function multisymplectic_problem(; T::Type = Float64, bc::Symbol = :dirichlet,
+        params = default_parameters(), m = zero(T), β = zero(T),
+        timespan = (zero(T), T(3)), timestep = T(0.3),
+        xspan = nothing, xstep = T(0.01))
+    (bc === :periodic || bc === :dirichlet) || throw(ArgumentError(
+        "VectorWave.multisymplectic_problem: bc must be :periodic or :dirichlet, got $bc"))
+    D = length(params.A1)
+    D ≥ 1 || throw(ArgumentError("VectorWave.multisymplectic_problem: need D ≥ 1"))
+    all(name -> length(getfield(params, name)) == D, (:A2, :B1, :B2)) ||
+        throw(ArgumentError("A1, A2, B1 and B2 must hold one amplitude per component"))
+    _check_real_finite_params(T, "VectorWave.multisymplectic_problem", params)
+    params = map(value -> T.(value), params)
+    mT = _check_real_finite_scalar(T, "VectorWave.multisymplectic_problem", "m", m)
+    βT = _check_real_finite_scalar(T, "VectorWave.multisymplectic_problem", "β", β)
+    tspan = (T(timespan[1]), T(timespan[2]))
+    xsp = xspan === nothing ? (zero(T), params.l) : (T(xspan[1]), T(xspan[2]))
+    bc === :periodic &&
+        Wave._check_periodic_xspan(T, "VectorWave.multisymplectic_problem", xsp, params.l)
+    sol_u_fn = bc === :periodic ? Wave.periodic_solution_u : Wave.solution_u
+    sol_v_fn = bc === :periodic ? Wave.periodic_solution_v : Wave.solution_v
+    sol_w_fn = bc === :periodic ? Wave.periodic_solution_w : Wave.solution_w
+    s_raw = (u = _vector_exact(sol_u_fn, D),
+        v = _vector_exact(sol_v_fn, D),
+        w = _vector_exact(sol_w_fn, D))
+    ics = (x, p) -> field_initial_data(s_raw, x, p, D, tspan[1])
+    xa, xb = xsp
+    bcs = (t, p) -> _vector_side_data(sol_u_fn, sol_v_fn, sol_w_fn, t, xa, xb, p, D)
+    dens = vector_density(; params = (c = params.c,), D = D, m = mT, β = βT)
+    sol_out = (iszero(mT) && iszero(βT)) ? s_raw : nothing
+    lag = LagrangianPDEProblem(dens;
+        D = D,
+        ics_function = ics,
+        bcs_function = bcs,
+        solutions = sol_out,
+        timespan = tspan,
+        timestep = T(timestep),
+        xspan = xsp,
+        xstep = T(xstep),
+        params = params)
+    return MultisymplecticIntegrators.multisymplectic_problem(lag; bc = bc)
 end
 
 end

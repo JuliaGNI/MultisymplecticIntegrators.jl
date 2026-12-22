@@ -536,6 +536,34 @@ keeping.
 
 ### New Features
 
+- **First-order multisymplectic PDE problem layer (`MultisymplecticEquation`,
+  `MultisymplecticHamiltonian`, `MultisymplecticPDEProblem`), covariant Legendre-transform
+  converter, periodic/Dirichlet example constructors, and local conservation-law diagnostics.**
+  `MultisymplecticHamiltonian(S_expr, z_vars; params = NamedTuple())` compiles `S(z)` and `∇S(z)`
+  once via vector-argument `Symbolics.build_function` with static parameter lookup,
+  `is_linear_hamiltonian`, element-type preservation across `Float32`, `Float64`, `BigFloat`, and
+  `ForwardDiff.Dual` (including integer-literal outputs), and zero-allocation `gradient_S!` with
+  length, 1-based-indexing, aliasing, type, and silent-narrowing guards.
+  `MultisymplecticPDEProblem` subtypes `GeometricProblem{MultisymplecticEquation{PT}, T, T}`,
+  copies and validates skew-symmetric `(K, L)`, grid, boundary, initial-data, and forcing
+  contracts, implements `periodicity` and `initialstate` for `GeometricSolution`, and adds
+  `state_dim`, `spatial_bc`, `is_periodic`, `structure_matrices`, `hamiltonian`, and generic
+  power-of-two-scaled `image_basis`. `covariant_legendre_transform` and
+  `multisymplectic_problem(::LagrangianPDEProblem; bc = :dirichlet)` convert regular
+  `LagrangianDensity` and `VectorWave.VectorDensity` problems (`D ≥ 1`) into canonical
+  `z = (u, p, π)` form and refuse symbolically or numerically singular or non-affine densities
+  with `ArgumentError` naming `"Legendre transform"`. `Wave`, `SineGordon`, `VectorWave`, and
+  `PeriodicVectorWave` gain `periodic_problem` (for `Wave` and `SineGordon`) and
+  `multisymplectic_problem` constructors. `src/diagnostics.jl` adds `multisymplectic_two_forms`,
+  `multisymplectic_energy_density`, `multisymplectic_energy_flux`,
+  `multisymplectic_momentum_density`, `multisymplectic_momentum_flux`, and
+  `local_conservation_residuals`, verified across `Float64`, `Float32`, and `BigFloat` in
+  `test/problems/multisymplectic_problem.jl` and `scripts/verify_multisymplectic_laws.jl`.
+  `docs/src/problems.md` (retitled *Example problems and figures*) includes
+  `src/problems/multisymplectic_problem.jl`, and `src/diagnostics.jl` moves to a dedicated
+  `docs/src/diagnostics.md` page wired into `docs/make.jl` so generated pages stay under
+  Documenter's `200.0 KiB` size threshold. `KNOWN_ISSUES.md` records pre-existing K207–K209.
+
 - **`TangentBubbleMethod`, the slab of a nested symbolic chain with a tangent-space Legendre
   bubble.** `TangentBubbleMethod(ansatz::NestedSymbolicAnsatz, θ⁰; μ = 0, anchor = :kinetic,
   gauge_check = true)` steps the chain between two parameter sets: the field of a step is the
