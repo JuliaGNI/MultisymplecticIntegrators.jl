@@ -390,6 +390,7 @@ include("../helpers/low_bump_on_tail_reference.jl")
         for d in stored.refinement
             @test keys(d) == (:coarse, :fine)
             @test all(p -> keys(p) == (:trace, :deviation, :peak), d)
+            @test d.fine.trace <= d.coarse.trace
             @test d.fine.trace < 1e-2
             @test d.fine.deviation < 1e-2
             @test abs(d.fine.peak) < 1e-2
@@ -424,10 +425,6 @@ include("../helpers/low_bump_on_tail_reference.jl")
         (:bump_on_tail, LOW_BUMP_ON_TAIL_REFERENCE, (-6.5e-4, 0.0)))
         case = LOW_REFERENCE_CASES[name]
         ref = stored.electric_energy
-        for d in stored.refinement
-            @test d.fine.trace <= d.coarse.trace
-        end
-
         xs, vs = (0.0, 2π / case.k), (-case.vmax, case.vmax)
         prob = LowVlasovProblem(;
             initial_distribution = (x, v, ::Any) -> case.f0(x, v, case.amplitude),
