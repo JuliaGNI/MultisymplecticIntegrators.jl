@@ -11,6 +11,7 @@ using LinearAlgebra.LAPACK: gbtrf!, gbtrs!
 using SimpleSplines
 import GeometricSolvers
 import DiffRules: diffrule, diffrules
+import Base: mightalias
 import ForwardDiff: Chunk, Dual, GradientConfig, HessianConfig, JacobianConfig, Tag,
                     gradient, gradient!, hessian!, jacobian, jacobian!,
                     partials as dual_partials,
@@ -62,6 +63,13 @@ export LagrangianDensity, derivative_u, derivative_v, derivative_w, derivatives,
 include("problems/lagrangian_problem.jl")
 export LagrangianEquation, LagrangianPDEProblem, xspan, xstep, xgrid, components,
        field_initial_data, field_side_data, field_exact, convert_parameters
+
+include("problems/multisymplectic_problem.jl")
+export MultisymplecticEquation, MultisymplecticHamiltonian,
+       gradient_S, gradient_S!, is_linear_hamiltonian,
+       MultisymplecticPDEProblem, state_dim, spatial_bc, is_periodic,
+       structure_matrices, hamiltonian, image_basis,
+       covariant_legendre_transform, multisymplectic_problem
 
 include("problems/wave.jl")
 export Wave, VectorWave
@@ -229,6 +237,9 @@ export TangentBubbleMethod
 include("diagnostics.jl")
 export energy_density, energy_error, solution_error, solution_data, noether_charge,
        benchmark_panels, multisymplectic_residual,
+       multisymplectic_two_forms, multisymplectic_energy_density,
+       multisymplectic_energy_flux, multisymplectic_momentum_density,
+       multisymplectic_momentum_flux, local_conservation_residuals,
        symplecticity_defect, legendre_nondegeneracy, saddle_inf_sup,
        normal_manifold_residual, caustic_margin, gauge_nullity_audit,
        pareto_frontier_summary

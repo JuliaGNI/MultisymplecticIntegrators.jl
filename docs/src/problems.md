@@ -2,12 +2,13 @@
 CurrentModule = MultisymplecticIntegrators
 ```
 
-# Example problems and diagnostics
+# Example problems and figures
 
-The problem layer: the Lagrangian density, the problem type and the data a slab of a problem hands
-out, and the diagnostics: the energy, the error and the charge of a run, the checks of its
-structure, and the panels and the Pareto summary of a benchmark. Then the eight example problems,
-each of which lives in its own submodule, and the figures of a run.
+The problem layer: the Lagrangian density, the Lagrangian and first-order multisymplectic problem
+types, and the data a slab of a problem hands out. Then the eight example problems, each of which
+lives in its own submodule, and the figures of a run (`MultisymplecticIntegrators.Diagnostics`).
+The scalar and local conservation-law diagnostics of `src/diagnostics.jl` live on
+[Diagnostics](diagnostics.md).
 
 ```@autodocs
 Modules = [MultisymplecticIntegrators]
@@ -15,9 +16,9 @@ Pages = [
     "src/problems/fibred_problem.jl",
     "src/problems/lagrangian_density.jl",
     "src/problems/lagrangian_problem.jl",
+    "src/problems/multisymplectic_problem.jl",
     "src/problems/low_vlasov_problem.jl",
-    "src/problems/vlasov_maxwell_1d2v.jl",
-    "src/diagnostics.jl"
+    "src/problems/vlasov_maxwell_1d2v.jl"
 ]
 ```
 

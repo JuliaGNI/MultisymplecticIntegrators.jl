@@ -5,6 +5,7 @@ const TESTS = [
     "core" => [
         "Lagrangian density" => "problems/lagrangian_density.jl",
         "Lagrangian problem" => "problems/lagrangian_problem.jl",
+        "Multisymplectic problem" => "problems/multisymplectic_problem.jl",
         "Linear transport" => "problems/linear_transport.jl",
         "Sine-Gordon" => "problems/sine_gordon.jl",
         "Linear layer" => "problems/linear_layer.jl",
