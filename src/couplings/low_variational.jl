@@ -930,7 +930,8 @@ gauss_residual, positions, velocities, weights, phi_coeffs, max_iterations, conv
 - `total_energy`: `kinetic_energy .+ electric_energy` at each recorded step.
 - `momentum`: total characteristic momentum `∑ w_p V_p` at each recorded step.
 - `gauss_residual`: maximum discrete Gauss law residual `‖K_x ϕ - (b_1 - ρ)‖_∞` at each recorded
-  step.
+  step. The `ϕ` of each step is the solution of this linear system, so the residual measures the
+  field solve and not the evolution.
 - `positions`, `velocities`, `weights`: final characteristic positions (wrapped into `xspan`),
   velocities, and non-negative normalised Liouville weights.
 - `phi_coeffs`: final periodic B-spline coefficients of the zero-mean base potential `ϕ`.

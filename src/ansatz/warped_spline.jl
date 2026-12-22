@@ -44,6 +44,13 @@ any field of a density linear in the velocity such as `LinearTransport`'s, is a 
 truncated SVD's minimum-norm step chooses it, and the field stays determined. The restriction needs
 `ε_α > 0` for the warp to be a state of its own; on `LinearLayer` a run at `ε_α = 0` can diverge.
 
+Under [`CoefficientRestriction`](@ref) a positive `eps_alpha` can hold the shift fixed on
+`LinearTransport`, where the exact shift is `c t`. In `Float64` with `ψ = 0` it does so at `1e-6`
+and above; at `1e-8` the solver moves the shift. The momenta and the symplectic form of a step of
+`CoefficientRestriction` with `eps_alpha > 0` are those of the regularised action `S` above, with
+its inertia term. Under [`TangentAdjoint`](@ref) the shift moves with the flow, and `eps_alpha`
+enters the recorded mesh energy only.
+
 `degree`, `ncells`, `xspan`, `xmesh` and `n` are those of [`CoMovingSplineAnsatz`](@ref), whose
 guards apply, and in addition the length `b - a` must be finite. `Periodic()` takes `nwarp ≥ 0` and
 `ncells[2] ≥ 4`; `Dirichlet()` takes `nwarp ≥ 1` and `ncells[2] ≥ 1`. `nwarp` is an integer other
