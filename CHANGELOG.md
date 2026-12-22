@@ -536,6 +536,12 @@ keeping.
 
 ### New Features
 
+- **The trace of a `CoMovingSplineAnsatz` run holds its physical points `x`.** The entries of
+  `traces` that `integrate` returns, and `top_trace`, are `(u, v, w, x)` in place of `(u, v, w)`,
+  with `x_r = ξ_r + s_top` wrapped into the period: the point where the values at the reference node
+  `ξ_r` lie. The shift `s_top` was not recorded, so a trace could not be compared with a solution in
+  physical space. `u`, `v`, `w` and `energy_error` are unchanged.
+
 - **First-order multisymplectic PDE problem layer (`MultisymplecticEquation`,
   `MultisymplecticHamiltonian`, `MultisymplecticPDEProblem`), covariant Legendre-transform
   converter, periodic/Dirichlet example constructors, and local conservation-law diagnostics.**
@@ -2487,9 +2493,10 @@ keeping.
   and 14. The deviation is now absolute where the first energy is at most `64 eps(T)` times the
   round-off scale of its own terms, which is the change of the energy sum under a perturbation of
   each field by its largest value on the trace. The same runs return at most 8e-16 in `Float64` and
-  2.6e-7 in `Float32`. An energy above that limit keeps its relative deviation. The rule holds for the runs whose traces lie on the nodes of a space rule; the box
-  scheme, `MethodOfLines` and the methods with an energy series of their own still take the absolute
-  form for a first energy of exactly zero only. K223 is removed from `KNOWN_ISSUES.md`.
+  2.6e-7 in `Float32`. An energy above that limit keeps its relative deviation. The rule holds for
+  the runs whose traces lie on the nodes of a space rule; the box scheme, `MethodOfLines` and the
+  methods with an energy series of their own still take the absolute form for a first energy of
+  exactly zero only. K223 is removed from `KNOWN_ISSUES.md`.
 
 - **The benchmark driver takes the mass and L² drifts of `LinearTransport` from the traces of the
   run, and the known issue K224 is closed.** `mass_rel_drift` and `l2_rel_drift` compared the output
@@ -2497,11 +2504,12 @@ keeping.
   They are now relative to the first trace, under the space rule of the method, and
   `mass_projection_error` and `l2_projection_error` hold the error of the initial projection. The
   keys `mass_rel_drift_exact` and `l2_rel_drift_exact` hold the drifts of the exact solution at the
-  same times, nodes and weights. The case `transport-per-bspline-smoke` also drops `n = 4` and takes
-  the default time rule, which closes the half of K225 on the driver; the half on the documentation
-  stays open. Its drifts are 6.9e-16 for the mass and 8.4e-16 for the L² norm, where the archive held
-  6.45e-5 and 2.18e-3. `transport_drift_diagnostics` in `scripts/physics_diagnostics.jl` computes the
-  values, and the self-check covers it. K224 is removed from `KNOWN_ISSUES.md`.
+  same times, physical nodes and weights. The case `transport-per-bspline-smoke` also drops `n = 4`
+  and takes the default time rule, which closes the half of K225 on the driver; the half on the
+  documentation stays open. Its drifts are 6.9e-16 for the mass and 8.4e-16 for the L² norm, where
+  the archive held 6.45e-5 and 2.18e-3. `transport_drift_diagnostics` in
+  `scripts/physics_diagnostics.jl` computes the values, and the self-check covers it. K224 is
+  removed from `KNOWN_ISSUES.md`.
 
 - **The two-dimensional V-FTT cases of the benchmark driver record their field error, and the known
   issues K221, K228 and K229 are closed.**
@@ -2512,7 +2520,8 @@ keeping.
     six dimensions have no reference, and their `error_kind` is `no_reference` in place of `none`
     (K228).
   - `sep-2d-vftt-smoke` has the label "Separable 2D φ⁴ Two Atoms · VariationalFTT", because no
-    waves of its two atoms meet in the run. Its state, its stem and its error of 1.73 are unchanged (K229).
+    waves of its two atoms meet in the run. Its state, its stem and its error of 1.73 are unchanged
+    (K229).
   - Each of these two-dimensional cases archives the reference's own error estimate as
     `oracle_refinement_diff`, at most 1.3e-5. K221, K228 and K229 are removed from `KNOWN_ISSUES.md`.
 

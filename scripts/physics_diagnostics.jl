@@ -604,11 +604,11 @@ end
 The drifts of the mass `∫ u dx` and of the `L²` norm of a transport run, and the errors of its
 initial projection, from the first component `u` of the traces that the run stored.
 
-`weights` and `nodes` are the space rule of the method, on whose nodes the traces lie. A trace of a
-warped mesh, which holds the Jacobian `J` and the physical points `x`, takes the weights
-`weights .* J` and the nodes `x`. `t` holds the initial time and then the time of each trace, and
-`u_exact(t, x)` is the first component of the exact solution at the nodes `x`. With `m_n` the mass
-or the norm of trace `n`:
+`weights` and `nodes` are the space rule of the method, on whose nodes the traces lie. A trace that
+holds its physical points `x`, as on a co-moving and on a warped mesh, takes the nodes `x`, and one
+that holds the Jacobian `J`, as on a warped mesh, takes the weights `weights .* J`. `t` holds the
+initial time and then the time of each trace, and `u_exact(t, x)` is the first component of the
+exact solution at the nodes `x`. With `m_n` the mass or the norm of trace `n`:
 
 - `mass_rel_drift`, `l2_rel_drift`: `max_n |m_n − m_1| / |m_1|`. The first trace lies at `t₀ + h`.
 - `mass_rel_drift_exact`, `l2_rel_drift_exact`: the same of the exact solution, at the time, the
@@ -1677,6 +1677,14 @@ function selfcheck_physics_diagnostics()
         # The exact initial data belong to `t₀` and the reference nodes, where `(1 + t) x` is the
         # first trace itself.
         @test wd_tr.mass_projection_error == 0 && wd_tr.l2_projection_error == 0
+        # A co-moving trace holds `x` and no `J`: it reads the exact solution at `x_r` under the
+        # weights `ω_r`, so the same points give 3 · 2/1.5 = 4 times the mass and the norm.
+        shifted_series = [merge(first_tr, (; x)) for x in (ξ_tr, 3 .* ξ_tr)]
+        sd_tr = transport_drift_diagnostics(shifted_series, ω_tr, ξ_tr, t_tr,
+            (t, x) -> (1 + t) .* x)
+        @test sd_tr.mass_rel_drift == 0 && sd_tr.l2_rel_drift == 0
+        @test sd_tr.mass_rel_drift_exact ≈ 3 atol = 1e-14
+        @test sd_tr.l2_rel_drift_exact ≈ 3 atol = 1e-14
         @test_throws r"^ArgumentError: the run stored no trace" transport_drift_diagnostics(
             typeof(first_tr)[], ω_tr, ξ_tr, [0.0], ex_tr)
     end

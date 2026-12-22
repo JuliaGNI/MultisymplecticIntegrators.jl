@@ -463,6 +463,52 @@ end
         end
     end
 
+    @testset "The trace holds its physical points, $T, on ($a, $b)" for T in (Float64, Float32),
+        (a, b) in ((0, 1), (-1, 1))
+
+        x₀, L = T(a), T(b - a)
+        σ = L / 25
+        offset(x) = mod(x - x₀, L) - L / 2
+        pulse(x) = exp(-offset(x)^2 / (2 * σ^2))
+        dpulse(x) = -offset(x) / σ^2 * pulse(x)
+        sols = (u = field_exact((t, x, p) -> (pulse(x - t), zero(T)), 2),
+            v = field_exact((t, x, p) -> (-dpulse(x - t), zero(T)), 2),
+            w = field_exact((t, x, p) -> (dpulse(x - t), zero(T)), 2))
+        prob = LagrangianPDEProblem(
+            LinearTransport.density(; params = (c = one(T),)); D = 2,
+            ics_function = (x, p) -> field_initial_data(sols, x, p, 2, zero(T)),
+            bcs_function = (t, p) -> field_side_data(sols, t, p, 2, (x₀, T(b))),
+            solutions = sols, timespan = (zero(T), T(0.5)), timestep = T(0.025),
+            xspan = (x₀, T(b)), xstep = L / 64, params = (c = one(T),))
+        ansatz = CoMovingSplineAnsatz(degree = (1, 3), ncells = (1, 24), xspan = (x₀, T(b)))
+        method = SpaceTimeGalerkin(ansatz, CoefficientRestriction())
+        int = GeometricIntegrator(prob, method)
+        (; solution, traces, stats) = integrate(int)
+        @test all(stats.converged)
+        ξ = space_quadrature_nodes(ansatz)
+        nq = length(ξ)
+        for trace in traces
+            @test keys(trace) == (:u, :v, :w, :x)
+            @test trace.x isa Vector{T} && length(trace.x) == nq
+            @test all(x -> x₀ ≤ x < x₀ + L, trace.x)
+        end
+        # The trace and the output grid sample one field, at 96 and at 65 points, so their largest
+        # errors differ by the sampling alone: the factor is 2.
+        grid = collect(xgrid(prob))
+        for (n, trace) in enumerate(traces)
+            t = T(timesteps(solution)[n])
+            grid_error = maximum(
+                abs, solution.u[n][eachindex(grid)] .- pulse.(grid .- t))
+            @test maximum(abs, trace.u[1:nq] .- pulse.(trace.x .- t)) ≤ 2 * grid_error
+        end
+        # The control: the reference nodes are not the points of the last trace.
+        @test maximum(abs, last(traces).u[1:nq] .- pulse.(ξ .- T(0.5))) > T(0.1)
+        # The energy does not read the points.
+        moved = [merge(trace, (; x = fill(T(NaN), nq))) for trace in traces]
+        @test energy_error(prob, method, moved) == energy_error(prob, method, traces)
+        @test (@inferred top_trace(cache(int))) == last(traces)
+    end
+
     @testset "sum-factorized CoMovingSplineSlab kernels, AD, BigFloat, and zero allocations" begin
         allocations(f::F, a...) where {F} = (f(a...); @allocated f(a...))
         for T in (Float64, Float32)
