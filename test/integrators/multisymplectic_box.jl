@@ -7,7 +7,8 @@ using GeometricSolutions: GeometricSolution
 using LinearAlgebra: I, norm, triu
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: AutoForwardDiff, _auto_nilpotent_splitting,
-                                  _ms_pow2_scale, _validate_and_convert_splitting,
+                                  _ms_pow2_scale, _subtract_ms_forcing!,
+                                  _validate_and_convert_splitting,
                                   has_roundoff_bound, point_parameters, roundoff_bound,
                                   slab_sparsity_pattern
 using Symbolics
@@ -1025,6 +1026,26 @@ end
                 @test norm((Mp - transpose(Mp) - M) .* sc) ≤
                       BigFloat(64) * eps(BigFloat) * norm(M .* sc)
             end
+
+            # Graded 6×6 BigFloat block-diagonal skew matrix where the smaller block's
+            # squared column norm underflows to zero without Householder normalization
+            let s = ldexp(one(BigFloat), -600_000_000)
+                B1 = BigFloat[0 1 2; -1 0 3; -2 -3 0]
+                B = zeros(BigFloat, 6, 6)
+                B[1:3, 1:3] .= B1
+                B[4:6, 4:6] .= s .* B1
+                Mp = _auto_nilpotent_splitting(BigFloat, B)
+                @test all(isfinite, Mp)
+                @test norm(Mp - transpose(Mp) - B) ≤
+                      BigFloat(64) * eps(BigFloat) * norm(B)
+                @test norm((Mp - transpose(Mp) - B)[4:6, 4:6] ./ s) ≤
+                      BigFloat(64) * eps(BigFloat) * norm(B1)
+                @test norm((Mp * Mp)[1:3, 1:3]) ≤
+                      BigFloat(64) * eps(BigFloat) * norm(Mp[1:3, 1:3])^2
+                Mp2_s = Mp[4:6, 4:6] ./ s
+                @test norm(Mp2_s * Mp2_s) ≤
+                      BigFloat(64) * eps(BigFloat) * norm(Mp2_s)^2
+            end
         end
 
         @testset "Custom splitting copy protection, positional constructor, and refusal guards" begin
@@ -1156,6 +1177,23 @@ end
                     bad_mode[] = mode
                     @test_throws pat residual!(b, x, sol_late, parameters(p_bad), int_b)
                 end
+                bad_mode[] = :dual
+                @test_throws r"^ArgumentError: residual!: forcing must not return Dual entries" ForwardDiff.jacobian(
+                    (bv, xv) -> residual!(bv, xv, sol_late, parameters(p_bad), int_b),
+                    similar(x), x)
+            end
+
+            # Validation must not partially mutate `b` when a later forcing entry throws
+            for (bad_fval, pat) in (
+                ((1.5, ForwardDiff.Dual(0.0, 1.0), 0.0),
+                r"^ArgumentError: residual!: forcing must not return Dual entries"),
+                ((1.5, true, 0.0), r"^ArgumentError: .*Bool"),
+                ((1.5, 1.0im, 0.0), r"^ArgumentError: .*real")
+            )
+                b_orig = [10.0, 20.0, 30.0]
+                b_buf = copy(b_orig)
+                @test_throws pat _subtract_ms_forcing!(b_buf, 0, bad_fval, 3)
+                @test b_buf == b_orig
             end
         end
     end
