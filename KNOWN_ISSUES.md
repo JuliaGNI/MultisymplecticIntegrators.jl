@@ -1124,6 +1124,169 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: 2026-12-21, the critic (matches problem layer and `BoxScheme` baseline)
 
+### K221 · The two long-time V-FTT cases of the benchmark driver use 20 nodes per axis, which do not resolve their Gaussians, and record no field error.
+
+- location: `scripts/nonvlasov_benchmark.jl` `notes = "Variational midpoint on 10-DOF VFTT manifold"`
+- evidence: the factors have the standard deviation 0.036. On the initial state the energy is 0.4258 with
+  `nq = 20` and 0.4724 with `nq = 48` and with 256. Over the run to `t = 0.9` the maximum relative energy
+  deviation of `integrate` (`maximum(energy_error(...))`) is 2.68e-2 with 20 nodes and 5.61e-3 with 48 (detrended
+  `osc_amplitude`: 2.53e-2 and 3.77e-3). The relative L² error against
+  `yoshida4_periodic_2d` is 4.28 and 3.73; the zero field has 1. `longtime-vftt-rk4-control` has the same
+  `nq = 20`, so the comparison of the midpoint rule with RK4 is between two under-resolved runs (Julia 1.13.5, `ed07d659`).
+  `nq = 48`, as in `sep-2d-vftt-smoke`, and the oracle error in both rows close it.
+- kind: defect
+- found: 2026-12-21, audit
+
+### K222 · `PoincareGeneratingVlasov(order = 4)` is of second order in a self-consistent run, and its docstring does not say so.
+
+- location: `src/couplings/vlasov_genfun.jl` `The Poincaré generating-function slab coupling of a`
+- evidence: one field, taken at the slab midpoint and constant over the slab, drives the step. On
+  `NonlinearVlasovPoisson.landau_damping(; k = 0.5, alpha = 0.25, vmax = 6, timespan = (0, 2))` with
+  `GeneratingFunctionVlasovAnsatz(; sampler = HaltonSampler(npairs = 1500, sigma = 1.6), nmodes = 6)`,
+  the final `electric_energy` differences across `h = 0.2, 0.1, 0.05, 0.025` are 1.58e-3, 3.99e-4, 9.99e-5
+  (orders 1.99 and 2.00); `order = 2` gives 1.35e-3, 3.41e-4, 8.54e-5 (Julia 1.13.5). The testset
+  `test/problems/vlasov_genfun_1d1v.jl` `@testset "Order on a fixed potential" begin` measures order 4 for
+  a prescribed field only. As a control, `:gauss4` of `LowVariationalCoupling` gives 4.03 with splines of
+  degree 5. A sentence in the docstring and a self-consistent order test close it; order 4 needs a
+  field that varies over the slab, such as the two stages of `:gauss4`.
+- kind: docs
+- found: 2026-12-21, audit
+
+### K223 · `energy_error` of a transport density with `ψ ≡ 0` divides round-off by round-off.
+
+- location: `src/diagnostics.jl` `return iszero(reference) ? abs.(energies .- reference) :`
+- evidence: the canonical energy `-c ψ u_x` is zero for `ψ ≡ 0`. On a moving mesh its first value is
+  round-off and not exactly zero, so the function returns the relative form. Runs of `WarpedSplineAnsatz` and
+  `CoMovingSplineAnsatz` with a mass drift below 2e-15 return maxima between 0.24 and 6.9. The exception is
+  `TangentAdjoint()` with `eps_alpha = 1e-2`, with 7.1e-15, where the mesh energy `½ ε_α ṡ²` of the moving
+  shift sets the reference. Static runs return 0. The driver archives the value as `energy_max_rel`. A
+  comparison of the reference with the round-off scale of its terms closes it.
+- kind: defect
+- found: 2026-12-21, audit
+
+### K224 · The mass and L² drifts that the benchmark driver archives for transport include the projection error of the initial data and the error of the output grid, which can hide the drift of the run.
+
+- location: `scripts/physics_diagnostics.jl` `mass_rel_drift = maximum(abs, mass .- mass[1])`
+- evidence: `mass[1]` is that of the exact initial data on the output grid. The smoke case
+  `transport-per-bspline-smoke` gives 6.45e-5 for the mass and 2.18e-3 for the L² norm, and nearly the same for
+  `T = 5`. With the traces of the slabs and the rule of the method the same run gives 2.6e-15 and 8.2e-5. The
+  stored traces and `space_quadrature_weights`, with the projection error in a column of its own, close it.
+- kind: defect
+- found: 2026-12-21, audit
+
+### K225 · With `n_t = p + 1` time nodes, `TensorBSplineAnsatz` does not conserve the L² norm on `LinearTransport` and at `p = 1` is unstable at large steps; the documentation states a bound for the wave equation only.
+
+- location: `docs/src/bspline.md` `recovers the Newmark scheme with`
+- evidence: for degree 1 in time the full rule gives the two-step relation
+  `sin φ = -θ (2 + cos φ)/3`, `θ = h c κ`, with `φ` the phase of one step and `iκ` an eigenvalue of the
+  space derivative on the spline space. It has a real `φ` only for `|θ| ≤ √3`. Degree `(1, 3)`, 24
+  periodic cells, `c = 1`, `T = 2`: the largest `θ` is 1.08 at `h = 0.02`, where the L² drift is 1.8e-2, and
+  2.70 at `h = 0.05`, where the field error is 9e10. The default rule gives an L² drift of 1.5e-15 and
+  8.4e-16. Degree `(3, 3)` with `n = 4` stays bounded at `h = 0.1`, with an L² drift of 2.8e-2. The case
+  `transport-per-bspline-smoke` of the benchmark driver sets `n = 4`; without it its L² drift falls
+  from 8.2e-5 to 8.4e-16. A sentence on transport in `docs/src/bspline.md`, and the default rule in the
+  case, close it.
+- kind: docs
+- found: 2026-12-21, audit
+
+### K226 · The V-FTT, zoom, KvH, Low and generating-function runs go on after an unconverged step with no warning, and their `converged` is one `Bool` that does not name the step.
+
+- location: `src/ansatz/variational_ftt.jl` `converged &= success`
+- evidence: `integrate` of a `VariationalFTTAnsatz` with 6 ranks on the data of `sep-2d-vftt-smoke` ends with a
+  field error of 1.6e9 and prints nothing. The slab integrator warns by default and names the step. The
+  docstrings document the `Bool`. The V-FTT and zoom results also hold the `residual` and the `bound` of each
+  step, from which a caller can find the step. The `RationalChebyshevKvHAnsatz` loop in
+  `src/ansatz/rational_chebyshev_kvh.jl` `converged &= step_converged(res, zero(T), bound, options)` holds
+  each step's `residual` but omits per-step `bound`. The generating-function result holds the `gauss_residual` of
+  each step, but no record of the particle solves. The Low result holds only the largest iteration count.
+  One warning with the first unconverged step, or the `on_failure` option of the slab integrator, closes
+  it. The KvH, Low and generating-function loops are read, not run to failure.
+- kind: defect
+- found: 2026-12-21, audit
+
+### K227 · The Gauss residual of `LowVariationalCoupling`, and that of the fibred coupling on its non-constant modes, measure the field solve and not the evolution.
+
+- location: `src/couplings/low_variational.jl` `r = abs(kphi_buf[i] - rhs_buf[i])`
+- evidence: the residual is that of the linear system that has just given `φ`. It is 6.9e-16 for random particle
+  positions, and 4.7e-14 in `src/couplings/fibred_schur.jl`
+  `max_g = max(max_g, abs(lam[m] * phi_m + dot(one_r, pm)))` for a random momentum of zero net charge,
+  with no time step taken. On the constant mode of the fibred coupling, where `ϕ̂_m = 0`, the residual is the net
+  charge of the momentum, which the solve does not set. Tests assert the residual on runs. For
+  `VlasovMaxwellSplitting` the residual is a test of the run, because the field evolves by the current.
+  A sentence in the docstrings, and a check of the discrete continuity equation, close it.
+- kind: docs
+- found: 2026-12-21, audit
+
+### K228 · The V-FTT cases of the benchmark driver in 2, 4 and 6 dimensions, `sep-…d-vftt-w1`, record no field error.
+
+- location: `scripts/nonvlasov_benchmark.jl` `"sep-$(d_dim)d-vftt-w1", "Separable`
+- evidence: `_run_vftt_case` gets no oracle there. For `d = 2` the relative L² error against
+  `yoshida4_periodic_2d` is 0.191, and the best approximation of the reference by two atoms has 0.173. A 2D oracle in
+  the case, and the text "no reference" for 4 and 6 dimensions, close it.
+- kind: missing test
+- found: 2026-12-21, audit
+
+### K229 · The case "Separable 2D φ⁴ Collision" has no collision, and the best fit found of its two atoms to the solution has a relative L² error of 0.71.
+
+- location: `scripts/nonvlasov_benchmark.jl`
+  `label = "Separable 2D φ⁴ Collision · VariationalFTT", tag = :smoke,`
+- evidence: the humps are 0.51 apart and a signal moves by `c T = 0.15`. The initial speed of the centres is
+  0.72, above `c = 0.5`. The field error of the run is 1.73 at `t = 0.3`, and the best approximation of the
+  reference by two atoms has 0.71, by four 0.54, by six 0.45 (multi-start fits, so upper bounds). The run
+  leaves its best approximation: 0.044 against 0.042 at `t = 0.03`, 0.78 against 0.53 at `t = 0.15`. The term `φ⁴`
+  changes the reference by 1.7e-3. The error stays between 1.726 and 1.731 for `h` from 0.015 to 0.00375, for
+  48 and 96 nodes and for an inertia from 0 to 1e-4. Wide atoms with speeds below `c` and a time that reaches
+  the encounter, or another name, close it.
+- kind: defect
+- found: 2026-12-21, audit
+
+### K230 · The documentation of the normal residual of `ZoomComposedAnsatz` does not say that it cannot compare two ansätze.
+
+- location: `src/ansatz/zoom_composed.jl`
+  `return normal_manifold_residual(a_pde, a_curv, J_u, weights).residual`
+- evidence: each run evaluates the residual at its own state, so the residual does not see the projection error of the
+  initial data. In 1D the zoom basis (`sep-1d-zoom-w2`) has the residual 9.9e-2 and the error 0.085 at the end;
+  the static sine basis with 12 modes (`sep-1d-static-sine-m12-w2`) has 7.3e-3 and 0.281, with an initial
+  projection error of 0.258. Sine modes are eigenfunctions of the Laplacian, so their residual is small also for
+  few modes. Within the static family the order agrees with the errors. A sentence in the docstring, and the
+  initial projection error beside the residual, close it.
+- kind: docs
+- found: 2026-12-21, audit
+
+### K231 · The documentation of `eps_alpha` of `WarpedSplineAnsatz` does not say that under `CoefficientRestriction` a positive value can hold the shift fixed on `LinearTransport`.
+
+- location: `src/ansatz/warped_spline.jl` `is the mesh inertia, converted to the element type`
+- evidence: `LinearTransport`, `CoefficientRestriction()`, exact shift 0.5. The shift is 0.00000 for
+  `eps_alpha = 1e-2` and `1e-4`, and 0.49995 for `1e-12` and `0`, where the truncated SVD chooses it. An
+  adjoint `ψ₀ = 0.3 sin 2πx` does not free it: the shift is 0.00017 for `1e-2`, and 0.50000 for `0`. So the
+  inertia and not `ψ ≡ 0` holds the mesh. With `TangentAdjoint()`, whose gauge replaces the warp row, the shift is
+  0.50000 for `1e-2` too. The docstring gives the inertia term of the action and says that `energy_error` adds the
+  mesh energy; it does not say that the momentum map and the symplectic form are also those of the
+  regularised action. One paragraph closes it.
+- kind: docs
+- found: 2026-12-21, audit
+
+### K232 · The Weibel test of `VlasovMaxwellSplitting` asserts growth of the magnetic energy and no rate.
+
+- location: `test/problems/vlasov_maxwell_1d2v.jl`
+  `@test maximum(r.Bz_energy) / r.Bz_energy[1] > 50`
+- evidence: a separate run with `beta0 = 1e-6`, `timespan = (0, 40)`, `timestep = 0.05`, `nmodes = 2`, `nx = 64`
+  and `nv = 256` has the growth rate 0.22687 between `t = 20` and `t = 35`. The linear dispersion relation, expanded
+  for a small thermal spread, gives 0.22821, a difference of 0.6 %. An assertion on the rate closes it.
+- kind: missing test
+- found: 2026-12-21, audit
+
+### K233 · No test compares the frequency of `BoxScheme` with its dispersion relation.
+
+- location: `test/baselines/box_scheme.jl` `@testset "observed order 2 in h and Δx" begin`
+- evidence: the test measures the orders in `h` and in `Δx` against an exact solution, and no frequency. In a separate
+  run the frequencies of standing modes agree with
+  `(2/h) tan(ω h/2) = c (2/Δx) tan(k Δx/2)` to 1e-14 for `c·h/Δx = 0.25, 0.5, 1, 2, 2.5`. At `c·h/Δx = 1` the
+  scheme has the exact frequency `c k`; at 0.5, with `c = 0.5`, `k = 4π`, `h = Δx = 0.1`, it is 11 % too high.
+  A test with standing modes at two ratios closes it.
+- kind: missing test
+- found: 2026-12-21, audit
+
 ### K234 · `_validated_mrk_sol_time` reads `first(sol.t)` without checking the shape or indexing of `sol.t`.
 
 - location: `src/integrators/multisymplectic_rk.jl` `function _validated_mrk_sol_time(`
