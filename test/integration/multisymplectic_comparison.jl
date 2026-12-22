@@ -590,6 +590,26 @@ end
             @test pe_b[1] == zero(T)
             @test isfinite(pe_b[2]) && isapprox(pe_b[2], T(2); rtol = 8 * eps(T))
         end
+
+        # 7. Finite z with tiny Δx where central difference z_x overflows to ±Inf
+        pw_tiny_dx = Wave.multisymplectic_problem(;
+            params = (c = 1.0, A1 = 1.0, A2 = 0.0, B1 = 0.0, B2 = 0.0, l = 1e-20),
+            xspan = (0.0, 1e-20), xstep = 1e-20 / 8,
+            timespan = (0.0, 0.1), timestep = 0.05)
+        z_big_zero_e = zeros(Float64, 24)
+        z_big_zero_e[1] = 1e300
+        z_big_zero_e[3] = -1e300
+        ee_tiny_fin = energy_error(pw_tiny_dx, BoxScheme(), [z_big_zero_e, z_big_zero_e])
+        pe_tiny_fin = momentum_error(pw_tiny_dx, BoxScheme(), [z_big_zero_e, z_big_zero_e])
+        @test ee_tiny_fin == [0.0, 0.0]
+        @test pe_tiny_fin == [0.0, 0.0]
+
+        z_big_ov = copy(z_big_zero_e)
+        z_big_ov[10] = 1e300
+        ee_tiny_ov = energy_error(pw_tiny_dx, BoxScheme(), [z_big_ov, z_big_ov])
+        pe_tiny_ov = momentum_error(pw_tiny_dx, BoxScheme(), [z_big_ov, z_big_ov])
+        @test length(ee_tiny_ov) == 2 && all(isnan, ee_tiny_ov)
+        @test length(pe_tiny_ov) == 2 && all(isnan, pe_tiny_ov)
     end
 
     @testset "Noether charge symmetry detection on non-canonical or anisotropic problems" begin
@@ -669,6 +689,53 @@ end
                 xspan = pb.xspan, xstep = pb.xstep, params = pb.params)
             @test noether_charge(p_asym_sub, BoxScheme(), [zeros(T, 48)]) === nothing
         end
+
+        # Spatially inhomogeneous Hamiltonian: energy_error uses per-node x parameters, and
+        # noether_charge detects symmetry breaking away from x = 0 while accepting SO(2)-invariant x(u).
+        z_kg = MultisymplecticIntegrators.Symbolics.variables(:z_kg_inh, 1:3)
+        x_kg = MultisymplecticIntegrators.Symbolics.variable(:x)
+        H_kg_inh = MultisymplecticHamiltonian(
+            (z_kg[2]^2 - z_kg[3]^2) / 2 + (5 + 4 * cos(2 * pi * x_kg)) * z_kg[1]^2 / 2,
+            z_kg; params = (x = 0.0,))
+        K_kg = [0.0 -1.0 0.0; 1.0 0.0 0.0; 0.0 0.0 0.0]
+        L_kg = [0.0 0.0 -1.0; 0.0 0.0 0.0; 1.0 0.0 0.0]
+        ics_kg = (xs, pr) -> hcat(
+            sin.(2 * pi .* xs), zeros(length(xs)), -2 * pi .* cos.(2 * pi .* xs))
+        p_kg_16 = MultisymplecticPDEProblem(K_kg, L_kg, H_kg_inh;
+            D = 1, bc = :periodic, ics_function = ics_kg,
+            timespan = (0.0, 0.2), timestep = 0.025, xspan = (0.0, 1.0), xstep = 1 / 16,
+            params = (x = 0.0,))
+        p_kg_32 = MultisymplecticPDEProblem(K_kg, L_kg, H_kg_inh;
+            D = 1, bc = :periodic, ics_function = ics_kg,
+            timespan = (0.0, 0.2), timestep = 0.0125, xspan = (0.0, 1.0), xstep = 1 / 32,
+            params = (x = 0.0,))
+        m_kg = GaussLegendreMRK(2, 2)
+        d_kg_16 = maximum(energy_error(p_kg_16, m_kg, integrate(p_kg_16, m_kg).traces))
+        d_kg_32 = maximum(energy_error(p_kg_32, m_kg, integrate(p_kg_32, m_kg).traces))
+        @test d_kg_32 < d_kg_16 / 3
+
+        z_inh2 = MultisymplecticIntegrators.Symbolics.variables(:z_inh2, 1:6)
+        x_inh2 = MultisymplecticIntegrators.Symbolics.variable(:x)
+        H_inh_asym = MultisymplecticHamiltonian(
+            (z_inh2[3]^2 + z_inh2[4]^2 - z_inh2[5]^2 - z_inh2[6]^2 +
+             z_inh2[1]^2 + z_inh2[2]^2) / 2 + sin(x_inh2) * z_inh2[1]^2,
+            z_inh2; params = (x = 0.0,))
+        p_inh_asym = MultisymplecticPDEProblem(p_base.K, p_base.L, H_inh_asym;
+            D = 2, bc = :periodic, ics_function = (xs, pr) -> zeros(length(xs), 6),
+            timespan = p_base.timespan, timestep = p_base.timestep,
+            xspan = p_base.xspan, xstep = p_base.xstep, params = (x = 0.0,))
+        @test noether_charge(p_inh_asym, BoxScheme(), [zeros(48)]) === nothing
+
+        H_inh_sym = MultisymplecticHamiltonian(
+            (z_inh2[3]^2 + z_inh2[4]^2 - z_inh2[5]^2 - z_inh2[6]^2 +
+             (2 + cos(x_inh2)) * (z_inh2[1]^2 + z_inh2[2]^2)) / 2,
+            z_inh2; params = (x = 0.0,))
+        p_inh_sym = MultisymplecticPDEProblem(p_base.K, p_base.L, H_inh_sym;
+            D = 2, bc = :periodic, ics_function = (xs, pr) -> zeros(length(xs), 6),
+            timespan = p_base.timespan, timestep = p_base.timestep,
+            xspan = p_base.xspan, xstep = p_base.xstep, params = (x = 0.0,))
+        q_inh_sym = noether_charge(p_inh_sym, BoxScheme(), [zeros(48)])
+        @test q_inh_sym isa Vector{Float64} && q_inh_sym == [0.0]
     end
 
     @testset "Strict guards with distinct inputs and anchored regexes (MU6)" begin
@@ -1029,19 +1096,33 @@ end
         @test_throws r"^ArgumentError: multisymplectic_residual: step timestamps .* are inconsistent with timestep" harness._benchmark_ms_residual(
             pw_res, GaussLegendreMRK(2, 2), bad_t_traces)
 
-        # Failing MRK benchmark_run (base nonlinear step failed to converge) returns NaN
-        p_sg_mrk_fail = SineGordon.multisymplectic_problem(;
-            timespan = (0.0, 0.05), timestep = 0.025, xstep = 1 / 32)
-        entry_mrk_fail = (stem = "sg-unconv-mrk", label = "sg unconv mrk",
-            method = :ms_gauss_22, problem = :sine_gordon, problem_label = "SineGordon",
-            tag = :multisymplectic, resolution = (N = 32, timestep = 0.025),
-            parameters = (scheme = :ms_gauss_22,),
-            solver = (max_iterations = 1, f_reltol = 1e-14))
+        # Failing MRK benchmark_run (base nonlinear step has no real root -> MAXITERS) returns NaN
+        H_noroot = let u = MultisymplecticIntegrators.Symbolics.variable(:uq_nr_cmp),
+            p_nr = MultisymplecticIntegrators.Symbolics.variable(:pq_nr_cmp)
+
+            MultisymplecticHamiltonian(p_nr^2 / 2 - u^3 / 3 - 100 * u, [u, p_nr])
+        end
+        p_mrk_fail = MultisymplecticPDEProblem(
+            [0.0 -1.0; 1.0 0.0], zeros(2, 2), H_noroot;
+            D = 1, bc = :periodic, ics_function = (xs, pr) -> zeros(length(xs), 2),
+            timespan = (0.0, 4.0), timestep = 2.0, xspan = (0.0, 1.0), xstep = 0.5)
+        entry_mrk_fail = (stem = "noroot-unconv-mrk", label = "noroot unconv mrk",
+            method = :ms_gauss_11, problem = :noroot, problem_label = "NoRoot",
+            tag = :multisymplectic, resolution = (N = 2, timestep = 2.0),
+            parameters = (scheme = :ms_gauss_11,))
+        @test_throws r"^ArgumentError: multisymplectic_residual: base nonlinear step failed to converge \(status MAXITERS" multisymplectic_residual(
+            p_mrk_fail, GaussLegendreMRK(1, 1), [zeros(4), zeros(4)], ones(4), collect(1.0:4.0))
         data_mrk_fail = harness.benchmark_run(
-            p_sg_mrk_fail, GaussLegendreMRK(2, 2), entry_mrk_fail)
+            p_mrk_fail, GaussLegendreMRK(1, 1), entry_mrk_fail)
         @test data_mrk_fail["steps"] == 2
         @test data_mrk_fail["status"] === :unconverged
         @test isnan(data_mrk_fail["multisymplectic_residual"])
+
+        # _benchmark_ms_residual accepts plain AbstractVector traces (matching _ms_traces_finite)
+        res_w_box = integrate(pw_res, BoxScheme())
+        vec_traces = [tr.z for tr in res_w_box.traces]
+        @test isfinite(harness._benchmark_ms_residual(pw_res, BoxScheme(), vec_traces))
+        @test harness._benchmark_ms_residual(pw_res, BoxScheme(), vec_traces) < 1e-9
 
         # MRK base nonlinear step failed with status NONFINITE -> NaN
         p_sg_nf = SineGordon.multisymplectic_problem(;
@@ -1137,6 +1218,21 @@ end
         @test all(isnan, data_f32_nan_z["energy_drift"])
         @test all(isnan, data_f32_nan_z["momentum_drift"])
         @test length(data_f32_nan_z["error"]) == 1 && all(isnan, data_f32_nan_z["error"])
+        @test eltype(data_f32_nan_z["error"]) === Float32
+
+        # Downstream consumers handle !finite_solution archives (kept > 0, empty t/x/u) safely
+        data_f32_nan_z_named = merge(data_f32_nan_z, Dict("stem" => "wave-f32-nf"))
+        @test harness.final_time(data_f32_nan_z_named) === nothing
+        tables_nf = harness.benchmark_tables([data_f32_nan_z_named]; records = ())
+        @test haskey(tables_nf, "Wave-no-step")
+        data_sg_nf = merge(copy(data_f32_nan_z),
+            Dict("stem" => "sg-nf", "problem" => "SineGordon", "method" => "ms_gauss_22",
+                "error_kind" => "reference"))
+        sg_ok_copy = deepcopy(run_map["sine_gordon-ms_gauss_22-n16-h0.025"])
+        changed_nf = harness.attach_references!([data_sg_nf, sg_ok_copy])
+        @test length(changed_nf) == 2
+        @test data_sg_nf["reference_stem"] == sg_ok_copy["stem"]
+        @test length(data_sg_nf["error"]) == 1 && all(isnan, data_sg_nf["error"])
 
         data_f32_nan_t = Base.invokelatest(harness.benchmark_run, p_w32_b,
             Base.invokelatest(harness._FakeNonFiniteMSMethod, :nan_t), entry_f32)

@@ -2585,6 +2585,14 @@ function _extract_ms_diag_vector(::Type{T}, fn::AbstractString, label::AbstractS
     _audit_raw_eltype(fn, raw)
     length(raw) == ntotal || throw(DimensionMismatch(
         "$fn: $label has length $(length(raw)), expected $ntotal"))
+    if raw isa Vector{T}
+        @inbounds for i in 1:ntotal
+            x = raw[i]
+            x isa Dual && throw(ArgumentError("$fn: $label must not contain Dual entries"))
+            isfinite(x) || throw(ArgumentError("$fn: $label contains non-finite values"))
+        end
+        return raw
+    end
     out = Vector{T}(undef, ntotal)
     for i in 1:ntotal
         x = raw[i]
@@ -2726,24 +2734,43 @@ function _ms_periodic_totals(problem::MultisymplecticPDEProblem{T}, traces,
     ntotal = N * n
     Δx = (xspan(problem)[2] - xspan(problem)[1]) / T(N)
     two_dx = T(2) * Δx
-    zs = [_extract_ms_trace_z(T, fn, traces[k], k, ntotal) for k in eachindex(traces)]
-    totals = Vector{T}(undef, length(zs))
+    totals = Vector{T}(undef, length(traces))
     zj = Vector{T}(undef, n)
     zxj = Vector{T}(undef, n)
-    for m in eachindex(zs)
-        z = zs[m]
+    for m in eachindex(traces)
+        z = _extract_ms_trace_z(T, fn, traces[m], m, ntotal)
         acc = zero(T)
         for j in 1:N
             jp = j == N ? 1 : j + 1
             jm = j == 1 ? N : j - 1
+            zx_finite = true
             @inbounds for k in 1:n
                 off = (k - 1) * N
                 zj[k] = z[off + j]
-                zxj[k] = _scaled_diff(z[off + jp], z[off + jm], two_dx)
+                zxk = _scaled_diff(z[off + jp], z[off + jm], two_dx)
+                zxj[k] = zxk
+                isfinite(zxk) || (zx_finite = false)
             end
-            dens = kind === :energy ? multisymplectic_energy_density(problem, zj, zxj) :
-                   multisymplectic_momentum_density(problem, zj, zxj)
-            acc += Δx * convert(T, dens)
+            if zx_finite
+                dens = kind === :energy ?
+                       multisymplectic_energy_density(problem, zj, zxj;
+                    params = _ms_point_parameters(problem.params, grid[j])) :
+                       multisymplectic_momentum_density(problem, zj, zxj)
+                acc += Δx * convert(T, dens)
+            else
+                @inbounds for k in 1:n
+                    off = (k - 1) * N
+                    zxj[k] = z[off + jp] / T(2) - z[off + jm] / T(2)
+                end
+                term = if kind === :energy
+                    p_j = _ms_point_parameters(problem.params, grid[j])
+                    Δx * convert(T, problem.hamiltonian(zj, p_j)) -
+                    _ms_half_bilinear_form(T, problem.L, zj, zxj)
+                else
+                    _ms_half_bilinear_form(T, problem.K, zj, zxj)
+                end
+                acc += term
+            end
         end
         totals[m] = acc
     end
@@ -2806,6 +2833,22 @@ function momentum_error(problem::MultisymplecticPDEProblem{T}, ::SpaceTimeMethod
     return _ms_relative_drift(momenta, one(T))
 end
 
+function _has_ms_hamiltonian_rotation_symmetry(problem::MultisymplecticPDEProblem{T},
+        z_probe::Vector{T}, z_rots::Tuple{Vector{T}, Vector{T}}, params) where {T}
+    s0 = convert(T, problem.hamiltonian(z_probe, params))
+    isfinite(s0) || return false
+    scale_s = max(one(T), abs(s0))
+    for z_rot in z_rots
+        s1 = convert(T, problem.hamiltonian(z_rot, params))
+        isfinite(s1) || return false
+        diff_s = s1 - s0
+        rel_s = isfinite(diff_s) ? abs(diff_s) / scale_s :
+                abs(s1 / scale_s - s0 / scale_s)
+        rel_s ≤ 64 * eps(T) || return false
+    end
+    return true
+end
+
 function _has_ms_rotation_symmetry(problem::MultisymplecticPDEProblem{T}) where {T}
     (problem.D == 2 && state_dim(problem) == 6) || return false
     K = problem.K
@@ -2825,10 +2868,8 @@ function _has_ms_rotation_symmetry(problem::MultisymplecticPDEProblem{T}) where 
     max_L = maximum(abs, L)
     isfinite(max_L) || return false
     z_probe = T[T(7) / 10, T(3) / 10, T(1) / 2, T(-9) / 10, T(-2) / 5, T(3) / 5]
-    s0 = convert(T, problem.hamiltonian(z_probe, problem.params))
-    isfinite(s0) || return false
-    scale_s = max(one(T), abs(s0))
-    for θ in (T(π) / 4, one(T))
+    angles = (T(π) / 4, one(T))
+    z_rots = map(angles) do θ
         c = cos(θ)
         s = sin(θ)
         R = zeros(T, 6, 6)
@@ -2844,18 +2885,25 @@ function _has_ms_rotation_symmetry(problem::MultisymplecticPDEProblem{T}) where 
             Ls_rot = transpose(R) * Ls * R
             tol_Ls = 64 * eps(T) * _ms_ldexp(max_L, eL)
             for idx in eachindex(Ls)
-                abs(Ls_rot[idx] - Ls[idx]) ≤ tol_Ls || return false
+                abs(Ls_rot[idx] - Ls[idx]) ≤ tol_Ls || return nothing
             end
         end
-        z_rot = R * z_probe
-        s1 = convert(T, problem.hamiltonian(z_rot, problem.params))
-        isfinite(s1) || return false
-        diff_s = s1 - s0
-        rel_s = isfinite(diff_s) ? abs(diff_s) / scale_s :
-                abs(s1 / scale_s - s0 / scale_s)
-        rel_s ≤ 64 * eps(T) || return false
+        return R * z_probe
     end
-    return true
+    (z_rots[1] === nothing || z_rots[2] === nothing) && return false
+    rots = (z_rots[1]::Vector{T}, z_rots[2]::Vector{T})
+    params = problem.params
+    if params isa NamedTuple && hasfield(typeof(params), :x)
+        for xj in xgrid(problem)
+            _has_ms_hamiltonian_rotation_symmetry(
+                problem, z_probe, rots, _ms_point_parameters(params, xj)) || return false
+        end
+        xsp = xspan(problem)
+        x_int = xsp[1] + (xsp[2] - xsp[1]) * (T(37) / 100)
+        return _has_ms_hamiltonian_rotation_symmetry(
+            problem, z_probe, rots, _ms_point_parameters(params, x_int))
+    end
+    return _has_ms_hamiltonian_rotation_symmetry(problem, z_probe, rots, params)
 end
 
 @inline function _ms_split_prod(a::T, b::T) where {T <: AbstractFloat}

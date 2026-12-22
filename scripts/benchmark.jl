@@ -139,9 +139,17 @@ function _benchmark_ms_residual(problem::MultisymplecticPDEProblem{T},
         method::SpaceTimeMethod, traces) where {T}
     length(traces) ≥ 2 || return NaN
     first_trace = traces[1]
-    L = hasproperty(first_trace, :a) ? length(first_trace.a) : length(first_trace.z)
+    L = if first_trace isa NamedTuple
+        hasproperty(first_trace, :a) ? length(first_trace.a) : length(first_trace.z)
+    else
+        length(first_trace)
+    end
     δ1 = T[sin(2 * T(π) * k / L) for k in 1:L]
     δ2 = T[cos(2 * T(π) * k / L) for k in 1:L]
+    n1 = sqrt(sum(abs2, δ1))
+    n2 = sqrt(sum(abs2, δ2))
+    n1 > zero(T) && (δ1 ./= n1)
+    n2 > zero(T) && (δ2 ./= n2)
     mat = try
         multisymplectic_residual(problem, method, traces, δ1, δ2)
     catch err
@@ -288,7 +296,12 @@ function benchmark_run(problem::Union{LagrangianPDEProblem, MultisymplecticPDEPr
             "residuals" => residuals,
             "initial_residuals" => initial_residuals,
             "iterations" => iterations,
-            "error" => errors === nothing ? fill(NaN, kept) : errors,
+            "error" =>
+                errors === nothing ?
+                fill(
+                    problem isa MultisymplecticPDEProblem ? datatype(problem)(NaN) :
+                    NaN,
+                    kept) : errors,
             "error_kind" => exact ? "exact" : "reference",
             "reference_stem" => nothing,
             "energy_drift" => drift,
@@ -329,6 +342,7 @@ function reference_error(coarse, fine)
     xf = fine["x"]
     steps = coarse["steps"]
     iszero(steps) && return Float64[]
+    (isempty(coarse["t"]) || isempty(xc)) && return fill(NaN, steps)
     shared = map(xc) do node
         k = shared_index(xf, node)
         k > 0 ||
@@ -508,8 +522,9 @@ times differ are never compared on one panel or in one table. The rounding makes
 resolutions reach by different numbers of steps compare equal.
 """
 function final_time(run)
-    iszero(get(run, "steps", 0)) && return nothing
-    return round(Float64(last(run["t"])); sigdigits = 12)
+    (iszero(get(run, "steps", 0)) || isempty(get(run, "t", Float64[]))) && return nothing
+    t_last = Float64(last(run["t"]))
+    return isfinite(t_last) ? round(t_last; sigdigits = 12) : nothing
 end
 
 # The final time of a historical record: its stored steps times the time step its problem names.
