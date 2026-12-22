@@ -35,9 +35,10 @@ and forced problems are refused by [`check_ansatz`](@ref).
 
 The solution on `xgrid(problem)` is the physical field. The trace of a step (the `traces` of
 [`integrate`](@ref)) is stored in the co-moving frame: its value at the node `ξ_r` of
-[`space_quadrature_nodes`](@ref) belongs to the physical point `ξ_r + s_top (mod L)`, where `s_top`
-is the shift at the top of the slab, which the run does not record. A diagnostic that integrates a
-translation-invariant density over the period, such as [`energy_error`](@ref), is unaffected.
+[`space_quadrature_nodes`](@ref) belongs to the physical point `x_r = ξ_r + s_top (mod L)`, where
+`s_top` is the shift at the top of the slab. The trace `(u, v, w, x)` holds these points in `x`. A
+diagnostic that integrates a translation-invariant density over the period, such as
+[`energy_error`](@ref), does not read them.
 """
 struct CoMovingSplineAnsatz{
     T, BT <: TensorProductBasis{T, 2}, QB <: TensorProductQuadrature} <: SpaceTimeAnsatz
@@ -124,8 +125,8 @@ nspace_functions(ansatz::CoMovingSplineAnsatz) = nbasis(space_basis(ansatz))
 
 """
 The nodes `ξ_r` of the reference space quadrature, the co-moving points the ansatz stores its trace
-at. The physical point of a node is `ξ_r + s_top (mod L)`, with the shift `s_top` at the top of the
-slab.
+at. The physical point of a node is `x_r = ξ_r + s_top (mod L)`, with the shift `s_top` at the top
+of the slab; the trace holds these points in its entry `x`.
 """
 function space_quadrature_nodes(ansatz::CoMovingSplineAnsatz)
     return quadrature_nodes(quadratures(quadrature(ansatz))[2])
@@ -206,9 +207,9 @@ The cache block of a [`CoMovingSplineAnsatz`](@ref): holds the spline coefficien
 basis `xbasis`, and scratch buffers for shift slopes, `w`, top time derivatives (`tderiv_buf`),
 and active spatial basis values and slopes (`bvals`, `bslps`), plus `(qt × Nx)` sum-factorization
 scratch matrices (`sf_val`, `sf_slp`). `output` holds the physical output
-points, `trace` the reference basis at the space quadrature nodes, `xspan` the period, and
-`top_derivatives[a, k + 1]` the `k`-th derivative of the time basis function `a` at the top of the
-slab, `t̂ = 1`.
+points, `trace` the reference basis at the space quadrature nodes, `trace_x` the physical points of
+these nodes at the top of the slab, `xspan` the period, and `top_derivatives[a, k + 1]` the `k`-th
+derivative of the time basis function `a` at the top of the slab, `t̂ = 1`.
 """
 struct CoMovingSplineSlab{ST, T, XB}
     coeffs::Array{ST, 3}
@@ -228,6 +229,7 @@ struct CoMovingSplineSlab{ST, T, XB}
     xbasis::XB
     output::ShiftedOutputEvaluation{T}
     trace::PointEvaluation{T}
+    trace_x::Vector{ST}
     xspan::NTuple{2, T}
     top_derivatives::Matrix{T}
 end
@@ -263,6 +265,7 @@ function ansatz_data(a::CoMovingSplineAnsatz{T}, problem::LagrangianPDEProblem,
         xb,
         ShiftedOutputEvaluation{T}(collect(xgrid(problem))),
         PointEvaluation(xb, space_quadrature_nodes(a)),
+        zeros(ST, qx),
         xspan(a),
         [evaluate(tb, j, one(T), k) for j in 1:nt, k in 0:order])
 end
@@ -547,12 +550,19 @@ function _top_shift_velocity(s::CoMovingSplineSlab{ST}, h) where {ST}
     return s_prime / convert(ST, h)
 end
 
-# Top trace in the co-moving frame at the reference quadrature nodes `ξ_r`.
+# Top trace in the co-moving frame at the reference quadrature nodes `ξ_r`, and beside it the
+# physical points `x_r = wrap_periodic(ξ_r + s_top, a, L)` of these nodes.
 function top_values!(u::AbstractMatrix{ST}, v::AbstractMatrix{ST}, w::AbstractMatrix{ST},
         s::CoMovingSplineSlab{ST}, e::PointEvaluation, h) where {ST}
     nt, nx, D = size(s.coeffs)
     hh = convert(ST, h)
     s_dot = _top_shift_velocity(s, hh)
+    s_top = s.shifts[nt]
+    a, b = s.xspan
+    aST, LST = convert(ST, a), convert(ST, b - a)
+    for i in eachindex(e.points)
+        s.trace_x[i] = wrap_periodic(convert(ST, e.points[i]) + s_top, aST, LST)
+    end
     fill!(u, zero(ST))
     fill!(v, zero(ST))
     fill!(w, zero(ST))
@@ -631,6 +641,18 @@ function top_values!(u::AbstractMatrix{ST}, v::AbstractMatrix{ST}, w::AbstractMa
         end
     end
     return nothing
+end
+
+"""
+    top_trace(cache::SpaceTimeGalerkinCache{ST, <:CoMovingSplineSlab})
+
+The trace `(u, v, w, x)` at the top of the last slab of a [`CoMovingSplineAnsatz`](@ref): `u`, `v`
+and `w` at the reference nodes `ξ_r`, component-major, and the physical points
+`x_r = ξ_r + s_top`, wrapped into the period.
+"""
+function top_trace(c::SpaceTimeGalerkinCache{ST, <:CoMovingSplineSlab}) where {ST}
+    return (
+        u = vec(c.trace_u), v = vec(c.trace_v), w = vec(c.trace_w), x = c.ansatz.trace_x)
 end
 
 function apply_guess!(c::SpaceTimeGalerkinCache{ST}, ::Continuation,

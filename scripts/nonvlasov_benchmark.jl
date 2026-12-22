@@ -726,9 +726,20 @@ function _run_transport_case(problem, method; stem, label, method_sym, tag,
         c = problem.params.c, periodic, u_exact)
     phys = tr_diag(u1, ψ)
     errs = Float64.(solution_error(problem, r.result))
+    # The drifts come from the stored traces under the ansatz's own space rule, relative to the
+    # first trace, so that the projection error of the initial data has keys of its own.
+    a = ansatz(method)
+    u_first(t, x) = problem.solutions.u(t, x, problem.params)[eachindex(x)]
+    drifts = transport_drift_diagnostics(r.result.traces,
+        MultisymplecticIntegrators.space_quadrature_weights(a),
+        MultisymplecticIntegrators.space_quadrature_nodes(a), ts, u_first)
     pdict = Dict{String, Any}(
-        "mass_rel_drift" => phys.mass_rel_drift,
-        "l2_rel_drift" => phys.l2_rel_drift,
+        "mass_rel_drift" => drifts.mass_rel_drift,
+        "l2_rel_drift" => drifts.l2_rel_drift,
+        "mass_rel_drift_exact" => drifts.mass_rel_drift_exact,
+        "l2_rel_drift_exact" => drifts.l2_rel_drift_exact,
+        "mass_projection_error" => drifts.mass_projection_error,
+        "l2_projection_error" => drifts.l2_projection_error,
         "min_u" => phys.min_u,
         "max_overshoot" => phys.max_overshoot,
         "tv_ratio" => phys.tv_ratio,
@@ -833,6 +844,42 @@ function _run_linear_layer_case(problem, method; stem, label, method_sym, tag, V
         energy_series = r.e_series)
 end
 
+# The Yoshida-4 Fourier oracle of a 2D V-FTT case on `N` nodes per axis with the step `dt`, from
+# the initial field and velocity of the ansatz, with every `save_every`-th step saved.
+function _vftt_oracle_2d(problem::SeparableLagrangianPDEProblem{2, Float64},
+        ansatz::VariationalFTTAnsatz, N, dt; save_every = 1)
+    xsp, ysp = xspan(problem)
+    x, _, _ = periodic_fourier_grid(N, xsp)
+    y, _, _ = periodic_fourier_grid(N, ysp)
+    q0, q̇0 = ansatz.q₀, ansatz.q̇₀
+    field(q, z) = MultisymplecticIntegrators.vftt_field(problem, ansatz, q, z)
+    u0 = [field(q0, (xi, yj)) for xi in x, yj in y]
+    v0 = [ForwardDiff.derivative(τ -> field(q0 .+ τ .* q̇0, (xi, yj)), 0.0)
+          for xi in x, yj in y]
+    return yoshida4_periodic_2d(u0, v0, xsp, ysp, timespan(problem), dt; c = problem.c,
+        m = problem.m, β = problem.β, save_every)
+end
+
+# The relative L² errors of the states `qs[n]` of a 2D V-FTT manifold at the times `ts[n]` against
+# the oracle on `N` nodes per axis with the step `dt`, on the oracle's nodes, and the oracle's own
+# error estimate: its relative L² difference at the last time from an oracle with twice the nodes
+# and half the step, whose every second node per axis is a node of the oracle.
+function _vftt_oracle_errors(problem::SeparableLagrangianPDEProblem{2, Float64},
+        ansatz::VariationalFTTAnsatz, qs, ts; N, dt)
+    oracle = _vftt_oracle_2d(problem, ansatz, N, dt)
+    errors = map(qs, _oracle_indices(oracle.t, ts)) do q, k
+        u = [MultisymplecticIntegrators.vftt_field(problem, ansatz, q, (xi, yj))
+             for xi in oracle.x, yj in oracle.y]
+        norm(u .- oracle.u[k]) / norm(oracle.u[k])
+    end
+    refined = _vftt_oracle_2d(problem, ansatz, 2N, dt / 2; save_every = typemax(Int))
+    u_refined = refined.u[end][1:2:end, 1:2:end]
+    return (; errors, refinement_diff = norm(oracle.u[end] .- u_refined) / norm(u_refined))
+end
+
+# Execute a V-FTT case. `oracle_2d = (; N, dt)` names the resolution of the oracle of a 2D case,
+# against which the case records its field error. A case of more than two dimensions has no
+# reference, and says so in its `error_kind`.
 function _run_vftt_case(problem::SeparableLagrangianPDEProblem{d, Float64},
         ansatz::VariationalFTTAnsatz; stem, label, tag, do_symp::Bool = true,
         oracle_2d = nothing, notes::String = "") where {d}
@@ -841,22 +888,6 @@ function _run_vftt_case(problem::SeparableLagrangianPDEProblem{d, Float64},
     e_series_full = Float64.(energy_error(problem, ansatz, res))
     e_series = length(e_series_full) == length(res.times) ? e_series_full[2:end] :
                e_series_full
-    max_err = NaN
-    fin_err = NaN
-    err_kind = "none"
-    if d == 2 && oracle_2d !== nothing
-        # Relative L² error against the 2D oracle on its nodes, at every stored time.
-        err_kind = "oracle_rel_l2"
-        rels = map(enumerate(_oracle_indices(oracle_2d.t, Float64.(res.times)))) do (n, k)
-            q_n = view(res.q, :, n)
-            U_num = [Float64(MultisymplecticIntegrators.vftt_field(problem, ansatz, q_n,
-                         (xi, yj))) for xi in oracle_2d.x, yj in oracle_2d.y]
-            u_ref = oracle_2d.u[k]
-            norm(U_num .- u_ref) / max(norm(u_ref), eps(Float64))
-        end
-        max_err = maximum(rels)
-        fin_err = rels[end]
-    end
     symp_val = NaN
     rev_val = NaN
     if do_symp
@@ -875,6 +906,16 @@ function _run_vftt_case(problem::SeparableLagrangianPDEProblem{d, Float64},
         "energy_phys_drift_slope" => phys.energy_physical.drift_slope,
         "max_exchange_defect" => phys.max_exchange_defect,
         "dimension" => d)
+    max_err = NaN
+    fin_err = NaN
+    err_kind = d > 2 ? "no_reference" : "none"
+    if oracle_2d !== nothing
+        err_kind = "oracle_rel_l2"
+        ref = _vftt_oracle_errors(problem, ansatz, eachcol(res.q), ts; oracle_2d...)
+        max_err = maximum(ref.errors)
+        fin_err = ref.errors[end]
+        pdict["oracle_refinement_diff"] = ref.refinement_diff
+    end
     max_res = isempty(res.residual) ? 0.0 : Float64(maximum(res.residual))
     max_ratio = isempty(res.bound) ? NaN :
                 maximum(zip(res.residual, res.bound)) do (r, b)
@@ -1339,7 +1380,7 @@ function build_cases()
             p = _periodic_transport_problem(timespan = (0.0, 0.5), timestep = 0.025,
                 xstep = 1.0 / 64)
             a = TensorBSplineAnsatz(degree = 3, ncells = (1, 24), xspan = (0.0, 1.0),
-                x_boundary = Periodic(), n = 4)
+                x_boundary = Periodic())
             _run_transport_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
                 stem = "transport-per-bspline-smoke",
                 label = "LinearTransport Per · TensorBSpline", method_sym = :bspline,
@@ -1389,7 +1430,7 @@ function build_cases()
                 tag = :smoke, V_fn, dV_fn, ω_exact = pp.ω, do_symp = true)
         end)
 
-    add!("sep-2d-vftt-smoke", "Separable 2D φ⁴ Collision · VariationalFTT", :separable,
+    add!("sep-2d-vftt-smoke", "Separable 2D φ⁴ Two Atoms · VariationalFTT", :separable,
         :vftt, :smoke,
         () -> begin
             p = SeparableLagrangianPDEProblem(; xspan = ((0.0, 1.0), (0.0, 1.0)),
@@ -1402,26 +1443,9 @@ function build_cases()
             # the reduced model's: a second integrator of the same reduced Lagrangian gives
             # the same error, as `scripts/vftt_2d_resolution.jl` prints.
             ans = VariationalFTTAnsatz(q0, q̇0; nq = 48, inertia = 1e-4)
-            function oracle(N, dt)
-                x2, _, _ = periodic_fourier_grid(N, (0.0, 1.0))
-                u0_2d = [Float64(MultisymplecticIntegrators.vftt_field(p, ans, q0, (
-                             xi, yj)))
-                         for xi in x2, yj in x2]
-                v0_2d = [ForwardDiff.derivative(
-                             τ -> MultisymplecticIntegrators.vftt_field(p, ans,
-                                 q0 .+ τ .* q̇0, (xi, yj)), 0.0) for xi in x2, yj in x2]
-                return yoshida4_periodic_2d(u0_2d, v0_2d, (0.0, 1.0), (0.0, 1.0),
-                    (0.0, 0.3), dt; c = p.c, m = p.m, β = p.β)
-            end
-            or2 = oracle(24, 0.005)
-            or2_f = oracle(48, 0.0025)
-            rec = _run_vftt_case(p, ans; stem = "sep-2d-vftt-smoke",
-                label = "Separable 2D φ⁴ Collision · VariationalFTT", tag = :smoke,
-                do_symp = true, oracle_2d = or2)
-            # The oracle's own relative L² error estimate, in the norm of the field error.
-            u_f = or2_f.u[end][1:2:end, 1:2:end]
-            rec["physics"]["oracle_refinement_diff"] = norm(or2.u[end] .- u_f) / norm(u_f)
-            rec
+            _run_vftt_case(p, ans; stem = "sep-2d-vftt-smoke",
+                label = "Separable 2D φ⁴ Two Atoms · VariationalFTT", tag = :smoke,
+                do_symp = true, oracle_2d = (; N = 48, dt = 0.0025))
         end)
 
     # ==== TAG: WAVE1 (multi-period physics horizons, out-of-manifold & high-D) ====
@@ -1560,7 +1584,8 @@ function build_cases()
                 ans = VariationalFTTAnsatz(q0, q̇0; nq = 16, inertia = 1e-4)
                 _run_vftt_case(p, ans; stem = "sep-$(d_dim)d-vftt-w1",
                     label = "Separable $(d_dim)D φ⁴ · VariationalFTT", tag = :wave1,
-                    do_symp = (d_dim ≤ 4))
+                    do_symp = (d_dim ≤ 4),
+                    oracle_2d = d_dim == 2 ? (; N = 24, dt = 0.005) : nothing)
             end)
     end
 
@@ -1574,10 +1599,11 @@ function build_cases()
                 timespan = (0.0, 0.9), timestep = 0.015, c = 0.5, m = 0.5, β = 1.0)
             q0 = [0.6, 0.25, 0.45, 0.16, 0.16, 0.5, 0.75, 0.55, 0.17, 0.15]
             q̇0 = [0.0, 0.70, 0.15, 0.0, 0.0, 0.0, -0.70, -0.15, 0.0, 0.0]
-            ans = VariationalFTTAnsatz(q0, q̇0; nq = 20, inertia = 1e-4)
+            ans = VariationalFTTAnsatz(q0, q̇0; nq = 48, inertia = 1e-4)
             _run_vftt_case(p, ans; stem = "longtime-vftt-variational",
                 label = "Long-Time 2D φ⁴ (60 steps) · VariationalFTT", tag = :longtime,
-                do_symp = false, notes = "Variational midpoint on 10-DOF VFTT manifold")
+                do_symp = false, oracle_2d = (; N = 48, dt = 0.0025),
+                notes = "Variational midpoint on 10-DOF VFTT manifold")
         end)
 
     add!("longtime-vftt-rk4-control", "Long-Time 2D φ⁴ (60 steps) · RK4 Control",
@@ -1588,21 +1614,25 @@ function build_cases()
                 timespan = (0.0, 0.9), timestep = 0.015, c = 0.5, m = 0.5, β = 1.0)
             q0 = [0.6, 0.25, 0.45, 0.16, 0.16, 0.5, 0.75, 0.55, 0.17, 0.15]
             q̇0 = [0.0, 0.70, 0.15, 0.0, 0.0, 0.0, -0.70, -0.15, 0.0, 0.0]
-            ans = VariationalFTTAnsatz(q0, q̇0; nq = 20, inertia = 1e-4)
+            ans = VariationalFTTAnsatz(q0, q̇0; nq = 48, inertia = 1e-4)
             L_fn(q, q̇) = first(MultisymplecticIntegrators.vftt_lagrangian(p, ans, q, q̇))
             rk = rk4_manifold_integrate(L_fn, q0, q̇0, (0.0, 0.9), 0.015)
             ed = energy_oscillation_and_drift(rk.t, rk.E)
             e_ser = [abs(rk.E[i] - rk.E[1]) / max(abs(rk.E[1]), eps(Float64))
                      for i in 2:length(rk.E)]
+            ref = _vftt_oracle_errors(p, ans, rk.q, rk.t; N = 48, dt = 0.0025)
             _make_record(; stem = "longtime-vftt-rk4-control",
                 label = "Long-Time 2D φ⁴ (60 steps) · RK4 Control",
                 problem = :separable, method = :rk4_control, tag = :longtime,
                 dofs = length(q0), horizon = 0.9, dt = 0.015, status = :ok,
                 converged_all = true, max_iters = 0, max_res = 0.0,
-                max_res_over_bound = NaN, error_kind = "none", max_field_error = NaN,
-                final_field_error = NaN, energy_max_rel = ed.max_rel_err,
+                max_res_over_bound = NaN, error_kind = "oracle_rel_l2",
+                max_field_error = maximum(ref.errors), final_field_error = ref.errors[end],
+                energy_max_rel = ed.max_rel_err,
                 energy_osc = ed.osc_amplitude, energy_drift_slope = ed.drift_slope,
                 energy_total_drift = ed.total_drift, t = rk.t[2:end],
+                physics = Dict{String, Any}(
+                    "oracle_refinement_diff" => ref.refinement_diff),
                 energy_series = e_ser,
                 notes = "Non-symplectic RK4 on identical 10-DOF VFTT Lagrangian")
         end)
@@ -2573,6 +2603,7 @@ function build_cases()
                 rec = _run_vftt_case(p, ans; stem = "sep-$(d_dim)d-vftt-overlap",
                     label = "Separable $(d_dim)D φ⁴ · VariationalFTT (overlap-scaled ε_d)",
                     tag = :wave2_vftt_overlap, do_symp = false,
+                    oracle_2d = d_dim == 2 ? (; N = 24, dt = 0.005) : nothing,
                     notes = "Small-width 1D periodic-Gaussian overlap inertia scaling ε_d = 1e-4 (L w / √(2π))^d")
                 rec["physics"]["inertia_eps"] = ε_d
                 rec
@@ -2613,8 +2644,13 @@ function write_nonvlasov_report(records::Vector{Dict{String, Any}}, tag::String)
                 "Wall-time and allocation measurements are not part of this benchmark. " *
                 "`field err` is the error at the final time, in the norm that `error kind` " *
                 "names: `max_abs` is the largest absolute nodal error, `rel_l2` the " *
-                "relative L² error on the oracle's nodes. A physics key `<key>_exact` is " *
-                "the value of `<key>` on the exact solution, and `oracle_refinement_diff` " *
+                "relative L² error on the oracle's nodes, and `no_reference` marks a case of " *
+                "more than two dimensions, which has no reference. A physics key " *
+                "`<key>_exact` is the value of `<key>` on the exact solution. " *
+                "`mass_rel_drift` and `l2_rel_drift` of a transport run are drifts from the " *
+                "first stored step under the space rule of the method, and " *
+                "`mass_projection_error` and `l2_projection_error` compare that step with the " *
+                "exact initial data under the same rule. `oracle_refinement_diff` " *
                 "is the difference between the oracle and its refinement with twice the " *
                 "modes and half the time step, in the norm of `field err`. A status marked " *
                 "`(expected)` is one that the case's registry entry expects, with the " *
