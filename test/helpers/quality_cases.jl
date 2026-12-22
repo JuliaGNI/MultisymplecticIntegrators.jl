@@ -6,8 +6,8 @@
 # for `CoMovingSplineAnsatz` with `CoefficientRestriction` on `SineGordon.problem`; and
 # `QUALITY_SPECIALIZED_CASES` for specialized integrator families (`LowVariationalCoupling`
 # 1D/2D/3D, `FibredSchurCoupling`, `VlasovMaxwellSplitting`, `VariationalFTTAnsatz`,
-# `RationalChebyshevKvHAnsatz`, and first-order `BoxScheme` / `EulerBoxScheme` /
-# `GaussLegendreMRK` / `LobattoIIIAIIIBMRK` on `MultisymplecticPDEProblem`) at
+# `RationalChebyshevKvHAnsatz`, first-order `BoxScheme` / `EulerBoxScheme`, and
+# arbitrary-order `GaussLegendreMRK` / `LobattoIIIAIIIBMRK` on `MultisymplecticPDEProblem`) at
 # `T ∈ (Float64, Float32)`. The unforced problem is `Wave.problem`
 # for `D = 1` and `VectorWave.problem` for `D = 2`; the forced one is the manufactured problem of
 # `manufactured.jl`, whose forcing returns a real number at `D = 1` and one value per component at

@@ -992,6 +992,22 @@ function _mrk_residual_meta(method::LobattoIIIAIIIBMRK{S, R},
     return length(c.a), (R == 2 || c.p_L == 0), c.bt, c.bx
 end
 
+function _extract_mrk_z(state, label::AbstractString, ::Type{T},
+        c::_MSRKCache{T, T}, ndyn::Int, allow_z_proj::Bool) where {T <: AbstractFloat}
+    ntotal = c.N * c.n
+    if state isa NamedTuple
+        hasfield(typeof(state), :z) || return nothing
+        arr = _validate_mrk_vec(getfield(state, :z), "$label.z", T)
+        length(arr) == ntotal || throw(DimensionMismatch(
+            "multisymplectic_residual: $label.z has length $(length(arr)), expected $ntotal"))
+        return arr
+    elseif state isa AbstractVector && allow_z_proj &&
+           length(state) == ntotal && length(state) != ndyn
+        return state
+    end
+    return nothing
+end
+
 function _extract_mrk_time(state, label::AbstractString, ::Type{T}) where {T <:
                                                                            AbstractFloat}
     (state isa NamedTuple && hasfield(typeof(state), :t)) || return nothing
@@ -1066,6 +1082,8 @@ function _mrk_single_step_residual(problem::MultisymplecticPDEProblem{T},
     ndyn, allow_z, bt, bx = _mrk_residual_meta(method, c)
     a0 = _extract_mrk_state(state0, "state0", T, c, ndyn, allow_z)
     _extract_mrk_state(state1, "state1", T, c, ndyn, allow_z)
+    z0 = _extract_mrk_z(state0, "state0", T, c, ndyn, allow_z)
+    _extract_mrk_z(state1, "state1", T, c, ndyn, allow_z)
     t0_state = _extract_mrk_time(state0, "state0", T)
     t1_state = _extract_mrk_time(state1, "state1", T)
     dt = timestep(problem)
@@ -1077,7 +1095,7 @@ function _mrk_single_step_residual(problem::MultisymplecticPDEProblem{T},
         d1_0, e1, z1_zero = _ms_scale_vec(T, d1_0r)
         d2_0, e2, z2_zero = _ms_scale_vec(T, d2_0r)
         (z1_zero || z2_zero) && return zeros(T, N)
-        x_star = _mrk_solve_base_step!(int, a0, t_end)
+        x_star = _mrk_solve_base_step!(int, a0, t_end, z0)
         out = Vector{T}(undef, N)
         _mrk_step_form!(
             out, problem, method, c, bt, bx, x_star, d1_0, d2_0, nothing, nothing, e1, e2)
@@ -1089,7 +1107,7 @@ function _mrk_single_step_residual(problem::MultisymplecticPDEProblem{T},
         d1_0, d1_1, e1, z1_zero = _ms_scale_pair(T, d1_0r, d1_1r)
         d2_0, d2_1, e2, z2_zero = _ms_scale_pair(T, d2_0r, d2_1r)
         (z1_zero || z2_zero) && return zeros(T, N)
-        x_star = _mrk_solve_base_step!(int, a0, t_end)
+        x_star = _mrk_solve_base_step!(int, a0, t_end, z0)
         out = Vector{T}(undef, N)
         _mrk_step_form!(
             out, problem, method, c, bt, bx, x_star, d1_0, d2_0, d1_1, d2_1, e1, e2)
@@ -1113,13 +1131,15 @@ r_j = \\frac{1}{\\Delta t} \\sum_{m=1}^{r} b_m^x (\\omega_{j, m}^{n+1} - \\omega
 for [`GaussLegendreMRK`](@ref) or [`LobattoIIIAIIIBMRK`](@ref) on a periodic
 [`MultisymplecticPDEProblem`](@ref) of element type `T`.
 
-Each state or tangent input may be a `(; a)` / `(; a, t)` `NamedTuple` trace (as returned by
+Each state or tangent input may be a `(; a)` / `(; a, z, t)` `NamedTuple` trace (as returned by
 [`top_trace`](@ref) and `integrate`), a flat dynamical vector `a` of exact length (`N * r * r_K`
 for `GaussLegendreMRK`, `M * 2 * p_K` for `LobattoIIIAIIIBMRK`), or (when `r == 1` for
 `GaussLegendreMRK` or `r == 2` / `L = 0` for `LobattoIIIAIIIBMRK`) a plain
 `N * state_dim(problem)` state vector `z` projected into the dynamical subspace. Both `state0` and
-`state1` are validated for shape, element type, finiteness, and optional `.t` timestamp; the base
-nonlinear step is solved from `state0` at step end time `t_end` resolved from `state1.t`, else
+`state1` (and each element of `traces`) are validated for shape, element type, finiteness, and
+optional `.z` grid state and `.t` timestamp; the base nonlinear step seeds its initial guess from
+the step's `.z` state when present (else `problem.ics` on the first step and the previous
+converged step state thereafter) and solves at step end time `t_end` resolved from `state1.t`, else
 `state0.t + timestep(problem)`, else `first(timespan(problem)) + timestep(problem)` (6/8-argument
 forms) or `first(timespan(problem)) + T(step) * timestep(problem)` (5-argument form). When both
 consecutive states carry `.t`, their difference must match `timestep(problem)` within
@@ -1162,6 +1182,8 @@ function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
     d2_raw = _extract_mrk_state(δz2_0, "δz2_0", T, c, ndyn, allow_z)
     as = [_extract_mrk_state(traces[k], "traces[$k]", T, c, ndyn, allow_z)
           for k in eachindex(traces)]
+    zs = [_extract_mrk_z(traces[k], "traces[$k]", T, c, ndyn, allow_z)
+          for k in eachindex(traces)]
     ts = Union{Nothing, T}[_extract_mrk_time(traces[k], "traces[$k]", T)
                            for k in eachindex(traces)]
     t0 = first(timespan(problem))
@@ -1176,7 +1198,7 @@ function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
     d2, e2_acc, z2_zero = _ms_scale_vec(T, d2_raw)
     (z1_zero || z2_zero) && return out
     for step in 1:nsteps
-        x_star = _mrk_solve_base_step!(int, as[step], t_ends[step])
+        x_star = _mrk_solve_base_step!(int, as[step], t_ends[step], zs[step])
         d1_next, d2_next = _mrk_step_form!(
             view(out, :, step), problem, method, c, bt, bx, x_star,
             d1, d2, nothing, nothing, e1_acc, e2_acc)

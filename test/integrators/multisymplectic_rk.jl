@@ -1850,6 +1850,23 @@ end
             @test_throws r"^ArgumentError: multisymplectic_residual: step timestamps .* are inconsistent" multisymplectic_residual(
                 wp, m, (a = r.traces[1].a, t = -t_huge),
                 (a = r.traces[2].a, t = t_huge), d1, d2)
+
+            # Optional .z validation on state0, state1, and traces[2]
+            z_nan = copy(r.traces[1].z)
+            z_nan[1] = NaN
+            @test_throws r"^ArgumentError: multisymplectic_residual: state0\.z contains non-finite values" multisymplectic_residual(
+                wp, m, (a = r.traces[1].a, z = z_nan, t = r.traces[1].t), r.traces[2], d1, d2)
+            @test_throws r"^DimensionMismatch: multisymplectic_residual: state1\.z has length" multisymplectic_residual(
+                wp, m, r.traces[1],
+                (a = r.traces[2].a, z = ones(Float64, 2), t = r.traces[2].t),
+                d1, d2)
+            @test_throws r"^ArgumentError: multisymplectic_residual: traces\[2\]\.z has element type" multisymplectic_residual(
+                wp, m,
+                [
+                    r.traces[1], (a = r.traces[2].a, z = Float32.(r.traces[2].z),
+                        t = r.traces[2].t)],
+                d1,
+                d2)
         end
 
         # Invalid splitting / V_L^T K != 0 refusal and plain z-vector refusal on r >= 2 / r >= 3
@@ -1863,6 +1880,180 @@ end
             wp, GaussLegendreMRK(2, 2), zeros(ntot_wp), zeros(ntot_wp), zeros(16), ones(16))
         @test_throws r"^DimensionMismatch: multisymplectic_residual: state0 has length" multisymplectic_residual(
             wp, LobattoIIIAIIIBMRK(3, 3), zeros(ntot_wp), zeros(ntot_wp), zeros(16), ones(16))
+    end
+
+    @testset "Domain-restricted multisymplectic_residual seeding, asymmetric (s != r), and coupled GaussLegendreMRK" begin
+        K_m = [0 -1 0; 1 0 0; 0 0 0]
+        L_m = [0 0 1; 0 0 0; -1 0 0]
+        u_s = Symbolics.variable(:u_mrk_ex)
+        p_s = Symbolics.variable(:p_mrk_ex)
+        pi_s = Symbolics.variable(:pi_mrk_ex)
+
+        # 1. Domain-restricted Hamiltonian S(u, p, π) = p²/2 - log(π) - π²/2 (π > 0):
+        #    multisymplectic_residual must seed c.z from traces[k].z (or prob.ics fallback)
+        #    rather than zeros.
+        H_log = MultisymplecticHamiltonian(p_s^2 / 2 - log(pi_s) - pi_s^2 / 2, [
+            u_s, p_s, pi_s])
+        for T in (Float64, Float32)
+            twopi = 2 * T(π)
+            ics_log = (xs, p) -> hcat(
+                (T(1) / 10) .* sin.(twopi .* xs),
+                -(T(1) / 10) .* cos.(twopi .* xs),
+                T(2) .+ (T(1) / 10) .* cos.(twopi .* xs))
+            forcing_log = (t, x, p) -> begin
+                θ = twopi * x - t
+                pv = -(T(1) / 10) * cos(θ)
+                piv = T(2) + (T(1) / 10) * cos(θ)
+                ut = -(T(1) / 10) * cos(θ)
+                pt = -(T(1) / 10) * sin(θ)
+                ux = (T(1) / 10) * twopi * cos(θ)
+                pix = -(T(1) / 10) * twopi * sin(θ)
+                return (-pt + pix, ut - pv, -ux + inv(piv) + piv)
+            end
+            prob_log = MultisymplecticPDEProblem(
+                T.(K_m), T.(L_m), H_log;
+                bc = :periodic, ics_function = ics_log, forcing = forcing_log,
+                timespan = (zero(T), T(1) / 10), timestep = T(1) / 20,
+                xspan = (zero(T), one(T)), xstep = one(T) / 5)
+            tol_log = T(512) * eps(T)
+            for m in (GaussLegendreMRK(1, 1), GaussLegendreMRK(2, 2),
+                LobattoIIIAIIIBMRK(2, 2), LobattoIIIAIIIBMRK(3, 3))
+                r = integrate(prob_log, m; on_failure = :error)
+                @test all(r.stats.converged)
+                nd = length(r.traces[1].a)
+                d1 = T[sin(T(7) / 10 * k) for k in 1:nd]
+                d2 = T[cos(T(11) / 10 * k) for k in 1:nd]
+                scale = max(one(T), inv(timestep(prob_log)) * norm(d1) * norm(d2))
+                R5 = multisymplectic_residual(prob_log, m, r.traces, d1, d2)
+                @test eltype(R5) === T && all(isfinite, R5)
+                @test maximum(abs, R5) ≤ tol_log * scale
+                R6 = multisymplectic_residual(
+                    prob_log, m, r.traces[1], r.traces[2], d1, d2)
+                @test eltype(R6) === T && maximum(abs, R6) ≤ tol_log * scale
+                R5_no_z = multisymplectic_residual(
+                    prob_log, m, [(a = tr.a, t = tr.t) for tr in r.traces], d1, d2)
+                @test eltype(R5_no_z) === T && maximum(abs, R5_no_z) ≤ tol_log * scale
+            end
+        end
+
+        # 2. Asymmetric stage pairs (s != r) with L != 0 on nonlinear SineGordon
+        for T in (Float64, Float32)
+            sg_a = SineGordon.multisymplectic_problem(; T = T, bc = :periodic,
+                timespan = (zero(T), T(1) / 10), timestep = T(1) / 20,
+                xspan = (zero(T), one(T)), xstep = one(T) / 5)
+            tol_a = T(512) * eps(T)
+            for m in (GaussLegendreMRK(1, 2), GaussLegendreMRK(2, 1),
+                LobattoIIIAIIIBMRK(2, 3), LobattoIIIAIIIBMRK(3, 2))
+                int_a = GeometricIntegrator(sg_a, m)
+                P = slab_sparsity_pattern(m, int_a.caches)
+                x0 = copy(nlsolution(cache(int_a)))
+                for idx in eachindex(x0)
+                    x0[idx] += (T(1) / 10) * sin(T(idx))
+                end
+                J_dense = ForwardDiff.jacobian(x0) do v
+                    b = similar(v)
+                    residual!(b, v, nothing, parameters(sg_a), int_a)
+                    b
+                end
+                missed = 0
+                for col in axes(J_dense, 2), row in axes(J_dense, 1)
+
+                    if !iszero(J_dense[row, col]) && !P[row, col]
+                        missed += 1
+                    end
+                end
+                @test missed == 0
+
+                r = integrate(sg_a, m; on_failure = :error)
+                assert_no_upcast(r.solution.z[end], T)
+                @test all(r.stats.converged)
+                nd = length(r.traces[1].a)
+                d1 = T[sin(T(7) / 10 * k) for k in 1:nd]
+                d2 = T[cos(T(11) / 10 * k) for k in 1:nd]
+                scale = max(one(T), inv(timestep(sg_a)) * norm(d1) * norm(d2))
+                R_a = multisymplectic_residual(sg_a, m, r.traces, d1, d2)
+                @test eltype(R_a) === T && maximum(abs, R_a) ≤ tol_a * scale
+            end
+        end
+
+        # 3. Non-separable Hamiltonians (coupling V_L and V_L^⊥) on GaussLegendreMRK
+        H_cpl_lin = MultisymplecticHamiltonian(
+            (p_s^2 - pi_s^2) / 2 + (4 // 10) * u_s * pi_s + (3 // 10) * p_s * pi_s,
+            [u_s, p_s, pi_s])
+        H_cpl_nl = MultisymplecticHamiltonian(
+            (p_s^2 - (1 + (3 // 10) * sin(u_s)) * pi_s^2) / 2, [u_s, p_s, pi_s])
+        ics_cpl = (xs, p) -> hcat(
+            sin.(2π .* xs), cos.(2π .* xs), 0.5 .* cos.(2π .* xs))
+        for H_cpl in (H_cpl_lin, H_cpl_nl)
+            prob_cpl = MultisymplecticPDEProblem(
+                Float64.(K_m), Float64.(L_m), H_cpl;
+                bc = :periodic, ics_function = ics_cpl,
+                timespan = (0.0, 0.1), timestep = 0.05,
+                xspan = (0.0, 1.0), xstep = 0.2)
+            for m in (GaussLegendreMRK(1, 2), GaussLegendreMRK(2, 1), GaussLegendreMRK(2, 2))
+                int_c = GeometricIntegrator(prob_cpl, m)
+                P = slab_sparsity_pattern(m, int_c.caches)
+                x0 = copy(nlsolution(cache(int_c)))
+                for idx in eachindex(x0)
+                    x0[idx] += 0.1 * sin(Float64(idx))
+                end
+                J_dense = ForwardDiff.jacobian(x0) do v
+                    b = similar(v)
+                    residual!(b, v, nothing, parameters(prob_cpl), int_c)
+                    b
+                end
+                missed = 0
+                for col in axes(J_dense, 2), row in axes(J_dense, 1)
+
+                    if !iszero(J_dense[row, col]) && !P[row, col]
+                        missed += 1
+                    end
+                end
+                @test missed == 0
+
+                r = integrate(prob_cpl, m; on_failure = :error)
+                @test all(r.stats.converged)
+                nd = length(r.traces[1].a)
+                d1 = [sin(0.7 * k) for k in 1:nd]
+                d2 = [cos(1.1 * k) for k in 1:nd]
+                scale = max(1.0, inv(timestep(prob_cpl)) * norm(d1) * norm(d2))
+                R_c = multisymplectic_residual(prob_cpl, m, r.traces, d1, d2)
+                @test maximum(abs, R_c) ≤ 512 * eps(Float64) * scale
+            end
+        end
+
+        # 4th-order spatial convergence for GaussLegendreMRK(2, 2) on forced coupled linear PDE
+        u_fc(t, x) = sin(2π * x - t) + 0.3 * cos(4π * x + 2t)
+        p_fc(t, x) = -cos(2π * x - t) - 0.6 * sin(4π * x + 2t)
+        pi_fc(t, x) = 2π * cos(2π * x - t) - 1.2π * sin(4π * x + 2t)
+        ics_fc = (xs, p) -> hcat(u_fc.(0.0, xs), p_fc.(0.0, xs), pi_fc.(0.0, xs))
+        sol_fc = (t, xs, p) -> vcat(u_fc.(t, xs), p_fc.(t, xs), pi_fc.(t, xs))
+        forcing_fc = (t, x, p) -> begin
+            uv = u_fc(t, x)
+            pv = p_fc(t, x)
+            piv = pi_fc(t, x)
+            ut = -cos(2π * x - t) - 0.6 * sin(4π * x + 2t)
+            pt = -sin(2π * x - t) - 1.2 * cos(4π * x + 2t)
+            ux = 2π * cos(2π * x - t) - 1.2π * sin(4π * x + 2t)
+            pix = -4π^2 * sin(2π * x - t) - 4.8π^2 * cos(4π * x + 2t)
+            return (-pt + pix - 0.4 * piv, ut - (pv + 0.3 * piv),
+                -ux - (-piv + 0.4 * uv + 0.3 * pv))
+        end
+        eu_c, ep_c = Float64[], Float64[]
+        for N in (8, 16, 32)
+            pr = MultisymplecticPDEProblem(
+                Float64.(K_m), Float64.(L_m), H_cpl_lin;
+                bc = :periodic, ics_function = ics_fc, forcing = forcing_fc,
+                solutions = sol_fc, timespan = (0.0, 0.2), timestep = 0.01,
+                xspan = (0.0, 1.0), xstep = 1.0 / N)
+            res = integrate(pr, GaussLegendreMRK(2, 2); on_failure = :error)
+            zex = sol_fc(0.2, collect(xgrid(pr)), nothing)
+            zk = res.solution.z[end]
+            push!(eu_c, maximum(abs, zk[1:N] .- zex[1:N]))
+            push!(ep_c, maximum(abs, zk[(N + 1):(2 * N)] .- zex[(N + 1):(2 * N)]))
+        end
+        @test log2(eu_c[2] / eu_c[3]) ≥ 3.8
+        @test log2(ep_c[2] / ep_c[3]) ≥ 3.8
     end
 
     @testset "Warm 0 B residual! and roundoff_bound allocations" begin
