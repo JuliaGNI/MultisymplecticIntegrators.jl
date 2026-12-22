@@ -756,7 +756,7 @@ end
             @test maximum(d) ≤ 4096 * eps(T)
         end
         # The control: ψ ≠ 0 has a genuine energy and keeps its relative deviation. The inertia
-        # holds the mesh at rest, so the discrete velocity is wrong and the deviation is 8.1e-3.
+        # holds the mesh at rest, and the deviation is 8.1e-3 in either precision.
         moving = adjoint_problem(T, T(3) / 10)
         method = SpaceTimeGalerkin(warp(1e-2), CoefficientRestriction())
         r = integrate(moving, method)
