@@ -1166,7 +1166,7 @@ keeping.
   space-dependent densities and forced problems. The solution on `xgrid(problem)` is the physical
   field, but the trace of a step (the `traces` of `integrate`) is stored in the co-moving frame: its
   value at a node ξ of `space_quadrature_nodes` belongs to the physical point ξ + s_top (mod L),
-  where `s_top` is the shift at the top of the slab, and the run does not record it.
+  where `s_top` is the shift at the top of the slab. The trace holds these points in its entry `x`.
 - **Local discrete multisymplectic 2-form residual diagnostic (`multisymplectic_residual`).**
   Computes the per-box conservation-law residual `δₜω + δₓκ` for two tangent solutions of the
   linearised `BoxScheme` step (single-step, explicit top-tangent, and multi-step `traces`
