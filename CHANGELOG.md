@@ -1747,9 +1747,9 @@ keeping.
     control that moves the particles by the field at the start of the slab and is of first order.
     This closes the known issue K222.
   - *The B-spline family* says for `LinearTransport` that the full time rule does not conserve the
-    L² norm and at degree 1 in time is stable only for `c h κ ≤ √3`, and on which time slabs the
-    default rule conserves the norm without such a bound. This closes the documentation half of
-    K225, which keeps the benchmark driver's case.
+    L² norm and at degree 1 in time is stable only for `c τ κ ≤ √3`, with `τ` the width of a time
+    cell, and on which time slabs the default rule conserves the norm without such a bound. This
+    closes the documentation half of K225, which keeps the benchmark driver's case.
   - The docstrings of `integrate` for `LowVariationalCoupling` in one, two and three dimensions and
     for `FibredSchurCoupling` say that `gauss_residual` measures the field solve and not the
     evolution, in the fibred coupling on the non-constant modes. This closes K227; no check of the
