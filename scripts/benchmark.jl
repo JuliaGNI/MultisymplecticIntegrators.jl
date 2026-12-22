@@ -16,7 +16,7 @@ using Printf
 using LinearAlgebra: BLAS
 using GeometricBase: ntime, timesteps
 using GeometricIntegratorsBase: GeometricIntegrator, solutionstep, cache, current, reset!,
-                                integrate!
+                                integrate!, nlsolution
 using GeometricSolutions: GeometricSolution
 
 # The keys of the "benchmark" kind, as the table of scripts/README.md lists them.
@@ -61,6 +61,10 @@ function row_cost(method::SpaceTimeGalerkin, problem::LagrangianPDEProblem)
 end
 
 row_cost(method::BoxScheme, problem::LagrangianPDEProblem) = box_grid(problem).unknowns
+
+function row_cost(method::SpaceTimeMethod, problem::MultisymplecticPDEProblem)
+    return length(nlsolution(GeometricIntegrator(problem, method)))
+end
 
 """
     drive_steps(problem, method) -> NamedTuple
@@ -112,6 +116,44 @@ function drive_steps(problem::LagrangianPDEProblem, method::SpaceTimeMethod;
         n == 1 || push!(wall, elapsed)
         copy!(solution, current(solstep), n)
         push!(traces, deepcopy(top_trace(c)))
+    end
+    return (;
+        solution, traces, stats = solve_stats(c), wall, status = :ok, exception = nothing,
+        message = nothing, failed_at_step = 0)
+end
+
+function drive_steps(problem::MultisymplecticPDEProblem, method::SpaceTimeMethod;
+        solver_keywords = (;))
+    steps = ntime(problem)
+    integrator = GeometricIntegrator(problem, method; solver_keywords...)
+    c = cache(integrator)
+    reset!(c)
+    solution = GeometricSolution(problem)
+    sample = top_trace(c)
+    traces = sizehint!(Vector{typeof(sample)}(), steps)
+    solstep = solutionstep(integrator, solution[0])
+    wall = Float64[]
+    for n in 1:steps
+        reset!(solstep, timesteps(solution)[n])
+        started = time_ns()
+        status = try
+            integrate!(solstep, integrator)
+        catch raised
+            return (; solution, traces, stats = solve_stats(c), wall, status = :failed,
+                exception = string(nameof(typeof(raised))), message = failure_message(raised),
+                failed_at_step = n)
+        end
+        if MultisymplecticIntegrators.ends_run(status)
+            return (; solution, traces, stats = solve_stats(c), wall, status = :failed,
+                exception = "SolverStatus",
+                message = "GeometricSolvers returned $(status.code) after " *
+                          "$(status.iterations) iterations, with residual norm $(status.fnorm)",
+                failed_at_step = n)
+        end
+        elapsed = (time_ns() - started) / 1.0e9
+        n == 1 || push!(wall, elapsed)
+        copy!(solution, current(solstep), n)
+        push!(traces, MultisymplecticIntegrators.copy_trace(top_trace(c)))
     end
     return (;
         solution, traces, stats = solve_stats(c), wall, status = :ok, exception = nothing,
@@ -208,6 +250,88 @@ function benchmark_run(problem::LagrangianPDEProblem, method::SpaceTimeMethod, e
             "error_kind" => exact ? "exact" : "reference",
             "reference_stem" => nothing,
             "energy_drift" => drift,
+            "charge" => charge,
+            "cost" => fill(rounds, kept),
+            "wall_per_step" => run.wall,
+            "wall_time" => isempty(run.wall) ? 0.0 : sum(run.wall),
+            "pid" => pid,
+            "load" => load,
+            "threads" => Threads.nthreads(),
+            "blas_threads" => BLAS.get_num_threads(),
+            "julia" => VERSION,
+            "check_bounds" => Base.JLOptions().check_bounds))
+    return data
+end
+
+function _benchmark_ms_residual(problem::MultisymplecticPDEProblem{T},
+        method::SpaceTimeMethod, traces) where {T}
+    length(traces) ≥ 2 || return NaN
+    first_trace = traces[1]
+    L = hasproperty(first_trace, :a) ? length(first_trace.a) : length(first_trace.z)
+    δ1 = T[sin(2 * T(π) * k / L) for k in 1:L]
+    δ2 = T[cos(2 * T(π) * k / L) for k in 1:L]
+    mat = multisymplectic_residual(problem, method, traces, δ1, δ2)
+    return Float64(maximum(abs, mat))
+end
+
+function benchmark_run(problem::MultisymplecticPDEProblem, method::SpaceTimeMethod, entry)
+    load = collect(Sys.loadavg())
+    pid = getpid()
+    keywords = get(entry, :solver, (;))
+    run = try
+        drive_steps(problem, method; solver_keywords = keywords)
+    catch raised
+        (; solution = nothing, traces = Any[], stats = nothing, wall = Float64[],
+            status = :failed, exception = string(nameof(typeof(raised))),
+            message = failure_message(raised), failed_at_step = 0)
+    end
+    kept = length(run.traces)
+    rounds = kept == 0 ? 0 : row_cost(method, problem)
+    iterations = something(
+        recorded(run.stats === nothing ? nothing : run.stats.iterations, kept),
+        Int[])
+    residuals = something(
+        recorded(run.stats === nothing ? nothing : run.stats.residuals, kept),
+        Float64[])
+    initial_residuals = something(
+        recorded(
+            run.stats === nothing ? nothing : run.stats.initial_residuals, kept),
+        Float64[])
+    converged = something(
+        recorded(run.stats === nothing ? nothing : run.stats.converged, kept),
+        Bool[])
+    status = run.status
+    status === :ok && !all(converged) && (status = :unconverged)
+    measured = (solution = run.solution, traces = run.traces)
+    exact = problem.solutions !== nothing
+    errors = exact && run.solution !== nothing ? solution_error(problem, measured) : nothing
+    drift = kept == 0 ? Float64[] : energy_error(problem, method, run.traces)
+    mom_drift = kept == 0 ? Float64[] : momentum_error(problem, method, run.traces)
+    ms_res = status === :ok ? _benchmark_ms_residual(problem, method, run.traces) : NaN
+    charge = kept == 0 ? nothing : noether_charge(problem, method, run.traces)
+    t, x, u = run.solution === nothing ? (Float64[], Float64[], [Float64[]]) :
+              solution_data(problem, measured)
+    data = row_identity(entry)
+    merge!(data,
+        Dict{String, Any}(
+            "status" => status,
+            "exception" => run.exception,
+            "message" => run.message,
+            "failed_at_step" => run.failed_at_step,
+            "steps" => kept,
+            "t" => t,
+            "x" => x,
+            "u" => u,
+            "converged" => converged,
+            "residuals" => residuals,
+            "initial_residuals" => initial_residuals,
+            "iterations" => iterations,
+            "error" => errors === nothing ? fill(NaN, kept) : errors,
+            "error_kind" => exact ? "exact" : "reference",
+            "reference_stem" => nothing,
+            "energy_drift" => drift,
+            "momentum_drift" => mom_drift,
+            "multisymplectic_residual" => ms_res,
             "charge" => charge,
             "cost" => fill(rounds, kept),
             "wall_per_step" => run.wall,

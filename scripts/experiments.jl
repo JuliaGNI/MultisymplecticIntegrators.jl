@@ -217,14 +217,15 @@ end
 
 # This section is here, and not in a model file, because the model files call it at their top level
 # and the driver includes them after this file.
-using MultisymplecticIntegrators: LinearTransport, SineGordon, VectorWave, Wave
+using MultisymplecticIntegrators: LinearTransport, PeriodicVectorWave, SineGordon,
+                                  VectorWave, Wave
 
 """
 The example problems a row of the matrix names, by the symbol its `problem` holds: each is the
 module whose `problem` builds it.
 """
 const MATRIX_PROBLEMS = (wave = Wave, vector_wave = VectorWave, sine_gordon = SineGordon,
-    linear_transport = LinearTransport)
+    linear_transport = LinearTransport, periodic_vector_wave = PeriodicVectorWave)
 
 # The time span, the field's span and the space step that `matrix_problem` gives a row's problem
 # unless its family names its own.

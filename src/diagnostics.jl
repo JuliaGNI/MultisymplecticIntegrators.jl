@@ -2549,3 +2549,302 @@ function local_conservation_residuals(problem::MultisymplecticPDEProblem, z_fn, 
 
     return (energy = dE_dt + dF_dx, momentum = dI_dt + dG_dx, symplectic = symp)
 end
+
+# ---- First-order multisymplectic run diagnostics -----------------------------
+
+function _extract_ms_diag_vector(::Type{T}, fn::AbstractString, label::AbstractString,
+        raw, ntotal::Int) where {T <: AbstractFloat}
+    raw isa AbstractVector || throw(ArgumentError(
+        "$fn: $label must be an AbstractVector, got $(typeof(raw))"))
+    Base.require_one_based_indexing(raw)
+    _audit_raw_eltype(fn, raw)
+    length(raw) == ntotal || throw(DimensionMismatch(
+        "$fn: $label has length $(length(raw)), expected $ntotal"))
+    out = Vector{T}(undef, ntotal)
+    for i in 1:ntotal
+        x = raw[i]
+        x isa Dual && throw(ArgumentError("$fn: $label must not contain Dual entries"))
+        isfinite(x) || throw(ArgumentError("$fn: $label contains non-finite values"))
+        val = convert(T, x)
+        isfinite(val) || throw(ArgumentError("$fn: $label contains non-finite values"))
+        out[i] = val
+    end
+    return out
+end
+
+function _extract_ms_trace_z(::Type{T}, fn::AbstractString, trace, step::Int,
+        ntotal::Int) where {T <: AbstractFloat}
+    trace === nothing && throw(ArgumentError("$fn: trace at step $step is nothing"))
+    raw = if trace isa NamedTuple
+        hasfield(typeof(trace), :z) || throw(ArgumentError(
+            "$fn: trace at step $step must carry field z"))
+        getfield(trace, :z)
+    elseif trace isa AbstractVector
+        trace
+    else
+        throw(ArgumentError(
+            "$fn: trace at step $step must be an AbstractVector or NamedTuple with field z, got $(typeof(trace))"))
+    end
+    return _extract_ms_diag_vector(T, fn, "trace at step $step", raw, ntotal)
+end
+
+function _check_ms_diag_time(::Type{T}, fn::AbstractString, tval,
+        step::Int) where {T <: AbstractFloat}
+    tval isa Bool && throw(ArgumentError("$fn: time at step $step must not be Bool"))
+    tval isa Dual && throw(ArgumentError("$fn: time at step $step must not be Dual"))
+    tval isa Real || throw(ArgumentError(
+        "$fn: time at step $step must be a real number, got $(typeof(tval))"))
+    isfinite(tval) || throw(ArgumentError(
+        "$fn: time at step $step must be finite, got $tval"))
+    t = convert(T, tval)
+    isfinite(t) || throw(ArgumentError(
+        "$fn: time at step $step must be finite, got $tval"))
+    return t
+end
+
+"""
+    solution_data(problem::MultisymplecticPDEProblem{T}, result) -> (t, x, u)
+
+Extract the step times `t` (`0:steps`), spatial grid `x`, and primary field matrices `u[1:D]` of
+size `(steps + 1) × nx` in native precision `T` from a [`MultisymplecticPDEProblem`](@ref) run.
+
+A run that stopped early ends at `steps = min(ntime(result.solution), length(result.traces))`.
+Validates 1-based indexing, exact state lengths `state_dim(problem) * nx`, and finite real entries,
+throwing `DimensionMismatch` on wrong state lengths and `ArgumentError` on invalid indexing, types,
+or non-finite values.
+"""
+function solution_data(problem::MultisymplecticPDEProblem{T}, result) where {T}
+    D = problem.D
+    n = state_dim(problem)
+    D ≤ n || throw(ArgumentError(
+        "solution_data: problem.D ($D) exceeds state_dim ($n)"))
+    solution = result.solution
+    x = collect(xgrid(problem))
+    nx = length(x)
+    ntotal = n * nx
+    steps = min(ntime(solution), length(result.traces))
+    t = Vector{T}(undef, steps + 1)
+    u = [Matrix{T}(undef, steps + 1, nx) for _ in 1:D]
+    for step in 0:steps
+        t[step + 1] = _check_ms_diag_time(T, "solution_data", solution.t[step], step)
+        state = _extract_ms_diag_vector(
+            T, "solution_data", "state at step $step", solution.z[step], ntotal)
+        row = step + 1
+        for d in 1:D
+            ud = u[d]
+            off = (d - 1) * nx
+            @inbounds for j in 1:nx
+                ud[row, j] = state[off + j]
+            end
+        end
+    end
+    return t, x, u
+end
+
+"""
+    solution_error(problem::MultisymplecticPDEProblem{T}, result; components = :field) -> Union{Vector{T}, Nothing}
+
+Maximum-norm error per stored step of a [`MultisymplecticPDEProblem`](@ref) run against
+`problem.solutions`, returning `nothing` when `problem.solutions === nothing`.
+
+When `components === :field` (default), compares only the primary field entries `1:(D * nx)` for an
+apples-to-apples comparison with [`LagrangianPDEProblem`](@ref). When `components === :all`,
+compares the full multisymplectic state `z` across `1:(state_dim(problem) * nx)`.
+
+Throws `ArgumentError` for any `components` value other than `:field` or `:all`, or for non-1-based,
+non-real/`Bool`/`Dual`, or non-finite states or times; throws `DimensionMismatch` on wrong state
+lengths.
+"""
+function solution_error(problem::MultisymplecticPDEProblem{T}, result;
+        components = :field) where {T}
+    (components === :field || components === :all) || throw(ArgumentError(
+        "solution_error: components must be :field or :all, got $(repr(components))"))
+    problem.solutions === nothing && return nothing
+    D = problem.D
+    n = state_dim(problem)
+    D ≤ n || throw(ArgumentError(
+        "solution_error: problem.D ($D) exceeds state_dim ($n)"))
+    solution = result.solution
+    nodes = collect(xgrid(problem))
+    nx = length(nodes)
+    ntotal = n * nx
+    steps = min(ntime(solution), length(result.traces))
+    ncomp = components === :field ? D * nx : ntotal
+    errors = Vector{T}(undef, steps)
+    for step in 1:steps
+        tn = _check_ms_diag_time(T, "solution_error", solution.t[step], step)
+        state = _extract_ms_diag_vector(
+            T, "solution_error", "state at step $step", solution.z[step], ntotal)
+        closed = _extract_ms_diag_vector(
+            T, "solution_error", "exact solution at step $step",
+            problem.solutions(tn, nodes, problem.params), ntotal)
+        worst = zero(T)
+        @inbounds for i in 1:ncomp
+            worst = max(worst, abs(state[i] - closed[i]))
+        end
+        errors[step] = worst
+    end
+    return errors
+end
+
+function _ms_periodic_totals(problem::MultisymplecticPDEProblem{T}, traces,
+        fn::AbstractString, kind::Symbol) where {T}
+    is_periodic(problem) || throw(ArgumentError(
+        "$fn: only periodic MultisymplecticPDEProblem is supported, got bc = :$(problem.bc)"))
+    Base.require_one_based_indexing(traces)
+    isempty(traces) && throw(ArgumentError("$fn: traces must be non-empty"))
+    grid = xgrid(problem)
+    N = length(grid)
+    n = state_dim(problem)
+    ntotal = N * n
+    Δx = (xspan(problem)[2] - xspan(problem)[1]) / T(N)
+    two_dx = T(2) * Δx
+    zs = [_extract_ms_trace_z(T, fn, traces[k], k, ntotal) for k in eachindex(traces)]
+    totals = Vector{T}(undef, length(zs))
+    zj = Vector{T}(undef, n)
+    zxj = Vector{T}(undef, n)
+    for m in eachindex(zs)
+        z = zs[m]
+        acc = zero(T)
+        for j in 1:N
+            jp = j == N ? 1 : j + 1
+            jm = j == 1 ? N : j - 1
+            @inbounds for k in 1:n
+                off = (k - 1) * N
+                zj[k] = z[off + j]
+                zxj[k] = (z[off + jp] - z[off + jm]) / two_dx
+            end
+            dens = kind === :energy ? multisymplectic_energy_density(problem, zj, zxj) :
+                   multisymplectic_momentum_density(problem, zj, zxj)
+            acc += Δx * convert(T, dens)
+        end
+        totals[m] = acc
+    end
+    return totals
+end
+
+"""
+    energy_error(problem::MultisymplecticPDEProblem{T}, method::SpaceTimeMethod, traces) -> Vector{T}
+
+Relative global energy drift `|H_n - H_1| / max(|H_1|, eps(T))` (`first == zero(T)`) of a periodic
+[`MultisymplecticPDEProblem`](@ref) run, where `H_n` integrates
+[`multisymplectic_energy_density`](@ref) over `xgrid(problem)` using central periodic finite
+differences for `z_x` and uniform cell width `Δx`.
+
+Throws `ArgumentError` on non-periodic problems, empty or non-1-based `traces`, missing/malformed
+traces, or `Bool`/`Dual`/non-real/non-finite entries; throws `DimensionMismatch` on wrong trace
+lengths.
+"""
+function energy_error(problem::MultisymplecticPDEProblem{T}, ::SpaceTimeMethod,
+        traces) where {T}
+    energies = _ms_periodic_totals(problem, traces, "energy_error", :energy)
+    h1 = energies[1]
+    denom = max(abs(h1), eps(T))
+    out = Vector{T}(undef, length(energies))
+    out[1] = zero(T)
+    for m in 2:length(energies)
+        out[m] = abs(energies[m] - h1) / denom
+    end
+    return out
+end
+
+"""
+    momentum_error(problem::MultisymplecticPDEProblem{T}, method::SpaceTimeMethod, traces) -> Vector{T}
+
+Global momentum drift `|P_n - P_1| / max(|P_1|, one(T))` (`first == zero(T)`) of a periodic
+[`MultisymplecticPDEProblem`](@ref) run, where `P_n` integrates
+[`multisymplectic_momentum_density`](@ref) over `xgrid(problem)` using central periodic finite
+differences for `z_x` and uniform cell width `Δx`.
+
+Using `max(|P_1|, one(T))` as the scale denominator keeps standing waves (whose initial momentum
+`P_1` vanishes to round-off) from amplifying round-off noise into an `O(1)` ratio while still
+reporting relative drift whenever `|P_1| ≥ 1`.
+
+Throws `ArgumentError` on non-periodic problems, empty or non-1-based `traces`, missing/malformed
+traces, or `Bool`/`Dual`/non-real/non-finite entries; throws `DimensionMismatch` on wrong trace
+lengths.
+"""
+function momentum_error(problem::MultisymplecticPDEProblem{T}, ::SpaceTimeMethod,
+        traces) where {T}
+    momenta = _ms_periodic_totals(problem, traces, "momentum_error", :momentum)
+    p1 = momenta[1]
+    denom = max(abs(p1), one(T))
+    out = Vector{T}(undef, length(momenta))
+    out[1] = zero(T)
+    for m in 2:length(momenta)
+        out[m] = abs(momenta[m] - p1) / denom
+    end
+    return out
+end
+
+function _has_ms_rotation_symmetry(problem::MultisymplecticPDEProblem{T}) where {T}
+    (problem.D == 2 && state_dim(problem) == 6) || return false
+    K = problem.K
+    tol_K = 64 * eps(T)
+    for j in 1:6, i in 1:6
+
+        expected = if (i == 1 && j == 3) || (i == 2 && j == 4)
+            -one(T)
+        elseif (i == 3 && j == 1) || (i == 4 && j == 2)
+            one(T)
+        else
+            zero(T)
+        end
+        abs(K[i, j] - expected) ≤ tol_K || return false
+    end
+    θ = T(π) / 4
+    c = cos(θ)
+    s = sin(θ)
+    R = zeros(T, 6, 6)
+    for blk in (0, 2, 4)
+        R[blk + 1, blk + 1] = c
+        R[blk + 1, blk + 2] = -s
+        R[blk + 2, blk + 1] = s
+        R[blk + 2, blk + 2] = c
+    end
+    L = problem.L
+    L_rot = transpose(R) * L * R
+    tol_L = 64 * eps(T) * max(one(T), maximum(abs, L))
+    for idx in eachindex(L)
+        abs(L_rot[idx] - L[idx]) ≤ tol_L || return false
+    end
+    z_probe = T[T(7) / 10, T(3) / 10, T(1) / 2, T(-9) / 10, T(-2) / 5, T(3) / 5]
+    z_rot = R * z_probe
+    s0 = convert(T, problem.hamiltonian(z_probe, problem.params))
+    s1 = convert(T, problem.hamiltonian(z_rot, problem.params))
+    return isfinite(s0) && isfinite(s1) && abs(s1 - s0) ≤ 64 * eps(T) * max(one(T), abs(s0))
+end
+
+"""
+    noether_charge(problem::MultisymplecticPDEProblem{T}, method::SpaceTimeMethod, traces) -> Union{Vector{T}, Nothing}
+
+The `SO(2)` rotation Noether charge `J_n = ∑_j Δx (u₁(x_j) p₂(x_j) - u₂(x_j) p₁(x_j))` in native
+precision `T` for a periodic two-component [`MultisymplecticPDEProblem`](@ref) with `D == 2`,
+`state_dim(problem) == 6`, canonical `u`-`p` symplectic pairing in `K`, and `SO(2)`-invariant `L`
+and `S(z)` (matching [`PeriodicVectorWave`](@ref)). Returns `nothing` when the problem lacks this
+structure.
+
+Throws `ArgumentError` when a symmetric problem is non-periodic or when `traces` has non-1-based
+indexing, missing/malformed entries, or `Bool`/`Dual`/non-real/non-finite values; throws
+`DimensionMismatch` on wrong trace lengths.
+"""
+function noether_charge(problem::MultisymplecticPDEProblem{T}, ::SpaceTimeMethod,
+        traces) where {T}
+    _has_ms_rotation_symmetry(problem) || return nothing
+    is_periodic(problem) || throw(ArgumentError(
+        "noether_charge: only periodic MultisymplecticPDEProblem is supported, got bc = :$(problem.bc)"))
+    Base.require_one_based_indexing(traces)
+    N = length(xgrid(problem))
+    ntotal = 6 * N
+    Δx = (xspan(problem)[2] - xspan(problem)[1]) / T(N)
+    charges = Vector{T}(undef, length(traces))
+    for m in eachindex(traces)
+        z = _extract_ms_trace_z(T, "noether_charge", traces[m], m, ntotal)
+        acc = zero(T)
+        @inbounds for j in 1:N
+            acc += Δx * (z[j] * z[3 * N + j] - z[N + j] * z[2 * N + j])
+        end
+        charges[m] = acc
+    end
+    return charges
+end

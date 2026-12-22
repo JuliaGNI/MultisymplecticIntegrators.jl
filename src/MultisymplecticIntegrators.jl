@@ -249,7 +249,8 @@ export TangentBubbleMethod
 
 # the diagnostics
 include("diagnostics.jl")
-export energy_density, energy_error, solution_error, solution_data, noether_charge,
+export energy_density, energy_error, momentum_error, solution_error, solution_data,
+       noether_charge,
        benchmark_panels, multisymplectic_residual,
        multisymplectic_two_forms, multisymplectic_energy_density,
        multisymplectic_energy_flux, multisymplectic_momentum_density,

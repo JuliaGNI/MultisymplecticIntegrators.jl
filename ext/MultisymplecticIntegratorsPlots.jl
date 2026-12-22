@@ -54,6 +54,11 @@ function solution_fields(problem::M.LagrangianPDEProblem, result)
     return (t = t, x = x, u = u, heading = "")
 end
 
+function solution_fields(problem::M.MultisymplecticPDEProblem, result)
+    t, x, u = M.solution_data(problem, result)
+    return (t = t, x = x, u = u, heading = "")
+end
+
 function solution_fields(data::AbstractDict)
     t = collect(data["t"])
     x = collect(data["x"])
@@ -82,6 +87,12 @@ end
 
 function Diagnostics.plot_solution(problem::M.LagrangianPDEProblem, result; path = nothing,
         title = nothing, figsize = nothing)
+    return draw_solution(solution_fields(problem, result); path = path, title = title,
+        figsize = figsize)
+end
+
+function Diagnostics.plot_solution(problem::M.MultisymplecticPDEProblem, result;
+        path = nothing, title = nothing, figsize = nothing)
     return draw_solution(solution_fields(problem, result); path = path, title = title,
         figsize = figsize)
 end
@@ -165,6 +176,28 @@ end
 # ---- the animation -----------------------------------------------------------
 
 function Diagnostics.animate_solution(problem::M.LagrangianPDEProblem, result; path,
+        framerate = 15, title = nothing, figsize = nothing)
+    fields = solution_fields(problem, result)
+    heading = title === nothing ? "" : title
+    figure = with_theme(PLOT_THEME) do
+        u = fields.u[1]
+        fig = Figure(size = _figsize(figsize, 1))
+        ax = Axis(fig[1, 1]; xlabel = "x", ylabel = "u", title = heading)
+        profile = Observable(collect(view(u, 1, :)))
+        lines!(ax, fields.x, profile)
+        record(fig, path, axes(u, 1); framerate = framerate) do n
+            copyto!(profile[], view(u, n, :))
+            notify(profile)
+            ax.title = isempty(heading) ? "t = $(fields.t[n])" :
+                       "$(heading), t = $(fields.t[n])"
+            return nothing
+        end
+        fig
+    end
+    return figure
+end
+
+function Diagnostics.animate_solution(problem::M.MultisymplecticPDEProblem, result; path,
         framerate = 15, title = nothing, figsize = nothing)
     fields = solution_fields(problem, result)
     heading = title === nothing ? "" : title

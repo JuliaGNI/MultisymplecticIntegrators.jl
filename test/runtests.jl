@@ -48,7 +48,8 @@ const TESTS = [
         "Generating-function Vlasov 2D2V" => "problems/vlasov_genfun_2d2v.jl",
         "Generating-function Vlasov 3D3V" => "problems/vlasov_genfun_3d3v.jl",
         "Multisymplectic box schemes" => "integrators/multisymplectic_box.jl",
-        "Multisymplectic RK schemes" => "integrators/multisymplectic_rk.jl"
+        "Multisymplectic RK schemes" => "integrators/multisymplectic_rk.jl",
+        "Multisymplectic comparison" => "integration/multisymplectic_comparison.jl"
     ],
     "ansatz" => [
         "Co-moving spline ansatz" => "ansatz/comoving_spline.jl",
