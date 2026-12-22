@@ -486,9 +486,10 @@ end
 """
     linear_transport_physics_diagnostics(t, x, u, ψ; c, periodic = false, u_exact = nothing)
 
-Problem-specific physics diagnostics for doubled-field `LinearTransport` (`L = ψ(u_t + c u_x)`):
+Problem-specific physics diagnostics for doubled-field `LinearTransport` (`L = ψ(u_t + c u_x)`)
+on the output grid. The drifts of the mass and of the `L²` norm come from the stored traces, in
+[`transport_drift_diagnostics`](@ref).
 
-- Linear Casimir conservation: mass `∫ u dx` and `L²` norm drift.
 - Positivity violation `min_u`, overshoot `max_overshoot`, and total variation ratio
   `tv_ratio = max_t TV(u(t)) / TV(u(0))`.
 - Centroid speed error `speed_error` and variance broadening `broadening`. On a periodic
@@ -510,8 +511,6 @@ function linear_transport_physics_diagnostics(t::AbstractVector{<:Real},
     a = Float64(x[1])
     L = periodic ? Float64(x[end] - x[1] + (x[2] - x[1])) : Float64(x[end] - x[1])
 
-    mass = zeros(Float64, nt)
-    l2 = zeros(Float64, nt)
     tv = zeros(Float64, nt)
     xc = zeros(Float64, nt)
     var = zeros(Float64, nt)
@@ -540,8 +539,6 @@ function linear_transport_physics_diagnostics(t::AbstractVector{<:Real},
     for n in 1:nt
         U = Float64.(u[n])
         Ψ = Float64.(ψ[n])
-        mass[n] = _quad_integral(x, U; periodic)
-        l2[n] = sqrt(max(_quad_integral(x, U .^ 2; periodic), 0.0))
         tv_n = sum(j -> abs(U[j + 1] - U[j]), 1:(nx - 1))
         periodic && (tv_n += abs(U[1] - U[end]))
         tv[n] = tv_n
@@ -590,8 +587,6 @@ function linear_transport_physics_diagnostics(t::AbstractVector{<:Real},
     end
 
     return (;
-        mass_rel_drift = maximum(abs, mass .- mass[1]) / max(abs(mass[1]), eps(Float64)),
-        l2_rel_drift = maximum(abs, l2 .- l2[1]) / max(l2[1], eps(Float64)),
         min_u,
         max_overshoot = max_u - maximum(Float64, u[1]),
         tv_ratio = maximum(tv) / max(tv[1], eps(Float64)),
@@ -601,6 +596,52 @@ function linear_transport_physics_diagnostics(t::AbstractVector{<:Real},
         max_adjoint_norm = max_ψ,
         inflow_err,
         interior_err)
+end
+
+"""
+    transport_drift_diagnostics(traces, weights, nodes, t, u_exact)
+
+The drifts of the mass `∫ u dx` and of the `L²` norm of a transport run, and the errors of its
+initial projection, from the first component `u` of the traces that the run stored.
+
+`weights` and `nodes` are the space rule of the method, on whose nodes the traces lie. A trace of a
+warped mesh, which holds the Jacobian `J` and the physical points `x`, takes the weights
+`weights .* J` and the nodes `x`. `t` holds the initial time and then the time of each trace, and
+`u_exact(t, x)` is the first component of the exact solution at the nodes `x`. With `m_n` the mass
+or the norm of trace `n`:
+
+- `mass_rel_drift`, `l2_rel_drift`: `max_n |m_n − m_1| / |m_1|`. The first trace lies at `t₀ + h`.
+- `mass_rel_drift_exact`, `l2_rel_drift_exact`: the same of the exact solution, at the time, the
+  nodes and the weights of each trace. It is the error of the rule and, where the solution
+  crosses the ends of the interval, the change of the integral itself.
+- `mass_projection_error`, `l2_projection_error`: `|m_1 − m_0| / |m_0|`, with `m_0` the value of the
+  exact initial data under the same rule at `nodes`. It also holds the change in the first step.
+
+A run with no trace throws an `ArgumentError`.
+"""
+function transport_drift_diagnostics(traces, weights::AbstractVector{<:Real},
+        nodes::AbstractVector{<:Real}, t::AbstractVector{<:Real}, u_exact)
+    isempty(traces) &&
+        throw(ArgumentError("the run stored no trace, so it has no drift"))
+    trace_weights(trace) = hasproperty(trace, :J) ? weights .* trace.J : weights
+    trace_nodes(trace) = hasproperty(trace, :x) ? trace.x : nodes
+    mass(ω, u) = Float64(dot(ω, u))
+    l2(ω, u) = sqrt(Float64(dot(ω, abs2.(u))))
+    drift(m) = maximum(abs, m .- m[1]) / abs(m[1])
+
+    ωs = trace_weights.(traces)
+    us = [trace.u[eachindex(weights)] for trace in traces]
+    us_exact = [u_exact(t[n + 1], trace_nodes(trace)) for (n, trace) in enumerate(traces)]
+    u_initial = u_exact(t[1], nodes)
+    projection_error(m) = abs(m(ωs[1], us[1]) - m(weights, u_initial)) /
+                          abs(m(weights, u_initial))
+    return (;
+        mass_rel_drift = drift(mass.(ωs, us)),
+        l2_rel_drift = drift(l2.(ωs, us)),
+        mass_rel_drift_exact = drift(mass.(ωs, us_exact)),
+        l2_rel_drift_exact = drift(l2.(ωs, us_exact)),
+        mass_projection_error = projection_error(mass),
+        l2_projection_error = projection_error(l2))
 end
 
 # ---- 5. LinearLayer physics diagnostics --------------------------------------
@@ -1334,7 +1375,8 @@ Check, against exact solutions and negative controls that must fail:
 9. `mol_step_map` on `MovingAtomAnsatz(:breather)` with `symplecticity_defect` and
    `time_reversibility_defect`;
 10. `zoom_step_map` on `ZoomComposedAnsatz` with `symplecticity_defect`,
-    `time_reversibility_defect`, and `zoom_physics_diagnostics` inertia separation.
+    `time_reversibility_defect`, and `zoom_physics_diagnostics` inertia separation;
+11. `transport_drift_diagnostics` on traces with known drifts and projection errors.
 
 The bounds and their sources (measured values on Julia 1.13.5):
 
@@ -1374,9 +1416,12 @@ The bounds and their sources (measured values on Julia 1.13.5):
 - `ZoomComposedAnsatz` `zoom_step_map` (`symplecticity_defect < 1e-8` at `eps_fd = 1e-4`,
   `time_reversibility_defect < 1e-11`, `max_inertia_fraction > 1e-6`): measured `1.2e-11`,
   `6.0e-16`, and `9.3e-3`; the damped map gives `5.0e-2` and `3.0e-2`, above `1e-2`.
+- `atol = 1e-14` for `transport_drift_diagnostics`: 45 `eps(1.0)`, for differences of sums of
+  three terms of order 1. A drift relative to the exact initial data gives `2.0e-2` for equal traces, and equal
+  weights give `0.1` in place of `0.05` for the changed node.
 
-The Wave, VectorWave, SineGordon and LinearTransport diagnostics are not checked here; the
-benchmark archives their values on each case's exact solution as `<key>_exact` beside the
+The Wave, VectorWave and SineGordon diagnostics and `linear_transport_physics_diagnostics` are not
+checked here; the benchmark archives their values on each case's exact solution as `<key>_exact` beside the
 values of the run.
 """
 function selfcheck_physics_diagnostics()
@@ -1593,6 +1638,47 @@ function selfcheck_physics_diagnostics()
         @test zdiag.max_inertia_fraction > 1e-6
         @test all(isfinite, zdiag.E_phys) && all(isfinite, zdiag.E_mod)
         @test !isapprox(zdiag.E_phys[1], zdiag.E_mod[1]; rtol = 1e-9)
+
+        # 11. Drifts and projection errors of transport on traces with known values. The rule has
+        #     the mass 2 and the squared L² norm 26/6 on (1, 2, 3). The second component, which
+        #     has other values, enters neither.
+        ω_tr, ξ_tr = [1 / 6, 2 / 3, 1 / 6], [1.0, 2.0, 3.0]
+        trace_tr(u) = (; u = vcat(u, [7.0, -8.0, 9.0]))
+        ex_tr(t, x) = 1.02 .* x
+        first_tr, moved_tr = trace_tr([1.0, 2.0, 3.0]), trace_tr([1.0, 2.0, 3.6])
+        t_tr = [0.0, 0.5, 1.0]
+        # Equal traces do not drift, although the exact initial data differ from them: a drift
+        # relative to those data would be 0.02/1.02.
+        still = transport_drift_diagnostics([first_tr, first_tr], ω_tr, ξ_tr, t_tr, ex_tr)
+        @test still.mass_rel_drift == 0 && still.l2_rel_drift == 0
+        @test still.mass_projection_error ≈ 0.02 / 1.02 atol = 1e-14
+        @test still.l2_projection_error ≈ 0.02 / 1.02 atol = 1e-14
+        @test still.mass_rel_drift_exact == 0 && still.l2_rel_drift_exact == 0
+        # One changed node of weight 1/6: equal weights would give 0.1 and 0.133. The largest
+        # deviation counts, wherever it lies in the series.
+        for series in ([first_tr, moved_tr], [first_tr, moved_tr, first_tr])
+            moved = transport_drift_diagnostics(series, ω_tr, ξ_tr, [t_tr; 1.5], ex_tr)
+            @test moved.mass_rel_drift ≈ 0.05 atol = 1e-14
+            @test moved.l2_rel_drift ≈ sqrt(29.96 / 26) - 1 atol = 1e-14
+            @test moved.mass_projection_error ≈ 0.02 / 1.02 atol = 1e-14
+        end
+        # A warped trace weighs node `r` by `ω_r J_r` and reads the exact solution at `x_r` and at
+        # its own time: `J = 2` doubles the mass and gives the norm the factor √2, and the exact
+        # solution `(1 + t) x` at `x = 3ξ` and `t = 1` has 2 · 3 · 2/1.5 = 8 times its mass at the
+        # first trace, at `t = 0.5` and `x = ξ`, and √2 · 3 · 2/1.5 times its norm.
+        warped_tr(J, x) = merge(first_tr, (; J = fill(J, 3), x))
+        warped_series = [warped_tr(1.0, ξ_tr), warped_tr(2.0, 3 .* ξ_tr)]
+        wd_tr = transport_drift_diagnostics(warped_series, ω_tr, ξ_tr, t_tr,
+            (t, x) -> (1 + t) .* x)
+        @test wd_tr.mass_rel_drift ≈ 1 atol = 1e-14
+        @test wd_tr.l2_rel_drift ≈ sqrt(2) - 1 atol = 1e-14
+        @test wd_tr.mass_rel_drift_exact ≈ 7 atol = 1e-14
+        @test wd_tr.l2_rel_drift_exact ≈ 4 * sqrt(2) - 1 atol = 1e-14
+        # The exact initial data belong to `t₀` and the reference nodes, where `(1 + t) x` is the
+        # first trace itself.
+        @test wd_tr.mass_projection_error == 0 && wd_tr.l2_projection_error == 0
+        @test_throws r"^ArgumentError: the run stored no trace" transport_drift_diagnostics(
+            typeof(first_tr)[], ω_tr, ξ_tr, [0.0], ex_tr)
     end
     return nothing
 end

@@ -726,9 +726,20 @@ function _run_transport_case(problem, method; stem, label, method_sym, tag,
         c = problem.params.c, periodic, u_exact)
     phys = tr_diag(u1, ψ)
     errs = Float64.(solution_error(problem, r.result))
+    # The drifts come from the stored traces under the ansatz's own space rule, relative to the
+    # first trace, so that the projection error of the initial data has keys of its own.
+    a = ansatz(method)
+    u_first(t, x) = problem.solutions.u(t, x, problem.params)[eachindex(x)]
+    drifts = transport_drift_diagnostics(r.result.traces,
+        MultisymplecticIntegrators.space_quadrature_weights(a),
+        MultisymplecticIntegrators.space_quadrature_nodes(a), ts, u_first)
     pdict = Dict{String, Any}(
-        "mass_rel_drift" => phys.mass_rel_drift,
-        "l2_rel_drift" => phys.l2_rel_drift,
+        "mass_rel_drift" => drifts.mass_rel_drift,
+        "l2_rel_drift" => drifts.l2_rel_drift,
+        "mass_rel_drift_exact" => drifts.mass_rel_drift_exact,
+        "l2_rel_drift_exact" => drifts.l2_rel_drift_exact,
+        "mass_projection_error" => drifts.mass_projection_error,
+        "l2_projection_error" => drifts.l2_projection_error,
         "min_u" => phys.min_u,
         "max_overshoot" => phys.max_overshoot,
         "tv_ratio" => phys.tv_ratio,
@@ -1339,7 +1350,7 @@ function build_cases()
             p = _periodic_transport_problem(timespan = (0.0, 0.5), timestep = 0.025,
                 xstep = 1.0 / 64)
             a = TensorBSplineAnsatz(degree = 3, ncells = (1, 24), xspan = (0.0, 1.0),
-                x_boundary = Periodic(), n = 4)
+                x_boundary = Periodic())
             _run_transport_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
                 stem = "transport-per-bspline-smoke",
                 label = "LinearTransport Per · TensorBSpline", method_sym = :bspline,
