@@ -1108,21 +1108,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-21, audit
 
-### K222 · `PoincareGeneratingVlasov(order = 4)` is of second order in a self-consistent run, and its docstring does not say so.
-
-- location: `src/couplings/vlasov_genfun.jl` `The Poincaré generating-function slab coupling of a`
-- evidence: one field, taken at the slab midpoint and constant over the slab, drives the step. On
-  `NonlinearVlasovPoisson.landau_damping(; k = 0.5, alpha = 0.25, vmax = 6, timespan = (0, 2))` with
-  `GeneratingFunctionVlasovAnsatz(; sampler = HaltonSampler(npairs = 1500, sigma = 1.6), nmodes = 6)`,
-  the final `electric_energy` differences across `h = 0.2, 0.1, 0.05, 0.025` are 1.58e-3, 3.99e-4, 9.99e-5
-  (orders 1.99 and 2.00); `order = 2` gives 1.35e-3, 3.41e-4, 8.54e-5 (Julia 1.13.5). The testset
-  `test/problems/vlasov_genfun_1d1v.jl` `@testset "Order on a fixed potential" begin` measures order 4 for
-  a prescribed field only. As a control, `:gauss4` of `LowVariationalCoupling` gives 4.03 with splines of
-  degree 5. A sentence in the docstring and a self-consistent order test close it; order 4 needs a
-  field that varies over the slab, such as the two stages of `:gauss4`.
-- kind: docs
-- found: 2026-12-21, audit
-
 ### K223 · `energy_error` of a transport density with `ψ ≡ 0` divides round-off by round-off.
 
 - location: `src/diagnostics.jl` `return iszero(reference) ? abs.(energies .- reference) :`
@@ -1145,19 +1130,12 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-21, audit
 
-### K225 · With `n_t = p + 1` time nodes, `TensorBSplineAnsatz` does not conserve the L² norm on `LinearTransport` and at `p = 1` is unstable at large steps; the documentation states a bound for the wave equation only.
+### K225 · The case `transport-per-bspline-smoke` of the benchmark driver sets `n = 4`, a time rule that does not conserve the L² norm on `LinearTransport`.
 
-- location: `docs/src/bspline.md` `recovers the Newmark scheme with`
-- evidence: for degree 1 in time the full rule gives the two-step relation
-  `sin φ = -θ (2 + cos φ)/3`, `θ = h c κ`, with `φ` the phase of one step and `iκ` an eigenvalue of the
-  space derivative on the spline space. It has a real `φ` only for `|θ| ≤ √3`. Degree `(1, 3)`, 24
-  periodic cells, `c = 1`, `T = 2`: the largest `θ` is 1.08 at `h = 0.02`, where the L² drift is 1.8e-2, and
-  2.70 at `h = 0.05`, where the field error is 9e10. The default rule gives an L² drift of 1.5e-15 and
-  8.4e-16. Degree `(3, 3)` with `n = 4` stays bounded at `h = 0.1`, with an L² drift of 2.8e-2. The case
-  `transport-per-bspline-smoke` of the benchmark driver sets `n = 4`; without it its L² drift falls
-  from 8.2e-5 to 8.4e-16. A sentence on transport in `docs/src/bspline.md`, and the default rule in the
-  case, close it.
-- kind: docs
+- location: `scripts/nonvlasov_benchmark.jl` `add!("transport-per-bspline-smoke",`
+- evidence: without `n = 4` the L² drift of the case falls from 8.2e-5 to 8.4e-16. The default
+  rule in the case closes it.
+- kind: defect
 - found: 2026-12-21, audit
 
 ### K226 · The V-FTT, zoom, KvH, Low and generating-function runs go on after an unconverged step with no warning, and their `converged` is one `Bool` that does not name the step.
@@ -1173,19 +1151,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   One warning with the first unconverged step, or the `on_failure` option of the slab integrator, closes
   it. The KvH, Low and generating-function loops are read, not run to failure.
 - kind: defect
-- found: 2026-12-21, audit
-
-### K227 · The Gauss residual of `LowVariationalCoupling`, and that of the fibred coupling on its non-constant modes, measure the field solve and not the evolution.
-
-- location: `src/couplings/low_variational.jl` `r = abs(kphi_buf[i] - rhs_buf[i])`
-- evidence: the residual is that of the linear system that has just given `φ`. It is 6.9e-16 for random particle
-  positions, and 4.7e-14 in `src/couplings/fibred_schur.jl`
-  `max_g = max(max_g, abs(lam[m] * phi_m + dot(one_r, pm)))` for a random momentum of zero net charge,
-  with no time step taken. On the constant mode of the fibred coupling, where `ϕ̂_m = 0`, the residual is the net
-  charge of the momentum, which the solve does not set. Tests assert the residual on runs. For
-  `VlasovMaxwellSplitting` the residual is a test of the run, because the field evolves by the current.
-  A sentence in the docstrings, and a check of the discrete continuity equation, close it.
-- kind: docs
 - found: 2026-12-21, audit
 
 ### K228 · The V-FTT cases of the benchmark driver in 2, 4 and 6 dimensions, `sep-…d-vftt-w1`, record no field error.
@@ -1209,51 +1174,4 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   48 and 96 nodes and for an inertia from 0 to 1e-4. Wide atoms with speeds below `c` and a time that reaches
   the encounter, or another name, close it.
 - kind: defect
-- found: 2026-12-21, audit
-
-### K230 · The documentation of the normal residual of `ZoomComposedAnsatz` does not say that it cannot compare two ansätze.
-
-- location: `src/ansatz/zoom_composed.jl`
-  `return normal_manifold_residual(a_pde, a_curv, J_u, weights).residual`
-- evidence: each run evaluates the residual at its own state, so the residual does not see the projection error of the
-  initial data. In 1D the zoom basis (`sep-1d-zoom-w2`) has the residual 9.9e-2 and the error 0.085 at the end;
-  the static sine basis with 12 modes (`sep-1d-static-sine-m12-w2`) has 7.3e-3 and 0.281, with an initial
-  projection error of 0.258. Sine modes are eigenfunctions of the Laplacian, so their residual is small also for
-  few modes. Within the static family the order agrees with the errors. A sentence in the docstring, and the
-  initial projection error beside the residual, close it.
-- kind: docs
-- found: 2026-12-21, audit
-
-### K231 · The documentation of `eps_alpha` of `WarpedSplineAnsatz` does not say that under `CoefficientRestriction` a positive value can hold the shift fixed on `LinearTransport`.
-
-- location: `src/ansatz/warped_spline.jl` `is the mesh inertia, converted to the element type`
-- evidence: `LinearTransport`, `CoefficientRestriction()`, exact shift 0.5. The shift is 0.00000 for
-  `eps_alpha = 1e-2` and `1e-4`, and 0.49995 for `1e-12` and `0`, where the truncated SVD chooses it. An
-  adjoint `ψ₀ = 0.3 sin 2πx` does not free it: the shift is 0.00017 for `1e-2`, and 0.50000 for `0`. So the
-  inertia and not `ψ ≡ 0` holds the mesh. With `TangentAdjoint()`, whose gauge replaces the warp row, the shift is
-  0.50000 for `1e-2` too. The docstring gives the inertia term of the action and says that `energy_error` adds the
-  mesh energy; it does not say that the momentum map and the symplectic form are also those of the
-  regularised action. One paragraph closes it.
-- kind: docs
-- found: 2026-12-21, audit
-
-### K232 · The Weibel test of `VlasovMaxwellSplitting` asserts growth of the magnetic energy and no rate.
-
-- location: `test/problems/vlasov_maxwell_1d2v.jl`
-  `@test maximum(r.Bz_energy) / r.Bz_energy[1] > 50`
-- evidence: a separate run with `beta0 = 1e-6`, `timespan = (0, 40)`, `timestep = 0.05`, `nmodes = 2`, `nx = 64`
-  and `nv = 256` has the growth rate 0.22687 between `t = 20` and `t = 35`. The linear dispersion relation, expanded
-  for a small thermal spread, gives 0.22821, a difference of 0.6 %. An assertion on the rate closes it.
-- kind: missing test
-- found: 2026-12-21, audit
-
-### K233 · No test compares the frequency of `BoxScheme` with its dispersion relation.
-
-- location: `test/baselines/box_scheme.jl` `@testset "observed order 2 in h and Δx" begin`
-- evidence: the test measures the orders in `h` and in `Δx` against an exact solution, and no frequency. In a separate
-  run the frequencies of standing modes agree with
-  `(2/h) tan(ω h/2) = c (2/Δx) tan(k Δx/2)` to 1e-14 for `c·h/Δx = 0.25, 0.5, 1, 2, 2.5`. At `c·h/Δx = 1` the
-  scheme has the exact frequency `c k`; at 0.5, with `c = 0.5`, `k = 4π`, `h = Δx = 0.1`, it is 11 % too high.
-  A test with standing modes at two ratios closes it.
-- kind: missing test
 - found: 2026-12-21, audit

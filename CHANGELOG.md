@@ -1739,6 +1739,34 @@ keeping.
 
 ### Changed
 
+- **Five texts name the domain of the property that they state, and no result changes.**
+  - The docstring of `PoincareGeneratingVlasov` says that `order = 4` is of fourth order in a
+    prescribed field that is constant in time, and that both values of `order` are of second order
+    in `h` in a self-consistent run, because one field drives the whole slab.
+    `test/problems/vlasov_genfun_1d1v.jl` measures that order in `Float64` and `Float32`, with a
+    control that moves the particles by the field at the start of the slab and is of first order.
+    This closes the known issue K222.
+  - *The B-spline family* says for `LinearTransport` that the full time rule does not conserve the
+    L² norm and at degree 1 in time is stable only for `c h κ ≤ √3`, and on which time slabs the
+    default rule conserves the norm without such a bound. This closes the documentation half of
+    K225, which keeps the benchmark driver's case.
+  - The docstrings of `integrate` for `LowVariationalCoupling` in one, two and three dimensions and
+    for `FibredSchurCoupling` say that `gauss_residual` measures the field solve and not the
+    evolution, in the fibred coupling on the non-constant modes. This closes K227; no check of the
+    discrete continuity equation is added.
+  - The docstring of the `ZoomComposedAnsatz` run says that `R_perp` does not contain the projection
+    error of the initial data and does not compare two ansätze. This closes K230.
+  - The docstring of `WarpedSplineAnsatz` says that under `CoefficientRestriction` a positive
+    `eps_alpha` can hold the shift fixed on `LinearTransport`, that the momenta and the symplectic
+    form are then those of the regularised action, and that under `TangentAdjoint` `eps_alpha`
+    enters the recorded mesh energy only. This closes K231.
+- **Two methods are tested against their linear theory, in `Float64` and `Float32`.**
+  `test/problems/vlasov_maxwell_1d2v.jl` compares the growth rate of the magnetic field of a
+  `VlasovMaxwellSplitting` run with the root of the Weibel dispersion relation, to 2 %, and
+  `test/baselines/box_scheme.jl` compares the frequency of standing waves of `BoxScheme` at
+  `c·h/Δx = 0.5` and `2.5` with the scheme's own dispersion relation, to `400 eps(T)`. This closes
+  the known issues K232 and K233.
+
 - **Standardised `test/quality/explicit_imports.jl` to enable `all_explicit_imports_are_public`
   with owner-annotated `ignore` lists and to cover `MultisymplecticIntegratorsPlots`.**
   `test_explicit_imports` now checks both `MultisymplecticIntegrators` and its `Makie` extension
