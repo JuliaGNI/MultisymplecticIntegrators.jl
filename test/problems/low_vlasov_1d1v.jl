@@ -403,12 +403,14 @@ include("../helpers/low_bump_on_tail_reference.jl")
 
         # The header states the parameters of the case, so a changed case needs a new trace.
         file = joinpath(@__DIR__, "..", "helpers", "low_$(name)_reference.jl")
-        text = read(file, String)
-        @test occursin("amplitude $(case.amplitude), k = $(case.k) and vmax = $(case.vmax)\n", text)
-        @test occursin("peak on t ∈ [$(join(case.window, ", "))].", text)
+        lines = readlines(file)
+        @test any(
+            endswith("amplitude $(case.amplitude), k = $(case.k) and vmax = $(case.vmax)"),
+            lines)
+        @test any(contains("peak on t ∈ [$(join(case.window, ", "))]."), lines)
 
         # The header prints the same table, with one digit after the point.
-        header = filter(contains(r"^# +(dt|Nv|Nx) "), readlines(file))
+        header = filter(contains(r"^# +(dt|Nv|Nx) "), lines)
         @test length(header) == 3
         for (line, (direction, d)) in zip(header, pairs(stored.refinement))
             words = split(line)
@@ -440,7 +442,9 @@ include("../helpers/low_bump_on_tail_reference.jl")
         # midpoint without its h²/4 term, has its peak 1.09e-3 and 9.1e-4 below it, outside the
         # band, while its trace error is smaller than that of the midpoint. So the band of the
         # peak, and not the bound on the trace, tells the two schemes apart.
-        peak_err = (maximum(res.electric_energy) - maximum(ref)) / maximum(ref)
+        idx = findall(t -> case.window[1] <= t <= case.window[2], res.times)
+        peak_err = (maximum(res.electric_energy[idx]) - maximum(ref[idx])) /
+                   maximum(ref[idx])
         @test band[1] < peak_err < band[2]
     end
 

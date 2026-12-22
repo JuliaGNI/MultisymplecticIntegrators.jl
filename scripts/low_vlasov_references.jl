@@ -13,7 +13,8 @@
 # differences between three grids in each of `dt`, `Nv` and `Nx`. The header records the commit,
 # the Julia version, the flags and the dependency versions. The mode refuses a tree on which the
 # helper, the cases or this script has an uncommitted change. It throws, and writes no file,
-# where a difference of the two finer grids of a direction is not below 1e-2.
+# where a difference of the two finer grids of a direction is not below 1e-2, where the fine
+# trace difference exceeds the coarse one, or where a value is not finite.
 #
 # `errors` reads that file and prints, for the shipped slab and for explicit position Verlet (the
 # midpoint without its `h²/4 ϕ̄'(X̄)` term), the relative 2-norm error of the electric energy on
@@ -45,6 +46,17 @@ const H = 0.1
 output(name) = joinpath(ROOT, "test", "helpers", "low_$(name)_reference.jl")
 times(case) = collect(0:round(Int, case.tend / H)) .* H
 
+function stride_to_H(dt)
+    ratio = H / dt
+    if isfinite(ratio) && 1 <= ratio <= typemax(Int)
+        stride = round(Int, ratio)
+        if isapprox(stride * dt, H; rtol = 1e-12, atol = 0)
+            return stride
+        end
+    end
+    error("H = $H is not a positive integer multiple of dt = $dt")
+end
+
 relerr(E, R) = norm(E .- R) / norm(R)
 peak(E, case) = maximum(E[findall(t -> case.window[1] <= t <= case.window[2], times(case))])
 peakerr(E, R, case) = (peak(E, case) - peak(R, case)) / peak(R, case)
@@ -55,7 +67,7 @@ function fourier(case, Nx, Nv, dt)
         (x, v) -> case.f0(x, v, case.amplitude), 2π / case.k, case.vmax, case.tend, dt; Nx, Nv)
     @printf("Nx = %d, Nv = %d, dt = %g: %.0f s\n", Nx, Nv, dt, seconds)
     flush(stdout)
-    return r.E_pot[1:round(Int, H / dt):end]
+    return r.E_pot[1:stride_to_H(dt):end]
 end
 
 # The differences of the coarser run `a` of a pair from the finer run `b`.
@@ -98,13 +110,21 @@ function table_lines(refinement)
              for (name, d) in pairs(refinement)]]
 end
 
-# The comparison is false for `NaN`, so a run that breaks down does not pass.
-function check_converged(refinement)
-    for (direction, d) in pairs(refinement), (quantity, value) in pairs(d.fine)
-
-        abs(value) < 1e-2 ||
-            error("the runs do not converge in $direction: the difference `$quantity` ",
-                "of the two finer grids is $value, not below 1e-2")
+# The comparisons are false for `NaN`, so a run that breaks down does not pass.
+function check_converged(E, refinement)
+    all(isfinite, E) || error("the stored electric energy contains non-finite values")
+    for (direction, d) in pairs(refinement)
+        all(isfinite, values(d.coarse)) ||
+            error("the coarse difference in $direction is not finite: $(d.coarse)")
+        for (quantity, value) in pairs(d.fine)
+            abs(value) < 1e-2 ||
+                error(
+                    "the runs do not converge in $direction: the difference `$quantity` ",
+                    "of the two finer grids is $value, not below 1e-2")
+        end
+        d.fine.trace <= d.coarse.trace ||
+            error("the runs do not converge in $direction: the fine trace difference ",
+                "$(d.fine.trace) exceeds the coarse one $(d.coarse.trace)")
     end
     return nothing
 end
@@ -122,7 +142,7 @@ function write_reference(name, case)
     E, refinement = refine(case)
     table = table_lines(refinement)
     println(join(table, "\n"))
-    check_converged(refinement)
+    check_converged(E, refinement)
     deps = sort!([(info.name, info.version)
                   for info in values(Pkg.dependencies()) if info.is_direct_dep])
     (; Nx, Nv, dt) = case.grid
@@ -175,7 +195,7 @@ function low_energy(case, nc, npx, npv, h)
         nparticles = (npx, npv))
     res = integrate(prob, SpaceTimeGalerkin(a))
     res.converged || error("the run ($nc, $npx, $npv, $h) did not converge")
-    return res.electric_energy[1:round(Int, H / h):end]
+    return res.electric_energy[1:stride_to_H(h):end]
 end
 
 # The cells, the particles and the step of each run. The test's grid is (24, 64, 640) at h = 0.1.
@@ -213,7 +233,10 @@ end
 function install_position_verlet!()
     lines = readlines(joinpath(ROOT, "src", "couplings", "low_variational.jl"))
     first_line = findfirst(startswith("function _low_step!("), lines)
-    source = join(lines[first_line:findnext(==("end"), lines, first_line)], "\n")
+    last_line = first_line === nothing ? nothing : findnext(==("end"), lines, first_line)
+    first_line !== nothing && last_line !== nothing ||
+        error("could not locate `_low_step!` in low_variational.jl")
+    source = join(lines[first_line:last_line], "\n")
     term = "quarter_h2 = T(0.25) * h * h"
     count(term, source) == 1 && occursin("poisson::PO", source) ||
         error("the first `_low_step!` of low_variational.jl is not the midpoint step")
