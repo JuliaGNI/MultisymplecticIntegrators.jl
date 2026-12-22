@@ -536,6 +536,87 @@ keeping.
 
 ### New Features
 
+- **Arbitrary-order multisymplectic Runge–Kutta integrators (`GaussLegendreMRK` and
+  `LobattoIIIAIIIBMRK`), `RungeKutta` dependency, colored sparse Jacobians, round-off-bounded
+  convergence, and discrete 2-form `multisymplectic_residual`.** `Project.toml` adds sibling
+  package `RungeKutta` (`compat = "0.7"`) to source `TableauGauss` and `TableauLobattoIIIAIIIB`
+  exclusively with no local tableau copies.
+  `GaussLegendreMRK(; s = 2, r = s)` / `GaussLegendreMRK(s, r = s) <: SpaceTimeMethod`
+  (`1 ≤ s, r ≤ 16`) implements tensor-product Gauss–Legendre multisymplectic Runge–Kutta
+  integration (Reich 2000, doi:10.1006/jcph.1999.6372) on periodic `MultisymplecticPDEProblem` via
+  the non-singular `im(K)`/`im(L)` cell-face formulation (`GaussLegendreMRKCache`,
+  `N * (s * r * n + s * r_L)` unknowns per step; temporal order `2s` and spatial
+  dispersion/interface order `2r`, with dynamical `im(K)` components `u`, `p` converging on
+  `xgrid(problem)` at spatial order `2r` for `r ∈ {1, 2}` and for all `r` when `L = 0` via direct
+  stage-node initialization, and `O(Δx^{r+1})` / `O(Δx^{r+2})` for `L ≠ 0` at `r ≥ 3`, while
+  algebraic `im(K)^⊥` components `π` reconstructed by `s`-stage time extrapolation at `t^{n+1}`
+  are limited by `O(Δt^s)` and degree-`r` initialization `O(Δx^r)`; matches `BoxScheme()` to
+  machine round-off at `s = r = 1`, initializes `r ≥ 2` via direct node evaluation for `L = 0` and
+  continuous degree-`r` Lobatto–Lagrange interpolation for `L ≠ 0`, and reconstructs `sol.z` on
+  `grid[1:N]` via symmetric `2r`-point Lagrange interpolation in `im(K)` and `s`-stage time
+  extrapolation in `im(K)^⊥`).
+  `LobattoIIIAIIIBMRK(; s = 2, r = s, K_plus = nothing, L_plus = nothing)` /
+  `LobattoIIIAIIIBMRK(s, r = s)` / `LobattoIIIAIIIBMRK(s, r, K_plus, L_plus) <: SpaceTimeMethod`
+  implements partitioned Lobatto IIIA–IIIB multisymplectic Runge–Kutta integration
+  (`2 ≤ s, r ≤ 16`; interface `u` and `π` converge at order `2s - 2` in time and `2r - 2` in space,
+  while `p` at `r ≥ 3` converges at spatial order `2r - 3` due to spatial Lobatto IIIB stage order
+  `r - 2` exciting an `O(Δx^{2r-2})` optical mode with `ω_opt ~ O(1/Δx)`; cellwise discrete
+  multisymplectic 2-form conservation is exact for `V_L`/`V_L^⊥`-separable Hamiltonians
+  `W_Lᵀ ∇²S V_L = 0`, and global conservation holds for coupled Hamiltonians) using validated nilpotent
+  skew-symmetric splittings `K = K₊ - K₊ᵀ` (`K₊² = 0`),
+  `L = L₊ - L₊ᵀ` (`L₊² = 0`) satisfying the orthogonally invariant subspace condition `V_Lᵀ K = 0`
+  and shared interface spatial Lobatto nodes (`LobattoIIIAIIIBMRKCache`,
+  `s * M * (n + 2 * p_K) + N * s * p_L` unknowns per step, `M = N * (r - 1)` when `L ≠ 0`, `M = N`
+  when `L = 0`), with copy-protected caller splittings and automatic Darboux alignment for rotated
+  problems. Both families preserve `Float64`, `Float32`, and `BigFloat` without silent upcast,
+  validate stage counts (`1:16` / `2:16`), `:periodic` BCs, nonzero `K`, full-length/1-based
+  indexing in `residual!` and `update!`, `mightalias(b, x)` in `residual!`, finite real `sol.t`
+  validation before mutation in `update!`, finite inverse steps and rescaled `C_L` inversion, and
+  atomic runtime forcing (including rejecting `ForwardDiff.Dual`), register exact structural
+  `slab_sparsity_pattern` matrices for colored sparse Newton (`UMFPACKFactorization` in `Float64`,
+  `LUFactorization` in `Float32`/`BigFloat`), converge at the `RunningError` round-off bound
+  (`has_roundoff_bound`), carry step-end timestamps `t` on `top_trace` (restored by `reset!`), and
+  extend `multisymplectic_residual` (5-arg `traces`, 6-arg single-step, and 8-arg explicit forms)
+  in native precision `T` with validated step-time propagation, base-step convergence checking,
+  and power-of-two tangent rescaling. Verified in `test/integrators/multisymplectic_rk.jl`
+  (registered in `"slow"`), registered in `test/helpers/quality_cases.jl`
+  (`QUALITY_SPECIALIZED_CASES`), and documented on the dedicated page
+  `docs/src/multisymplectic_rk.md`.
+
+- **First-order multisymplectic box integrators (`BoxScheme` dispatch on periodic
+  `MultisymplecticPDEProblem` and `EulerBoxScheme`), colored sparse Jacobians, round-off-bounded
+  convergence, and discrete tangent-pair `multisymplectic_residual`.** `BoxScheme()` now dispatches
+  on periodic `MultisymplecticPDEProblem` via the non-singular `im(K)`/`im(L)` cell-face Preissmann
+  formulation (`MultisymplecticBoxCache`, `N * (n + r_L)` unknowns, order 2 in both `Δt` and `Δx`
+  with exact Preissmann dispersion across even and odd `N ≥ 2` and no periodic checkerboard
+  nullspace; on even `N ≥ 2` the alternating face sum enforces the exact `k Δx = π` Preissmann
+  pole `∑ (-1)^j Q_Lᵀ Z_j = 0`, see `KNOWN_ISSUES.md` K216), leaving the existing
+  `LagrangianPDEProblem` `BoxScheme` path unchanged.
+  `EulerBoxScheme(; K_plus = nothing, L_plus = nothing) <: SpaceTimeMethod` implements the 1-step
+  first-order Euler box scheme of Moore & Reich (2003, doi:10.1016/S0167-739X(02)00166-8)
+  (`EulerBoxCache`, `N * n` unknowns), constructing nilpotent skew-symmetric splittings
+  `K = K₊ - K₊ᵀ`, `L = L₊ - L₊ᵀ` (`K₊² = 0`, `L₊² = 0`) via `UpperTriangular` when canonical,
+  real Schur Darboux blocks in `Float32`/`Float64`, and column-normalized finite-step Householder
+  skew-tridiagonal bipartite splitting in generic `AbstractFloat` (`BigFloat`), and validating
+  concrete finite real caller-supplied splitting matrices on both keyword and positional
+  construction with copy protection. Both schemes support `Float64`, `Float32`, and `BigFloat`
+  without silent upcast, validated finite forcing at `(t^{n+1/2}, x_j)` (evaluated across all cells
+  before mutating the residual), and `:x`-dependent parameters, guard `mightalias(b, x)`
+  and finite inverse step sizes, refuse `:dirichlet` problems with `ArgumentError` naming
+  `:periodic` and zero `K` with `ArgumentError`, integrate via
+  `integrate(::MultisymplecticPDEProblem, ::SpaceTimeMethod)` and
+  `integrate(::GeometricIntegrator{<:SpaceTimeMethod, <:MultisymplecticPDEProblem})`, register
+  exact structural `slab_sparsity_pattern` matrices (`AutoSparse(AutoForwardDiff())` +
+  `GreedyColoringAlgorithm()`, upgrading `Float64` `LUFactorization()` to `UMFPACKFactorization()`),
+  and converge at the `RunningError` round-off bound (`has_roundoff_bound`). `src/diagnostics.jl`
+  extends `multisymplectic_residual` (6-argument single-step, 8-argument explicit, and 5-argument
+  `traces` forms) to `(::MultisymplecticPDEProblem, ::Union{BoxScheme, EulerBoxScheme}, ...)` in
+  native precision `T` with power-of-two tangent rescaling. Verified in
+  `test/integrators/multisymplectic_box.jl` (registered in `"slow"`),
+  `test/helpers/quality_cases.jl` (`QUALITY_SPECIALIZED_CASES`), and documented on the dedicated
+  page `docs/src/multisymplectic_integrators.md`. `KNOWN_ISSUES.md` records K216, K218, K234,
+  K235, and K237–K239.
+
 - **First-order multisymplectic PDE problem layer (`MultisymplecticEquation`,
   `MultisymplecticHamiltonian`, `MultisymplecticPDEProblem`), covariant Legendre-transform
   converter, periodic/Dirichlet example constructors, and local conservation-law diagnostics.**

@@ -28,6 +28,8 @@ the shell that drives an integrator over the slabs of the time span.
   [the method of lines](method_of_lines.md),
   [the moving-atom ansatz](moving_atoms.md),
   [the couplings and initial guesses](couplings.md),
+  [the multisymplectic integrators](multisymplectic_integrators.md),
+  [the multisymplectic Runge–Kutta integrators](multisymplectic_rk.md),
   [the example problems and figures](problems.md), and
   [the diagnostics](diagnostics.md).
 

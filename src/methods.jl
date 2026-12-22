@@ -96,15 +96,19 @@ end
 Whether a step of `method` converges at the [`roundoff_bound`](@ref) of its residual, beside its
 solver's tolerances: a slab of a [`TensorBSplineAnsatz`](@ref), with its direct linear solve, a
 slab of a [`FixedBoundaryNetwork`](@ref) or of a [`SpatialELMAnsatz`](@ref), the
-[`BoxScheme`](@ref), a [`MethodOfLines`](@ref) and a [`TangentBubbleMethod`](@ref), whose steps
-end at a floor of the residual that scales with its terms. Every other method answers `false`. A
-step of such a method converges at the bound only at the default tolerances, by
+[`BoxScheme`](@ref), [`EulerBoxScheme`](@ref), [`GaussLegendreMRK`](@ref),
+[`LobattoIIIAIIIBMRK`](@ref), a [`MethodOfLines`](@ref) and a [`TangentBubbleMethod`](@ref), whose
+steps end at a floor of the residual that scales with its terms. Every other method answers
+`false`. A step of such a method converges at the bound only at the default tolerances, by
 [`roundoff_bounded`](@ref).
 """
 function has_roundoff_bound(method::SpaceTimeMethod)
     # the types are defined after this file, and are resolved at the call; each test names a type
     # and builds none, so that the call folds and allocates nothing
     method isa BoxScheme && return true
+    method isa EulerBoxScheme && return true
+    method isa GaussLegendreMRK && return true
+    method isa LobattoIIIAIIIBMRK && return true
     method isa ParameterStepMethod && return true
     method isa SpaceTimeGalerkin || return false
     a = ansatz(method)
