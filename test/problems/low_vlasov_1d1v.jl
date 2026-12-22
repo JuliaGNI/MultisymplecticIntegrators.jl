@@ -413,7 +413,9 @@ include("../helpers/low_bump_on_tail_reference.jl")
             words = split(line)
             @test words[2] == string(direction)
             printed = parse.(Float64, words[3:end])
-            @test isapprox(printed, [values(d.coarse)...; values(d.fine)...]; rtol = 0.06)
+            entries = [values(d.coarse)...; values(d.fine)...]
+            @test length(printed) == length(entries)
+            @test all(isapprox.(printed, entries; rtol = 0.06))
         end
     end
 
@@ -435,8 +437,10 @@ include("../helpers/low_bump_on_tail_reference.jl")
         res = integrate(prob, SpaceTimeGalerkin(ans))
         @test res.converged
         @test length(res.electric_energy) == length(ref)
+        # The trace error is 9.6e-3 for `two_stream` and 5.6e-3 for `bump_on_tail`.
         @test norm(res.electric_energy .- ref) / norm(ref) < 2e-2
-        # Explicit position Verlet, the midpoint without its h²/4 term, has its peak below the
+        # The peak lies 2.5e-4 and 4.0e-4 below the reference. Explicit position Verlet, the
+        # midpoint without its h²/4 term, has its peak 1.09e-3 and 9.1e-4 below it, outside the
         # band, while its trace error is smaller than that of the midpoint. So the band of the
         # peak, and not the bound on the trace, tells the two schemes apart.
         peak_err = (maximum(res.electric_energy) - maximum(ref)) / maximum(ref)
