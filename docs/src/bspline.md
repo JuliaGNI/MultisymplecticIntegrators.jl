@@ -102,10 +102,10 @@ couplings (`CoefficientRestriction`, `WeakInitialCondition`, and
 Passing `n = (p + 1, p + 1)` explicitly selects the full-rank interior time rule, which at degree 1
 recovers the Newmark scheme with `β = 1/6` and `γ = 1/2` and carries the CFL bound `c·τ/Δx ≤ 1`,
 with `c` the wave speed, `h` the time step, `τ = h / ncells[1]` the width of a time cell and `Δx`
-the width of a space cell. Multi-cell time slabs with `ncells[1] > 1` are accepted by construction: at `p = 1` they remain unconditionally stable,
-whereas at `p ≥ 2` a `C^{p-1}` multi-cell time spline has `ncells[1] + p` basis functions rather
-than `ncells[1] * p + 1`, so `p` nodes per cell is not Gauss collocation there and carries a
-CFL bound.
+the width of a space cell. Under the default rule, multi-cell time slabs with `ncells[1] > 1` are
+accepted by construction: at `p = 1` they remain unconditionally stable, whereas at `p ≥ 2` a
+`C^{p-1}` multi-cell time spline has `ncells[1] + p` basis functions rather than
+`ncells[1] * p + 1`, so `p` nodes per cell is not Gauss collocation there and carries a CFL bound.
 
 On `LinearTransport` with a periodic space basis, the full rule with `p + 1` time nodes per cell
 does not conserve the L² norm. At degree 1 in time it is stable only for `c τ κ ≤ √3`, with `c` the

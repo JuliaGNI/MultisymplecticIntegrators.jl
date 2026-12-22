@@ -1727,7 +1727,7 @@ keeping.
   The three files are committed.
 - **The manual has a page for each integrator family, with examples that run at each docs
   build.** The B-spline family under its three couplings, with the direct linear solve and the
-  stability bound `c·h/Δx ≤ 1` (K62), and the lifting on a Dirichlet B-spline ansatz shown and not
+  stability bound `c·τ/Δx ≤ 1` (K62), and the lifting on a Dirichlet B-spline ansatz shown and not
   run, because its slab Jacobian is singular to round-off (K77); the fixed-boundary family; and
   the box scheme. Each example integrates `Wave` for two steps, and a method that may fail shows
   its stats. Three more pages: *The initial guess* runs the default, every target and every fit
@@ -1758,10 +1758,11 @@ keeping.
     discrete continuity equation is added.
   - The docstring of the `ZoomComposedAnsatz` run says that `R_perp` does not contain the projection
     error of the initial data and does not compare two ansätze. This closes K230.
-  - The docstring of `WarpedSplineAnsatz` says that under `CoefficientRestriction` a positive
-    `eps_alpha` can hold the shift fixed on `LinearTransport`, that the momenta and the symplectic
-    form are then those of the regularised action, and that under `TangentAdjoint` `eps_alpha`
-    enters the recorded mesh energy only. This closes K231.
+  - The docstrings of `WarpedSplineAnsatz` and `TangentAdjoint` say that under
+    `CoefficientRestriction` a positive `eps_alpha` can hold the shift fixed on `LinearTransport`,
+    that the momenta and the symplectic form are then those of the regularised action, and that
+    under `TangentAdjoint` the field and the shift do not depend on `eps_alpha`, which enters the
+    recorded mesh energy only. This closes K231.
 - **Two methods are tested against their linear theory, in `Float64` and `Float32`.**
   `test/problems/vlasov_maxwell_1d2v.jl` compares the growth rate of the magnetic field of a
   `VlasovMaxwellSplitting` run with the root of the Weibel dispersion relation, to 2 %, and

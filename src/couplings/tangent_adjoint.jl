@@ -7,9 +7,9 @@ does not vanish; on a constant field the gauge below is zero for every shift.
 
 That density is linear in the velocity, so the action does not depend on the shift `s` of a rigid
 warp: under [`CoefficientRestriction`](@ref) a mesh inertia `ε_α > 0` that is large enough freezes
-the shift, and at `ε_α = 0` it is a gauge direction that the solver chooses. This coupling keeps the field rows of the
-restriction and the momentum it hands on, and replaces the warp row by the dynamic-orthogonality
-gauge
+the shift, and at `ε_α = 0` it is a gauge direction that the solver chooses. This coupling keeps the
+field rows of the restriction and the momentum it hands on, and replaces the warp row by the
+dynamic-orthogonality gauge
 
 ```math
 G = h \\sum_q \\sum_r ω_q ω_r \\, (∂_ξ û_1 \\, Ψ_1(ξ_r)) \\, ∂_{t̂} û_1 = 0,
