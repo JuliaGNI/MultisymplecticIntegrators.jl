@@ -1739,6 +1739,11 @@ keeping.
 
 ### Changed
 
+- **Standardised `test/quality/explicit_imports.jl` to enable `all_explicit_imports_are_public`
+  with owner-annotated `ignore` lists and to cover `MultisymplecticIntegratorsPlots`.**
+  `test_explicit_imports` now checks both `MultisymplecticIntegrators` and its `Makie` extension
+  (loaded via `CairoMakie`) with both public-access checks enabled and explicit `ignore` tuples for
+  non-public upstream and internal symbols.
 - **Enabled per-group CI splitting and rebalanced test groups for parallel execution.**
   - `test/ci-groups.toml` sets `split = true` over six balanced groups (`core`, `quality`, `slow`,
     `ansatz`, `couplings`, and `verification`), merging the rebuilt fixed-boundary tests into
