@@ -1869,7 +1869,7 @@ keeping.
     control that moves the particles by the field at the start of the slab and is of first order.
     This closes the known issue K222.
   - *The B-spline family* says for `LinearTransport` that the full time rule does not conserve the
-    L² norm and at degree 1 in time is stable only for `c τ κ ≤ √3`, with `c` the transport
+    L² norm and at degree 1 in time is stable only for `|c| τ κ ≤ √3`, with `c` the transport
     speed, `τ` the width of a time cell and `κ` the largest modulus of an eigenvalue of the space
     derivative, and on which time slabs the default rule conserves the norm without such a bound.
     The bound of the full rule on the wave equation names `τ` too, in place of the time step. This

@@ -108,9 +108,9 @@ accepted by construction: at `p = 1` they remain unconditionally stable, whereas
 `ncells[1] * p + 1`, so `p` nodes per cell is not Gauss collocation there and carries a CFL bound.
 
 On `LinearTransport` with a periodic space basis, the full rule with `p + 1` time nodes per cell
-does not conserve the L² norm. At degree 1 in time it is stable only for `c τ κ ≤ √3`, with `c` the
-transport speed and `κ` the largest modulus of an eigenvalue of the space derivative on the spline
-space. For many uniform space cells this is about `c·τ/Δx ≤ 1` for degree 1 in space and
-`c·τ/Δx ≤ 0.76` for degree 3. The default rule conserves the L² norm to round-off and has no such
+does not conserve the L² norm. At degree 1 in time it is stable only for `|c| τ κ ≤ √3`, with `c`
+the transport speed and `κ` the largest modulus of an eigenvalue of the space derivative on the
+spline space. For many uniform space cells this is about `|c|·τ/Δx ≤ 1` for degree 1 in space and
+`|c|·τ/Δx ≤ 0.76` for degree 3. The default rule conserves the L² norm to round-off and has no such
 bound on a one-cell time slab or at degree 1 in time. On several time cells at degree 2 or more
 neither property holds in general.
