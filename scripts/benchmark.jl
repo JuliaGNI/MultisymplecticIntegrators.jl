@@ -50,8 +50,8 @@ const HISTORICAL = (
     row_cost(method, problem) -> Int
 
 The number of scalar unknowns one solve of `method` on `problem` handles, which is the matrix's
-measure of a run's cost: a slab method's free coefficients, and the box scheme's unknowns of one
-step.
+measure of a run's cost: a slab method's free coefficients, the box scheme's unknowns of one step,
+and a first-order multisymplectic method's nonlinear-system unknowns.
 
 It is a count and not a time, so it does not move with the machine, and it is the one work measure
 every method of the package exposes through one interface.
@@ -190,13 +190,14 @@ Integrate one row of the matrix and return its record: the `"benchmark"` archive
 
 The solve's stats, the error against the problem's exact solution, the energy drift and the charge
 are recorded per stored step, and the run's cost and the time of every step after the first with
-them. A run that throws is archived rather than dropped: its `"status"` is `:failed`, `"exception"`
-names the exception's type, `"message"` holds the first line of its text, `"failed_at_step"` the
-number of the step that threw — `0` for the construction of the integrator — and the stats of the
-steps before it. A step whose solve returns `NONFINITE` or `SINGULAR` is archived the same way, with
-`"exception" = "SolverStatus"` and the status in `"message"`. A run that completes with a step
-that did not converge leaves `"status" = :unconverged`, which is a result too: the matrix compares
-methods that fail, and it never runs under `on_failure = :error`.
+them. Rows on a `MultisymplecticPDEProblem` also record `"momentum_drift"` per stored step and
+`"multisymplectic_residual"`. A run that throws is archived rather than dropped: its `"status"` is
+`:failed`, `"exception"` names the exception's type, `"message"` holds the first line of its text,
+`"failed_at_step"` the number of the step that threw — `0` for the construction of the integrator —
+and the stats of the steps before it. A step whose solve returns `NONFINITE` or `SINGULAR` is
+archived the same way, with `"exception" = "SolverStatus"` and the status in `"message"`. A run
+that completes with a step that did not converge leaves `"status" = :unconverged`, which is a
+result too: the matrix compares methods that fail, and it never runs under `on_failure = :error`.
 
 A problem without an exact solution is measured against the finest run of the same method instead,
 which [`attach_references!`](@ref) records once the selection's archives exist; this function then
