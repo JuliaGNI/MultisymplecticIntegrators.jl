@@ -14,7 +14,8 @@ the shell that drives an integrator over the slabs of the time span.
 
 - The families, one page each, with a running example: [the B-spline family](bspline.md) under
   its three couplings, [the spatial ELM ansatz](spatial_elm.md), [the fixed-boundary
-  network](fixed_boundary.md) and [the box scheme](box_scheme.md), the baseline.
+  network](fixed_boundary.md), [the box scheme](box_scheme.md) (the baseline), and
+  [the first-order multisymplectic form](multisymplectic_form.md).
 - [The initial guess](guess.md): the default, the targets and the fit methods, and how to add
   your own.
 - [Verification](verification.md): the convergence tables, the long-time energy and
@@ -28,6 +29,8 @@ the shell that drives an integrator over the slabs of the time span.
   [the method of lines](method_of_lines.md),
   [the moving-atom ansatz](moving_atoms.md),
   [the couplings and initial guesses](couplings.md),
+  [the multisymplectic integrators](multisymplectic_integrators.md),
+  [the multisymplectic Runge–Kutta integrators](multisymplectic_rk.md),
   [the example problems and figures](problems.md), and
   [the diagnostics](diagnostics.md).
 

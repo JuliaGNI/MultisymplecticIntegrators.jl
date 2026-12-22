@@ -1095,6 +1095,36 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-21, the critic (pre-existing)
 
+### K216 · `step_residual_and_bound` evaluates the round-off bound `β₀` at the initial guess rather than at the converged solution, underestimating the round-off floor when the iterate grows sharply on step 1.
+
+- location: `src/core/slab_integrator.jl` `function step_residual_and_bound`
+- evidence: across slab integrators, `LagrangianPDEProblem` `BoxScheme`, and
+  `MultisymplecticPDEProblem` `BoxScheme`/`EulerBoxScheme`, `integrate_step!` computes `β₀` from
+  `roundoff_bound` at the initial guess `x₀` and tests convergence against
+  `f_abstol + f_reltol * r₀ + β₀`. When the step solution is much larger than `x₀` — for example
+  on even-`N` periodic `MultisymplecticPDEProblem` initial data with a nonzero Nyquist mode
+  (`SineGordon` at `N = 4` or `PeriodicVectorWave` at `N = 2` under `BoxScheme()`), where the
+  exact Preissmann `k Δx = π` Jordan block grows momentum by `4 |P_nyq(u⁰)| / Δt` on step 1 —
+  `β₀` stays near the initial-state scale while the true residual round-off at `x_end` scales with
+  `β_end ≫ β₀`. On `SineGordon` at `N = 4` (`Float64`, `dt = 0.05`) step 1 solves to
+  `4.3e-13 ≈ β_end` while `β₀` is smaller, and in `Float32` the DogLeg/line-search solver stops
+  with `LINESEARCH_FAILED` at residual `1.39e-4` on step 1; subsequent steps start from the larger
+  level and converge. Re-evaluating `roundoff_bound` at the converged iterate when `rf > β₀`
+  would close the `:warn` convergence verdict repo-wide; closing `on_failure = :error` on
+  `LINESEARCH_FAILED` (where `GeometricIntegratorsBase` throws before `record_step!` runs) also
+  requires updating the nonlinear solve's tolerance or status path.
+- kind: defect
+- found: 2026-12-21, the critic (pre-existing repo-wide convention)
+
+### K218 · `convert(ST, fi)` in first-order multisymplectic box residuals narrows wide-precision forcing callback values into the problem's element type `T`.
+
+- location: `src/problems/multisymplectic_problem.jl` `function _check_ms_forcing`,
+  `src/integrators/multisymplectic_box.jl` `b[off + i] -= convert(ST, fi)`
+- evidence: a forcing callback returning `Float64` entries on a `Float32`
+  `MultisymplecticPDEProblem` is accepted by `_check_ms_forcing` and narrowed via
+  `convert(ST, fi)` in `residual!`, matching `box_residual!` in `src/baselines/box_scheme.jl`.
+- kind: found late
+- found: 2026-12-21, the critic (matches problem layer and `BoxScheme` baseline)
 ### K222 · `PoincareGeneratingVlasov(order = 4)` is of second order in a self-consistent run, and its docstring does not say so.
 
 - location: `src/couplings/vlasov_genfun.jl` `The Poincaré generating-function slab coupling of a`
@@ -1197,3 +1227,74 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   A test with standing modes at two ratios closes it.
 - kind: missing test
 - found: 2026-12-21, audit
+
+### K234 · `_validated_mrk_sol_time` reads `first(sol.t)` without checking the shape or indexing of `sol.t`.
+
+- location: `src/integrators/multisymplectic_rk.jl` `function _validated_mrk_sol_time(`
+- evidence: `_validated_mrk_sol_time` validates `tv = first(sol.t)` for `Bool`, `Dual`, real
+  scalar type, and finiteness in `T`, matching `AtomicSolution`'s scalar/1-element `t`. A synthetic
+  `sol` carrying an empty vector `sol.t = Float64[]` throws `BoundsError`, while a multi-element or
+  offset `sol.t` silently uses its first entry. Checking container length and 1-based indexing
+  before calling `first(sol.t)` would tighten synthetic-input validation.
+- kind: found late
+- found: 2026-12-22, the critic (limit of the decided `_validated_mrk_sol_time` form)
+
+### K235 · Forced multisymplectic `residual!` methods do not validate `sol.t` before computing `t0 = first(sol.t) - dt_T`.
+
+- location: `src/integrators/multisymplectic_rk.jl` `function _gauss_mrk_residual!(`
+- evidence: `_gauss_mrk_residual!` and `_lobatto_mrk_residual!` (in
+  `src/integrators/multisymplectic_rk.jl` `function _lobatto_mrk_residual!(`) reject `sol === nothing`
+  on forced problems but do not run `_validated_mrk_sol_time` on `sol.t`, matching the
+  pre-existing convention in `src/integrators/multisymplectic_box.jl`. A synthetic forced
+  `residual!` call with `sol = (t = true,)` or `sol = (t = NaN,)` passes the computed `t0` into the
+  forcing callback rather than throwing an anchored `ArgumentError`.
+- kind: found late
+- found: 2026-12-22, the critic (matches pre-existing `multisymplectic_box.jl` convention)
+
+### K237 · Global power-of-two tangent rescaling in `multisymplectic_residual` flushes intra-vector components separated by more than the representable range of `T`.
+
+- location: `src/integrators/multisymplectic_box.jl` `function _ms_scale_pair(`
+- evidence: `_ms_scale_vec` and `_ms_scale_pair` shift each tangent vector by one power of two
+  chosen from `maximum(abs, ...)`. When one tangent vector carries entries separated by more than
+  `1 / floatmin(T)` — for example `d1_bottom = [1e-308, 1e308, 0, 0]`,
+  `d1_top = [2e-308, 1e308, 0, 0]`, `d2_bottom = d2_top = [0, 0, 1e308, 0]` on an `L = 0`,
+  `K = [0 -1; 1 0]` `BoxScheme()` problem with `N = 2` and `dt = 0.1` (`Float64`) — scaling `d1`
+  by `2^(-1023)` underflows the `1e-308` component to `0.0`, so 8-arg `multisymplectic_residual`
+  returns `[0.0, 0.0]` instead of the exact `[-20.0, 0.0]` (Julia 1.13.5). Global power-of-two
+  scaling handles uniform opposing tangent scales (`1e307` vs `1e-307`) in native precision `T`;
+  preserving intra-vector dynamic ranges wider than `1 / floatmin(T)` across coupled cells would
+  require extended-exponent arithmetic.
+- kind: found late
+- found: 2026-12-22, CodeRabbit review on #168
+
+### K238 · `GaussLegendreMRK` grid reconstruction on `xgrid(problem)` is limited below `2r` for `L ≠ 0` and `r ≥ 3`.
+
+- location: `src/integrators/multisymplectic_rk.jl` `# Symmetric 2R-point Lagrange weights at interface`
+- evidence: for `L = 0` (`r_L == 0`), direct stage-node initialization gives exact `2r` spatial
+  order on `xgrid(problem)` (`GaussLegendreMRK(3, 3)` reaches order `5.997` on the `L = 0`
+  harmonic problem). For `L ≠ 0` (`Wave`, `timespan = (0, 0.4)`, `timestep = 0.005`,
+  `N ∈ (4, 8, 16)`), `GaussLegendreMRK(3, 3)` achieves spatial order `3.97` on `u` (errors
+  `1.38e-5`, `8.80e-7`, `5.57e-8`) and `GaussLegendreMRK(4, 4)` achieves `5.76` on `u` and `4.53`
+  on `p` (Julia 1.13.5). Even starting from the exact physical Bloch eigenmode (zero optical
+  mode), symmetric `2r`-point stage reconstruction `w_sym` on `r = 3` internal Gauss stages yields
+  order `3.96` (`2.50e-4`, `1.38e-5`, `7.80e-7`) because internal Gauss stages have stage order
+  `r` (`O(Δx^{r+1})`), which does not cancel under symmetric interpolation for odd `r ≥ 3`, while
+  cell-interface values `b_j` of the exact Bloch mode reach order `5.99` (`4.76e-7`, `5.14e-9`,
+  `6.66e-11`). Reaching `2r` on `xgrid(problem)` for `L ≠ 0`, `r ≥ 3` requires a
+  dispersion-matched (Bloch) initialization and a non-singular cell-interface reconstruction.
+- kind: defect
+- found: 2026-12-22, CodeRabbit review on #168
+
+### K239 · `LobattoIIIAIIIBMRK` shared-node gradient averaging breaks cell-local discrete multisymplectic conservation when `S(z)` couples `V_L` and `V_L^⊥`.
+
+- location: `src/integrators/multisymplectic_rk.jl` `b[base + row] = lhs - grad_w_acc[row, i, q] * inv_cnt`
+- evidence: at shared spatial cell interfaces (`m ∈ {1, r}`), `_lobatto_mrk_residual!` averages
+  `W_Lᵀ (∇S + f)` across the two adjacent cells, whose reconstructed `V_L` (`π`) stages differ.
+  On the canonical 1D `Wave` `(K, L)` with `S(u, p, π) = (p² - π²)/2 + 0.4 u π`, `N = 3`,
+  `dt = 0.05`, `LobattoIIIAIIIBMRK(2, 2)`, and tangents `e1`, `e3`, `multisymplectic_residual`
+  returns `[-0.589802028, 0.2752409464, 0.3145610816]` while the global sum `sum(R)` is
+  `-7.8e-16` (Julia 1.13.5); removing the `0.4 u π` coupling gives `maximum(abs, R) ~ 1e-15`.
+  Separating cell-side interface gradients (or eliminating `V_L` coupling via distinct cell-face
+  equations) would restore cell-local conservation for non-separable Hamiltonians.
+- kind: defect
+- found: 2026-12-22, CodeRabbit review on #168

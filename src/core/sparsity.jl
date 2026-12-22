@@ -1,5 +1,7 @@
 # Exact structural Jacobian sparsity patterns `P::SparseMatrixCSC{Bool, Int}` for the
-# space-time Galerkin B-spline / co-moving spline families and the Preissmann box scheme.
+# space-time Galerkin B-spline / co-moving spline families, the Preissmann box scheme
+# (`LagrangianPDEProblem` and `MultisymplecticPDEProblem`), `EulerBoxScheme`, `GaussLegendreMRK`,
+# and `LobattoIIIAIIIBMRK`.
 # Dense ansätze (spatial ELM, fixed-boundary network) fall back to `nothing`
 # so `initsolver` leaves their dense forward-mode Jacobian unchanged.
 
@@ -275,8 +277,54 @@ function slab_sparsity_pattern(
     return sparse(rows, cols, trues(length(rows)), n, n, |)
 end
 
+function _ms_box_sparsity_pattern(c::MultisymplecticBoxCache)
+    N, n, r_L = c.N, c.n, c.r_L
+    bs = n + r_L
+    nunk = N * bs
+    nnz_est = N * (n * n + 3 * n * r_L + 2 * r_L)
+    rows = Int[]
+    cols = Int[]
+    sizehint!(rows, nnz_est)
+    sizehint!(cols, nnz_est)
+    for j in 1:N
+        off = (j - 1) * bs
+        j_next = mod1(j + 1, N)
+        off_next = (j_next - 1) * bs
+        # Cell PDE rows vs Z_j
+        for col in 1:n, row in 1:n
+
+            push!(rows, off + row)
+            push!(cols, off + col)
+        end
+        # Cell PDE rows vs b_j and b_{j+1}
+        for m in 1:r_L, row in 1:n
+
+            push!(rows, off + row)
+            push!(cols, off + n + m)
+            push!(rows, off + row)
+            push!(cols, off_next + n + m)
+        end
+        # Spatial face continuity rows vs Z_j, b_j, and b_{j+1}
+        for m in 1:r_L
+            r_face = off + n + m
+            for col in 1:n
+                push!(rows, r_face)
+                push!(cols, off + col)
+            end
+            push!(rows, r_face)
+            push!(cols, off + n + m)
+            push!(rows, r_face)
+            push!(cols, off_next + n + m)
+        end
+    end
+    return sparse(rows, cols, trues(length(rows)), nunk, nunk, |)
+end
+
 function slab_sparsity_pattern(::BoxScheme, caches::CacheDict)
     prob = caches.problem
+    if prob isa MultisymplecticPDEProblem
+        return _ms_box_sparsity_pattern(caches.cache)
+    end
     prob isa LagrangianPDEProblem || return nothing
     bg = box_grid(prob)
     nx, D, nunk = bg.nx, bg.D, bg.unknowns
@@ -341,6 +389,240 @@ function slab_sparsity_pattern(::BoxScheme, caches::CacheDict)
             push!(cols, box_w_index(d, j, nx))
             push!(rows, r3)
             push!(cols, box_w_index(d, j + 1, nx))
+        end
+    end
+    return sparse(rows, cols, trues(length(rows)), nunk, nunk, |)
+end
+
+function slab_sparsity_pattern(::EulerBoxScheme, caches::CacheDict)
+    prob = caches.problem
+    prob isa MultisymplecticPDEProblem || return nothing
+    c = caches.cache
+    N, n = c.N, c.n
+    nunk = N * n
+    has_L = any(!iszero, prob.L)
+    nnz_est = (has_L ? 3 : 1) * N * n * n
+    rows = Int[]
+    cols = Int[]
+    sizehint!(rows, nnz_est)
+    sizehint!(cols, nnz_est)
+    for j in 1:N
+        off = (j - 1) * n
+        j_prev = mod1(j - 1, N)
+        j_next = mod1(j + 1, N)
+        off_prev = (j_prev - 1) * n
+        off_next = (j_next - 1) * n
+        for col in 1:n, row in 1:n
+
+            push!(rows, off + row)
+            push!(cols, off + col)
+            if has_L
+                push!(rows, off + row)
+                push!(cols, off_prev + col)
+                push!(rows, off + row)
+                push!(cols, off_next + col)
+            end
+        end
+    end
+    return sparse(rows, cols, trues(length(rows)), nunk, nunk, |)
+end
+
+function slab_sparsity_pattern(::GaussLegendreMRK, caches::CacheDict)
+    prob = caches.problem
+    prob isa MultisymplecticPDEProblem || return nothing
+    c = caches.cache
+    N, n, s, r, r_L = c.N, c.n, c.s, c.r, c.r_L
+    bs = s * r * n + s * r_L
+    nunk = N * bs
+    nnz_est = N *
+              (s * r * (s + (r_L > 0 ? r : 0)) * n * n + 3 * s * r * n * r_L + 2 * s * r_L)
+    rows = Int[]
+    cols = Int[]
+    sizehint!(rows, nnz_est)
+    sizehint!(cols, nnz_est)
+    for j in 1:N
+        off = (j - 1) * bs
+        j_next = mod1(j + 1, N)
+        off_next = (j_next - 1) * bs
+        for i in 1:s
+            b_off = off + s * r * n + (i - 1) * r_L
+            bn_off = off_next + s * r * n + (i - 1) * r_L
+            for m in 1:r
+                z_off = off + ((i - 1) * r + (m - 1)) * n
+                # Cell PDE rows vs Z_{j, i', m} (time coupling + local Hessian)
+                for ip in 1:s
+                    zip_off = off + ((ip - 1) * r + (m - 1)) * n
+                    for col in 1:n, row in 1:n
+
+                        push!(rows, z_off + row)
+                        push!(cols, zip_off + col)
+                    end
+                end
+                # Cell PDE rows vs Z_{j, i, m'} and b_{j, i} (spatial coupling when r_L > 0)
+                if r_L > 0
+                    for mp in 1:r
+                        mp == m && continue
+                        zmp_off = off + ((i - 1) * r + (mp - 1)) * n
+                        for col in 1:n, row in 1:n
+
+                            push!(rows, z_off + row)
+                            push!(cols, zmp_off + col)
+                        end
+                    end
+                    for q in 1:r_L, row in 1:n
+
+                        push!(rows, z_off + row)
+                        push!(cols, b_off + q)
+                    end
+                end
+            end
+            # Spatial face continuity rows vs Z_{j, i, m'}, b_{j, i}, and b_{j+1, i}
+            if r_L > 0
+                for q in 1:r_L
+                    r_face = b_off + q
+                    push!(rows, r_face)
+                    push!(cols, b_off + q)
+                    push!(rows, r_face)
+                    push!(cols, bn_off + q)
+                    for mp in 1:r
+                        zmp_off = off + ((i - 1) * r + (mp - 1)) * n
+                        for col in 1:n
+                            push!(rows, r_face)
+                            push!(cols, zmp_off + col)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return sparse(rows, cols, trues(length(rows)), nunk, nunk, |)
+end
+
+function slab_sparsity_pattern(::LobattoIIIAIIIBMRK, caches::CacheDict)
+    prob = caches.problem
+    prob isa MultisymplecticPDEProblem || return nothing
+    c = caches.cache
+    N, M, n, s, r, p_K, p_L, n_w = c.N, c.M, c.n, c.s, c.r, c.p_K, c.p_L, c.n_w
+    st_iq = n + 2 * p_K
+    off_bP = s * M * st_iq
+    nunk = off_bP + N * s * p_L
+    rows = Int[]
+    cols = Int[]
+    sizehint!(rows, nunk * 16)
+
+    # 1. Node-local equations (`V_L^⊥`-PDE + time Lobatto IIIA/IIIB stage equations)
+    for q in 1:M, i in 1:s
+
+        base = ((q - 1) * s + (i - 1)) * st_iq
+        kQ_off = base + n_w
+        kP_off = base + n_w + p_K
+        lP_off = base + n_w + 2 * p_K
+
+        # V_L^⊥-PDE vs w_{i, q}, k_{Q; i, q}, k_{P; i, q}, l_{P; i, q}
+        for col in 1:n_w, row in 1:n_w
+
+            push!(rows, base + row)
+            push!(cols, base + col)
+        end
+        for col in 1:p_K, row in 1:n_w
+
+            push!(rows, base + row)
+            push!(cols, kQ_off + col)
+            push!(rows, base + row)
+            push!(cols, kP_off + col)
+        end
+        for col in 1:p_L, row in 1:n_w
+
+            push!(rows, base + row)
+            push!(cols, lP_off + col)
+        end
+
+        # Time stage rows vs w_{i, q} and k_{Q/P; i', q}
+        for col in 1:p_K
+            for row in 1:n_w
+                push!(rows, kQ_off + col)
+                push!(cols, base + row)
+                push!(rows, kP_off + col)
+                push!(cols, base + row)
+            end
+            for ip in 1:s
+                bp = ((q - 1) * s + (ip - 1)) * st_iq
+                push!(rows, kQ_off + col)
+                push!(cols, bp + n_w + col)
+                push!(rows, kP_off + col)
+                push!(cols, bp + n_w + p_K + col)
+            end
+        end
+    end
+
+    # 2. Spatial cell couplings when `p_L > 0`
+    if p_L > 0
+        for j in 1:N, i in 1:s
+
+            j_next = mod1(j + 1, N)
+            bP_off = off_bP + ((j - 1) * s + (i - 1)) * p_L
+            bPn_off = off_bP + ((j_next - 1) * s + (i - 1)) * p_L
+
+            # Cell stage `Z_{i, j, m}` couples node `q` PDE rows to `b_{P; j, i}` and `l_{P; i, qp}`
+            for m in 1:r
+                q = _lobatto_node_index(j, m, N, r, p_L)
+                base_iq = ((q - 1) * s + (i - 1)) * st_iq
+                for col in 1:p_L, row in 1:n_w
+
+                    push!(rows, base_iq + row)
+                    push!(cols, bP_off + col)
+                end
+                for kp in 1:r
+                    qp = _lobatto_node_index(j, kp, N, r, p_L)
+                    lp_off = ((qp - 1) * s + (i - 1)) * st_iq + n_w + 2 * p_K
+                    for col in 1:p_L, row in 1:n_w
+
+                        push!(rows, base_iq + row)
+                        push!(cols, lp_off + col)
+                    end
+                end
+            end
+
+            # Space Lobatto IIIA stage rows (`m = 2:r`) vs all cell `w`, `b_{P; j, i}`, and cell `l_P`
+            for m in 2:r
+                q_slot = _lobatto_node_index(j, m - 1, N, r, p_L)
+                slot_off = ((q_slot - 1) * s + (i - 1)) * st_iq + n_w + 2 * p_K
+                for mp in 1:r
+                    qp = _lobatto_node_index(j, mp, N, r, p_L)
+                    base_qp = ((qp - 1) * s + (i - 1)) * st_iq
+                    lp_off = base_qp + n_w + 2 * p_K
+                    for col in 1:n_w, row in 1:p_L
+
+                        push!(rows, slot_off + row)
+                        push!(cols, base_qp + col)
+                    end
+                    for col in 1:p_L, row in 1:p_L
+
+                        push!(rows, slot_off + row)
+                        push!(cols, lp_off + col)
+                    end
+                end
+                for col in 1:p_L, row in 1:p_L
+
+                    push!(rows, slot_off + row)
+                    push!(cols, bP_off + col)
+                end
+            end
+
+            # Space Lobatto IIIB face continuity rows vs `b_{P; j, i}`, `b_{P; j+1, i}`, and cell `l_P`
+            for col in 1:p_L
+                r_face = bP_off + col
+                push!(rows, r_face)
+                push!(cols, bP_off + col)
+                push!(rows, r_face)
+                push!(cols, bPn_off + col)
+                for mp in 1:r
+                    qp = _lobatto_node_index(j, mp, N, r, p_L)
+                    lp_off = ((qp - 1) * s + (i - 1)) * st_iq + n_w + 2 * p_K
+                    push!(rows, r_face)
+                    push!(cols, lp_off + col)
+                end
+            end
         end
     end
     return sparse(rows, cols, trues(length(rows)), nunk, nunk, |)
