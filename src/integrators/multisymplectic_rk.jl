@@ -135,6 +135,18 @@ function _orthonormal_complement(::Type{T}, B::Matrix{T}) where {T <: AbstractFl
     return image_basis(P; rtol = inv(T(2)))
 end
 
+function _validated_mrk_sol_time(sol, ::Type{T}) where {T <: AbstractFloat}
+    tv = first(sol.t)
+    tv isa Bool && throw(ArgumentError("update!: sol.t must not be Bool"))
+    tv isa Dual && throw(ArgumentError("update!: sol.t must not be Dual"))
+    tv isa Real || throw(ArgumentError(
+        "update!: sol.t must be a real scalar, got $(typeof(tv))"))
+    t_new = convert(T, tv)
+    isfinite(t_new) || throw(ArgumentError(
+        "update!: sol.t must be finite in $T, got $tv"))
+    return t_new
+end
+
 # ---- GaussLegendreMRK --------------------------------------------------------
 
 """
@@ -213,6 +225,7 @@ mutable struct GaussLegendreMRKCache{ST, T} <: IntegratorCache{ST}
     Z_buf::Vector{ST}
     grad_buf::Vector{ST}
     f_neg_buf::Vector{ST}
+    f_neg_cell::Array{ST, 4}
     qZ_K::Matrix{ST}
     qZ_L::Matrix{ST}
     k_buf::Vector{ST}
@@ -342,6 +355,8 @@ function Cache{ST}(problem::MultisymplecticPDEProblem{T},
     QK_Kt_T = Q_K_T * K_tilde_T
     QL_Lt_T = Q_L_T * L_tilde_T
     t0_T = first(timespan(problem))
+    f_neg_cell = problem.forcing === nothing ? Array{ST, 4}(undef, 0, 0, 0, 0) :
+                 zeros(ST, n, R, S, N)
 
     return GaussLegendreMRKCache{ST, T}(
         zeros(ST, N, n),
@@ -364,6 +379,7 @@ function Cache{ST}(problem::MultisymplecticPDEProblem{T},
         zeros(ST, n),
         zeros(ST, n),
         zeros(ST, n),
+        f_neg_cell,
         zeros(ST, r_K, S * R),
         zeros(ST, r_L, S * R),
         zeros(ST, r_K),
@@ -506,6 +522,7 @@ function _gauss_mrk_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
     Z_buf = c.Z_buf
     grad_buf = c.grad_buf
     f_neg_buf = c.f_neg_buf
+    f_neg_cell = c.f_neg_cell
     qZ_K = c.qZ_K
     qZ_L = c.qZ_L
     k_buf = c.k_buf
@@ -523,6 +540,22 @@ function _gauss_mrk_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
     end
     t0 = problem.forcing === nothing ? zero(T) : first(sol.t) - dt_T
 
+    # Pass 0: validate and evaluate forcing at every quadrature node before any write to `b`.
+    if problem.forcing !== nothing
+        for j in 1:N, i in 1:s
+
+            ti = t0 + ct_T[i] * dt_T
+            for m in 1:r
+                xm = x_nodes[m, j]
+                _eval_ms_neg_forcing!(f_neg_buf, problem.forcing, ti, xm, params, n)
+                for k in 1:n
+                    f_neg_cell[k, m, i, j] = f_neg_buf[k]
+                end
+            end
+        end
+    end
+
+    # Pass 1: assemble cell PDE and spatial face continuity rows.
     for j in 1:N
         off = (j - 1) * bs
         j_next = j == N ? 1 : j + 1
@@ -551,7 +584,6 @@ function _gauss_mrk_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
 
         # Cell PDE rows
         for i in 1:s
-            ti = problem.forcing === nothing ? zero(T) : t0 + ct_T[i] * dt_T
             b_off = off + s * r * n + (i - 1) * r_L
             for m in 1:r
                 im_idx = (i - 1) * r + m
@@ -582,10 +614,6 @@ function _gauss_mrk_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
                     l_buf[q] = inv_dx * acc
                 end
 
-                if problem.forcing !== nothing
-                    _eval_ms_neg_forcing!(f_neg_buf, problem.forcing, ti, xm, params, n)
-                end
-
                 for k in 1:n
                     t_term = zero(ST)
                     for q in 1:r_K
@@ -597,7 +625,7 @@ function _gauss_mrk_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
                     end
                     val = t_term + s_term - grad_buf[k]
                     if problem.forcing !== nothing
-                        val += f_neg_buf[k]
+                        val += f_neg_cell[k, m, i, j]
                     end
                     b[z_off + k] = val
                 end
@@ -646,6 +674,7 @@ function update!(sol, params, x::AbstractVector{ST},
     Base.require_one_based_indexing(sz)
     length(sz) == N * n || throw(DimensionMismatch(
         "update!: sol.z has length $(length(sz)), expected $(N * n)"))
+    t_new = _validated_mrk_sol_time(sol, typeof(c.t))
     bs = s * r * n + s * r_L
     Q_K = c.Q_K
     Q_L = c.Q_L
@@ -774,7 +803,7 @@ function update!(sol, params, x::AbstractVector{ST},
             sz[(k - 1) * N + j] = z_new[k]
         end
     end
-    c.t = convert(typeof(c.t), first(sol.t))
+    c.t = t_new
     c.steps += 1
     return nothing
 end
@@ -1522,6 +1551,7 @@ function update!(sol, params, x::AbstractVector{ST},
     Base.require_one_based_indexing(sz)
     length(sz) == N * n || throw(DimensionMismatch(
         "update!: sol.z has length $(length(sz)), expected $(N * n)"))
+    t_new = _validated_mrk_sol_time(sol, typeof(c.t))
     st_iq = n + 2 * p_K
     off_bP = s * M * st_iq
     U_K = c.U_K
@@ -1587,7 +1617,7 @@ function update!(sol, params, x::AbstractVector{ST},
             sz[(k - 1) * N + j] = z_s[k]
         end
     end
-    c.t = convert(typeof(c.t), first(sol.t))
+    c.t = t_new
     c.steps += 1
     return nothing
 end

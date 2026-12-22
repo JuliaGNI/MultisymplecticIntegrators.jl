@@ -750,6 +750,100 @@ end
                 b_d
             end
         end
+
+        # Late-node atomic forcing validation across all three MRK methods (call 2, last node, and ForwardDiff.jacobian)
+        N_wave = length(xgrid(prob_wave))
+        for m in (GaussLegendreMRK(1, 1), GaussLegendreMRK(2, 2), LobattoIIIAIIIBMRK(2, 2))
+            last_node = N_wave * m.s * m.r
+            for fail_at in (2, last_node)
+                calls = Ref(0)
+                bad_late = (t, xpt, p) -> begin
+                    t == 0.0 && return (0.0, 0.0, 0.0)
+                    calls[] += 1
+                    return calls[] < fail_at ? (0.1, 0.2, 0.3) :
+                           (1.5, ForwardDiff.Dual(0.0, 1.0), 0.0)
+                end
+                pf = _mrk_regrid_problem(prob_wave; forcing = bad_late)
+                intf = GeometricIntegrator(pf, m)
+                ss = solutionstep(intf, GeometricSolution(pf)[0])
+                sol_cur = State(0.2, (z = current(ss).z,))
+                xf = copy(nlsolution(cache(intf)))
+                bf = fill(7.5, length(xf))
+                @test_throws r"^ArgumentError: residual!: forcing must not return Dual entries" residual!(
+                    bf, xf, sol_cur, parameters(pf), intf)
+                @test calls[] == fail_at
+                @test all(==(7.5), bf)
+            end
+
+            calls_d = Ref(0)
+            bad_late_d = (t, xpt, p) -> begin
+                t == 0.0 && return (0.0, 0.0, 0.0)
+                calls_d[] += 1
+                return calls_d[] < 2 ? (0.1, 0.2, 0.3) :
+                       (1.5, ForwardDiff.Dual(0.0, 1.0), 0.0)
+            end
+            pf_d = _mrk_regrid_problem(prob_wave; forcing = bad_late_d)
+            intf_d = GeometricIntegrator(pf_d, m)
+            ss_d = solutionstep(intf_d, GeometricSolution(pf_d)[0])
+            sol_cur_d = State(0.2, (z = current(ss_d).z,))
+            xf_d = copy(nlsolution(cache(intf_d)))
+            @test_throws r"^ArgumentError: residual!: forcing must not return Dual entries" ForwardDiff.jacobian(
+                xf_d) do v
+                bf_d = similar(v)
+                residual!(bf_d, v, sol_cur_d, parameters(pf_d), intf_d)
+                bf_d
+            end
+            @test calls_d[] == 2
+        end
+
+        # Atomic update! sol.t validation before any mutation of c.a, c.z, sol.z, c.t, or c.steps
+        for T in (Float64, Float32)
+            prob_t = Wave.multisymplectic_problem(; T = T, bc = :periodic,
+                timespan = (zero(T), T(2) / 10), timestep = T(1) / 10,
+                xspan = (zero(T), one(T)), xstep = one(T) / 4)
+            overflow_t = T === Float32 ? 1e40 : big"1e400"
+            bad_times = (
+                (T(NaN), r"^ArgumentError: update!: sol\.t must be finite in "),
+                (T(Inf), r"^ArgumentError: update!: sol\.t must be finite in "),
+                (-T(Inf), r"^ArgumentError: update!: sol\.t must be finite in "),
+                (overflow_t, r"^ArgumentError: update!: sol\.t must be finite in "),
+                (true, r"^ArgumentError: update!: sol\.t must not be Bool"),
+                (ForwardDiff.Dual(T(1) / 10, one(T)),
+                    r"^ArgumentError: update!: sol\.t must not be Dual"),
+                (complex(T(1) / 10, one(T)),
+                    r"^ArgumentError: update!: sol\.t must be a real scalar")
+            )
+            for m in (GaussLegendreMRK(2, 2), LobattoIIIAIIIBMRK(2, 2))
+                int_t = GeometricIntegrator(prob_t, m)
+                c_t = cache(int_t)
+                nunk_t = length(nlsolution(c_t))
+                x_t = T[T(1) / 10 + T(k) / T(nunk_t) for k in 1:nunk_t]
+                c_t.a .= -T(2)
+                c_t.z .= -T(3)
+                a_before = copy(c_t.a)
+                z_before = copy(c_t.z)
+                t_before = c_t.t
+                steps_before = c_t.steps
+                for (tv, pat) in bad_times
+                    sz_copy = fill(T(15) / 2, c_t.N * c_t.n)
+                    sz_before = copy(sz_copy)
+                    sol_bad = (t = tv, z = sz_copy)
+                    @test_throws pat update!(sol_bad, parameters(prob_t), x_t, int_t)
+                    @test c_t.a == a_before && c_t.z == z_before &&
+                          sol_bad.z == sz_before && c_t.t == t_before &&
+                          c_t.steps == steps_before
+                end
+                # Also verify GeometricBase.State carrying non-finite TimeVariable
+                sz_state = fill(T(15) / 2, c_t.N * c_t.n)
+                sz_state_before = copy(sz_state)
+                sol_state_bad = State(T(NaN), (z = AlgebraicVariable(sz_state),))
+                @test_throws r"^ArgumentError: update!: sol\.t must be finite in " update!(
+                    sol_state_bad, parameters(prob_t), x_t, int_t)
+                @test c_t.a == a_before && c_t.z == z_before &&
+                      sol_state_bad.z == sz_state_before && c_t.t == t_before &&
+                      c_t.steps == steps_before
+            end
+        end
     end
 
     @testset "GaussLegendreMRK(1, 1) exact equivalence to BoxScheme()" begin

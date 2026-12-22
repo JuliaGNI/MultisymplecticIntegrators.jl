@@ -507,17 +507,18 @@ keeping.
   when `L = 0`), with copy-protected caller splittings and automatic Darboux alignment for rotated
   problems. Both families preserve `Float64`, `Float32`, and `BigFloat` without silent upcast,
   validate stage counts (`1:16` / `2:16`), `:periodic` BCs, nonzero `K`, full-length/1-based
-  indexing and `mightalias(b, x)` in `residual!` and `update!`, finite inverse steps and rescaled
-  `C_L` inversion, and atomic runtime forcing (including rejecting `ForwardDiff.Dual`), register
-  exact structural `slab_sparsity_pattern` matrices for colored sparse Newton
-  (`UMFPACKFactorization` in `Float64`, `LUFactorization` in `Float32`/`BigFloat`), converge at the
-  `RunningError` round-off bound (`has_roundoff_bound`), carry step-end timestamps `t` on
-  `top_trace` (restored by `reset!`), and extend `multisymplectic_residual` (5-arg `traces`, 6-arg
-  single-step, and 8-arg explicit forms) in native precision `T` with validated step-time
-  propagation, base-step convergence checking, and power-of-two tangent rescaling. Verified
-  in `test/integrators/multisymplectic_rk.jl` (registered in `"slow"`), registered in
-  `test/helpers/quality_cases.jl` (`QUALITY_SPECIALIZED_CASES`), and documented on the dedicated
-  page `docs/src/multisymplectic_rk.md`.
+  indexing in `residual!` and `update!`, `mightalias(b, x)` in `residual!`, finite real `sol.t`
+  validation before mutation in `update!`, finite inverse steps and rescaled `C_L` inversion, and
+  atomic runtime forcing (including rejecting `ForwardDiff.Dual`), register exact structural
+  `slab_sparsity_pattern` matrices for colored sparse Newton (`UMFPACKFactorization` in `Float64`,
+  `LUFactorization` in `Float32`/`BigFloat`), converge at the `RunningError` round-off bound
+  (`has_roundoff_bound`), carry step-end timestamps `t` on `top_trace` (restored by `reset!`), and
+  extend `multisymplectic_residual` (5-arg `traces`, 6-arg single-step, and 8-arg explicit forms)
+  in native precision `T` with validated step-time propagation, base-step convergence checking,
+  and power-of-two tangent rescaling. Verified in `test/integrators/multisymplectic_rk.jl`
+  (registered in `"slow"`), registered in `test/helpers/quality_cases.jl`
+  (`QUALITY_SPECIALIZED_CASES`), and documented on the dedicated page
+  `docs/src/multisymplectic_rk.md`.
 
 - **First-order multisymplectic box integrators (`BoxScheme` dispatch on periodic
   `MultisymplecticPDEProblem` and `EulerBoxScheme`), colored sparse Jacobians, round-off-bounded
