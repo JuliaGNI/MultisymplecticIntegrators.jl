@@ -19,6 +19,7 @@ using ADTypes: AutoForwardDiff, AutoSparse, KnownJacobianSparsityDetector
 using SparseArrays: SparseMatrixCSC, nonzeros, nzrange, rowvals, sparse
 using SparseMatrixColorings: GreedyColoringAlgorithm
 using Random: Xoshiro
+using RungeKutta: TableauGauss, TableauLobattoIIIAIIIB
 using SpecialFunctions: erfcinv
 using Symbolics
 
@@ -223,6 +224,10 @@ export BoxScheme, box_grid, box_quadrature_weights
 # first-order multisymplectic box integrators on `MultisymplecticPDEProblem`
 include("integrators/multisymplectic_box.jl")
 export EulerBoxScheme
+
+# arbitrary-order multisymplectic Runge–Kutta integrators on `MultisymplecticPDEProblem`
+include("integrators/multisymplectic_rk.jl")
+export GaussLegendreMRK, LobattoIIIAIIIBMRK
 
 # exact structural Jacobian sparsity patterns for sparse AD and sparse direct LU
 include("core/sparsity.jl")

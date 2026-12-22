@@ -1276,3 +1276,37 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `convert(ST, fi)` in `residual!`, matching `box_residual!` in `src/baselines/box_scheme.jl`.
 - kind: found late
 - found: 2026-12-21, the critic (matches problem layer and `BoxScheme` baseline)
+
+### K221 · `_validated_mrk_sol_time` reads `first(sol.t)` without checking the shape or indexing of `sol.t`.
+
+- location: `src/integrators/multisymplectic_rk.jl` `function _validated_mrk_sol_time(`
+- evidence: `_validated_mrk_sol_time` validates `tv = first(sol.t)` for `Bool`, `Dual`, real
+  scalar type, and finiteness in `T`, matching `AtomicSolution`'s scalar/1-element `t`. A synthetic
+  `sol` carrying an empty vector `sol.t = Float64[]` throws `BoundsError`, while a multi-element or
+  offset `sol.t` silently uses its first entry. Checking container length and 1-based indexing
+  before calling `first(sol.t)` would tighten synthetic-input validation.
+- kind: found late
+- found: 2026-12-22, the critic (limit of the decided `_validated_mrk_sol_time` form)
+
+### K222 · Forced multisymplectic `residual!` methods do not validate `sol.t` before computing `t0 = first(sol.t) - dt_T`.
+
+- location: `src/integrators/multisymplectic_rk.jl` `function _gauss_mrk_residual!(`
+- evidence: `_gauss_mrk_residual!` and `_lobatto_mrk_residual!` (in
+  `src/integrators/multisymplectic_rk.jl` `function _lobatto_mrk_residual!(`) reject `sol === nothing`
+  on forced problems but do not run `_validated_mrk_sol_time` on `sol.t`, matching the
+  pre-existing convention in `src/integrators/multisymplectic_box.jl`. A synthetic forced
+  `residual!` call with `sol = (t = true,)` or `sol = (t = NaN,)` passes the computed `t0` into the
+  forcing callback rather than throwing an anchored `ArgumentError`.
+- kind: found late
+- found: 2026-12-22, the critic (matches pre-existing `multisymplectic_box.jl` convention)
+
+### K223 · `_subtract_ms_forcing!` allows non-finite real forcing entries (`NaN`, `Inf`) to propagate into the residual.
+
+- location: `src/integrators/multisymplectic_box.jl` `@inline function _subtract_ms_forcing!(`
+- evidence: `_subtract_ms_forcing!` rejects `Bool`, `ForwardDiff.Dual`, and non-`Real` entries and
+  converts each entry with `convert(ST, fi)`, without checking `isfinite` on the converted value. A
+  runtime forcing callback returning `NaN` or `Inf` therefore propagates non-finite values into the
+  residual in both the first-order multisymplectic box schemes and the multisymplectic Runge–Kutta
+  schemes rather than throwing `ArgumentError`.
+- kind: found late
+- found: 2026-12-22, the critic (pre-existing shared helper from `multisymplectic_box.jl`)
