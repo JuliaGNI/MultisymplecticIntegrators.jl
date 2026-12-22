@@ -87,7 +87,8 @@ The relative energy deviation of a fixed-boundary run: at the top of each slab,
 where the first energy is at most `64 eps(T) S`, with the round-off scale `S` of
 [`energy_error`](@ref) of a slab method. It reads the trace, whose `u_t` is the field's own
 derivative in time at the top of the slab; that velocity differs from the
-discrete Legendre velocity of the momentum the step hands on by the time discretisation — for a density with diagonal quadratic kinetic term and `c_kin,d ≠ 0`,
+discrete Legendre velocity of the momentum the step hands on by the time discretisation — for a
+density with diagonal quadratic kinetic term and `c_kin,d ≠ 0`,
 `Σ_j (p_{n+1,j,d} / c_kin,d) Φ_j + (I − Φ Φᵀ W) ∂_t ℓ_d` in component `d` — so this energy drifts
 by more than the discrete energy of `(q, p)`.
 """
