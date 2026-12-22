@@ -19,10 +19,23 @@ named tuple `(; iterations, residuals, initial_residuals, bounds, converged)`, o
 """
 solve_stats(::Any) = nothing
 
-# The two values of the keyword `on_failure` of `integrate`.
+# The two values of the keyword `on_failure` of `integrate`. The test is `===`, because `in` gives
+# `missing` for the value `missing`.
 function check_on_failure(on_failure)
-    on_failure in (:warn, :error) ||
+    on_failure === :warn || on_failure === :error ||
         throw(ArgumentError("on_failure must be :warn or :error, got $(repr(on_failure))"))
+    return nothing
+end
+
+# The report of step `n`, whose nonlinear solve did not converge: a warning under
+# `on_failure = :warn` and an `ErrorException` under `:error`, both with one text that ends with
+# `detail`. The callback of `integrate` and the step loops of the V-FTT, zoom, KvH, Low and
+# generating-function runs call it, and build `detail` for a failed step alone, because the text
+# allocates.
+@noinline function report_unconverged(on_failure::Symbol, n::Integer, detail::String)
+    message = "The nonlinear solve did not converge at timestep n=$n: $detail"
+    on_failure === :error && error(message)
+    @warn message
     return nothing
 end
 
@@ -207,11 +220,9 @@ function (callback::TraceCallback)(run, n, status)
     push!(callback.traces, copy_trace(top_trace(c)))
     record = solve_stats(c)
     if record !== nothing && !record.converged[n]
-        message = "The nonlinear solve did not converge at timestep n=$(n): residual " *
-                  "$(record.residuals[n]) after $(record.iterations[n]) iterations, from " *
-                  "an initial residual of $(record.initial_residuals[n])."
-        callback.on_failure === :error && error(message)
-        @warn message
+        report_unconverged(callback.on_failure, n,
+            "residual $(record.residuals[n]) after $(record.iterations[n]) iterations, from " *
+            "an initial residual of $(record.initial_residuals[n]).")
     end
     return nothing
 end
