@@ -536,6 +536,29 @@ keeping.
 
 ### New Features
 
+- **First-order multisymplectic run diagnostics, Makie plotting support, registered comparison
+  study, and manual guide.** Extends `solution_data`, `solution_error` (`components = :field` or
+  `:all`), `energy_error`, `noether_charge`, and the newly exported `momentum_error` to
+  `MultisymplecticPDEProblem{T}` in native `Float64`, `Float32`, and `BigFloat` precision without
+  silent upcast, using central periodic finite differences over `xgrid(problem)` for energy and
+  momentum drift (`|H_n - H_1| / max(|H_1|, eps(T))`, `|P_n - P_1| / max(|P_1|, one(T))`) and
+  canonical `SO(2)` rotation symmetry detection for `noether_charge`, with strict 1-based indexing,
+  exact-length, periodicity, and finiteness guards. Extends `MultisymplecticIntegratorsPlots`
+  (`Diagnostics.plot_solution` and `Diagnostics.animate_solution`) to `MultisymplecticPDEProblem`
+  for `D = 1` and `D = 2` fields using `PLOT_THEME`. Registers `periodic_vector_wave` in
+  `scripts/experiments.jl`, extends `scripts/benchmark.jl` (`row_cost`, `drive_steps`,
+  `benchmark_run` archiving `"momentum_drift"` and `"multisymplectic_residual"`) to
+  `MultisymplecticPDEProblem`, and adds `scripts/multisymplectic_model.jl` registering
+  `:multisymplectic_matrix` (tagged `:multisymplectic`, comparing `BoxScheme`, `EulerBoxScheme`,
+  `GaussLegendreMRK(2, 2)`, `LobattoIIIAIIIBMRK(2, 2)`, `LobattoIIIAIIIBMRK(3, 3)`, periodic
+  `SpaceTimeGalerkin(TensorBSplineAnsatz)`, and baseline `LagrangianPDEProblem` `BoxScheme` across
+  `Wave`, `SineGordon`, and `PeriodicVectorWave` at `N = 16, 32`) and `:multisymplectic`
+  (`"solution"`, `"energy"`, and `"pareto"` figure archives renderable by `Diagnostics.figures`).
+  Adds the manual guide `docs/src/multisymplectic_form.md` under *The families*, documents
+  `multisymplectic_model.jl` in `scripts/README.md`, and verifies the full stack in
+  `test/integration/multisymplectic_comparison.jl` (registered in `"slow"`) and `test/plots.jl`
+  with zero changes to `Project.toml`.
+
 - **Arbitrary-order multisymplectic Runge–Kutta integrators (`GaussLegendreMRK` and
   `LobattoIIIAIIIBMRK`), `RungeKutta` dependency, colored sparse Jacobians, round-off-bounded
   convergence, and discrete 2-form `multisymplectic_residual`.** `Project.toml` adds sibling

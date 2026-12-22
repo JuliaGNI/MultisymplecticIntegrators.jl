@@ -21,7 +21,8 @@ makedocs(;
             "The B-spline family" => "bspline.md",
             "The spatial ELM ansatz" => "spatial_elm.md",
             "The fixed-boundary network" => "fixed_boundary.md",
-            "The box scheme" => "box_scheme.md"
+            "The box scheme" => "box_scheme.md",
+            "The first-order multisymplectic form" => "multisymplectic_form.md"
         ],
         "The initial guess" => "guess.md",
         "Verification" => "verification.md",

@@ -48,7 +48,8 @@ const TESTS = [
         "Low Vlasov 3D3V" => "problems/low_vlasov_3d3v.jl",
         "Sparse Jacobian and sum-factorized slab" => "core/slab_sparse_and_sumfact.jl",
         "Multisymplectic box schemes" => "integrators/multisymplectic_box.jl",
-        "Multisymplectic RK schemes" => "integrators/multisymplectic_rk.jl"
+        "Multisymplectic RK schemes" => "integrators/multisymplectic_rk.jl",
+        "Multisymplectic comparison" => "integration/multisymplectic_comparison.jl"
     ],
     "ansatz" => [
         "Tensor B-spline ansatz" => "ansatz/tensor_bspline.jl",

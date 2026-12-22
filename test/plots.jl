@@ -696,6 +696,89 @@ end
                 @test [p[1] for p in pts_s] == [1.0, 2.0, 3.0, 4.0]
             end
         end
+
+        @testset "P1 MultisymplecticPDEProblem solutions and animations" begin
+            for T in (Float64, Float32)
+                # D = 1: Wave with BoxScheme()
+                p_w = Wave.multisymplectic_problem(; T = T,
+                    timespan = (zero(T), T(0.2)), timestep = T(0.05), xstep = one(T) / 16)
+                r_w = integrate(p_w, BoxScheme())
+                nx_w = length(MultisymplecticIntegrators.xgrid(p_w))
+                nt_w = ntime(r_w.solution) + 1
+                @test nt_w != nx_w
+
+                pdf_w = joinpath(directory, "ms-wave-$(T).pdf")
+                fig_w = Diagnostics.plot_solution(p_w, r_w; path = pdf_w,
+                    title = "Wave MS $(T)")
+                @test fig_w isa Figure
+                @test isfile(pdf_w) && filesize(pdf_w) > 0
+                axes_w = filter(x -> x isa Axis, fig_w.content)
+                @test length(axes_w) == 1
+                @test axes_w[1].xlabelsize[] == 22
+                @test axes_w[1].ylabelsize[] == 22
+                @test axes_w[1].xticklabelsize[] == 16
+                @test axes_w[1].titlesize[] == 20
+                hms_w = [plt for ax in axes_w for plt in ax.scene.plots if plt isa Heatmap]
+                @test length(hms_w) == 1
+                @test size(hms_w[1][3][]) == (nx_w, nt_w)
+                _, _, u_w = solution_data(p_w, r_w)
+                @test isapprox(hms_w[1][3][], Float32.(permutedims(u_w[1]));
+                    rtol = 8 * eps(Float32))
+                lbls_w = filter(x -> x isa Label, fig_w.content)
+                @test length(lbls_w) == 1
+                @test only(lbls_w).font[] == Diagnostics.plot_theme().Label.font[]
+
+                mp4_w = joinpath(directory, "ms-wave-$(T).mp4")
+                anim_w = Diagnostics.animate_solution(p_w, r_w; path = mp4_w,
+                    title = "Wave MS")
+                @test anim_w isa Figure
+                @test isfile(mp4_w) && filesize(mp4_w) > 0
+                ax_aw = only(filter(x -> x isa Axis, anim_w.content))
+                @test ax_aw.xlabelsize[] == 22
+                @test ax_aw.title[] == "Wave MS, t = $(r_w.solution.t[ntime(r_w.solution)])"
+                pts_aw = only(ax_aw.scene.plots)[1][]
+                @test length(pts_aw) == nx_w
+                @test isapprox([pt[2] for pt in pts_aw],
+                    r_w.solution.z[ntime(r_w.solution)][1:nx_w]; rtol = 16 * eps(T))
+
+                # D = 2: PeriodicVectorWave with GaussLegendreMRK(2, 2)
+                p_pvw = PeriodicVectorWave.multisymplectic_problem(; T = T,
+                    timespan = (zero(T), T(0.2)), timestep = T(0.05),
+                    xstep = 2 * T(π) / 16)
+                r_pvw = integrate(p_pvw, GaussLegendreMRK(2, 2))
+                nx_pvw = length(MultisymplecticIntegrators.xgrid(p_pvw))
+                nt_pvw = ntime(r_pvw.solution) + 1
+                @test nt_pvw != nx_pvw
+
+                pdf_pvw = joinpath(directory, "ms-pvw-$(T).pdf")
+                fig_pvw = Diagnostics.plot_solution(p_pvw, r_pvw; path = pdf_pvw)
+                @test fig_pvw isa Figure
+                @test isfile(pdf_pvw) && filesize(pdf_pvw) > 0
+                axes_pvw = filter(x -> x isa Axis, fig_pvw.content)
+                @test length(axes_pvw) == 2
+                @test all(ax -> ax.xlabelsize[] == 22, axes_pvw)
+                hms_pvw = [plt for ax in axes_pvw
+                           for plt in ax.scene.plots if plt isa Heatmap]
+                @test length(hms_pvw) == 2
+                @test all(hm -> size(hm[3][]) == (nx_pvw, nt_pvw), hms_pvw)
+                _, _, u_pvw = solution_data(p_pvw, r_pvw)
+                for d in 1:2
+                    @test isapprox(hms_pvw[d][3][], Float32.(permutedims(u_pvw[d]));
+                        rtol = 8 * eps(Float32))
+                end
+
+                mp4_pvw = joinpath(directory, "ms-pvw-$(T).mp4")
+                anim_pvw = Diagnostics.animate_solution(p_pvw, r_pvw; path = mp4_pvw)
+                @test anim_pvw isa Figure
+                @test isfile(mp4_pvw) && filesize(mp4_pvw) > 0
+                ax_apvw = only(filter(x -> x isa Axis, anim_pvw.content))
+                @test ax_apvw.title[] == "t = $(r_pvw.solution.t[ntime(r_pvw.solution)])"
+                pts_apvw = only(ax_apvw.scene.plots)[1][]
+                @test length(pts_apvw) == nx_pvw
+                @test isapprox([pt[2] for pt in pts_apvw],
+                    r_pvw.solution.z[ntime(r_pvw.solution)][1:nx_pvw]; rtol = 16 * eps(T))
+            end
+        end
     finally
         rm(directory; recursive = true, force = true)
     end
