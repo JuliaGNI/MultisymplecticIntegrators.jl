@@ -645,6 +645,79 @@ GeometricBase.ntime(s::FakeDiagSolution) = s.nt
         end
     end
 
+    @testset "the round-off scale does not overflow before quadrature weights and threshold" for T in (
+        Float64, Float32)
+        # Wave with `c = 1`, `u = 0`, `v = w = big`: each partial product `|∂E/∂f| max|f| = big^2`
+        # stays below `floatmax(T)`, while their unweighted sum `2 * big^2` overflows `T`.
+        # On `(0, 1/4)`, both the energy and the weighted scale `S = 2 * big^2 / 4` are finite; on
+        # `(0, 1)`, `S = 2 * big^2` overflows `T` while `E` and `64 eps(T) S` remain finite.
+        big_val = T === Float64 ? 1e154 : 1.5f19
+        @test isfinite(big_val^2)
+        @test isinf(big_val^2 + big_val^2)
+
+        params = merge(Wave.default_parameters(), (c = one(T),))
+        for span_end in (T(1) / 4, one(T))
+            xspan = (zero(T), span_end)
+            problem = Wave.problem(T = T, params = params, xspan = xspan,
+                xstep = span_end / 5)
+            a = TensorBSplineAnsatz(degree = 2, ncells = (1, 5), xspan = xspan, n = 3)
+            ω = space_quadrature_weights(a)
+            nq = length(ω)
+            t1 = (u = zeros(T, nq), v = fill(big_val, nq), w = fill(big_val, nq))
+            t2 = (u = zeros(T, nq), v = fill(big_val / 2, nq), w = fill(big_val / 2, nq))
+
+            E1 = MultisymplecticIntegrators.step_energy(
+                problem.density, problem.params, ω, t1, 1, Val(1))
+            @test isfinite(E1)
+            S = @inferred MultisymplecticIntegrators.energy_roundoff_scale(
+                problem.density, problem.params, ω, t1, Val(1))
+            if span_end == T(1) / 4
+                @test isfinite(S)
+                @test isapprox(S, (big_val^2) / 2; rtol = 64 * eps(T))
+            end
+
+            err = energy_error(problem, a, [t1, t2])
+            @test err isa Vector{T}
+            @test isapprox(err, T[0, 0.75]; rtol = 64 * eps(T))
+        end
+
+        # Multi-component `LagrangianDensity` (`D = 2`) applies the weight and threshold per term
+        # before summing across components.
+        vparams = merge(VectorWave.default_parameters(), (c = one(T),))
+        vproblem = VectorWave.problem(T = T, params = vparams,
+            xspan = (zero(T), T(1) / 4), xstep = T(1) / 20)
+        va = TensorBSplineAnsatz(degree = 2, ncells = (1, 5),
+            xspan = (zero(T), T(1) / 4), n = 3)
+        vnq = length(space_quadrature_weights(va))
+        vt1 = (u = zeros(T, 2 * vnq), v = fill(big_val, 2 * vnq), w = zeros(T, 2 * vnq))
+        vt2 = (u = zeros(T, 2 * vnq), v = fill(big_val / 2, 2 * vnq), w = zeros(T, 2 * vnq))
+        verr = energy_error(vproblem, va, [vt1, vt2])
+        @test verr isa Vector{T}
+        @test isapprox(verr, T[0, 0.75]; rtol = 64 * eps(T))
+
+        # Genuinely round-off-sized energy at large field amplitude still takes the absolute branch.
+        tproblem = LinearTransport.problem(T = T, xspan = (zero(T), one(T)))
+        ta = TensorBSplineAnsatz(degree = 2, ncells = (1, 5),
+            xspan = (zero(T), one(T)), n = 3)
+        tω = space_quadrature_weights(ta)
+        tnq = length(tω)
+        large = T === Float64 ? 1e150 : 1.0f18
+        faint1 = (u = vcat(fill(large, tnq), fill(eps(T) * large, tnq)),
+            v = zeros(T, 2 * tnq),
+            w = vcat(fill(large, tnq), zeros(T, tnq)))
+        faint2 = (u = vcat(fill(large, tnq), fill(2 * eps(T) * large, tnq)),
+            v = zeros(T, 2 * tnq),
+            w = vcat(fill(large, tnq), zeros(T, tnq)))
+        E1_t = MultisymplecticIntegrators.step_energy(
+            tproblem.density, tproblem.params, tω, faint1, 1, Val(2))
+        E2_t = MultisymplecticIntegrators.step_energy(
+            tproblem.density, tproblem.params, tω, faint2, 2, Val(2))
+        @test isfinite(E1_t) && !iszero(E1_t)
+        terr = energy_error(tproblem, ta, [faint1, faint2])
+        @test terr isa Vector{T}
+        @test isapprox(terr[2], abs(E2_t - E1_t); rtol = 256 * eps(T))
+    end
+
     @testset "the error of a run against the exact solution" begin
         # A run built by hand: the exact solution at every stored step, and `n ε sin(πx)` added to
         # the last one. The error of that step is arithmetic — `n ε` at the node where the sine is

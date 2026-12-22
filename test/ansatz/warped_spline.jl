@@ -811,6 +811,29 @@ end
         @test S ≈ sum(ω ./ 2 .* abs.(V .* u)) * maximum(abs, u)
     end
 
+    @testset "The round-off scale does not overflow before weights and threshold" for T in (
+        Float64, Float32)
+        big_val = T === Float64 ? 1e154 : 1.5f19
+        params = merge(Wave.default_parameters(), (c = one(T),))
+        for span_end in (T(1) / 4, one(T))
+            xspan = (zero(T), span_end)
+            prob = Wave.problem(T = T, params = params, xspan = xspan, xstep = span_end / 5)
+            a = WarpedSplineAnsatz(; degree = (1, 2), ncells = (1, 5), xspan = xspan,
+                nwarp = 1, warp = Dirichlet())
+            ω = MSI.space_quadrature_weights(a)
+            nq = length(ω)
+            J = ones(T, nq)
+            x = collect(MSI.space_quadrature_nodes(a))
+            t1 = (; u = zeros(T, nq), v = fill(big_val, nq), w = fill(big_val, nq),
+                J, mesh = zero(T), x)
+            t2 = (; u = zeros(T, nq), v = fill(big_val / 2, nq), w = fill(big_val / 2, nq),
+                J, mesh = zero(T), x)
+            err = energy_error(prob, a, [t1, t2])
+            @test err isa Vector{T}
+            @test isapprox(err, T[0, 0.75]; rtol = 64 * eps(T))
+        end
+    end
+
     @testset "Periodic SineGordon pulse with a stretching warp" for T in (Float64, Float32)
         prob = sg_problem(T)
         a = sg_ansatz(T; nwarp = 1, eps_alpha = 1e-2)

@@ -1115,17 +1115,17 @@ function energy_error(problem::LagrangianPDEProblem{T}, ansatz::WarpedSplineAnsa
     energies = Vector{T}(undef, length(traces))
     # `Val(problem.D)` is built once for the run, behind one function barrier, as in
     # `quadrature_energy_error`
-    scale = warped_step_energies!(energies, problem.density, problem.params,
-        space_quadrature_weights(ansatz), traces, Val(problem.D))
-    return relative_deviation(energies, scale)
+    threshold = warped_step_energies!(energies, problem.density, problem.params,
+        space_quadrature_weights(ansatz), traces, Val(problem.D), 64 * eps(T))
+    return _relative_deviation(energies, threshold)
 end
 
-# Fill in the energy of every trace of a run and return the round-off scale of the first one: the
-# quadrature weights `ω_r J_r`, the density at the physical points `x_r` where its parameters carry
-# a key `:x`, and, in the energy alone, the mesh energy.
+# Fill in the energy of every trace of a run and return the round-off scale of the first one,
+# scaled by `factor`: the quadrature weights `ω_r J_r`, the density at the physical points `x_r`
+# where its parameters carry a key `:x`, and, in the energy alone, the mesh energy.
 function warped_step_energies!(
         energies::AbstractVector, density, params, ω::AbstractVector,
-        traces, ::Val{D}) where {D}
+        traces, ::Val{D}, factor = one(eltype(energies))) where {D}
     spatial = params isa NamedTuple && :x in keys(params)
     nodes(trace) = spatial ? trace.x : nothing
     weights = similar(ω)
@@ -1136,7 +1136,8 @@ function warped_step_energies!(
     end
     trace = first(traces)
     weights .= ω .* trace.J
-    return energy_roundoff_scale(density, params, weights, trace, Val(D), nodes(trace))
+    return energy_roundoff_scale(
+        density, params, weights, trace, Val(D), nodes(trace), factor)
 end
 
 # The rotation charge of one stored trace of a warped slab, `u₁ v₂ − u₂ v₁` integrated over the
