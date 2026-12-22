@@ -810,14 +810,15 @@ function (jac::_VFTTStepJacobian)(J::AbstractMatrix, u::AbstractVector, sp)
     return J
 end
 
-# The problem, the method and the options of a step, the workspace of the momenta, the persistent
+# The problem, the method and the options of a step, the persistent
 # `GeometricSolvers.NonlinearSolver` (with compile-time chunk size `10` for `n ≥ 10` or
-# `min(1 + 2d, 10)` otherwise, and preallocated AD configs and dual scratch buffers), and the
-# workspace of the round-off bound in `RunningError` arithmetic. `problem` is retained for callers
-# driving `StationarityProblem` directly. Every solve takes at least two Newton steps: in `Float32`
-# the residual of the extrapolated guess, and the remainder of one Newton step, can already lie
-# below the stop, and a solve that stops there leaves the energy off the `Float64` trace. Every
-# step overwrites the buffers and the solver state, so one task at a time uses a stepper.
+# `min(1 + 2d, 10)` otherwise, and preallocated AD configs and dual scratch buffers reused for the
+# step residual and top momentum), and the workspace of the round-off bound in `RunningError`
+# arithmetic. `problem` is retained for callers driving `StationarityProblem` directly. Every solve
+# takes at least two Newton steps: in `Float32` the residual of the extrapolated guess, and the
+# remainder of one Newton step, can already lie below the stop, and a solve that stops there leaves
+# the energy off the `Float64` trace. Every step overwrites the buffers and the solver state, so one
+# task at a time uses a stepper.
 function _build_vftt_stepper(model::SeparableModel{d, T}, h::T, n::Int,
         step_chunk::Chunk{C}) where {d, T, C}
     S = VFTTAction(model, h, n)
@@ -905,7 +906,6 @@ function vftt_step!(stepper, q_n::AbstractVector{T}, p_n::AbstractVector{T},
     copyto!(solver_u, guess)
     u_sol, _ = GeometricSolvers.solve!(solver, solver_u, solver_p;
         options = bounded_options(options, bound))
-    copyto!(view(x, (n + 1):(2n)), u_sol)
     f_bot = _VFTTBottomAction(
         model, h, u_sol, step_res.scratch1, step_res.q_mid1, step_res.q̇_mid1)
     gradient!(solver_p.r_buf, f_bot, solver_p.q_n, step_res.gcfg, Val(false))
