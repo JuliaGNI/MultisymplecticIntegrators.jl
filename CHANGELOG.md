@@ -1080,6 +1080,18 @@ keeping.
   schemes stop their fixed-point iteration on the change of the displacement from the step's start
   position, so the default `tol = 100 * eps(T)` is also met on an `xspan` far from the origin. On
   the 2D2V slab this stop includes the Lorentz solve, so it holds for `B0 ≠ 0` too.
+- **Converged reference traces of the two-stream and the bump-on-tail instability, beside that of
+  strong Landau damping.** `test/helpers/low_two_stream_reference.jl` and
+  `test/helpers/low_bump_on_tail_reference.jl` hold the field energy at `t = 0, 0.1, …, 40`, and
+  each stored trace, that of Landau damping included, holds the differences between three grids in
+  each of `dt`, `Nv` and `Nx`. `test/helpers/low_reference_cases.jl` defines the three cases. The
+  tests compare the 1D1V Low slab with both new traces, and the growth rate of a run of small
+  amplitude with the root of the dispersion relation. `scripts/low_vlasov_references.jl` replaces
+  `scripts/low_landau_reference.jl`: it takes a mode and a case, and writes no trace where the two
+  finer grids of a direction differ by 1e-2 or more. Its position-Verlet control changes the step
+  that a run calls; the control of the replaced script redefined a method that no run called, so
+  its table repeated the errors of the shipped slab. The script now throws where the two traces
+  are equal.
 - **1D1V Fourier-field particle integrators of a `LowVlasovProblem` with no phase-space grid
   (`GeneratingFunctionVlasovAnsatz`, `HaltonSampler`, `QuietStartSampler`, `sample_particles`,
   `ComposedFlowMapVlasov`, `PoincareGeneratingVlasov`, `Type2GeneratingVlasov`).** The ansatz puts
