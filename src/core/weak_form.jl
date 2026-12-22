@@ -51,7 +51,7 @@ function _composite_gauss_nodes_weights(basis::BSplineBasis{T}, nq::Integer) whe
     nq ≤ max_nq ||
         throw(ArgumentError("nq is too large for $nc cells of $T, got $nq"))
     nq_int = Int(nq)
-    q = Base.Checked.checked_mul(nc, nq_int)
+    q = nc * nq_int
     ref_nodes, ref_weights = gauss_legendre(nq_int, T)
     node = Vector{T}(undef, q)
     weight = Vector{T}(undef, q)

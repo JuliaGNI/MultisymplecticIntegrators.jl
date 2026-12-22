@@ -1,8 +1,9 @@
 using ForwardDiff: ForwardDiff
 using GeometricBase: parameters, timespan, timestep
-using LinearAlgebra: Diagonal
+using LinearAlgebra: Diagonal, SymTridiagonal, eigen
 using MultisymplecticIntegrators
 import SimpleSplines
+using SimpleSplines: Dirichlet
 
 # The independent discrete action of one slab, the oracle of every residual of the property suite.
 #
@@ -414,418 +415,145 @@ function next_datum(o::ActionOracle{T}, datum::SlabDatum{T}, θ::AbstractVector{
     return SlabDatum{T}(start, bottom, load, target, restricted(o) ? datum.λ₀ : λ, ga, gb)
 end
 
-# ---- the symbolic ansatz ---------------------------------------------------
-#
-# The oracle of a symbolic slab reads the field from a hand-written map of the test's own, and
-# differentiates its action with ForwardDiff. The map is
-#
-#     field(t̂, x, p) -> (u = …, ut = …, ux = …)
-#
-# a named tuple whose three entries are the `D` components of the field, of its derivative in the
-# normalised time and of its derivative in space. The tables are the trace basis' rule and the
-# multiplier basis of the coupling, which the oracle builds for itself.
-
-"""
-    SymbolicActionOracle(problem, ansatz, field)
-
-The tables of the discrete action of one symbolic slab.
-
-`field` is a hand-written field map `field(t̂, x, p) -> (u = …, ut = …, ux = …)`. The action is
-
-    S = Σ_q Σ_r ωₜ_q ωₓ_r h L(u, uₜ / h, u_x)
-      + Σ_r ωₓ_r [λ₀(x_r)·(u(0, x_r) − target(x_r)) − λ(x_r)·u(1, x_r)]
-      + Σ_q h ωₜ_q [μ_a(t̂_q)·(u(a, t̂_q) − g_a(t̂_q)) − μ_b(t̂_q)·(u(b, t̂_q) − g_b(t̂_q))],
-
-where `λ`, `μ_a` and `μ_b` are the slab's multipliers and `λ₀` the incoming one of the datum. The
-datum is fixed by [`symbolic_first_datum!`](@ref) and carried to the next slab by
-[`symbolic_next_datum!`](@ref).
-"""
-mutable struct SymbolicActionOracle{T, P, A, F}
-    problem::P
-    ansatz::A
-    field::F
-    D::Int
-    np::Int
-    nλ::Int
-    nμ::Int
-    h::T
-    ωt::Vector{T}
-    t̂::Vector{T}
-    ωx::Vector{T}
-    x::Vector{T}
-    Λ::Matrix{T}
-    χ::Matrix{T}
-    start::T
-    target::Matrix{T}
-    λ₀::Matrix{T}
-    ga::Matrix{T}
-    gb::Matrix{T}
-end
-
-function SymbolicActionOracle(problem, ansatz, field)
-    T = eltype(timespan(problem))
-    trace = ansatz.trace
-    tb, xb = SimpleSplines.bases(SimpleSplines.basis(trace))
-    qt, qx = SimpleSplines.quadratures(MultisymplecticIntegrators.quadrature(trace))
-    t̂ = collect(T, SimpleSplines.quadrature_nodes(qt))
-    x = collect(T, SimpleSplines.quadrature_nodes(qx))
-    nx, nt = SimpleSplines.nbasis(xb), SimpleSplines.nbasis(tb)
-    nλ, nμ = nx - 2, nt
-    Λ = T[SimpleSplines.evaluate(xb, j, p) for p in x, j in 2:(nx - 1)]
-    χ = T[SimpleSplines.evaluate(tb, j, p) for p in t̂, j in 1:nt]
-    D = length(ansatz.expr)
-    qxs, qts = length(x), length(t̂)
-    zeros2 = zeros(T, qxs, D)
-    return SymbolicActionOracle{T, typeof(problem), typeof(ansatz), typeof(field)}(
-        problem, ansatz, field, D, ansatz.num_params, nλ, nμ, T(timestep(problem)),
-        collect(T, SimpleSplines.quadrature_weights(qt)), t̂,
-        collect(T, SimpleSplines.quadrature_weights(qx)), x,
-        Λ, χ,
-        timespan(problem)[1], zeros2, zeros(T, nλ, D), zeros(T, qts, D), zeros(T, qts, D))
-end
-
-# The side data at the nodes of the time rule of the slab that starts at `start`: entry `d` of a
-# side datum is component `d`'s value at that end.
-function symbolic_side_values!(o::SymbolicActionOracle{T}) where {T}
-    for q in eachindex(o.t̂)
-        values = o.problem.bcs_function(o.start + o.h * o.t̂[q], parameters(o.problem))
-        for d in 1:o.D
-            o.ga[q, d] = values.left.u[d]
-            o.gb[q, d] = values.right.u[d]
-        end
-    end
-    return nothing
-end
-
-"""
-    symbolic_first_datum!(o)
-
-The datum of the first slab, from the problem alone: the target is `u₀` at the space nodes, `λ₀` is
-`∂L/∂v(u₀, v₀, w₀)` at those nodes read into the multiplier basis by the weighted `L²` projection,
-and the side data are read at `t = timespan[1] + h t̂_q`.
-"""
-function symbolic_first_datum!(o::SymbolicActionOracle{T}) where {T}
-    params = parameters(o.problem)
-    values = o.problem.ics_function(collect(o.x), params)
-    qx = length(o.x)
-    u, v, w = T.(values.u), T.(values.v), T.(values.w)
-    o.target .= u
-    p₀ = zeros(T, qx, o.D)
-    for r in 1:qx
-        p₀[r, :] = node_momentum(o.problem.density, u[r, :], v[r, :], w[r, :], params)
-    end
-    weighted = transpose(o.Λ) * Diagonal(o.ωx)
-    o.λ₀ .= (weighted * o.Λ) \ (weighted * p₀)
-    o.start = timespan(o.problem)[1]
-    symbolic_side_values!(o)
-    return nothing
-end
-
-"""
-    symbolic_next_datum!(o, θ)
-
-The datum of the slab after the one whose solved vector is `θ`: the top trace of that slab at the
-space nodes, its top multiplier, and the side data at the new slab's times.
-"""
-function symbolic_next_datum!(o::SymbolicActionOracle{T}, θ::AbstractVector) where {T}
-    np, D, nλ = o.np, o.D, o.nλ
-    p = θ[1:np]
-    for r in eachindex(o.x), d in 1:D
-
-        o.target[r, d] = o.field(one(T), o.x[r], p).u[d]
-    end
-    o.λ₀ .= reshape(θ[(np + 1):(np + nλ * D)], nλ, D)
-    o.start += o.h
-    symbolic_side_values!(o)
-    return nothing
-end
-
-"""
-    symbolic_action(o, z)
-
-The total discrete action of the oracle's slab at `z = (p, λ₀, λ, μ_a, μ_b)`, each block in the
-solver's layout.
-"""
-function symbolic_action(o::SymbolicActionOracle{T}, z::AbstractVector) where {T}
-    np, D, nλ, nμ = o.np, o.D, o.nλ, o.nμ
-    p = z[1:np]
-    i = np
-    λ₀ = reshape(z[(i + 1):(i + nλ * D)], nλ, D)
-    i += nλ * D
-    λ = reshape(z[(i + 1):(i + nλ * D)], nλ, D)
-    i += nλ * D
-    μa = reshape(z[(i + 1):(i + nμ * D)], nμ, D)
-    i += nμ * D
-    μb = reshape(z[(i + 1):(i + nμ * D)], nμ, D)
-    params = parameters(o.problem)
-    action = zero(T)
-    for q in eachindex(o.t̂), r in eachindex(o.x)
-
-        values = o.field(o.t̂[q], o.x[r], p)
-        v = map(s -> s / o.h, values.ut)
-        action += o.ωt[q] * o.ωx[r] * o.h *
-                  node_lagrangian(o.problem.density, values.u, v, values.ux, params)
-    end
-    xa, xb = xspan(o.problem)
-    for d in 1:D
-        for r in eachindex(o.x)
-            bottom = o.field(zero(T), o.x[r], p).u[d]
-            top = o.field(one(T), o.x[r], p).u[d]
-            incoming = sum(λ₀[p, d] * o.Λ[r, p] for p in 1:nλ; init = zero(T))
-            outgoing = sum(λ[p, d] * o.Λ[r, p] for p in 1:nλ; init = zero(T))
-            action += o.ωx[r] *
-                      (incoming * (bottom - o.target[r, d]) - outgoing * top)
-        end
-        for q in eachindex(o.t̂)
-            left = o.field(o.t̂[q], xa, p).u[d]
-            right = o.field(o.t̂[q], xb, p).u[d]
-            ma = sum(μa[p, d] * o.χ[q, p] for p in 1:nμ; init = zero(T))
-            mb = sum(μb[p, d] * o.χ[q, p] for p in 1:nμ; init = zero(T))
-            action += o.h * o.ωt[q] *
-                      (ma * (left - o.ga[q, d]) - mb * (right - o.gb[q, d]))
-        end
-    end
-    return action
-end
-
-"""
-    symbolic_gradient(o, θ)
-
-The residual of the oracle's slab at the solver's vector `θ = (p, λ, μ_a, μ_b)`, from the gradient
-of [`symbolic_action`](@ref): `∂S/∂p` on the parameter rows, `−∂S/∂λ₀` on the rows of the top
-multiplier, and `−∂S/∂μ_a` and `+∂S/∂μ_b` on the rows of the two ends.
-"""
-function symbolic_gradient(o::SymbolicActionOracle{T}, θ::AbstractVector{T}) where {T}
-    np, D, nλ, nμ = o.np, o.D, o.nλ, o.nμ
-    z = vcat(θ[1:np], vec(o.λ₀), θ[(np + 1):end])
-    g = action_gradient(w -> symbolic_action(o, w), z)
-    R = zeros(T, length(θ))
-    R[1:np] .= g[1:np]
-    # `z` is `(p, λ₀, λ, μ_a, μ_b)`, and `θ` is `(p, λ, μ_a, μ_b)`: the rows of the slab's
-    # multiplier are the derivative of the action in the datum's incoming one.
-    base = np + nλ * D
-    R[(np + 1):base] .= -g[(np + 1):base]
-    offset = np + 2 * nλ * D
-    R[(base + 1):(base + nμ * D)] .= -g[(offset + 1):(offset + nμ * D)]
-    offset += nμ * D
-    R[(base + nμ * D + 1):(base + 2 * nμ * D)] .= g[(offset + 1):(offset + nμ * D)]
-    return R
-end
-
 # ---- the fixed-boundary network -------------------------------------------
 #
-# The oracle of a fixed-boundary slab reads the slab's field from the formulas of the method alone —
-# the two levels' networks, the lift of the side data, and the bubble in one of its two coordinate
-# systems — integrates the problem's density over the slab's own rule, and differentiates the action
-# with ForwardDiff. It reads nothing of the package's assembly: the quadrature is the ansatz's data,
-# the density, the side data and the parameters are the problem's, and the datum `(φ₀, p₀)` is the
-# step's.
+# The oracle of a fixed-boundary slab writes eq. fb-action of the derivation out: the field of
+# eq. fb-ansatz on the network's basis, the lift of the side data, its own Gauss rule in time, the
+# problem's density, and its own anchor and seeds. It reads of the package the basis `Φ` and its
+# space rule, which are the network's data, and the datum `(q₀, p₀)` of the step; it reads nothing
+# of the package's assembly.
 
 """
-    FixedBoundaryOracle(problem, method)
+    FixedBoundaryOracle(problem, ansatz)
 
-The tables of the discrete action of one fixed-boundary slab. The action is
+The discrete action of one fixed-boundary slab, eq. fb-action:
 
-    S = Σ_q Σ_r ωₜ_q ωₓ_r h L(u, ∂_{t̂}u / h, ∂ₓu)
+    S = h Σ_q w_q Σ_r w_r L(u, ∂ₜu, ∂ₓu) − (h/2) μ Σ_k ((η_k − η⁰_k)² + (τ_{c,k} − τ⁰_{c,k})²)
 
-at the nodes of the slab's own rule, with
-
-    u = (1 − t̂) N(x; φ₀, t₀) + t̂ N(x; φ₁, t₁) + G(t̂, x) + t̂(1 − t̂) (x − a)(b − x) Ψ(t̂, ŝ; Θ),
-
-`N` the level's spatial network with its own time level's side data, `G` the lift that carries the
-slab's side data to its own time, and `Ψ` the bubble in the coordinates of the ansatz's form.
+with `u_d = ℓ_d + Σ_j c_{j,d}(τ) Φ_j`, `c(τ) = (1 − τ) q₀ + τ q₁ + τ(1 − τ) [a₁ + a₂ (2τ − 1) +
+Σ_k c^nl_k σ(η_k (τ − τ_{c,k}))]`, on the Gauss rule of `max(6, 2 St + 2)` nodes in `τ`, which the
+oracle computes itself by the Golub–Welsch eigenvalues in `Float64` and rounds, and the seeds
+`η⁰_k = 1.2 + 0.7 (k − 1)`, `τ⁰_{c,k} = 0.22 + 0.56 (k − 1) / St`. `μ` is `mu_anchor · max(1, m₀)`
+with `m₀` the mean square of the problem's initial datum on the basis' space rule. `σ` is the
+closed form of the network's `activation`, [`oracle_activation`](@ref), not the network's own
+function; the oracle takes its derivative with ForwardDiff.
 """
-struct FixedBoundaryOracle{T, P, A, B}
+struct FixedBoundaryOracle{T, P, A, F}
     problem::P
     ansatz::A
-    block::B
-    D::Int
+    σ::F
     h::T
+    μ::T
     tnode::Vector{T}
     tweight::Vector{T}
-    xnode::Vector{T}
-    xweight::Vector{T}
 end
 
-function ActionOracle(problem, method::SpaceTimeGalerkin{<:FixedBoundaryNetwork};
-        block = nothing)
-    return FixedBoundaryOracle(problem, method; block = block)
+"""
+    oracle_activation(activation, T)
+
+The activation of the name `activation` in the closed form that AbstractNeuralNetworks documents:
+SiLU `x / (1 + e^{-x})`, Swish `x / (1 + e^{-2x})` (`β = 2`), Mish `x tanh(log(1 + eˣ))`, Snake
+`x + (4/5) sin²x` (`α = 4/5` in `T`), Rational `(x + x²/2 + x³/4) / (1 + x²/2)` and `tanh`.
+AbstractNeuralNetworks evaluates SiLU, Swish and Rational in other, overflow-free forms, which
+agree with these to round-off on the moderate arguments of the tests.
+"""
+function oracle_activation(activation::Symbol, ::Type{T}) where {T}
+    activation === :silu && return x -> x / (1 + exp(-x))
+    activation === :swish && return x -> x / (1 + exp(-2x))
+    activation === :mish && return x -> x * tanh(log1p(exp(x)))
+    activation === :snake && return x -> x + T(4 // 5) * sin(x)^2
+    activation === :rational && return x -> (x + x^2 / 2 + x^3 / 4) / (1 + x^2 / 2)
+    activation === :tanh && return tanh
+    throw(ArgumentError("the oracle has no closed form of the activation $(repr(activation))"))
 end
 
-function FixedBoundaryOracle(problem::LagrangianPDEProblem, method; block = nothing)
+function FixedBoundaryOracle(problem::LagrangianPDEProblem, a::FixedBoundaryNetwork)
     T = eltype(timespan(problem))
-    a = ansatz(method)
-    M.nfree(a) == M.nparameters(a) || block !== nothing ||
-        throw(ArgumentError(
-            "the action oracle of a :last_layer fixed-boundary slab needs the block that holds " *
-            "its fixed parameters"))
-    tb = a.tabulation
-    return FixedBoundaryOracle{T, typeof(problem), typeof(a), typeof(block)}(problem, a,
-        block, a.D, T(timestep(problem)), collect(T, tb.tnode), collect(T, tb.tweight),
-        collect(T, tb.xnode), collect(T, tb.xweight))
+    σ = oracle_activation(a.activation, T)
+    nt = max(6, 2 * a.St + 2)
+    β = [k / sqrt(4k^2 - 1) for k in 1:(nt - 1)]
+    E = eigen(SymTridiagonal(zeros(nt), β))
+    u₀ = problem.ics_function(a.nodes, parameters(problem)).u
+    xa, xb = MultisymplecticIntegrators.xspan(a)
+    m₀ = sum(a.weights .* sum(abs2, u₀; dims = 2)[:, 1]) / (xb - xa)
+    μ = T(a.mu_anchor) * max(one(T), T(m₀))
+    return FixedBoundaryOracle{T, typeof(problem), typeof(a), typeof(σ)}(problem, a, σ,
+        T(timestep(problem)), μ, T.((E.values .+ 1) ./ 2), T.(E.vectors[1, :] .^ 2))
 end
 
-"""The length of the solver's vector of a fixed-boundary slab."""
-function unknown_count(o::FixedBoundaryOracle)
+# The slab's side data of component `d` at the time `t` and their time derivative, from the problem.
+function oracle_side(o::FixedBoundaryOracle{T}, t, d) where {T}
+    p = parameters(o.problem)
+    bc = o.problem.bcs_function(t, p)
+    dga = ForwardDiff.derivative(s -> o.problem.bcs_function(s, p).left.u[d], t)
+    dgb = ForwardDiff.derivative(s -> o.problem.bcs_function(s, p).right.u[d], t)
+    return T(bc.left.u[d]), T(bc.right.u[d]), T(dga), T(dgb)
+end
+
+"""
+    fixed_boundary_action(o, start, z)
+
+The action of the oracle's slab that starts at `start`, at `z = (q₀, q₁, a₁, a₂, c^nl, η, τ_c)`.
+"""
+function fixed_boundary_action(o::FixedBoundaryOracle{T}, start, z::AbstractVector{R}) where {
+        T, R}
     a = o.ansatz
-    return M.nfree(a)
-end
-
-# The oracle's own parameter vectors of one slab, from its vector
-# `z = (φ₀ free, φ₁ free, Θ free)`: the datum's bottom level with its free entries from `z`, the
-# solved level, and the bubble.
-function oracle_parameters(o::FixedBoundaryOracle, datum, z)
-    a = o.ansatz
-    nfp = length(M.spatial_free(a))
-    φ0 = collect(eltype(z), datum.phi)
-    for (k, i) in enumerate(M.spatial_free(a))
-        φ0[i] = z[k]
-    end
-    φ1 = o.block === nothing ? zeros(eltype(z), M.nspatial(a)) :
-         collect(eltype(z), o.block.params[1:M.nspatial(a)])
-    for (k, i) in enumerate(M.spatial_free(a))
-        φ1[i] = z[nfp + k]
-    end
-    Θ = o.block === nothing ? zeros(eltype(z), M.nbubble(a)) :
-        collect(eltype(z), o.block.params[(M.nspatial(a) + 1):end])
-    for (k, i) in enumerate(M.bubble_free(a))
-        Θ[i] = z[nfp + nfp + k]
-    end
-    return φ0, φ1, Θ
-end
-
-# The oracle's vector of a slab at the solver's vector `θ`: the datum's free parameters, the solved
-# level's, and the bubble's.
-function oracle_vector(o::FixedBoundaryOracle, datum, θ)
-    return vcat([datum.phi[i] for i in M.spatial_free(o.ansatz)], θ)
-end
-
-# One component of the oracle's field at one node, its two derivatives, from the oracle's own
-# formulas: the level's network, the lift, and the bubble.
-function oracle_component(o::FixedBoundaryOracle, a, d, φ0, φ1, Θ, t̂, x, h, sides,
-        Sx, St, form)
-    xa, xb = a.xspan
+    S, D, St = size(a.Φ, 2), a.D, a.St
+    N = S * D
+    q0, q1 = z[1:N], z[(N + 1):(2N)]
+    a1, a2 = z[(2N + 1):(3N)], z[(3N + 1):(4N)]
+    cnl = reshape(z[(4N + 1):((4 + St) * N)], N, St)
+    η, τc = z[((4 + St) * N + 1):((4 + St) * N + St)], z[((4 + St) * N + St + 1):end]
+    xa, xb = MultisymplecticIntegrators.xspan(a)
     L = xb - xa
-    ŝ = (x - xa) / L
-    bump = (x - xa) * (xb - x)
-    slope = xa + xb - 2 * x
-    ga0, gb0, ga1, gb1, ga, gb, dga, dgb = sides
-    network(z, ga_z, gb_z) = begin
-        m = zero(eltype(z))
-        mŝ = zero(eltype(z))
-        for i in 1:Sx
-            tk = tanh(z[i] * ŝ + z[Sx + i])
-            c = z[2 * Sx + (i - 1) * o.D + d]
-            m += c * tk
-            mŝ += c * z[i] * (1 - tk^2)
+    dirichlet = a.x_boundary isa Dirichlet
+    p = parameters(o.problem)
+    action = zero(R)
+    for (q, τ) in enumerate(o.tnode)
+        ψ = [o.σ(η[k] * (τ - τc[k])) for k in 1:St]
+        ψτ = [ForwardDiff.derivative(o.σ, η[k] * (τ - τc[k])) * η[k] for k in 1:St]
+        B = a1 .+ a2 .* (2τ - 1) .+ cnl * ψ
+        dB = 2 .* a2 .+ cnl * ψτ
+        c = (1 - τ) .* q0 .+ τ .* q1 .+ τ * (1 - τ) .* B
+        cτ = q1 .- q0 .+ (1 - 2τ) .* B .+ τ * (1 - τ) .* dB
+        sides = [dirichlet ? oracle_side(o, start + o.h * τ, d) :
+                 (zero(T), zero(T), zero(T), zero(T))
+                 for d in 1:D]
+        for r in eachindex(a.nodes)
+            s = (a.nodes[r] - xa) / L
+            u = ntuple(
+                d -> (1 - s) * sides[d][1] + s * sides[d][2] +
+                     sum(c[(d - 1) * S + j] * a.Φ[r, j] for j in 1:S),
+                D)
+            v = ntuple(
+                d -> (1 - s) * sides[d][3] + s * sides[d][4] +
+                     sum(cτ[(d - 1) * S + j] * a.Φ[r, j] for j in 1:S) / o.h,
+                D)
+            w = ntuple(
+                d -> (sides[d][2] - sides[d][1]) / L +
+                     sum(c[(d - 1) * S + j] * a.Φx[r, j] for j in 1:S),
+                D)
+            action += o.h * o.tweight[q] * a.weights[r] *
+                      node_lagrangian(o.problem.density, u, v, w, p)
         end
-        return (1 - ŝ) * ga_z + ŝ * gb_z + bump * m,
-        (gb_z - ga_z) / L + slope * m + bump * mŝ / L
     end
-    n0, n0x = network(φ0, ga0, gb0)
-    n1, n1x = network(φ1, ga1, gb1)
-    ψ = zero(eltype(Θ))
-    ψt = zero(eltype(Θ))
-    ψŝ = zero(eltype(Θ))
     for k in 1:St
-        α, β, γ = if form === :tsr
-            r = exp(Θ[2 * St + k])
-            (r * cos(Θ[k]), r * sin(Θ[k]), -r * Θ[St + k])
-        else
-            (Θ[k], Θ[St + k], Θ[2 * St + k])
-        end
-        ak = Θ[3 * St + (k - 1) * o.D + d]
-        tk = tanh(α * t̂ + β * ŝ + γ)
-        ψ += ak * tk
-        ψt += ak * (1 - tk^2) * α
-        ψŝ += ak * (1 - tk^2) * β
-    end
-    ra = ga - (1 - t̂) * ga0 - t̂ * ga1
-    rb = gb - (1 - t̂) * gb0 - t̂ * gb1
-    rat = h * dga + ga0 - ga1
-    rbt = h * dgb + gb0 - gb1
-    b = t̂ * (1 - t̂)
-    u = (1 - t̂) * n0 + t̂ * n1 + (1 - ŝ) * ra + ŝ * rb + b * bump * ψ
-    ut = n1 - n0 + (1 - ŝ) * rat + ŝ * rbt + bump * ((1 - 2 * t̂) * ψ + b * ψt)
-    ux = (1 - t̂) * n0x + t̂ * n1x + (rb - ra) / L + b * (slope * ψ + bump * ψŝ / L)
-    return u, ut, ux
-end
-
-# The slab's side data at one node: both ends' values at the slab's two times and at the node's own
-# time, and the node's two time derivatives, component `d` of each. Read from the problem alone.
-function oracle_sides(o::FixedBoundaryOracle{T}, datum, q) where {T}
-    p = parameters(o.problem)
-    t₀ = T(datum.start)
-    t₁ = t₀ + o.h
-    τ = t₀ + o.h * o.tnode[q]
-    at0 = o.problem.bcs_function(t₀, p)
-    at1 = o.problem.bcs_function(t₁, p)
-    atnode = o.problem.bcs_function(τ, p)
-    dga = ntuple(
-        d -> T(ForwardDiff.derivative(
-            s -> o.problem.bcs_function(s, p).left.u[d], τ)), o.D)
-    dgb = ntuple(
-        d -> T(ForwardDiff.derivative(
-            s -> o.problem.bcs_function(s, p).right.u[d], τ)), o.D)
-    return (at0, at1, atnode, dga, dgb)
-end
-
-# The action of the oracle's slab at `z = (φ₀ free, φ₁ free, Θ free)`.
-function fixed_boundary_action(o::FixedBoundaryOracle{T}, datum, z) where {T}
-    a = o.ansatz
-    φ0, φ1, Θ = oracle_parameters(o, datum, z)
-    p = parameters(o.problem)
-    action = zero(T)
-    for q in eachindex(o.tnode)
-        at0, at1, atnode, dga, dgb = oracle_sides(o, datum, q)
-        for r in eachindex(o.xnode)
-            values = ntuple(o.D) do d
-                sides = (T(at0.left.u[d]), T(at0.right.u[d]), T(at1.left.u[d]),
-                    T(at1.right.u[d]), T(atnode.left.u[d]), T(atnode.right.u[d]),
-                    dga[d], dgb[d])
-                oracle_component(o, a, d, φ0, φ1, Θ, o.tnode[q], o.xnode[r], o.h, sides,
-                    a.Sx, a.St, a.bubble_form)
-            end
-            uv = ntuple(d -> values[d][1], o.D)
-            vv = ntuple(d -> values[d][2] / o.h, o.D)
-            wv = ntuple(d -> values[d][3], o.D)
-            action += o.h * o.tweight[q] * o.xweight[r] *
-                      node_lagrangian(o.problem.density, uv, vv, wv, p)
-        end
+        η0 = T(1.2 + 0.7 * (k - 1))
+        τc0 = T(0.22 + 0.56 * (k - 1) / St)
+        action -= o.h * o.μ / 2 * ((η[k] - η0)^2 + (τc[k] - τc0)^2)
     end
     return action
 end
 
 """
-    oracle_residual(o::FixedBoundaryOracle, datum, θ)
+    oracle_residual(o::FixedBoundaryOracle, datum, x)
 
-The residual of a fixed-boundary slab at the solver's vector `θ`, from the gradient of
-[`fixed_boundary_action`](@ref): `p₀ + ∂S/∂φ₀` on the equations of the solved level, and `∂S/∂Θ`
-behind them. The third block of the gradient, `∂S/∂φ₁`, is the momentum the step hands on.
+The residual of a fixed-boundary slab at the solver's vector `x` and its momentum handed on, from the
+gradient of [`fixed_boundary_action`](@ref) at `(q₀, x)`: `∂S/∂q₀ + p₀` on the rows of `q₀`,
+`∂S/∂α` behind them, and `∂S/∂q₁`.
 """
-function oracle_residual(o::FixedBoundaryOracle{T}, datum, θ::AbstractVector{T}) where {T}
-    a = o.ansatz
-    nfp, nf = length(M.spatial_free(a)), M.nfree(a)
-    g = action_gradient(z -> fixed_boundary_action(o, datum, z), oracle_vector(o, datum, θ))
-    R = zeros(T, nf)
-    for k in 1:nfp
-        R[k] = datum.momentum[k] + g[k]
-    end
-    for k in (nfp + 1):nf
-        R[k] = g[nfp + k]
-    end
-    return R
-end
-
-"""
-    oracle_momentum(o::FixedBoundaryOracle, datum, θ)
-
-The block of the action's gradient that the step hands on: `∂S/∂φ₁` at the free parameters of the
-solved level.
-"""
-function oracle_momentum(o::FixedBoundaryOracle{T}, datum, θ::AbstractVector{T}) where {T}
-    a = o.ansatz
-    nfp = length(M.spatial_free(a))
-    g = action_gradient(z -> fixed_boundary_action(o, datum, z), oracle_vector(o, datum, θ))
-    return g[(nfp + 1):(nfp + nfp)]
+function oracle_residual(o::FixedBoundaryOracle{T}, datum, x::AbstractVector{T}) where {T}
+    N = length(datum.q)
+    g = ForwardDiff.gradient(z -> fixed_boundary_action(o, datum.start, z), vcat(datum.q, x))
+    return vcat(g[1:N] .+ datum.p, g[(2N + 1):end]), g[(N + 1):(2N)]
 end

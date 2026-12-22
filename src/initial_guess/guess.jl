@@ -106,8 +106,10 @@ Fill the nonlinear solver's vector of the slab from the method's initial guess, 
 coupling's own unknowns from the guess the coupling defines for them.
 
 An ansatz whose unknowns are not coefficients supplies its own hook: a fixed-boundary network's is
-`apply_guess!(c, guess::Continuation, ansatz::FixedBoundaryNetwork, …)`, which carries its previous
-parameters.
+`apply_guess!(c, guess::Continuation, ansatz::FixedBoundaryNetwork, …)`, which starts each
+component `d` of the solved level at `q₀ + h p₀ / c_kin,d` when its kinetic coefficient
+`c_kin,d != 0`, or at `q₀` when `c_kin,d == 0`, the bubble at zero and the hidden parameters at
+their seeds.
 """
 function initial_guess!(sol, history, params,
         int::GeometricIntegrator{<:SpaceTimeGalerkin, <:LagrangianPDEProblem})
@@ -296,20 +298,4 @@ function evaluate!(sample::AbstractArray{ST, 3}, ::ExactSolution,
     t = _sample_time_tabulation(c.ansatz, sample)
     return target_values!(
         sample, problem.solutions.u, t, c.ansatz.tabulation.space, ansatz, problem, sol)
-end
-
-# A symbolic ansatz has no coefficient array: its slab is the parameter vector, which the first
-# slab takes from the ansatz's start and every later slab from the previous slab's solution.
-function apply_guess!(c::SpaceTimeGalerkinCache{ST}, ::Continuation,
-        ansatz::SymbolicAnsatz, problem::LagrangianPDEProblem, sol) where {ST}
-    if c.steps == 0
-        for i in 1:ansatz.num_params
-            c.x[i] = convert(ST, ansatz.start[i])
-        end
-    else
-        for i in 1:ansatz.num_params
-            c.x[i] = c.ansatz.params[i]
-        end
-    end
-    return nothing
 end

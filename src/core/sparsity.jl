@@ -2,7 +2,7 @@
 # space-time Galerkin B-spline / co-moving spline families, the Preissmann box scheme
 # (`LagrangianPDEProblem` and `MultisymplecticPDEProblem`), `EulerBoxScheme`, `GaussLegendreMRK`,
 # and `LobattoIIIAIIIBMRK`.
-# Dense ansätze (symbolic, network, spatial ELM, fixed-boundary network) fall back to `nothing`
+# Dense ansätze (spatial ELM, fixed-boundary network) fall back to `nothing`
 # so `initsolver` leaves their dense forward-mode Jacobian unchanged.
 
 @inline is_coupled_density(::LagrangianDensity) = false

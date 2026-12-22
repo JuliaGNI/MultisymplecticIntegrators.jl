@@ -32,26 +32,12 @@ end
 """
     space_quadrature_weights(ansatz)
 
-The weights of the space rule a [`SymbolicAnsatz`](@ref)'s slab stores its trace on, which is its
-trace basis' rule and not the ansatz's own.
+The weights of a [`FixedBoundaryNetwork`](@ref)'s space rule, the composite Gauss rule of its basis,
+which is the rule its slab stores the trace on.
 """
-function space_quadrature_weights(ansatz::SymbolicAnsatz)
-    return space_quadrature_weights(ansatz.trace)
-end
+space_quadrature_weights(ansatz::FixedBoundaryNetwork) = ansatz.weights
 
-"""
-    space_quadrature_weights(ansatz)
-
-The weights of a [`FixedBoundaryNetwork`](@ref)'s own space rule, the Gauss rule on each of its
-cells, which is the rule its slab stores the trace on.
-"""
-space_quadrature_weights(ansatz::FixedBoundaryNetwork) = ansatz.tabulation.xweight
-
-function space_quadrature_nodes(ansatz::SymbolicAnsatz)
-    return space_quadrature_nodes(ansatz.trace)
-end
-
-space_quadrature_nodes(ansatz::FixedBoundaryNetwork) = ansatz.tabulation.xnode
+space_quadrature_nodes(ansatz::FixedBoundaryNetwork) = ansatz.nodes
 
 """
     energy_error(problem, method, traces)
@@ -81,11 +67,26 @@ function energy_error(problem::LagrangianPDEProblem, method::SpaceTimeGalerkin, 
 end
 
 function energy_error(problem::LagrangianPDEProblem,
-        ansatz::Union{
-            TensorBSplineAnsatz, CoMovingSplineAnsatz, SymbolicAnsatz, FixedBoundaryNetwork},
+        ansatz::Union{TensorBSplineAnsatz, CoMovingSplineAnsatz},
         traces)
     return quadrature_energy_error(problem, space_quadrature_weights(ansatz), traces,
         space_quadrature_nodes(ansatz))
+end
+
+"""
+    energy_error(problem, ansatz::FixedBoundaryNetwork, traces)
+
+The relative energy deviation of a fixed-boundary run: at the top of each slab,
+`Σ_r w_r E(u, u_t, u_x)` on the space rule of the network's basis, with `E = v ∂L/∂v − L` the
+[`energy_density`](@ref) of the problem's own density, relative to the first stored step. It reads
+the trace, whose `u_t` is the field's own derivative in time at the top of the slab; that velocity
+differs from the discrete Legendre velocity of the momentum the step hands on by the time
+discretisation — for a density with diagonal quadratic kinetic term and `c_kin,d ≠ 0`,
+`Σ_j (p_{n+1,j,d} / c_kin,d) Φ_j + (I − Φ Φᵀ W) ∂_t ℓ_d` in component `d` — so this energy drifts
+by more than the discrete energy of `(q, p)`.
+"""
+function energy_error(problem::LagrangianPDEProblem, ansatz::FixedBoundaryNetwork, traces)
+    return quadrature_energy_error(problem, ansatz.weights, traces, ansatz.nodes)
 end
 
 """
@@ -992,6 +993,22 @@ function _mrk_residual_meta(method::LobattoIIIAIIIBMRK{S, R},
     return length(c.a), (R == 2 || c.p_L == 0), c.bt, c.bx
 end
 
+function _extract_mrk_z(state, label::AbstractString, ::Type{T},
+        c::_MSRKCache{T, T}, ndyn::Int, allow_z_proj::Bool) where {T <: AbstractFloat}
+    ntotal = c.N * c.n
+    if state isa NamedTuple
+        hasfield(typeof(state), :z) || return nothing
+        arr = _validate_mrk_vec(getfield(state, :z), "$label.z", T)
+        length(arr) == ntotal || throw(DimensionMismatch(
+            "multisymplectic_residual: $label.z has length $(length(arr)), expected $ntotal"))
+        return arr
+    elseif state isa AbstractVector && allow_z_proj &&
+           length(state) == ntotal && length(state) != ndyn
+        return state
+    end
+    return nothing
+end
+
 function _extract_mrk_time(state, label::AbstractString, ::Type{T}) where {T <:
                                                                            AbstractFloat}
     (state isa NamedTuple && hasfield(typeof(state), :t)) || return nothing
@@ -1066,6 +1083,8 @@ function _mrk_single_step_residual(problem::MultisymplecticPDEProblem{T},
     ndyn, allow_z, bt, bx = _mrk_residual_meta(method, c)
     a0 = _extract_mrk_state(state0, "state0", T, c, ndyn, allow_z)
     _extract_mrk_state(state1, "state1", T, c, ndyn, allow_z)
+    z0 = _extract_mrk_z(state0, "state0", T, c, ndyn, allow_z)
+    _extract_mrk_z(state1, "state1", T, c, ndyn, allow_z)
     t0_state = _extract_mrk_time(state0, "state0", T)
     t1_state = _extract_mrk_time(state1, "state1", T)
     dt = timestep(problem)
@@ -1077,7 +1096,7 @@ function _mrk_single_step_residual(problem::MultisymplecticPDEProblem{T},
         d1_0, e1, z1_zero = _ms_scale_vec(T, d1_0r)
         d2_0, e2, z2_zero = _ms_scale_vec(T, d2_0r)
         (z1_zero || z2_zero) && return zeros(T, N)
-        x_star = _mrk_solve_base_step!(int, a0, t_end)
+        x_star = _mrk_solve_base_step!(int, a0, t_end, z0)
         out = Vector{T}(undef, N)
         _mrk_step_form!(
             out, problem, method, c, bt, bx, x_star, d1_0, d2_0, nothing, nothing, e1, e2)
@@ -1089,7 +1108,7 @@ function _mrk_single_step_residual(problem::MultisymplecticPDEProblem{T},
         d1_0, d1_1, e1, z1_zero = _ms_scale_pair(T, d1_0r, d1_1r)
         d2_0, d2_1, e2, z2_zero = _ms_scale_pair(T, d2_0r, d2_1r)
         (z1_zero || z2_zero) && return zeros(T, N)
-        x_star = _mrk_solve_base_step!(int, a0, t_end)
+        x_star = _mrk_solve_base_step!(int, a0, t_end, z0)
         out = Vector{T}(undef, N)
         _mrk_step_form!(
             out, problem, method, c, bt, bx, x_star, d1_0, d2_0, d1_1, d2_1, e1, e2)
@@ -1113,13 +1132,15 @@ r_j = \\frac{1}{\\Delta t} \\sum_{m=1}^{r} b_m^x (\\omega_{j, m}^{n+1} - \\omega
 for [`GaussLegendreMRK`](@ref) or [`LobattoIIIAIIIBMRK`](@ref) on a periodic
 [`MultisymplecticPDEProblem`](@ref) of element type `T`.
 
-Each state or tangent input may be a `(; a)` / `(; a, t)` `NamedTuple` trace (as returned by
+Each state or tangent input may be a `(; a)` / `(; a, z, t)` `NamedTuple` trace (as returned by
 [`top_trace`](@ref) and `integrate`), a flat dynamical vector `a` of exact length (`N * r * r_K`
 for `GaussLegendreMRK`, `M * 2 * p_K` for `LobattoIIIAIIIBMRK`), or (when `r == 1` for
 `GaussLegendreMRK` or `r == 2` / `L = 0` for `LobattoIIIAIIIBMRK`) a plain
 `N * state_dim(problem)` state vector `z` projected into the dynamical subspace. Both `state0` and
-`state1` are validated for shape, element type, finiteness, and optional `.t` timestamp; the base
-nonlinear step is solved from `state0` at step end time `t_end` resolved from `state1.t`, else
+`state1` (and each element of `traces`) are validated for shape, element type, finiteness, and
+optional `.z` grid state and `.t` timestamp; the base nonlinear step seeds its initial guess from
+the step's `.z` state when present (else `problem.ics` on the first step and the previous
+converged step state thereafter) and solves at step end time `t_end` resolved from `state1.t`, else
 `state0.t + timestep(problem)`, else `first(timespan(problem)) + timestep(problem)` (6/8-argument
 forms) or `first(timespan(problem)) + T(step) * timestep(problem)` (5-argument form). When both
 consecutive states carry `.t`, their difference must match `timestep(problem)` within
@@ -1162,6 +1183,8 @@ function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
     d2_raw = _extract_mrk_state(δz2_0, "δz2_0", T, c, ndyn, allow_z)
     as = [_extract_mrk_state(traces[k], "traces[$k]", T, c, ndyn, allow_z)
           for k in eachindex(traces)]
+    zs = [_extract_mrk_z(traces[k], "traces[$k]", T, c, ndyn, allow_z)
+          for k in eachindex(traces)]
     ts = Union{Nothing, T}[_extract_mrk_time(traces[k], "traces[$k]", T)
                            for k in eachindex(traces)]
     t0 = first(timespan(problem))
@@ -1176,7 +1199,7 @@ function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
     d2, e2_acc, z2_zero = _ms_scale_vec(T, d2_raw)
     (z1_zero || z2_zero) && return out
     for step in 1:nsteps
-        x_star = _mrk_solve_base_step!(int, as[step], t_ends[step])
+        x_star = _mrk_solve_base_step!(int, as[step], t_ends[step], zs[step])
         d1_next, d2_next = _mrk_step_form!(
             view(out, :, step), problem, method, c, bt, bx, x_star,
             d1, d2, nothing, nothing, e1_acc, e2_acc)
@@ -2223,61 +2246,63 @@ end
         map(p -> _ms_ldexp(p, k), dual_partials(d).values)...)
 end
 
-@inline function _ms_scale_exp(m::F) where {F <: AbstractFloat}
-    e = -exponent(m)
-    if F === Float32 || F === Float64
-        return clamp(e, exponent(floatmin(F)), exponent(floatmax(F)))
-    end
-    return e
-end
-
 function _ms_half_bilinear_form(
         ::Type{T}, M::AbstractMatrix, u::AbstractVector, v::AbstractVector) where {T}
     n = size(M, 1)
     n == 0 && return zero(T)
-    F = typeof(_ms_elem_mag(zero(T)))
-    su = zero(F)
-    sv = zero(F)
-    sM = zero(F)
-    for i in 1:n
-        mu = _ms_elem_mag(convert(T, u[i]))
-        if mu > su || !isfinite(mu)
-            su = mu
+    has_term = false
+    e_max = typemin(Int)
+    for j in 1:n
+        vj = convert(T, v[j])
+        mv = _ms_elem_mag(vj)
+        if !isfinite(mv)
+            return _ms_ldexp(_ms_bilinear_form(T, M, u, v), -1)
         end
-        mv = _ms_elem_mag(convert(T, v[i]))
-        if mv > sv || !isfinite(mv)
-            sv = mv
+        iszero(mv) && continue
+        ev = exponent(mv)
+        for i in 1:n
+            Mij = convert(T, M[i, j])
+            mM = _ms_elem_mag(Mij)
+            if !isfinite(mM)
+                return _ms_ldexp(_ms_bilinear_form(T, M, u, v), -1)
+            end
+            iszero(mM) && continue
+            ui = convert(T, u[i])
+            mu = _ms_elem_mag(ui)
+            if !isfinite(mu)
+                return _ms_ldexp(_ms_bilinear_form(T, M, u, v), -1)
+            end
+            iszero(mu) && continue
+            e_ij = exponent(mu) + exponent(mM) + ev - 1
+            if !has_term || e_ij > e_max
+                e_max = e_ij
+                has_term = true
+            end
         end
     end
-    for j in 1:n, i in 1:n
-
-        mM = _ms_elem_mag(convert(T, M[i, j]))
-        if mM > sM || !isfinite(mM)
-            sM = mM
-        end
-    end
-    if !isfinite(su) || !isfinite(sM) || !isfinite(sv)
-        return _ms_ldexp(_ms_bilinear_form(T, M, u, v), -1)
-    end
-    if iszero(su) || iszero(sM) || iszero(sv)
-        return zero(T)
-    end
-    ku = _ms_scale_exp(su)
-    kM = _ms_scale_exp(sM)
-    kv = _ms_scale_exp(sv)
-    scale_u = ldexp(one(F), ku)
-    scale_M = ldexp(one(F), kM)
-    scale_v = ldexp(one(F), kv)
+    has_term || return zero(T)
     s = zero(T)
     for j in 1:n
-        vj = convert(T, v[j]) * scale_v
-        acc = zero(T)
+        vj = convert(T, v[j])
+        mv = _ms_elem_mag(vj)
+        iszero(mv) && continue
+        ev = exponent(mv)
+        vj_s = _ms_ldexp(vj, -ev)
         for i in 1:n
-            acc += (convert(T, u[i]) * scale_u) * (convert(T, M[i, j]) * scale_M)
+            Mij = convert(T, M[i, j])
+            mM = _ms_elem_mag(Mij)
+            iszero(mM) && continue
+            ui = convert(T, u[i])
+            mu = _ms_elem_mag(ui)
+            iszero(mu) && continue
+            eM = exponent(mM)
+            eu = exponent(mu)
+            e_ij = eu + eM + ev - 1
+            term_s = (_ms_ldexp(ui, -eu) * _ms_ldexp(Mij, -eM)) * vj_s
+            s += _ms_ldexp(term_s, e_ij - e_max)
         end
-        s += acc * vj
     end
-    return _ms_ldexp(s, -(ku + kM + kv) - 1)
+    return _ms_ldexp(s, e_max)
 end
 
 """

@@ -27,7 +27,9 @@ function _validate_stage_count(val, name::AbstractString, min_stages::Int,
 end
 
 # Type-stable extraction of Butcher tableau arrays from `RungeKutta` using compile-time stage
-# counts `S` and `L = S * S`, avoiding runtime dispatch on `SMatrix` dimensions.
+# counts `S` and `L = S * S`. Reads `:data` via `getfield` rather than `Tuple(tab.a)` because
+# `TableauGauss(T, S)` returns an `SMatrix{_A, _A, T} where _A`, so `Tuple(...)` triggers a
+# runtime dispatch flagged by `JET.report_opt` (`StaticArraysCore` is not a direct dependency).
 function _tableau_gauss_sized(::Type{T}, ::Val{S}, ::Val{L}) where {
         T <: AbstractFloat, S, L}
     tab = TableauGauss(T, S)
@@ -1239,7 +1241,7 @@ function initial_guess!(sol, history, params,
         int::GeometricIntegrator{<:LobattoIIIAIIIBMRK, <:MultisymplecticPDEProblem})
     c = cache(int)
     c.steps == 0 && _mrk_read_initial_level!(c, sol)
-    N, M, n, s, p_K, p_L, n_w = c.N, c.M, c.n, c.s, c.p_K, c.p_L, c.n_w
+    N, M, n, s, r, p_K, p_L, n_w = c.N, c.M, c.n, c.s, c.r, c.p_K, c.p_L, c.n_w
     U_K = c.U_K
     V_K = c.V_K
     V_L = c.V_L
@@ -1254,13 +1256,23 @@ function initial_guess!(sol, history, params,
     fill!(x, zero(T))
 
     for q in 1:M
-        # Reconstruct node state in `im(K)` from `a[:, q]`, plus `im(K)^⊥` from `z` if at grid node.
-        fill!(Z_buf, zero(T))
+        # Reconstruct node state in `im(K)` from `a[:, q]`, plus `im(K)^⊥` from `z[j, :]`.
+        j_cell = p_L == 0 ? q : cld(q, r - 1)
+        for i in 1:n
+            Z_buf[i] = z[j_cell, i]
+        end
         for k_idx in 1:p_K
-            aq = a[k_idx, q]
-            ap = a[p_K + k_idx, q]
+            uq = zero(T)
+            vp = zero(T)
             for i in 1:n
-                Z_buf[i] += U_K[i, k_idx] * aq + V_K[i, k_idx] * ap
+                zi = Z_buf[i]
+                uq += U_K[i, k_idx] * zi
+                vp += V_K[i, k_idx] * zi
+            end
+            du = a[k_idx, q] - uq
+            dv = a[p_K + k_idx, q] - vp
+            for i in 1:n
+                Z_buf[i] += U_K[i, k_idx] * du + V_K[i, k_idx] * dv
             end
         end
         for i in 1:s
@@ -1686,14 +1698,21 @@ end
 
 # ---- Exact linearised tangent propagation & discrete 2-form residuals --------
 
-# Solve one nonlinear MRK step from dynamical bottom state `a0` using a prebuilt integrator `int`,
-# returning the converged stage solution vector `x`.
+# Solve one nonlinear MRK step from dynamical bottom state `a0` (seeding `c.z` from optional
+# grid state `z0`, else `problem.ics` on the first call, and updating `c.z` after convergence)
+# using a prebuilt integrator `int`, returning the converged stage solution vector `x`.
 function _mrk_solve_base_step!(
         int::GeometricIntegrator{
             <:Union{GaussLegendreMRK, LobattoIIIAIIIBMRK}, <:MultisymplecticPDEProblem{T}},
-        a0::AbstractVector{T}, t_end::T) where {T <: AbstractFloat}
+        a0::AbstractVector{T}, t_end::T,
+        z0::Union{Nothing, AbstractVector{T}} = nothing) where {T <: AbstractFloat}
     c = cache(int)
     prob = problem(int)
+    if z0 !== nothing
+        copyto!(c.z, z0)
+    elseif c.steps == 0
+        copyto!(c.z, prob.ics)
+    end
     copyto!(c.a, a0)
     c.steps = 1
     sol_state = State(t_end, (z = AlgebraicVariable(vec(copy(c.z))),))
@@ -1708,7 +1727,9 @@ function _mrk_solve_base_step!(
                 step_converged(rf, r₀, β, solver(int).options)
     converged || throw(ArgumentError(
         "multisymplectic_residual: base nonlinear step failed to converge (status $(status.code), residual $rf)"))
-    return copy(x)
+    x_star = copy(x)
+    update!(sol_state, prob.params, x_star, int)
+    return x_star
 end
 
 # Propagate two bottom-level dynamical tangents `(δa1_0, δa2_0)` (`N * r * r_K`) through one

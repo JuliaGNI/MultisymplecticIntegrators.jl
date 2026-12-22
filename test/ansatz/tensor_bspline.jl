@@ -706,6 +706,7 @@ end
                 res(y) = M.residual!(b, y, nothing, pr, int)
                 @test (@inferred M.residual!(b, x, nothing, pr, int)) === nothing
                 allocs(f::F, v::V) where {F, V} = (f(v); @allocated f(v))
+                # skipped where a run forces --check-bounds=yes
                 if Base.JLOptions().check_bounds != 1
                     @test allocs(collect, x) > 0
                     @test allocs(res, x) == 0
@@ -750,7 +751,7 @@ end
             bad_low_n = (0, -1, (0, 2), (1, 0), (-1, 2), (2, -1),
                 -Int128(10)^20, -BigInt(10)^30, (2, -BigInt(10)^30))
             bad_high_n = (Int128(10)^20, Int128(10)^30, typemax(UInt64), BigInt(2)^100,
-                BigInt(-10)^30, (BigInt(2)^100, 2), (2, typemax(UInt64)),
+                BigInt(10)^30, (BigInt(2)^100, 2), (2, typemax(UInt64)),
                 (Int128(10)^30, 2))
             for p_deg in (1, 2)
                 for val in bad_type_n

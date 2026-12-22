@@ -67,6 +67,13 @@ function MultisymplecticIntegrators.derivatives(::_HetMomentumDensity, u, v, w, 
     )
 end
 
+# Generic D = 1 density without a `params` field, taking explicit parameters from the problem.
+struct _ParamFreeWaveDensity end
+(::_ParamFreeWaveDensity)(u, v, w, p) = (v^2 - p.c^2 * w^2) / 2
+function MultisymplecticIntegrators.derivatives(::_ParamFreeWaveDensity, u, v, w, p)
+    return (u = (zero(u[1]),), v = (v[1],), w = (-p.c^2 * w[1],))
+end
+
 @testset "Multisymplectic problem layer" begin
     @testset "MultisymplecticHamiltonian" begin
         @testset "Symbolic S and ∇S across models and precisions" begin
@@ -711,6 +718,25 @@ end
                         rtol = 16 * eps(T), atol = 16 * eps(T))
                     @test isapprox(Q_big * (Q_big' * K4_unit), K4_unit;
                         rtol = 16 * eps(T), atol = 16 * eps(T))
+
+                    # Extreme column dynamic range: rtol = 0 preserves nonzero columns; default rtol truncates
+                    a_dr = T === Float64 ? ldexp(one(T), 600) : ldexp(one(T), 100)
+                    b_dr = T === Float64 ? ldexp(one(T), -600) : ldexp(one(T), -100)
+                    Q_dr0 = image_basis(Diagonal(T[a_dr, b_dr]); rtol = zero(T))
+                    @test Q_dr0 isa Matrix{T} && size(Q_dr0) == (2, 2)
+                    @test isapprox(Q_dr0' * Q_dr0, Matrix{T}(I, 2, 2);
+                        rtol = 16 * eps(T), atol = 16 * eps(T))
+                    Q_dr_sub = image_basis(
+                        Diagonal(T[floatmax(T), nextfloat(zero(T))]); rtol = zero(T))
+                    @test Q_dr_sub isa Matrix{T} && size(Q_dr_sub) == (2, 2)
+                    Q_dr_perm = image_basis(
+                        T[zero(T) b_dr; a_dr zero(T)]; rtol = zero(T))
+                    @test Q_dr_perm isa Matrix{T} && size(Q_dr_perm) == (2, 2)
+                    Q_dr_zcol = image_basis(
+                        T[a_dr zero(T); a_dr zero(T)]; rtol = zero(T))
+                    @test Q_dr_zcol isa Matrix{T} && size(Q_dr_zcol) == (2, 1)
+                    Q_dr_def = image_basis(Diagonal(T[a_dr, b_dr]))
+                    @test Q_dr_def isa Matrix{T} && size(Q_dr_def) == (2, 1)
                 end
 
                 # Graded spectrum
@@ -839,6 +865,68 @@ end
                 rtol = 16 * eps(T), atol = 16 * eps(T))
             @test isapprox(gradient_S(lt_cross.hamiltonian, zc, (c = c_w,)),
                 T[zero(T), v0, w0]; rtol = 16 * eps(T), atol = 16 * eps(T))
+
+            # 4b. Symbolic pivoting avoids artificial u = 0 division for H_vw = [u 1; 1 0] and [u c; c 0]
+            d_piv = LagrangianDensity(u * v^2 / 2 + v * w, u, v, w)
+            lt_piv = covariant_legendre_transform(d_piv; T = T)
+            z_piv = T[zero(T), T(2), T(3)]
+            S_piv = lt_piv.hamiltonian(z_piv)
+            g_piv = gradient_S(lt_piv.hamiltonian, z_piv)
+            assert_no_upcast(S_piv, T)
+            assert_no_upcast(g_piv, T)
+            @test isapprox(S_piv, T(6); rtol = 8 * eps(T), atol = 8 * eps(T))
+            @test isapprox(g_piv, T[T(-4.5), T(3), T(2)]; rtol = 8 * eps(T), atol = 8 *
+                                                                                    eps(T))
+            d_piv_c = LagrangianDensity(
+                u * v^2 / 2 + cs * v * w, u, v, w; params = (c = T(2),))
+            lt_piv_c = covariant_legendre_transform(d_piv_c; T = T)
+            S_piv_c = lt_piv_c.hamiltonian(z_piv, (c = T(2),))
+            g_piv_c = gradient_S(lt_piv_c.hamiltonian, z_piv, (c = T(2),))
+            assert_no_upcast(S_piv_c, T)
+            assert_no_upcast(g_piv_c, T)
+            @test isapprox(S_piv_c, T(3); rtol = 8 * eps(T), atol = 8 * eps(T))
+            @test isapprox(g_piv_c, T[T(-1.125), T(1.5), T(1)];
+                rtol = 8 * eps(T), atol = 8 * eps(T))
+
+            # 4c. Generic callable densities without defaults retain explicit parameters
+            L_generic = (u_g, v_g, w_g, pr) -> (v_g^2 - pr.c^2 * w_g^2) / 2
+            lt_gen = covariant_legendre_transform(L_generic; params = (c = c_w,))
+            @test lt_gen.hamiltonian.params == (c = c_w,)
+            zg = T[T(0.3), T(0.7), T(-0.4)]
+            Sg_ref = zg[2]^2 / 2 - zg[3]^2 / (2 * c_w^2)
+            gg_ref = T[zero(T), zg[2], -zg[3] / c_w ^ 2]
+            Sg_got = lt_gen.hamiltonian(zg, (c = c_w,))
+            gg_got = gradient_S(lt_gen.hamiltonian, zg, (c = c_w,))
+            assert_no_upcast(Sg_got, T)
+            assert_no_upcast(gg_got, T)
+            @test isapprox(Sg_got, Sg_ref; rtol = 8 * eps(T), atol = 8 * eps(T))
+            @test isapprox(gg_got, gg_ref; rtol = 8 * eps(T), atol = 8 * eps(T))
+            lt_gen_pair = covariant_legendre_transform(L_generic; params = [:c => c_w])
+            @test lt_gen_pair.hamiltonian.params == (c = c_w,)
+            lt_gen_nop = covariant_legendre_transform(
+                (u_g, v_g, w_g, pr) -> (v_g^2 - w_g^2) / 2; T = T)
+            @test lt_gen_nop.hamiltonian.params == NamedTuple()
+            lag_pf = LagrangianPDEProblem(_ParamFreeWaveDensity();
+                D = 1,
+                ics_function = (xg_p, pr) -> (
+                    u = zeros(T, length(xg_p), 1),
+                    v = zeros(T, length(xg_p), 1),
+                    w = zeros(T, length(xg_p), 1)
+                ),
+                bcs_function = (t, pr) -> (
+                    left = (u = T[zero(T)], v = T[zero(T)], w = T[zero(T)]),
+                    right = (u = T[zero(T)], v = T[zero(T)], w = T[zero(T)])
+                ),
+                timespan = (zero(T), one(T)),
+                timestep = T(0.25),
+                xspan = (zero(T), one(T)),
+                xstep = T(0.25),
+                params = (c = c_w,))
+            ms_pf = multisymplectic_problem(lag_pf; bc = :dirichlet)
+            @test ms_pf isa MultisymplecticPDEProblem{T}
+            @test ms_pf.params == (c = c_w,)
+            @test isapprox(ms_pf.hamiltonian(zg, ms_pf.params), Sg_ref;
+                rtol = 8 * eps(T), atol = 8 * eps(T))
 
             # 5. multisymplectic_problem(::LagrangianPDEProblem) conversion + PDE equivalence
             lag_pvw = PeriodicVectorWave.problem(; T = T, xstep = 2 * T(π) / 16)
@@ -997,6 +1085,55 @@ end
                 @test eltype(z_het_grid) === Float64
                 @test z_het_grid[3 * length(xg_het) + 1] === 0.7
                 @test z_het_grid[5 * length(xg_het) + 1] === -0.9
+
+                # VectorWave.VectorDensity preserves mixed Float32 u + Float64 (v, w) across
+                # scalar solutions, grid solutions, and Dirichlet boundary callbacks
+                dv_mix = VectorWave.vector_density(; params = (c = 0.5f0,), D = 2, β = 0.3f0)
+                s_vw_mix = (
+                    u = (t, x, pr) -> x isa AbstractVector ? fill(0.1f0, 2 * length(x)) :
+                                      Float32[0.1f0, 0.2f0],
+                    v = (t, x, pr) -> x isa AbstractVector ?
+                                      vcat(fill(0.3f0, length(x)), fill(0.7, length(x))) :
+                                      (0.3f0, 0.7),
+                    w = (t, x, pr) -> x isa AbstractVector ?
+                                      vcat(fill(0.4f0, length(x)), fill(0.9, length(x))) :
+                                      (0.4f0, 0.9)
+                )
+                lag_vw_mix = LagrangianPDEProblem(dv_mix;
+                    D = 2,
+                    ics_function = (xg_m, pr) -> (
+                        u = zeros(Float32, length(xg_m), 2),
+                        v = zeros(Float32, length(xg_m), 2),
+                        w = zeros(Float32, length(xg_m), 2)
+                    ),
+                    bcs_function = (t, pr) -> (
+                        left = (
+                            u = Float32[0.1f0, 0.2f0], v = (0.3f0, 0.7), w = (0.4f0, 0.9)),
+                        right = (
+                            u = Float32[0.1f0, 0.2f0], v = (0.3f0, 0.7), w = (0.4f0, 0.9))
+                    ),
+                    solutions = s_vw_mix,
+                    timespan = (0.0f0, 1.0f0),
+                    timestep = 0.25f0,
+                    xspan = (0.0f0, 1.0f0),
+                    xstep = 0.25f0,
+                    params = (c = 0.5f0,))
+                ms_vw_mix = multisymplectic_problem(lag_vw_mix; bc = :dirichlet)
+                z_vw_pt = ms_vw_mix.solutions(0.2f0, 0.5f0, ms_vw_mix.params)
+                @test eltype(z_vw_pt) === Float64
+                @test z_vw_pt[4] === 0.7
+                @test z_vw_pt[6] === -0.225
+                xg_vw_m = collect(xgrid(ms_vw_mix))
+                z_vw_grid = ms_vw_mix.solutions(0.2f0, xg_vw_m, ms_vw_mix.params)
+                @test eltype(z_vw_grid) === Float64
+                @test z_vw_grid[3 * length(xg_vw_m) + 1] === 0.7
+                @test z_vw_grid[5 * length(xg_vw_m) + 1] === -0.225
+                bcs_vw_m = ms_vw_mix.bcs_function(0.2f0, ms_vw_mix.params)
+                @test eltype(bcs_vw_m.left) === Float64
+                @test bcs_vw_m.left[4] === 0.7
+                @test bcs_vw_m.left[6] === -0.225
+                @test bcs_vw_m.right[4] === 0.7
+                @test bcs_vw_m.right[6] === -0.225
             end
 
             # Forced LagrangianPDEProblem conversion preserves -f sign in u-row (D = 1 and D = 2)
@@ -1253,6 +1390,54 @@ end
                 @test_throws r"^ArgumentError: VectorWave\.multisymplectic_problem:" VectorWave.multisymplectic_problem(;
                     params = merge(VectorWave.default_parameters(), (l = bad_l,)))
             end
+            # Periodic wave constructors validate xspan width against params.l while allowing shifted/multi-period intervals
+            for bad_xsp in ((0.0, 0.25), (0.0, 0.75), (0.2, 0.7))
+                @test_throws r"^ArgumentError: Wave\.periodic_problem:.*xspan width" Wave.periodic_problem(;
+                    xspan = bad_xsp, xstep = 0.125)
+                @test_throws r"^ArgumentError: Wave\.periodic_problem:.*xspan width" Wave.multisymplectic_problem(;
+                    bc = :periodic, xspan = bad_xsp, xstep = 0.125)
+                @test_throws r"^ArgumentError: VectorWave\.multisymplectic_problem:.*xspan width" VectorWave.multisymplectic_problem(;
+                    bc = :periodic, xspan = bad_xsp, xstep = 0.125)
+            end
+            for bad_pos_l in (0.0, -1.0)
+                @test_throws r"^ArgumentError: Wave\.periodic_problem:.*positive" Wave.periodic_problem(;
+                    params = merge(Wave.default_parameters(), (l = bad_pos_l,)),
+                    xspan = (0.0, 1.0), xstep = 0.25)
+                @test_throws r"^ArgumentError: VectorWave\.multisymplectic_problem:.*positive" VectorWave.multisymplectic_problem(;
+                    bc = :periodic,
+                    params = merge(VectorWave.default_parameters(), (l = bad_pos_l,)),
+                    xspan = (0.0, 1.0), xstep = 0.25)
+            end
+            for (xsp_ok, l_ok, dx_ok) in (
+                ((0.2, 1.2), 1.0, 0.125),
+                ((0.1, 0.4), 0.3, 0.075),
+                ((-0.5, 1.5), 1.0, 0.25)
+            )
+                pw_ok = merge(Wave.default_parameters(), (l = l_ok,))
+                wp_sh = Wave.periodic_problem(;
+                    params = pw_ok, xspan = xsp_ok, xstep = dx_ok)
+                @test isapprox(wp_sh.solutions.u(0.3, xsp_ok[1], wp_sh.params),
+                    wp_sh.solutions.u(0.3, xsp_ok[2], wp_sh.params);
+                    rtol = 16 * eps(Float64), atol = 16 * eps(Float64))
+                wp_ms_sh = Wave.multisymplectic_problem(;
+                    bc = :periodic, params = pw_ok, xspan = xsp_ok, xstep = dx_ok)
+                @test isapprox(wp_ms_sh.solutions(0.3, xsp_ok[1], wp_ms_sh.params),
+                    wp_ms_sh.solutions(0.3, xsp_ok[2], wp_ms_sh.params);
+                    rtol = 16 * eps(Float64), atol = 16 * eps(Float64))
+                pvw_ok = merge(VectorWave.default_parameters(), (l = l_ok,))
+                vw_ms_sh = VectorWave.multisymplectic_problem(;
+                    bc = :periodic, params = pvw_ok, xspan = xsp_ok, xstep = dx_ok)
+                @test isapprox(vw_ms_sh.solutions(0.3, xsp_ok[1], vw_ms_sh.params),
+                    vw_ms_sh.solutions(0.3, xsp_ok[2], vw_ms_sh.params);
+                    rtol = 16 * eps(Float64), atol = 16 * eps(Float64))
+            end
+            # Dirichlet wave constructors keep subintervals valid
+            @test Wave.multisymplectic_problem(;
+                bc = :dirichlet, xspan = (0.0, 0.25), xstep = 0.125) isa
+                  MultisymplecticPDEProblem{Float64}
+            @test VectorWave.multisymplectic_problem(;
+                bc = :dirichlet, xspan = (0.0, 0.25), xstep = 0.125) isa
+                  MultisymplecticPDEProblem{Float64}
             @test_throws r"^ArgumentError:.*integer wave number" PeriodicVectorWave.multisymplectic_problem(;
                 params = (c = 0.5, m = 0.5, β = 1.0, a = 0.5, k = 1.5))
             @test_throws r"^ArgumentError:.*c²k²" PeriodicVectorWave.multisymplectic_problem(;
@@ -1582,6 +1767,30 @@ end
             F_big32 = multisymplectic_energy_flux(
                 prob_big32, Float32[1.0f25, 0.0f0, 0.0f0], Float32[0.0f0, 0.0f0, 1.0f-15])
             @test isfinite(F_big32) && isapprox(F_big32, -0.5f35; rtol = 8 * eps(Float32))
+            # Disparate-exponent vectors (e.g. 2^600 paired with 2^-600) must not underflow small entries
+            a64_d, b64_d = ldexp(1.0, 600), ldexp(1.0, -600)
+            @test multisymplectic_momentum_density(
+                wp64, [a64_d, b64_d, 0.0], [a64_d, 0.0, 0.0]) === 0.5
+            @test multisymplectic_energy_flux(
+                wp64, [a64_d, 0.0, b64_d], [a64_d, 0.0, 0.0]) === 0.5
+            @test isapprox(
+                multisymplectic_energy_density(wp64, [a64_d, 0.0, b64_d], [
+                    a64_d, 0.0, 0.0]),
+                -0.5; rtol = 8 * eps(Float64))
+            @test isapprox(
+                multisymplectic_momentum_flux(wp64, [a64_d, b64_d, 0.0], [a64_d, 0.0, 0.0]),
+                -0.5; rtol = 8 * eps(Float64))
+            a32_d, b32_d = ldexp(1.0f0, 100), ldexp(1.0f0, -100)
+            @test multisymplectic_momentum_density(
+                wp32, Float32[a32_d, b32_d, 0.0f0], Float32[a32_d, 0.0f0, 0.0f0]) === 0.5f0
+            @test multisymplectic_energy_flux(
+                wp32, Float32[a32_d, 0.0f0, b32_d], Float32[a32_d, 0.0f0, 0.0f0]) === 0.5f0
+            # Subnormal paired with large entry
+            @test isapprox(
+                multisymplectic_momentum_density(
+                    wp64, [ldexp(1.0, 1023), nextfloat(0.0), 0.0],
+                    [ldexp(1.0, 1023), 0.0, 0.0]),
+                ldexp(1.0, -52); rtol = 8 * eps(Float64))
             # Zero-primal Dual with nonzero partial must preserve derivative through rescaling
             d_zero_flux = ForwardDiff.derivative(
                 s -> multisymplectic_energy_flux(wp64, [s, 0.0, 0.0], [0.0, 0.0, 2.0]), 0.0)

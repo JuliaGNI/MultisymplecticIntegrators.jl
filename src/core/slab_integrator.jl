@@ -10,26 +10,21 @@ a method in the place of the ansatz or a target in the place of the guess, is re
 method is built.
 
 One step of the integrator solves one slab. The unknown of a [`TensorBSplineAnsatz`](@ref) is its
-coefficient array, `(Nt, Nx)` per component, and the unknown of a [`SymbolicAnsatz`](@ref) the
-parameter vector of its expression. For the coefficient array, a coupling that fixes the bottom
-row of the time direction supplies it as a datum — the initial condition at the first step and the
-previous slab's top row after it — and the remaining `Nt - 1` rows are determined by the interior
-weak Euler–Lagrange form of the slab, tested against the basis functions that vanish at the top of
-the slab. The `v` term of that form leaves one boundary term at the bottom of the slab, the
-momentum flux, which the coupling supplies as well; the top of the slab is free, so its flux is not
-imposed but measured, and handed on as the next slab's bottom flux.
+coefficient array, `(Nt, Nx)` per component. For the coefficient array, a coupling that fixes the
+bottom row of the time direction supplies it as a datum — the initial condition at the first step
+and the previous slab's top row after it — and the remaining `Nt - 1` rows are determined by the
+interior weak Euler–Lagrange form of the slab, tested against the basis functions that vanish at
+the top of the slab. The `v` term of that form leaves one boundary term at the bottom of the slab,
+the momentum flux, which the coupling supplies as well; the top of the slab is free, so its flux is
+not imposed but measured, and handed on as the next slab's bottom flux.
 
 The unknown count is the coupling's: the free rows of each space function and each component, plus
 the coupling's own unknowns behind them. A [`CoefficientRestriction`](@ref) fixes the bottom row, so
 it leaves `(Nt - 1) * Nx * D` free coefficients; a weak-multiplier coupling imposes the initial
 condition with multipliers of its own, so all `Nt` rows are free and the multipliers follow them.
-A symbolic ansatz has no rows: its parameters are its free unknowns, and
-[`WeakInitialAndBoundaryConditions`](@ref), the one coupling it takes, puts its multipliers after
-them. A step is a nonlinear system of
-[`total_free_coefficients`](@ref)`(method, problem)` equations, which the [`default_solver`](@ref),
-GeometricSolvers' `Newton` with the dogleg trust region of `GeometricSolvers.DogLeg`, solves: with
-an LU as its linear solve for a tensor B-spline ansatz, and with the truncated SVD, cut at
-`√eps(T)`, for a symbolic ansatz. With
+A step is a nonlinear system of [`total_free_coefficients`](@ref)`(method, problem)` equations,
+which the [`default_solver`](@ref), GeometricSolvers' `Newton` with the dogleg trust region of
+`GeometricSolvers.DogLeg`, solves with an LU as its linear solve for a tensor B-spline ansatz. With
 `linear_solver = true`, for an ansatz whose step is affine in its unknowns and a linear density, one
 linear solve replaces Newton's iterations: the step's equations are the slab's weak-form rows, with
 the Jacobian of the whole system, and a solution is read from zero and then refined once with the
@@ -99,8 +94,9 @@ initial_guess(method::SpaceTimeGalerkin) = method.initial_guess
 
 The nonlinear solver of a slab: GeometricSolvers' `Newton`, globalised by the dogleg trust region
 of `GeometricSolvers.DogLeg`, with the LU of `GeometricSolvers.LUFactorization` as its linear solve
-for a tensor B-spline ansatz. The symbolic, the fixed-boundary and the co-moving spline families
-give it a truncated SVD instead.
+for a tensor B-spline ansatz. The co-moving spline and the warped spline families give it a
+truncated SVD instead, and the fixed-boundary network a `GeometricSolvers.Fallback` of three
+methods.
 """
 function default_solver(::SpaceTimeGalerkin)
     return GeometricSolvers.Newton(; linsolve = GeometricSolvers.LUFactorization(),
@@ -396,8 +392,7 @@ the cache of the problem's element type into the cache the solver works in, wher
 evaluates at another element type.
 
 An ansatz whose every unknown is a row of the solver's vector keeps nothing here, and the default
-does nothing; a fixed-boundary network in `:last_layer` mode frees its output weights alone and
-leaves its hidden layers in the block, which the block of another element type does not inherit.
+does nothing.
 """
 copy_ansatz_data!(cache_data, data) = nothing
 
@@ -964,6 +959,21 @@ function direct_status(converged::Bool, residual, ::Type{T}) where {T}
 end
 
 """
+    jacobian_of(f!, x, n)
+
+The Jacobian, at `x`, of the `n`-residual `f!(b, x)`, returned as a `Matrix{eltype(x)}`. The
+residual buffer is the routine's own, so that a caller's residual is not overwritten by the
+differentiation.
+"""
+function jacobian_of(f!, x::AbstractVector{T}, n::Integer) where {T}
+    y = Vector{T}(undef, n)
+    out = Matrix{T}(undef, n, length(x))
+    cfg = JacobianConfig(f!, y, x)
+    jacobian!(out, f!, y, x, cfg)
+    return out
+end
+
+"""
     factorise_held(held, J, method)
 
 The linear solver of the matrix `J`: a new `GeometricSolvers.LinearSolver` of the linear `method`
@@ -1068,7 +1078,8 @@ nunknowns(ansatz::TensorBSplineAnsatz, coupling, problem) =
 
 with the coupling that leaves the free rows and the problem that fixes the component count in scope.
 An ansatz that keeps its unknowns as a parameter vector declares its own count instead; a
-[`FixedBoundaryNetwork`](@ref) has one per parameter its mode frees.
+[`FixedBoundaryNetwork`](@ref) has one per coefficient of its solved level, of its prefix and of its
+amplitudes, and one per hidden parameter.
 """
 function nunknowns(ansatz::TensorBSplineAnsatz, coupling::SlabCoupling,
         problem::LagrangianPDEProblem)

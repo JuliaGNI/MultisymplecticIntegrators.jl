@@ -2,22 +2,68 @@ using ExplicitImports
 using MultisymplecticIntegrators
 using Test
 
-# Fails on a stale explicit import, on an explicit import or a qualified access through a module
-# other than the owner of the name, and on a qualified access to a name its owner does not declare
-# public. `no_implicit_imports` is off so that the guard has one form in every package of the
-# stack; the check of the explicit imports' public-ness is off because the package imports names
-# that their owners do not mark `public`: `CacheType`, `IntegratorCache`,
-# `copy_internal_variables!`, `default_options`, `initial_guess!`, `internal`, `method`, `residual!`
-# and `solver` from `GeometricIntegratorsBase`; `Jacobian` and `derivative` from
-# `SymbolicNeuralNetworks`; `Chunk`, `Dual`,
-# `GradientConfig`, `HessianConfig`, `JacobianConfig`, `Tag`, `gradient`, `gradient!`, `hessian!`,
-# `jacobian`, `value` and `≺` from `ForwardDiff`; and `diffrule` and `diffrules` from `DiffRules`.
-# The one qualified access to a name its owner does not declare public is
-# `GeometricSolvers.LinearMethod`, the supertype of GeometricSolvers' linear
-# methods, on which a caller's `linear_solver_method` is checked.
+# Each name in an ignore tuple carries its owner in a comment.
+const NON_PUBLIC_IMPORTS = (
+    :mightalias,                # Base
+    :diffrule,                  # DiffRules
+    :diffrules,                 # DiffRules
+    :Chunk,                     # ForwardDiff
+    :Dual,                      # ForwardDiff
+    :GradientConfig,            # ForwardDiff
+    :HessianConfig,             # ForwardDiff
+    :JacobianConfig,            # ForwardDiff
+    :Partials,                  # ForwardDiff
+    :Tag,                       # ForwardDiff
+    :gradient,                  # ForwardDiff
+    :gradient!,                 # ForwardDiff
+    :hessian!,                  # ForwardDiff
+    :jacobian,                  # ForwardDiff
+    :jacobian!,                 # ForwardDiff
+    :value,                     # ForwardDiff
+    :(≺),                       # ForwardDiff
+    :CacheType,                 # GeometricIntegratorsBase
+    :IntegratorCache,           # GeometricIntegratorsBase
+    :copy_internal_variables!,  # GeometricIntegratorsBase
+    :default_options,           # GeometricIntegratorsBase
+    :initial_guess!,            # GeometricIntegratorsBase
+    :internal,                  # GeometricIntegratorsBase
+    :method,                    # GeometricIntegratorsBase
+    :residual!,                 # GeometricIntegratorsBase
+    :solver,                    # GeometricIntegratorsBase
+    :gbtrf!,                    # LinearAlgebra.LAPACK
+    :gbtrs!,                    # LinearAlgebra.LAPACK
+    :Jacobian,                  # SymbolicNeuralNetworks
+    :derivative                # SymbolicNeuralNetworks
+)
+
+const NON_PUBLIC_QUALIFIED = (
+    :LinearMethod,              # GeometricSolvers
+)
+
+const PLOTS_NON_PUBLIC_IMPORTS = (
+    :Diagnostics,  # MultisymplecticIntegrators
+    :wong_colors  # Makie
+)
+
+# `test_explicit_imports(MultisymplecticIntegrators)` walks any loaded extension too, so include
+# `PLOTS_NON_PUBLIC_IMPORTS` in case `CairoMakie` is already loaded in the same worker process.
 test_explicit_imports(
     MultisymplecticIntegrators;
-    no_implicit_imports = false,
-    all_explicit_imports_are_public = false,
-    all_qualified_accesses_are_public = (; ignore = (:LinearMethod,))
+    no_implicit_imports = false,  # package uses bare `using` for several dependencies
+    all_explicit_imports_are_public = (;
+        ignore = (NON_PUBLIC_IMPORTS..., PLOTS_NON_PUBLIC_IMPORTS...)
+    ),
+    all_qualified_accesses_are_public = (; ignore = NON_PUBLIC_QUALIFIED)
+)
+
+using CairoMakie
+
+const PLOTS_EXT = Base.get_extension(
+    MultisymplecticIntegrators, :MultisymplecticIntegratorsPlots
+)
+@test PLOTS_EXT isa Module
+test_explicit_imports(
+    PLOTS_EXT;
+    no_implicit_imports = false,  # extension uses bare `using Makie`
+    all_explicit_imports_are_public = (; ignore = PLOTS_NON_PUBLIC_IMPORTS)
 )
