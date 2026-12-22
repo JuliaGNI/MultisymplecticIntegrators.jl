@@ -2,8 +2,10 @@
 # `MultisymplecticPDEProblem`:
 # 1. `GaussLegendreMRK{S, R}` (Reich 2000, doi:10.1006/jcph.1999.6372; `1 ≤ S, R ≤ 16`) using
 #    `RungeKutta`'s `TableauGauss` in the `im(K)`/`im(L)` cell-face formulation
-#    (`N * (s * r * n + s * r_L)` unknowns; order `2s` in time and `2r` in space for dynamical
-#    `im(K)` components, stage-order extrapolation in `im(K)^⊥`; matches `BoxScheme()` at `s = r = 1`).
+#    (`N * (s * r * n + s * r_L)` unknowns; temporal order `2s` and spatial dispersion/interface
+#    order `2r`, with grid reconstruction in `im(K)` at spatial order `2r` for `r ∈ {1, 2}` and
+#    for all `r` when `L = 0`, and `O(Δx^{r+1})` / `O(Δx^{r+2})` when `L ≠ 0` and `r ≥ 3`; matches
+#    `BoxScheme()` at `s = r = 1`).
 # 2. `LobattoIIIAIIIBMRK{S, R, KP, LP}` (`2 ≤ S, R ≤ 16`) using `RungeKutta`'s
 #    `TableauLobattoIIIAIIIB` and nilpotent skew-symmetric splittings `K = K_+ - K_+^T`,
 #    `L = L_+ - L_+^T` (`K_+^2 = 0`, `L_+^2 = 0`, `V_L^T K = 0`) with shared interface spatial
@@ -160,11 +162,16 @@ doi:10.1006/jcph.1999.6372) for periodic [`MultisymplecticPDEProblem`](@ref) pro
 
 Uses `1 ≤ s ≤ 16` Gauss–Legendre stages in time and `1 ≤ r ≤ 16` Gauss–Legendre stages in space,
 with all Butcher tableaus sourced from `RungeKutta.TableauGauss`. Integrates in the non-singular
-`im(K)`/`im(L)` cell-face formulation (`N * (s * r * n + s * r_L)` unknowns per step): dynamical
-`im(K)` components (`u`, `p`) converge on `xgrid(problem)` at order `2s` in time and `2r` in space,
-while algebraic `im(K)^⊥` components (`π`) reconstructed via `s`-stage time extrapolation at
-`t^{n+1}` are limited by stage-order extrapolation `O(Δt^s)` and degree-`r` initialization
-`O(Δx^r)`. At `s = r = 1`, cell `j` is centered at `xgrid(problem)[j]` and the scheme matches
+`im(K)`/`im(L)` cell-face formulation (`N * (s * r * n + s * r_L)` unknowns per step) with
+temporal order `2s` and spatial dispersion/interface order `2r`. On `xgrid(problem)` under
+symmetric `2r`-point stage reconstruction, dynamical `im(K)` components (`u`, `p`) converge at
+order `2s` in time and order `2r` in space for `r ∈ {1, 2}` and for all `r` when `L = 0` (direct
+stage-node initialization); for `L ≠ 0` at `r ≥ 3`, internal Gauss stage order `r` and continuous
+degree-`r` Lobatto–Lagrange initialization limit `xgrid(problem)` reconstruction to `O(Δx^{r+1})`
+for odd `r` (`4` for `r = 3`) and `O(Δx^{r+2})` for even `r` (see `KNOWN_ISSUES.md`). Algebraic
+`im(K)^⊥` components (`π`) reconstructed via `s`-stage time extrapolation at `t^{n+1}` are
+limited by stage-order extrapolation `O(Δt^s)` and degree-`r` initialization `O(Δx^r)`. At
+`s = r = 1`, cell `j` is centered at `xgrid(problem)[j]` and the scheme matches
 [`BoxScheme`](@ref) on periodic [`MultisymplecticPDEProblem`](@ref) to machine round-off.
 
 Throws `ArgumentError` if `s` or `r` is a `Bool`, not an integer, or outside `1:16`.
@@ -293,10 +300,25 @@ function Cache{ST}(problem::MultisymplecticPDEProblem{T},
         end
     end
 
-    # Initial time-face state `a_init` for `R >= 2` via continuous degree-`R` Lobatto-Lagrange
-    # interpolation of `problem.ics_function` onto the spatial Gauss nodes.
+    # Initial time-face state `a_init` for `R >= 2`: when `L == 0` (`r_L == 0`), cells are
+    # spatially uncoupled so direct evaluation at `x_nodes` preserves full order `2r` for all `r`;
+    # when `L != 0` (`r_L > 0`), continuous degree-`R` Lobatto-Lagrange interpolation avoids
+    # cell-interface jumps that excite `O(1/Δx)` spatial optical modes.
     a_init = zeros(T, r_K, R, N)
-    if R ≥ 2
+    if R ≥ 2 && r_L == 0
+        Z_nodes = _eval_mrk_ics(T, problem, vec(x_nodes), "GaussLegendreMRK")
+        for j in 1:N, m in 1:R
+
+            row_idx = (j - 1) * R + m
+            for q in 1:r_K
+                acc = zero(T)
+                for k in 1:n
+                    acc += Q_K_T[k, q] * Z_nodes[row_idx, k]
+                end
+                a_init[q, m, j] = acc
+            end
+        end
+    elseif R ≥ 2
         _, _, _, c_lob = _tableau_lobatto(T, Val(R + 1))
         W_init = Matrix{T}(undef, R, R + 1)
         for m in 1:R
@@ -829,8 +851,12 @@ giving a non-singular step Jacobian for all even and odd `N ≥ 2`. On `xgrid(pr
 `u` and `π` components converge at order `2s - 2` in time and `2r - 2` in space, while canonical
 momentum `p` at `r ≥ 3` converges at spatial order `2r - 3` (`3` for `r = 3`) because spatial
 Lobatto IIIB has stage order `r - 2` (`C(r - 2)`), exciting an `O(Δx^{2r-2})` optical mode with
-`ω_opt ~ O(1/Δx)` whose time derivative `p = ∂_t u` scales as `O(Δx^{2r-3})`. Caller-supplied
-`K_plus` and `L_plus` are validated and copied on construction.
+`ω_opt ~ O(1/Δx)` whose time derivative `p = ∂_t u` scales as `O(Δx^{2r-3})`. Shared-node
+gradient averaging yields exact cellwise discrete multisymplectic 2-form conservation when `S(z)`
+is separable between `V_L` and `V_L^⊥` (`W_Lᵀ ∇²S V_L = 0`), while `V_L`/`V_L^⊥`-coupled
+Hamiltonians preserve global conservation (`∑_j r_j = 0`) with nonzero cell-local flux exchange
+(see `KNOWN_ISSUES.md`). Caller-supplied `K_plus` and `L_plus` are validated and copied on
+construction.
 
 Throws `ArgumentError` or `DimensionMismatch` on invalid stage counts (`Bool`, non-integer, outside
 `2:16`) or invalid splitting matrices.

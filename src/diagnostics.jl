@@ -748,7 +748,10 @@ Each state or tangent input may be either a `(; z)` `NamedTuple` trace or a plai
 `AbstractVector{T}` of length `N * state_dim(problem)` in column-major `(N, n)` layout. In the
 6-argument and 5-argument (`traces`) forms, `(δz1_0, δz2_0)` are propagated through the exact
 linearised step Jacobian in native precision `T`. In the 8-argument form, both bottom and top
-tangents are supplied explicitly.
+tangents are supplied explicitly. Tangents are globally power-of-two rescaled before propagation
+and bilinear evaluation so uniform extreme opposing scales stay finite (intra-vector dynamic
+ranges exceeding the representable range of `T` can still underflow smaller entries; see
+`KNOWN_ISSUES.md`).
 
 Throws `ArgumentError` if `problem` is not periodic, if `K` is zero, if an [`EulerBoxScheme`](@ref)
 splitting is invalid, if fewer than two traces are given, or if any input has non-1-based indexing,
@@ -967,7 +970,12 @@ function _extract_mrk_state(state, label::AbstractString, ::Type{T},
         end
     elseif state isa AbstractVector
         arr = _validate_mrk_vec(state, label, T)
-        if length(arr) == ndyn
+        if allow_z_proj && length(arr) == ndyn && ndyn == ntotal
+            throw(ArgumentError(
+                "multisymplectic_residual: plain vector $label of length $ndyn is ambiguous " *
+                "between node-major dynamical state `a` and component-major state `z` " *
+                "(ndyn == N * state_dim); pass `(; a = ...)` or `(; z = ...)`"))
+        elseif length(arr) == ndyn
             return arr
         elseif allow_z_proj && length(arr) == ntotal
             return _project_z_to_mrk_a(arr, c)
@@ -1135,8 +1143,11 @@ for [`GaussLegendreMRK`](@ref) or [`LobattoIIIAIIIBMRK`](@ref) on a periodic
 Each state or tangent input may be a `(; a)` / `(; a, z, t)` `NamedTuple` trace (as returned by
 [`top_trace`](@ref) and `integrate`), a flat dynamical vector `a` of exact length (`N * r * r_K`
 for `GaussLegendreMRK`, `M * 2 * p_K` for `LobattoIIIAIIIBMRK`), or (when `r == 1` for
-`GaussLegendreMRK` or `r == 2` / `L = 0` for `LobattoIIIAIIIBMRK`) a plain
-`N * state_dim(problem)` state vector `z` projected into the dynamical subspace. Both `state0` and
+`GaussLegendreMRK` or `r == 2` / `L = 0` for `LobattoIIIAIIIBMRK`) a `(; z)` trace or plain
+`N * state_dim(problem)` state vector `z` projected into the dynamical subspace. When `z`
+projection is enabled and `ndyn == N * state_dim(problem)` (full-rank `K`), plain vectors are
+ambiguous between node-major `a` and component-major `z` and are refused with `ArgumentError`;
+pass `(; a = ...)` or `(; z = ...)` instead. Both `state0` and
 `state1` (and each element of `traces`) are validated for shape, element type, finiteness, and
 optional `.z` grid state and `.t` timestamp; the base nonlinear step seeds its initial guess from
 the step's `.z` state when present (else `problem.ics` on the first step and the previous
@@ -1144,8 +1155,8 @@ converged step state thereafter) and solves at step end time `t_end` resolved fr
 `state0.t + timestep(problem)`, else `first(timespan(problem)) + timestep(problem)` (6/8-argument
 forms) or `first(timespan(problem)) + T(step) * timestep(problem)` (5-argument form). When both
 consecutive states carry `.t`, their difference must match `timestep(problem)` within
-`64 * eps(T) * max(1, |t0|, |t1|, |dt|)`. Tangents are power-of-two rescaled before propagation and
-bilinear evaluation so extreme opposing scales stay finite.
+`64 * eps(T) * max(1, |t0|, |t1|, |dt|)`. Tangents are globally power-of-two rescaled before
+propagation and bilinear evaluation so uniform extreme opposing scales stay finite.
 
 Throws `ArgumentError` if `problem` is not periodic, if `K` is zero, if a
 [`LobattoIIIAIIIBMRK`](@ref) splitting is invalid or violates `V_Lᵀ K == 0`, if fewer than two

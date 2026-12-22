@@ -1110,7 +1110,9 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   `4.3e-13 ≈ β_end` while `β₀` is smaller, and in `Float32` the DogLeg/line-search solver stops
   with `LINESEARCH_FAILED` at residual `1.39e-4` on step 1; subsequent steps start from the larger
   level and converge. Re-evaluating `roundoff_bound` at the converged iterate when `rf > β₀`
-  would close it repo-wide.
+  would close the `:warn` convergence verdict repo-wide; closing `on_failure = :error` on
+  `LINESEARCH_FAILED` (where `GeometricIntegratorsBase` throws before `record_step!` runs) also
+  requires updating the nonlinear solve's tolerance or status path.
 - kind: defect
 - found: 2026-12-21, the critic (pre-existing repo-wide convention)
 
@@ -1310,13 +1312,50 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: 2026-12-22, the critic (matches pre-existing `multisymplectic_box.jl` convention)
 
-### K236 · `_subtract_ms_forcing!` allows non-finite real forcing entries (`NaN`, `Inf`) to propagate into the residual.
+### K237 · Global power-of-two tangent rescaling in `multisymplectic_residual` flushes intra-vector components separated by more than the representable range of `T`.
 
-- location: `src/integrators/multisymplectic_box.jl` `@inline function _subtract_ms_forcing!(`
-- evidence: `_subtract_ms_forcing!` rejects `Bool`, `ForwardDiff.Dual`, and non-`Real` entries and
-  converts each entry with `convert(ST, fi)`, without checking `isfinite` on the converted value. A
-  runtime forcing callback returning `NaN` or `Inf` therefore propagates non-finite values into the
-  residual in both the first-order multisymplectic box schemes and the multisymplectic Runge–Kutta
-  schemes rather than throwing `ArgumentError`.
+- location: `src/integrators/multisymplectic_box.jl` `function _ms_scale_pair(`
+- evidence: `_ms_scale_vec` and `_ms_scale_pair` shift each tangent vector by one power of two
+  chosen from `maximum(abs, ...)`. When one tangent vector carries entries separated by more than
+  `1 / floatmin(T)` — for example `d1_bottom = [1e-308, 1e308, 0, 0]`,
+  `d1_top = [2e-308, 1e308, 0, 0]`, `d2_bottom = d2_top = [0, 0, 1e308, 0]` on an `L = 0`,
+  `K = [0 -1; 1 0]` `BoxScheme()` problem with `N = 2` and `dt = 0.1` (`Float64`) — scaling `d1`
+  by `2^(-1023)` underflows the `1e-308` component to `0.0`, so 8-arg `multisymplectic_residual`
+  returns `[0.0, 0.0]` instead of the exact `[-20.0, 0.0]` (Julia 1.13.5). Global power-of-two
+  scaling handles uniform opposing tangent scales (`1e307` vs `1e-307`) in native precision `T`;
+  preserving intra-vector dynamic ranges wider than `1 / floatmin(T)` across coupled cells would
+  require extended-exponent arithmetic.
 - kind: found late
-- found: 2026-12-22, the critic (pre-existing shared helper from `multisymplectic_box.jl`)
+- found: 2026-12-22, CodeRabbit review on #168
+
+### K238 · `GaussLegendreMRK` grid reconstruction on `xgrid(problem)` is limited below `2r` for `L ≠ 0` and `r ≥ 3`.
+
+- location: `src/integrators/multisymplectic_rk.jl` `# Symmetric 2R-point Lagrange weights at interface`
+- evidence: for `L = 0` (`r_L == 0`), direct stage-node initialization gives exact `2r` spatial
+  order on `xgrid(problem)` (`GaussLegendreMRK(3, 3)` reaches order `5.997` on the `L = 0`
+  harmonic problem). For `L ≠ 0` (`Wave`, `timespan = (0, 0.4)`, `timestep = 0.005`,
+  `N ∈ (4, 8, 16)`), `GaussLegendreMRK(3, 3)` achieves spatial order `3.97` on `u` (errors
+  `1.38e-5`, `8.80e-7`, `5.57e-8`) and `GaussLegendreMRK(4, 4)` achieves `5.76` on `u` and `4.53`
+  on `p` (Julia 1.13.5). Even starting from the exact physical Bloch eigenmode (zero optical
+  mode), symmetric `2r`-point stage reconstruction `w_sym` on `r = 3` internal Gauss stages yields
+  order `3.96` (`2.50e-4`, `1.38e-5`, `7.80e-7`) because internal Gauss stages have stage order
+  `r` (`O(Δx^{r+1})`), which does not cancel under symmetric interpolation for odd `r ≥ 3`, while
+  cell-interface values `b_j` of the exact Bloch mode reach order `5.99` (`4.76e-7`, `5.14e-9`,
+  `6.66e-11`). Reaching `2r` on `xgrid(problem)` for `L ≠ 0`, `r ≥ 3` requires a
+  dispersion-matched (Bloch) initialization and a non-singular cell-interface reconstruction.
+- kind: defect
+- found: 2026-12-22, CodeRabbit review on #168
+
+### K239 · `LobattoIIIAIIIBMRK` shared-node gradient averaging breaks cell-local discrete multisymplectic conservation when `S(z)` couples `V_L` and `V_L^⊥`.
+
+- location: `src/integrators/multisymplectic_rk.jl` `b[base + row] = lhs - grad_w_acc[row, i, q] * inv_cnt`
+- evidence: at shared spatial cell interfaces (`m ∈ {1, r}`), `_lobatto_mrk_residual!` averages
+  `W_Lᵀ (∇S + f)` across the two adjacent cells, whose reconstructed `V_L` (`π`) stages differ.
+  On the canonical 1D `Wave` `(K, L)` with `S(u, p, π) = (p² - π²)/2 + 0.4 u π`, `N = 3`,
+  `dt = 0.05`, `LobattoIIIAIIIBMRK(2, 2)`, and tangents `e1`, `e3`, `multisymplectic_residual`
+  returns `[-0.589802028, 0.2752409464, 0.3145610816]` while the global sum `sum(R)` is
+  `-7.8e-16` (Julia 1.13.5); removing the `0.4 u π` coupling gives `maximum(abs, R) ~ 1e-15`.
+  Separating cell-side interface gradients (or eliminating `V_L` coupling via distinct cell-face
+  equations) would restore cell-local conservation for non-separable Hamiltonians.
+- kind: defect
+- found: 2026-12-22, CodeRabbit review on #168

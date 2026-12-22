@@ -114,9 +114,14 @@ end
 
 @inline function _subtract_ms_forcing!(b::AbstractVector{ST}, off::Int,
         fval, n::Int) where {ST}
-    fval isa Union{Tuple, AbstractVector} || throw(ArgumentError(
-        "residual!: forcing must return a Tuple or AbstractVector of length $n, got $(typeof(fval))"))
-    fval isa AbstractVector && Base.require_one_based_indexing(fval)
+    if fval isa AbstractArray
+        Base.require_one_based_indexing(fval)
+    elseif !(fval isa Tuple)
+        if fval isa Number || !(applicable(length, fval) && applicable(getindex, fval, 1))
+            throw(ArgumentError(
+                "residual!: forcing must return an indexable collection of length $n, got $(typeof(fval))"))
+        end
+    end
     length(fval) == n || throw(DimensionMismatch(
         "residual!: forcing returned length $(length(fval)), expected $n"))
     for i in 1:n
@@ -127,6 +132,9 @@ end
             "residual!: forcing must not return Dual entries"))
         fi isa Real || throw(ArgumentError(
             "residual!: forcing must return real numeric entries, got $(typeof(fi))"))
+        val = convert(ST, fi)
+        isfinite(val) || throw(ArgumentError(
+            "residual!: forcing must return finite entries"))
     end
     for i in 1:n
         fi = fval[i]
@@ -179,6 +187,7 @@ mutable struct MultisymplecticBoxCache{ST, T} <: IntegratorCache{ST}
     QL_Ltilde::Matrix{ST}
     Z_buf::Vector{ST}
     grad_buf::Vector{ST}
+    f_neg::Vector{ST}
     a_diff::Vector{ST}
     b_diff::Vector{ST}
     z_new::Vector{ST}
@@ -228,6 +237,7 @@ function Cache{ST}(problem::MultisymplecticPDEProblem{T}, ::BoxScheme; kwargs...
         convert(Matrix{ST}, QL_Lt_T),
         zeros(ST, n),
         zeros(ST, n),
+        problem.forcing === nothing ? ST[] : zeros(ST, N * n),
         zeros(ST, r_K),
         zeros(ST, r_L),
         zeros(ST, n),
@@ -330,6 +340,16 @@ function _ms_box_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
     tc = problem.forcing === nothing ? zero(T) :
          first(sol.t) - timestep(problem) / 2
 
+    # Pass 0: validate and evaluate forcing at every cell before any write to `b`.
+    f_neg = c.f_neg
+    if problem.forcing !== nothing
+        fill!(f_neg, zero(ST))
+        for j in 1:N
+            fval = problem.forcing(tc, grid[j], params)
+            _subtract_ms_forcing!(f_neg, (j - 1) * n, fval, n)
+        end
+    end
+
     for j in 1:N
         off = (j - 1) * bs
         j_next = j == N ? 1 : j + 1
@@ -357,6 +377,7 @@ function _ms_box_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
         end
 
         # Cell PDE rows: (2/Δt) Q_K K̃ (Q_K^T Z_j - a_j^n) + (1/Δx) Q_L L̃ (b_{j+1} - b_j) - ∇S(Z_j) - f
+        f_off = (j - 1) * n
         for i in 1:n
             t_term = zero(ST)
             for m in 1:r_K
@@ -366,12 +387,11 @@ function _ms_box_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
             for m in 1:r_L
                 s_term += QL_Lt[i, m] * b_diff[m]
             end
-            b[off + i] = two_inv_dt * t_term + inv_dx * s_term - grad_buf[i]
-        end
-
-        if problem.forcing !== nothing
-            fval = problem.forcing(tc, grid[j], params)
-            _subtract_ms_forcing!(b, off, fval, n)
+            val = two_inv_dt * t_term + inv_dx * s_term - grad_buf[i]
+            if problem.forcing !== nothing
+                val += f_neg[f_off + i]
+            end
+            b[off + i] = val
         end
 
         # Spatial face continuity rows: ½(b_j + b_{j+1}) - Q_L^T Z_j = 0
@@ -724,6 +744,7 @@ mutable struct EulerBoxCache{ST, T} <: IntegratorCache{ST}
     V_plus::Matrix{ST}
     Z_buf::Vector{ST}
     grad_buf::Vector{ST}
+    f_neg::Vector{ST}
     diff_buf::Vector{ST}
     vp_buf::Vector{ST}
     residual_scratch::Vector{ST}
@@ -767,6 +788,7 @@ function Cache{ST}(problem::MultisymplecticPDEProblem{T}, method::EulerBoxScheme
         convert(Matrix{ST}, Vp_T),
         zeros(ST, n),
         zeros(ST, n),
+        problem.forcing === nothing ? ST[] : zeros(ST, N * n),
         zeros(ST, n),
         zeros(ST, r_Vp),
         zeros(ST, nscratch),
@@ -875,6 +897,16 @@ function _euler_box_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
     tc = problem.forcing === nothing ? zero(T) :
          first(sol.t) - timestep(problem) / 2
 
+    # Pass 0: validate and evaluate forcing at every cell before any write to `b`.
+    f_neg = c.f_neg
+    if problem.forcing !== nothing
+        fill!(f_neg, zero(ST))
+        for j in 1:N
+            fval = problem.forcing(tc, grid[j], params)
+            _subtract_ms_forcing!(f_neg, (j - 1) * n, fval, n)
+        end
+    end
+
     # Pass 1: assemble cell states Z_j = z_j^{n+1} + V_+ (V_+^T (z_j^n - z_j^{n+1}))
     for j in 1:N
         off = (j - 1) * n
@@ -921,12 +953,11 @@ function _euler_box_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
                 lx += Lp[i, k] * (Z[j_next, k] - Z[j, k]) +
                       Lm[i, k] * (Z[j, k] - Z[j_prev, k])
             end
-            b[off + i] = inv_dt * kt + inv_dx * lx - grad_buf[i]
-        end
-
-        if problem.forcing !== nothing
-            fval = problem.forcing(tc, grid[j], params)
-            _subtract_ms_forcing!(b, off, fval, n)
+            val = inv_dt * kt + inv_dx * lx - grad_buf[i]
+            if problem.forcing !== nothing
+                val += f_neg[off + i]
+            end
+            b[off + i] = val
         end
     end
     return nothing

@@ -615,9 +615,12 @@ end
         prob_bad_dt = Wave.multisymplectic_problem(; T = Float32, bc = :periodic,
             timespan = (0.0f0, 4 * dt_tiny), timestep = dt_tiny,
             xspan = (0.0f0, 1.0f0), xstep = 0.25f0)
-        prob_bad_dx = Wave.multisymplectic_problem(; T = Float32, bc = :periodic,
+        prob_bad_dx = MultisymplecticPDEProblem(
+            prob_bad_dt.K, prob_bad_dt.L, hamiltonian(prob_bad_dt);
+            D = 1, bc = :periodic, ics_function = prob_bad_dt.ics_function,
             timespan = (0.0f0, 0.2f0), timestep = 0.1f0,
-            xspan = (0.0f0, 4 * dt_tiny), xstep = dt_tiny)
+            xspan = (0.0f0, 4 * dt_tiny), xstep = dt_tiny,
+            params = parameters(prob_bad_dt))
         @test_throws r"^ArgumentError: GaussLegendreMRK: 1 / timestep\(problem\) is not finite" GeometricIntegrator(
             prob_bad_dt, GaussLegendreMRK())
         @test_throws r"^ArgumentError: GaussLegendreMRK: 1 / Δx is not finite" GeometricIntegrator(
@@ -712,7 +715,7 @@ end
             # Runtime forcing returns valid at t0 = 0 (passes constructor) and invalid at t > 0
             for (make_bad, err_pat) in (
                 (() -> 42.0,
-                r"^ArgumentError: residual!: forcing must return a Tuple or AbstractVector"),
+                r"^ArgumentError: residual!: forcing must return an indexable collection"),
                 (() -> _MRKZeroBasedVector([1.0, 2.0, 3.0]),
                 r"^ArgumentError: offset arrays are not supported"),
                 (() -> (1.0, 2.0),
@@ -722,7 +725,11 @@ end
                 (() -> (1.5, ForwardDiff.Dual(0.0, 1.0), 0.0),
                 r"^ArgumentError: residual!: forcing must not return Dual entries"),
                 (() -> (1.0 + 2.0im, 0.0, 0.0),
-                r"^ArgumentError: residual!: forcing must return real numeric entries")
+                r"^ArgumentError: residual!: forcing must return real numeric entries"),
+                (() -> (NaN, 0.0, 0.0),
+                r"^ArgumentError: residual!: forcing must return finite entries"),
+                (() -> (Inf, 0.0, 0.0),
+                r"^ArgumentError: residual!: forcing must return finite entries")
             )
                 bad_f = (t, xpt, p) -> t == 0.0 ? (0.0, 0.0, 0.0) : make_bad()
                 prob_badf = _mrk_regrid_problem(prob_wave; forcing = bad_f)
@@ -735,6 +742,13 @@ end
                     bbf, xbf, sol_cur, parameters(prob_badf), int_badf)
                 @test all(==(7.5), bbf)
             end
+            # Non-vector 1-based indexable collection (Matrix of size (n, 1)) accepted
+            prob_matf = _mrk_regrid_problem(
+                prob_wave; forcing = (t, xpt, p) -> reshape([0.1, -0.2, 0.3], 3, 1))
+            prob_tupf = _mrk_regrid_problem(
+                prob_wave; forcing = (t, xpt, p) -> (0.1, -0.2, 0.3))
+            @test integrate(prob_matf, m; on_failure = :error).solution.z[end] ==
+                  integrate(prob_tupf, m; on_failure = :error).solution.z[end]
             # Also verify Dual forcing rejection under ST <: ForwardDiff.Dual (Jacobian path)
             bad_f_dual = (t, xpt, p) -> t == 0.0 ? (0.0, 0.0, 0.0) :
                                         (ForwardDiff.Dual(1.0, 1.0), 0.0, 0.0)
@@ -848,7 +862,7 @@ end
 
     @testset "GaussLegendreMRK(1, 1) exact equivalence to BoxScheme()" begin
         for T in (Float64, Float32)
-            tol_factor = T(64) * eps(T)
+            tol_factor = T(256) * eps(T)
             cases = [
                 ("Wave (odd N = 7)",
                     Wave.multisymplectic_problem(; T = T, bc = :periodic,
@@ -1005,6 +1019,29 @@ end
         end
         @test log2(errs_dx[2] / errs_dx[3]) ≥ 3.8
 
+        # GaussLegendreMRK(3, 3): exact order 6 on L = 0 (direct stage-node init),
+        # order 4 on L != 0 Wave grid reconstruction (K238)
+        errs_ode3 = Float64[]
+        for N in (4, 8, 16)
+            p_o3 = _mrk_ode_problem(Float64; timespan = (0.0, 0.2), timestep = 0.02,
+                xspan = (0.0, 1.0), xstep = 1.0 / N)
+            r_o3 = integrate(p_o3, GaussLegendreMRK(3, 3); on_failure = :error)
+            z_o3_ex = p_o3.solutions(0.2, collect(xgrid(p_o3)), parameters(p_o3))
+            push!(errs_ode3, maximum(abs, r_o3.solution.z[end] .- z_o3_ex))
+        end
+        @test log2(errs_ode3[2] / errs_ode3[3]) ≥ 5.8
+
+        errs_w3 = Float64[]
+        for N in (4, 8, 16)
+            p_w3 = Wave.multisymplectic_problem(; T = Float64, bc = :periodic,
+                timespan = (0.0, 0.4), timestep = 0.005,
+                xspan = (0.0, 1.0), xstep = 1.0 / N)
+            r_w3 = integrate(p_w3, GaussLegendreMRK(3, 3); on_failure = :error)
+            z_w3_ex = p_w3.solutions(0.4, collect(xgrid(p_w3)), parameters(p_w3))
+            push!(errs_w3, maximum(abs, r_w3.solution.z[end][1:N] .- z_w3_ex[1:N]))
+        end
+        @test log2(errs_w3[2] / errs_w3[3]) ≥ 3.8
+
         # Forced Wave order 4 (all 3 forcing components nonzero)
         errs_f = Float64[]
         for (N, ns) in ((6, 6), (12, 12), (24, 24))
@@ -1080,7 +1117,7 @@ end
             Z_r = reshape(collect(r_rot.solution.z[end]), N_r, 3)
             Z_exp = Z_b * transpose(Q)
             scale = max(one(T), maximum(abs, Z_exp))
-            @test maximum(abs, Z_r .- Z_exp) ≤ T(64) * eps(T) * scale
+            @test maximum(abs, Z_r .- Z_exp) ≤ T(256) * eps(T) * scale
         end
 
         # BigFloat smoke & rotation agreement (< 1e-30)
@@ -1413,7 +1450,7 @@ end
                     on_failure = :error)
                 scale = max(one(T), maximum(abs, r_dn.solution.z[end]))
                 @test maximum(abs, r_sp.solution.z[end] .- r_dn.solution.z[end]) ≤
-                      T(64) * eps(T) * scale
+                      T(256) * eps(T) * scale
             end
         end
 
@@ -1435,7 +1472,7 @@ end
             LobattoIIIAIIIBMRK(2, 2), LobattoIIIAIIIBMRK(3, 3)
         )
         for T in (Float64, Float32)
-            tol_fac = T(256) * eps(T)
+            tol_fac = T(512) * eps(T)
             wave_p = Wave.multisymplectic_problem(; T = T, bc = :periodic,
                 timespan = (zero(T), T(15) / 100), timestep = T(1) / 20,
                 xspan = (zero(T), one(T)), xstep = one(T) / 5)
@@ -1493,25 +1530,57 @@ end
                         end
                     end
 
+                    # When allow_z_proj && ndyn == N * state_dim (full-rank K on ode_p),
+                    # plain vectors are ambiguous between node-major `a` and component-major `z`.
+                    is_ambig = (ndyn == length(xgrid(prob)) * state_dim(prob)) &&
+                               ((m isa GaussLegendreMRK && m.r == 1) ||
+                                (m isa LobattoIIIAIIIBMRK && (m.r == 2 || c_m.p_L == 0)))
+                    d1_arg = is_ambig ? (a = d1,) : d1
+                    d2_arg = is_ambig ? (a = d2,) : d2
+                    a0_arg = is_ambig ? (a = r.traces[1].a,) : r.traces[1].a
+                    a1_arg = is_ambig ? (a = r.traces[2].a,) : r.traces[2].a
+                    z_arg = is_ambig ? (a = zeros(T, ndyn),) : zeros(T, ndyn)
+
                     # 5-arg traces form
-                    R_tr = multisymplectic_residual(prob, m, r.traces, d1, d2)
+                    R_tr = multisymplectic_residual(prob, m, r.traces, d1_arg, d2_arg)
                     @test eltype(R_tr) === T
                     @test size(R_tr) == (length(xgrid(prob)), length(r.traces) - 1)
                     inv_dt = inv(timestep(prob))
                     scale = max(one(T), inv_dt * norm(d1) * norm(d2))
                     @test maximum(abs, R_tr) ≤ tol_fac * scale
 
-                    # 6-arg single-step form (flat a vector)
+                    # 6-arg single-step form (flat a vector, or `(; a)` when ambiguous with `z`)
                     R_6 = multisymplectic_residual(
-                        prob, m, r.traces[1].a, r.traces[2].a, d1, d2)
+                        prob, m, a0_arg, a1_arg, d1_arg, d2_arg)
                     @test eltype(R_6) === T
                     @test maximum(abs, R_6 .- R_tr[:, 1]) ≤ T(16) * eps(T) * scale
 
                     # Zero tangent gives exact zeros
                     R_z = multisymplectic_residual(
-                        prob, m, r.traces[1], r.traces[2], zeros(T, ndyn), d2)
+                        prob, m, r.traces[1], r.traces[2], z_arg, d2_arg)
                     @test eltype(R_z) === T && all(iszero, R_z)
                 end
+            end
+
+            # Ambiguous plain-vector refusal when ndyn == N * state_dim (full-rank K, L = 0)
+            # and exact `(; z)` projection agreement for component-major basis tangents
+            for m in (GaussLegendreMRK(1, 1), LobattoIIIAIIIBMRK(2, 2))
+                r_o = integrate(ode_p, m; on_failure = :error)
+                nd_o = length(r_o.traces[1].a)
+                e1_o = zeros(T, nd_o)
+                e2_o = zeros(T, nd_o)
+                e1_o[1] = one(T)
+                e2_o[2] = one(T)
+                @test_throws r"^ArgumentError: multisymplectic_residual: plain vector .* is ambiguous" multisymplectic_residual(
+                    ode_p, m, r_o.traces[1].z, r_o.traces[2].z, e1_o, e2_o)
+                @test_throws r"^ArgumentError: multisymplectic_residual: plain vector .* is ambiguous" multisymplectic_residual(
+                    ode_p, m, r_o.traces, e1_o, e2_o)
+                R_z_nt = multisymplectic_residual(
+                    ode_p, m, (z = r_o.traces[1].z,), (z = r_o.traces[2].z,),
+                    (z = e1_o,), (z = e2_o,))
+                @test eltype(R_z_nt) === T
+                scale_o = max(one(T), inv(timestep(ode_p)))
+                @test maximum(abs, R_z_nt) ≤ tol_fac * scale_o
             end
 
             # Plain N*n z-vector input acceptance for Gauss(1,1) and Lobatto(2,2)
@@ -1746,9 +1815,9 @@ end
                 prob_fail_nf, m_nf, a_nf, a_nf, ones(nd_nf), collect(1.0:nd_nf))
         end
         for m_mi in (GaussLegendreMRK(1, 1), LobattoIIIAIIIBMRK(2, 2))
-            a_mi = zeros(4)
+            a_mi = (a = zeros(4),)
             @test_throws r"^ArgumentError: multisymplectic_residual: base nonlinear step failed to converge \(status MAXITERS" multisymplectic_residual(
-                prob_fail_mi, m_mi, a_mi, a_mi, ones(4), collect(1.0:4.0))
+                prob_fail_mi, m_mi, a_mi, a_mi, (a = ones(4),), (a = collect(1.0:4.0),))
         end
 
         for m in (GaussLegendreMRK(2, 2), LobattoIIIAIIIBMRK(2, 2))

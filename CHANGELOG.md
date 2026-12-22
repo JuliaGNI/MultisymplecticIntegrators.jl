@@ -545,19 +545,24 @@ keeping.
   (`1 ≤ s, r ≤ 16`) implements tensor-product Gauss–Legendre multisymplectic Runge–Kutta
   integration (Reich 2000, doi:10.1006/jcph.1999.6372) on periodic `MultisymplecticPDEProblem` via
   the non-singular `im(K)`/`im(L)` cell-face formulation (`GaussLegendreMRKCache`,
-  `N * (s * r * n + s * r_L)` unknowns per step; dynamical `im(K)` components `u`, `p` converge on
-  `xgrid(problem)` at order `2s` in time and `2r` in space, while algebraic `im(K)^⊥` components
-  `π` reconstructed by `s`-stage time extrapolation at `t^{n+1}` are limited by `O(Δt^s)` and
-  degree-`r` initialization `O(Δx^r)`; matches `BoxScheme()` to machine round-off at `s = r = 1`,
-  initializes `r ≥ 2` via continuous degree-`r` Lobatto–Lagrange interpolation, and reconstructs
-  `sol.z` on `grid[1:N]` via symmetric `2r`-point Lagrange interpolation in `im(K)` and `s`-stage
-  time extrapolation in `im(K)^⊥`).
+  `N * (s * r * n + s * r_L)` unknowns per step; temporal order `2s` and spatial
+  dispersion/interface order `2r`, with dynamical `im(K)` components `u`, `p` converging on
+  `xgrid(problem)` at spatial order `2r` for `r ∈ {1, 2}` and for all `r` when `L = 0` via direct
+  stage-node initialization, and `O(Δx^{r+1})` / `O(Δx^{r+2})` for `L ≠ 0` at `r ≥ 3`, while
+  algebraic `im(K)^⊥` components `π` reconstructed by `s`-stage time extrapolation at `t^{n+1}`
+  are limited by `O(Δt^s)` and degree-`r` initialization `O(Δx^r)`; matches `BoxScheme()` to
+  machine round-off at `s = r = 1`, initializes `r ≥ 2` via direct node evaluation for `L = 0` and
+  continuous degree-`r` Lobatto–Lagrange interpolation for `L ≠ 0`, and reconstructs `sol.z` on
+  `grid[1:N]` via symmetric `2r`-point Lagrange interpolation in `im(K)` and `s`-stage time
+  extrapolation in `im(K)^⊥`).
   `LobattoIIIAIIIBMRK(; s = 2, r = s, K_plus = nothing, L_plus = nothing)` /
   `LobattoIIIAIIIBMRK(s, r = s)` / `LobattoIIIAIIIBMRK(s, r, K_plus, L_plus) <: SpaceTimeMethod`
   implements partitioned Lobatto IIIA–IIIB multisymplectic Runge–Kutta integration
   (`2 ≤ s, r ≤ 16`; interface `u` and `π` converge at order `2s - 2` in time and `2r - 2` in space,
   while `p` at `r ≥ 3` converges at spatial order `2r - 3` due to spatial Lobatto IIIB stage order
-  `r - 2` exciting an `O(Δx^{2r-2})` optical mode with `ω_opt ~ O(1/Δx)`) using validated nilpotent
+  `r - 2` exciting an `O(Δx^{2r-2})` optical mode with `ω_opt ~ O(1/Δx)`; cellwise discrete
+  multisymplectic 2-form conservation is exact for `V_L`/`V_L^⊥`-separable Hamiltonians
+  `W_Lᵀ ∇²S V_L = 0`, and global conservation holds for coupled Hamiltonians) using validated nilpotent
   skew-symmetric splittings `K = K₊ - K₊ᵀ` (`K₊² = 0`),
   `L = L₊ - L₊ᵀ` (`L₊² = 0`) satisfying the orthogonally invariant subspace condition `V_Lᵀ K = 0`
   and shared interface spatial Lobatto nodes (`LobattoIIIAIIIBMRKCache`,
@@ -595,7 +600,7 @@ keeping.
   skew-tridiagonal bipartite splitting in generic `AbstractFloat` (`BigFloat`), and validating
   concrete finite real caller-supplied splitting matrices on both keyword and positional
   construction with copy protection. Both schemes support `Float64`, `Float32`, and `BigFloat`
-  without silent upcast, validated forcing at `(t^{n+1/2}, x_j)` (checked across all entries
+  without silent upcast, validated finite forcing at `(t^{n+1/2}, x_j)` (evaluated across all cells
   before mutating the residual), and `:x`-dependent parameters, guard `mightalias(b, x)`
   and finite inverse step sizes, refuse `:dirichlet` problems with `ArgumentError` naming
   `:periodic` and zero `K` with `ArgumentError`, integrate via
@@ -609,7 +614,8 @@ keeping.
   native precision `T` with power-of-two tangent rescaling. Verified in
   `test/integrators/multisymplectic_box.jl` (registered in `"slow"`),
   `test/helpers/quality_cases.jl` (`QUALITY_SPECIALIZED_CASES`), and documented on the dedicated
-  page `docs/src/multisymplectic_integrators.md`. `KNOWN_ISSUES.md` records K216 and K218.
+  page `docs/src/multisymplectic_integrators.md`. `KNOWN_ISSUES.md` records K216, K218, K234,
+  K235, and K237–K239.
 
 - **First-order multisymplectic PDE problem layer (`MultisymplecticEquation`,
   `MultisymplecticHamiltonian`, `MultisymplecticPDEProblem`), covariant Legendre-transform
