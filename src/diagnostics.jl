@@ -701,6 +701,528 @@ function multisymplectic_residual(problem::LagrangianPDEProblem{T}, ::BoxScheme,
     return out
 end
 
+function _extract_ms_state(state, label::AbstractString, ::Type{T},
+        ntotal::Integer) where {T <: AbstractFloat}
+    arr = if state isa NamedTuple
+        hasfield(typeof(state), :z) || throw(ArgumentError(
+            "multisymplectic_residual: $label must carry field z"))
+        getfield(state, :z)
+    elseif state isa AbstractVector
+        state
+    else
+        throw(ArgumentError(
+            "multisymplectic_residual: $label must be an AbstractVector or NamedTuple with field z, got $(typeof(state))"))
+    end
+    arr isa AbstractVector || throw(ArgumentError(
+        "multisymplectic_residual: $label.z must be an AbstractVector, got $(typeof(arr))"))
+    Base.require_one_based_indexing(arr)
+    _audit_raw_eltype("multisymplectic_residual", arr)
+    isconcretetype(eltype(arr)) || throw(ArgumentError(
+        "multisymplectic_residual: $label must have a concrete real element type, got $(eltype(arr))"))
+    eltype(arr) === T || throw(ArgumentError(
+        "multisymplectic_residual: $label has element type $(eltype(arr)), expected $T"))
+    length(arr) == ntotal || throw(DimensionMismatch(
+        "multisymplectic_residual: $label has length $(length(arr)), expected $ntotal"))
+    all(isfinite, arr) || throw(ArgumentError(
+        "multisymplectic_residual: $label contains non-finite values"))
+    return arr
+end
+
+"""
+    multisymplectic_residual(problem::MultisymplecticPDEProblem, method::Union{BoxScheme, EulerBoxScheme}, state0, state1, δz1_0, δz2_0) -> Vector
+    multisymplectic_residual(problem::MultisymplecticPDEProblem, method::Union{BoxScheme, EulerBoxScheme}, state0, state1, δz1_0, δz1_1, δz2_0, δz2_1) -> Vector
+    multisymplectic_residual(problem::MultisymplecticPDEProblem, method::Union{BoxScheme, EulerBoxScheme}, traces::AbstractVector, δz1_0, δz2_0) -> Matrix
+
+The cellwise discrete multisymplectic 2-form conservation-law residual
+
+```math
+r_j = \\frac{\\omega_j^{n+1} - \\omega_j^n}{\\Delta t}
+    + \\frac{\\kappa_{j+1}^{n+1/2} - \\kappa_j^{n+1/2}}{\\Delta x},
+\\qquad j = 1, \\dots, N,
+```
+
+for [`BoxScheme`](@ref) or [`EulerBoxScheme`](@ref) on a periodic
+[`MultisymplecticPDEProblem`](@ref) of element type `T`.
+
+Each state or tangent input may be either a `(; z)` `NamedTuple` trace or a plain
+`AbstractVector{T}` of length `N * state_dim(problem)` in column-major `(N, n)` layout. In the
+6-argument and 5-argument (`traces`) forms, `(δz1_0, δz2_0)` are propagated through the exact
+linearised step Jacobian in native precision `T`. In the 8-argument form, both bottom and top
+tangents are supplied explicitly. Tangents are globally power-of-two rescaled before propagation
+and bilinear evaluation so uniform extreme opposing scales stay finite (intra-vector dynamic
+ranges exceeding the representable range of `T` can still underflow smaller entries; see
+`KNOWN_ISSUES.md`).
+
+Throws `ArgumentError` if `problem` is not periodic, if `K` is zero, if an [`EulerBoxScheme`](@ref)
+splitting is invalid, if fewer than two traces are given, or if any input has non-1-based indexing,
+non-real/`Bool`/mismatched element type, or non-finite entries; throws `DimensionMismatch` on wrong
+vector lengths.
+"""
+function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
+        method::Union{BoxScheme, EulerBoxScheme}, state0, state1, δz1_0, δz2_0) where {T}
+    N = length(xgrid(problem))
+    ntotal = N * state_dim(problem)
+    if method isa BoxScheme
+        _, Q_L, _, L_tilde = _ms_box_subspaces(problem, "multisymplectic_residual")
+        z0 = _extract_ms_state(state0, "state0", T, ntotal)
+        z1 = _extract_ms_state(state1, "state1", T, ntotal)
+        d1_raw = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
+        d2_raw = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        d1_0, e1, z1_zero = _ms_scale_vec(T, d1_raw)
+        d2_0, e2, z2_zero = _ms_scale_vec(T, d2_raw)
+        (z1_zero || z2_zero) && return zeros(T, N)
+        d1_1, d2_1, db1, db2 = _ms_box_tangent_step(
+            problem, Q_L, L_tilde, z0, z1, d1_0, d2_0)
+        return _ms_box_form_residual!(
+            Vector{T}(undef, N), problem, L_tilde, d1_0, d1_1, d2_0, d2_1, db1, db2;
+            e1 = e1, e2 = e2)
+    else
+        _, _, L_plus, L_minus, V_plus = _resolve_euler_splittings(
+            problem, method, "multisymplectic_residual")
+        z0 = _extract_ms_state(state0, "state0", T, ntotal)
+        z1 = _extract_ms_state(state1, "state1", T, ntotal)
+        d1_raw = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
+        d2_raw = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        d1_0, e1, z1_zero = _ms_scale_vec(T, d1_raw)
+        d2_0, e2, z2_zero = _ms_scale_vec(T, d2_raw)
+        (z1_zero || z2_zero) && return zeros(T, N)
+        d1_1, d2_1 = _euler_box_tangent_step(
+            problem, L_plus, L_minus, V_plus, z0, z1, d1_0, d2_0)
+        return _euler_box_form_residual!(
+            Vector{T}(undef, N), problem, L_plus, V_plus, d1_0, d1_1, d2_0, d2_1;
+            e1 = e1, e2 = e2)
+    end
+end
+
+function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
+        method::Union{BoxScheme, EulerBoxScheme}, state0, state1,
+        δz1_0, δz1_1, δz2_0, δz2_1) where {T}
+    N = length(xgrid(problem))
+    ntotal = N * state_dim(problem)
+    if method isa BoxScheme
+        _, Q_L, _, L_tilde = _ms_box_subspaces(problem, "multisymplectic_residual")
+        z0 = _extract_ms_state(state0, "state0", T, ntotal)
+        z1 = _extract_ms_state(state1, "state1", T, ntotal)
+        d1_0r = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
+        d1_1r = _extract_ms_state(δz1_1, "δz1_1", T, ntotal)
+        d2_0r = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        d2_1r = _extract_ms_state(δz2_1, "δz2_1", T, ntotal)
+        d1_0, d1_1, e1, z1_zero = _ms_scale_pair(T, d1_0r, d1_1r)
+        d2_0, d2_1, e2, z2_zero = _ms_scale_pair(T, d2_0r, d2_1r)
+        (z1_zero || z2_zero) && return zeros(T, N)
+        db1 = _ms_box_recover_face_tangents(problem, Q_L, L_tilde, z0, z1, d1_0, d1_1)
+        db2 = _ms_box_recover_face_tangents(problem, Q_L, L_tilde, z0, z1, d2_0, d2_1)
+        return _ms_box_form_residual!(
+            Vector{T}(undef, N), problem, L_tilde, d1_0, d1_1, d2_0, d2_1, db1, db2;
+            e1 = e1, e2 = e2)
+    else
+        _, _, L_plus, _, V_plus = _resolve_euler_splittings(
+            problem, method, "multisymplectic_residual")
+        _extract_ms_state(state0, "state0", T, ntotal)
+        _extract_ms_state(state1, "state1", T, ntotal)
+        d1_0r = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
+        d1_1r = _extract_ms_state(δz1_1, "δz1_1", T, ntotal)
+        d2_0r = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        d2_1r = _extract_ms_state(δz2_1, "δz2_1", T, ntotal)
+        d1_0, d1_1, e1, z1_zero = _ms_scale_pair(T, d1_0r, d1_1r)
+        d2_0, d2_1, e2, z2_zero = _ms_scale_pair(T, d2_0r, d2_1r)
+        (z1_zero || z2_zero) && return zeros(T, N)
+        return _euler_box_form_residual!(
+            Vector{T}(undef, N), problem, L_plus, V_plus, d1_0, d1_1, d2_0, d2_1;
+            e1 = e1, e2 = e2)
+    end
+end
+
+function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
+        method::Union{BoxScheme, EulerBoxScheme}, traces::AbstractVector,
+        δz1_0, δz2_0) where {T}
+    Base.require_one_based_indexing(traces)
+    length(traces) ≥ 2 || throw(ArgumentError(
+        "multisymplectic_residual: needs at least 2 traces, got $(length(traces))"))
+    N = length(xgrid(problem))
+    ntotal = N * state_dim(problem)
+    nsteps = length(traces) - 1
+    if method isa BoxScheme
+        _, Q_L, _, L_tilde = _ms_box_subspaces(problem, "multisymplectic_residual")
+        d1_raw = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
+        d2_raw = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        zs = [_extract_ms_state(traces[k], "traces[$k]", T, ntotal)
+              for k in eachindex(traces)]
+        out = zeros(T, N, nsteps)
+        d1, e1_acc, z1_zero = _ms_scale_vec(T, d1_raw)
+        d2, e2_acc, z2_zero = _ms_scale_vec(T, d2_raw)
+        (z1_zero || z2_zero) && return out
+        for step in 1:nsteps
+            d1_next, d2_next, db1, db2 = _ms_box_tangent_step(
+                problem, Q_L, L_tilde, zs[step], zs[step + 1], d1, d2)
+            _ms_box_form_residual!(
+                view(out, :, step), problem, L_tilde, d1, d1_next, d2, d2_next, db1, db2;
+                e1 = e1_acc, e2 = e2_acc)
+            d1, de1, z1_zero = _ms_scale_vec(T, d1_next)
+            d2, de2, z2_zero = _ms_scale_vec(T, d2_next)
+            (z1_zero || z2_zero) && break
+            e1_acc += de1
+            e2_acc += de2
+        end
+        return out
+    else
+        _, _, L_plus, L_minus, V_plus = _resolve_euler_splittings(
+            problem, method, "multisymplectic_residual")
+        d1_raw = _extract_ms_state(δz1_0, "δz1_0", T, ntotal)
+        d2_raw = _extract_ms_state(δz2_0, "δz2_0", T, ntotal)
+        zs = [_extract_ms_state(traces[k], "traces[$k]", T, ntotal)
+              for k in eachindex(traces)]
+        out = zeros(T, N, nsteps)
+        d1, e1_acc, z1_zero = _ms_scale_vec(T, d1_raw)
+        d2, e2_acc, z2_zero = _ms_scale_vec(T, d2_raw)
+        (z1_zero || z2_zero) && return out
+        for step in 1:nsteps
+            d1_next, d2_next = _euler_box_tangent_step(
+                problem, L_plus, L_minus, V_plus, zs[step], zs[step + 1], d1, d2)
+            _euler_box_form_residual!(
+                view(out, :, step), problem, L_plus, V_plus, d1, d1_next, d2, d2_next;
+                e1 = e1_acc, e2 = e2_acc)
+            d1, de1, z1_zero = _ms_scale_vec(T, d1_next)
+            d2, de2, z2_zero = _ms_scale_vec(T, d2_next)
+            (z1_zero || z2_zero) && break
+            e1_acc += de1
+            e2_acc += de2
+        end
+        return out
+    end
+end
+
+function _validate_mrk_vec(arr, label::AbstractString, ::Type{T}) where {T <: AbstractFloat}
+    arr isa AbstractVector || throw(ArgumentError(
+        "multisymplectic_residual: $label must be an AbstractVector, got $(typeof(arr))"))
+    Base.require_one_based_indexing(arr)
+    _audit_raw_eltype("multisymplectic_residual", arr)
+    isconcretetype(eltype(arr)) || throw(ArgumentError(
+        "multisymplectic_residual: $label must have a concrete real element type, got $(eltype(arr))"))
+    eltype(arr) === T || throw(ArgumentError(
+        "multisymplectic_residual: $label has element type $(eltype(arr)), expected $T"))
+    all(isfinite, arr) || throw(ArgumentError(
+        "multisymplectic_residual: $label contains non-finite values"))
+    return arr
+end
+
+function _project_z_to_mrk_a(z::AbstractVector{T}, c::GaussLegendreMRKCache{
+        T, T}) where {
+        T <: AbstractFloat}
+    N, n, r_K = c.N, c.n, c.r_K
+    Q_K = c.Q_K
+    out = Vector{T}(undef, N * r_K)
+    for j in 1:N
+        a_base = (j - 1) * r_K
+        for q in 1:r_K
+            acc = zero(T)
+            for k in 1:n
+                acc += Q_K[k, q] * z[(k - 1) * N + j]
+            end
+            out[a_base + q] = acc
+        end
+    end
+    return out
+end
+
+function _project_z_to_mrk_a(z::AbstractVector{T}, c::LobattoIIIAIIIBMRKCache{
+        T, T}) where {
+        T <: AbstractFloat}
+    N, n, p_K = c.N, c.n, c.p_K
+    U_K = c.U_K
+    V_K = c.V_K
+    out = Vector{T}(undef, N * 2 * p_K)
+    for j in 1:N
+        a_base = (j - 1) * 2 * p_K
+        for col in 1:p_K
+            aq = zero(T)
+            ap = zero(T)
+            for k in 1:n
+                zk = z[(k - 1) * N + j]
+                aq += U_K[k, col] * zk
+                ap += V_K[k, col] * zk
+            end
+            out[a_base + col] = aq
+            out[a_base + p_K + col] = ap
+        end
+    end
+    return out
+end
+
+function _extract_mrk_state(state, label::AbstractString, ::Type{T},
+        c::_MSRKCache{T, T}, ndyn::Int, allow_z_proj::Bool) where {T <: AbstractFloat}
+    ntotal = c.N * c.n
+    if state isa NamedTuple
+        if hasfield(typeof(state), :a)
+            arr = _validate_mrk_vec(getfield(state, :a), "$label.a", T)
+            length(arr) == ndyn || throw(DimensionMismatch(
+                "multisymplectic_residual: $label.a has length $(length(arr)), expected $ndyn"))
+            return arr
+        elseif allow_z_proj && hasfield(typeof(state), :z)
+            arr = _validate_mrk_vec(getfield(state, :z), "$label.z", T)
+            length(arr) == ntotal || throw(DimensionMismatch(
+                "multisymplectic_residual: $label.z has length $(length(arr)), expected $ntotal"))
+            return _project_z_to_mrk_a(arr, c)
+        else
+            throw(ArgumentError(
+                "multisymplectic_residual: $label must carry field a" *
+                (allow_z_proj ? " or z" : "")))
+        end
+    elseif state isa AbstractVector
+        arr = _validate_mrk_vec(state, label, T)
+        if allow_z_proj && length(arr) == ndyn && ndyn == ntotal
+            throw(ArgumentError(
+                "multisymplectic_residual: plain vector $label of length $ndyn is ambiguous " *
+                "between node-major dynamical state `a` and component-major state `z` " *
+                "(ndyn == N * state_dim); pass `(; a = ...)` or `(; z = ...)`"))
+        elseif length(arr) == ndyn
+            return arr
+        elseif allow_z_proj && length(arr) == ntotal
+            return _project_z_to_mrk_a(arr, c)
+        end
+        throw(DimensionMismatch(
+            "multisymplectic_residual: $label has length $(length(arr)), expected $ndyn" *
+            (allow_z_proj ? " or $ntotal" : "")))
+    else
+        throw(ArgumentError(
+            "multisymplectic_residual: $label must be an AbstractVector or NamedTuple with field a, got $(typeof(state))"))
+    end
+end
+
+function _mrk_residual_meta(method::GaussLegendreMRK{S, R},
+        c::GaussLegendreMRKCache{T, T}) where {T <: AbstractFloat, S, R}
+    _, bt, _ = _tableau_gauss(T, Val(S))
+    _, bx, _ = _tableau_gauss(T, Val(R))
+    return length(c.a), R == 1, bt, bx
+end
+
+function _mrk_residual_meta(method::LobattoIIIAIIIBMRK{S, R},
+        c::LobattoIIIAIIIBMRKCache{T, T}) where {T <: AbstractFloat, S, R}
+    return length(c.a), (R == 2 || c.p_L == 0), c.bt, c.bx
+end
+
+function _extract_mrk_z(state, label::AbstractString, ::Type{T},
+        c::_MSRKCache{T, T}, ndyn::Int, allow_z_proj::Bool) where {T <: AbstractFloat}
+    ntotal = c.N * c.n
+    if state isa NamedTuple
+        hasfield(typeof(state), :z) || return nothing
+        arr = _validate_mrk_vec(getfield(state, :z), "$label.z", T)
+        length(arr) == ntotal || throw(DimensionMismatch(
+            "multisymplectic_residual: $label.z has length $(length(arr)), expected $ntotal"))
+        return arr
+    elseif state isa AbstractVector && allow_z_proj &&
+           length(state) == ntotal && length(state) != ndyn
+        return state
+    end
+    return nothing
+end
+
+function _extract_mrk_time(state, label::AbstractString, ::Type{T}) where {T <:
+                                                                           AbstractFloat}
+    (state isa NamedTuple && hasfield(typeof(state), :t)) || return nothing
+    tv = getfield(state, :t)
+    tv isa Bool && throw(ArgumentError(
+        "multisymplectic_residual: $label.t must not be Bool"))
+    tv isa Dual && throw(ArgumentError(
+        "multisymplectic_residual: $label.t must not be Dual"))
+    tv isa Real || throw(ArgumentError(
+        "multisymplectic_residual: $label.t must be a real scalar of type $T, got $(typeof(tv))"))
+    typeof(tv) === T || throw(ArgumentError(
+        "multisymplectic_residual: $label.t has type $(typeof(tv)), expected $T"))
+    isfinite(tv) || throw(ArgumentError(
+        "multisymplectic_residual: $label.t must be finite, got $tv"))
+    return tv::T
+end
+
+function _resolve_mrk_step_t_end(::Type{T}, t0_state::Union{Nothing, T},
+        t1_state::Union{Nothing, T}, dt::T, fallback_t_end::T) where {T <: AbstractFloat}
+    if t0_state !== nothing && t1_state !== nothing
+        diff_t = t1_state - t0_state
+        tol_t = (T(64) * eps(T)) * max(one(T), abs(t0_state), abs(t1_state), abs(dt))
+        (isfinite(diff_t) && abs(diff_t - dt) ≤ tol_t) || throw(ArgumentError(
+            "multisymplectic_residual: step timestamps t0 = $t0_state and t1 = $t1_state " *
+            "are inconsistent with timestep dt = $dt"))
+        return t1_state
+    elseif t1_state !== nothing
+        return t1_state
+    elseif t0_state !== nothing
+        t_end = t0_state + dt
+        isfinite(t_end) || throw(ArgumentError(
+            "multisymplectic_residual: state timestamp $t0_state + dt = $dt is not finite in $T"))
+        return t_end
+    else
+        return fallback_t_end
+    end
+end
+
+function _mrk_step_form!(out::AbstractVector{T}, problem::MultisymplecticPDEProblem{T},
+        ::GaussLegendreMRK, c::GaussLegendreMRKCache{T, T},
+        bt::Vector{T}, bx::Vector{T}, x_star::Vector{T},
+        d1_0::AbstractVector{T}, d2_0::AbstractVector{T},
+        d1_1_in, d2_1_in, e1::Int, e2::Int) where {T <: AbstractFloat}
+    d1_prop, d2_prop, db1, db2 = _gauss_mrk_tangent_step(problem, c, x_star, d1_0, d2_0)
+    d1_1 = d1_1_in === nothing ? d1_prop : d1_1_in
+    d2_1 = d2_1_in === nothing ? d2_prop : d2_1_in
+    _gauss_mrk_form_residual!(
+        out, c, bt, bx, d1_0, d1_1, d2_0, d2_1, db1, db2; e1 = e1, e2 = e2)
+    return d1_1, d2_1
+end
+
+function _mrk_step_form!(out::AbstractVector{T}, problem::MultisymplecticPDEProblem{T},
+        ::LobattoIIIAIIIBMRK, c::LobattoIIIAIIIBMRKCache{T, T},
+        bt::Vector{T}, bx::Vector{T}, x_star::Vector{T},
+        d1_0::AbstractVector{T}, d2_0::AbstractVector{T},
+        d1_1_in, d2_1_in, e1::Int, e2::Int) where {T <: AbstractFloat}
+    d1_prop, d2_prop, dbQ1, dbP1, dbQ2, dbP2 = _lobatto_mrk_tangent_step(
+        problem, c, x_star, d1_0, d2_0)
+    d1_1 = d1_1_in === nothing ? d1_prop : d1_1_in
+    d2_1 = d2_1_in === nothing ? d2_prop : d2_1_in
+    _lobatto_mrk_form_residual!(
+        out, c, d1_0, d1_1, d2_0, d2_1, dbQ1, dbP1, dbQ2, dbP2; e1 = e1, e2 = e2)
+    return d1_1, d2_1
+end
+
+function _mrk_single_step_residual(problem::MultisymplecticPDEProblem{T},
+        method::Union{GaussLegendreMRK, LobattoIIIAIIIBMRK},
+        state0, state1, δz1_0, δz1_1, δz2_0, δz2_1) where {T}
+    int = GeometricIntegrator(problem, method)
+    c = cache(int)
+    N = c.N
+    ndyn, allow_z, bt, bx = _mrk_residual_meta(method, c)
+    a0 = _extract_mrk_state(state0, "state0", T, c, ndyn, allow_z)
+    _extract_mrk_state(state1, "state1", T, c, ndyn, allow_z)
+    z0 = _extract_mrk_z(state0, "state0", T, c, ndyn, allow_z)
+    _extract_mrk_z(state1, "state1", T, c, ndyn, allow_z)
+    t0_state = _extract_mrk_time(state0, "state0", T)
+    t1_state = _extract_mrk_time(state1, "state1", T)
+    dt = timestep(problem)
+    t_end = _resolve_mrk_step_t_end(
+        T, t0_state, t1_state, dt, first(timespan(problem)) + dt)
+    d1_0r = _extract_mrk_state(δz1_0, "δz1_0", T, c, ndyn, allow_z)
+    if δz1_1 === nothing
+        d2_0r = _extract_mrk_state(δz2_0, "δz2_0", T, c, ndyn, allow_z)
+        d1_0, e1, z1_zero = _ms_scale_vec(T, d1_0r)
+        d2_0, e2, z2_zero = _ms_scale_vec(T, d2_0r)
+        (z1_zero || z2_zero) && return zeros(T, N)
+        x_star = _mrk_solve_base_step!(int, a0, t_end, z0)
+        out = Vector{T}(undef, N)
+        _mrk_step_form!(
+            out, problem, method, c, bt, bx, x_star, d1_0, d2_0, nothing, nothing, e1, e2)
+        return out
+    else
+        d1_1r = _extract_mrk_state(δz1_1, "δz1_1", T, c, ndyn, allow_z)
+        d2_0r = _extract_mrk_state(δz2_0, "δz2_0", T, c, ndyn, allow_z)
+        d2_1r = _extract_mrk_state(δz2_1, "δz2_1", T, c, ndyn, allow_z)
+        d1_0, d1_1, e1, z1_zero = _ms_scale_pair(T, d1_0r, d1_1r)
+        d2_0, d2_1, e2, z2_zero = _ms_scale_pair(T, d2_0r, d2_1r)
+        (z1_zero || z2_zero) && return zeros(T, N)
+        x_star = _mrk_solve_base_step!(int, a0, t_end, z0)
+        out = Vector{T}(undef, N)
+        _mrk_step_form!(
+            out, problem, method, c, bt, bx, x_star, d1_0, d2_0, d1_1, d2_1, e1, e2)
+        return out
+    end
+end
+
+"""
+    multisymplectic_residual(problem::MultisymplecticPDEProblem, method::Union{GaussLegendreMRK, LobattoIIIAIIIBMRK}, state0, state1, δz1_0, δz2_0) -> Vector
+    multisymplectic_residual(problem::MultisymplecticPDEProblem, method::Union{GaussLegendreMRK, LobattoIIIAIIIBMRK}, state0, state1, δz1_0, δz1_1, δz2_0, δz2_1) -> Vector
+    multisymplectic_residual(problem::MultisymplecticPDEProblem, method::Union{GaussLegendreMRK, LobattoIIIAIIIBMRK}, traces::AbstractVector, δz1_0, δz2_0) -> Matrix
+
+The cellwise discrete multisymplectic 2-form conservation-law residual
+
+```math
+r_j = \\frac{1}{\\Delta t} \\sum_{m=1}^{r} b_m^x (\\omega_{j, m}^{n+1} - \\omega_{j, m}^n)
+    + \\frac{1}{\\Delta x} \\sum_{i=1}^{s} b_i^t (\\kappa_{j+1, i} - \\kappa_{j, i}),
+\\qquad j = 1, \\dots, N,
+```
+
+for [`GaussLegendreMRK`](@ref) or [`LobattoIIIAIIIBMRK`](@ref) on a periodic
+[`MultisymplecticPDEProblem`](@ref) of element type `T`.
+
+Each state or tangent input may be a `(; a)` / `(; a, z, t)` `NamedTuple` trace (as returned by
+[`top_trace`](@ref) and `integrate`), a flat dynamical vector `a` of exact length (`N * r * r_K`
+for `GaussLegendreMRK`, `M * 2 * p_K` for `LobattoIIIAIIIBMRK`), or (when `r == 1` for
+`GaussLegendreMRK` or `r == 2` / `L = 0` for `LobattoIIIAIIIBMRK`) a `(; z)` trace or plain
+`N * state_dim(problem)` state vector `z` projected into the dynamical subspace. When `z`
+projection is enabled and `ndyn == N * state_dim(problem)` (full-rank `K`), plain vectors are
+ambiguous between node-major `a` and component-major `z` and are refused with `ArgumentError`;
+pass `(; a = ...)` or `(; z = ...)` instead. Both `state0` and
+`state1` (and each element of `traces`) are validated for shape, element type, finiteness, and
+optional `.z` grid state and `.t` timestamp; the base nonlinear step seeds its initial guess from
+the step's `.z` state when present (else `problem.ics` on the first step and the previous
+converged step state thereafter) and solves at step end time `t_end` resolved from `state1.t`, else
+`state0.t + timestep(problem)`, else `first(timespan(problem)) + timestep(problem)` (6/8-argument
+forms) or `first(timespan(problem)) + T(step) * timestep(problem)` (5-argument form). When both
+consecutive states carry `.t`, their difference must match `timestep(problem)` within
+`64 * eps(T) * max(1, |t0|, |t1|, |dt|)`. Tangents are globally power-of-two rescaled before
+propagation and bilinear evaluation so uniform extreme opposing scales stay finite.
+
+Throws `ArgumentError` if `problem` is not periodic, if `K` is zero, if a
+[`LobattoIIIAIIIBMRK`](@ref) splitting is invalid or violates `V_Lᵀ K == 0`, if fewer than two
+traces are given, if any input has non-1-based indexing, non-real/`Bool`/`Dual`/mismatched element
+type, or non-finite entries, if `.t` timestamps are invalid or inconsistent with
+`timestep(problem)`, or if the base nonlinear step fails to converge; throws `DimensionMismatch` on
+wrong vector lengths.
+"""
+function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
+        method::Union{GaussLegendreMRK, LobattoIIIAIIIBMRK},
+        state0, state1, δz1_0, δz2_0) where {T}
+    return _mrk_single_step_residual(
+        problem, method, state0, state1, δz1_0, nothing, δz2_0, nothing)
+end
+
+function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
+        method::Union{GaussLegendreMRK, LobattoIIIAIIIBMRK},
+        state0, state1, δz1_0, δz1_1, δz2_0, δz2_1) where {T}
+    return _mrk_single_step_residual(
+        problem, method, state0, state1, δz1_0, δz1_1, δz2_0, δz2_1)
+end
+
+function multisymplectic_residual(problem::MultisymplecticPDEProblem{T},
+        method::Union{GaussLegendreMRK, LobattoIIIAIIIBMRK},
+        traces::AbstractVector, δz1_0, δz2_0) where {T}
+    Base.require_one_based_indexing(traces)
+    length(traces) ≥ 2 || throw(ArgumentError(
+        "multisymplectic_residual: needs at least 2 traces, got $(length(traces))"))
+    int = GeometricIntegrator(problem, method)
+    c = cache(int)
+    N = c.N
+    nsteps = length(traces) - 1
+    ndyn, allow_z, bt, bx = _mrk_residual_meta(method, c)
+    d1_raw = _extract_mrk_state(δz1_0, "δz1_0", T, c, ndyn, allow_z)
+    d2_raw = _extract_mrk_state(δz2_0, "δz2_0", T, c, ndyn, allow_z)
+    as = [_extract_mrk_state(traces[k], "traces[$k]", T, c, ndyn, allow_z)
+          for k in eachindex(traces)]
+    zs = [_extract_mrk_z(traces[k], "traces[$k]", T, c, ndyn, allow_z)
+          for k in eachindex(traces)]
+    ts = Union{Nothing, T}[_extract_mrk_time(traces[k], "traces[$k]", T)
+                           for k in eachindex(traces)]
+    t0 = first(timespan(problem))
+    dt = timestep(problem)
+    t_ends = Vector{T}(undef, nsteps)
+    for step in 1:nsteps
+        t_ends[step] = _resolve_mrk_step_t_end(
+            T, ts[step], ts[step + 1], dt, t0 + T(step) * dt)
+    end
+    out = zeros(T, N, nsteps)
+    d1, e1_acc, z1_zero = _ms_scale_vec(T, d1_raw)
+    d2, e2_acc, z2_zero = _ms_scale_vec(T, d2_raw)
+    (z1_zero || z2_zero) && return out
+    for step in 1:nsteps
+        x_star = _mrk_solve_base_step!(int, as[step], t_ends[step], zs[step])
+        d1_next, d2_next = _mrk_step_form!(
+            view(out, :, step), problem, method, c, bt, bx, x_star,
+            d1, d2, nothing, nothing, e1_acc, e2_acc)
+        d1, de1, z1_zero = _ms_scale_vec(T, d1_next)
+        d2, de2, z2_zero = _ms_scale_vec(T, d2_next)
+        (z1_zero || z2_zero) && break
+        e1_acc += de1
+        e2_acc += de2
+    end
+    return out
+end
+
 # ---- structural diagnostic audits --------------------------------------------
 
 @inline function _audit_raw_eltype(fn::AbstractString, A::AbstractArray{E}) where {E}
@@ -2062,4 +2584,401 @@ function local_conservation_residuals(problem::MultisymplecticPDEProblem, z_fn, 
     end
 
     return (energy = dE_dt + dF_dx, momentum = dI_dt + dG_dx, symplectic = symp)
+end
+
+# ---- First-order multisymplectic run diagnostics -----------------------------
+
+function _extract_ms_diag_vector(::Type{T}, fn::AbstractString, label::AbstractString,
+        raw, ntotal::Int) where {T <: AbstractFloat}
+    raw isa AbstractVector || throw(ArgumentError(
+        "$fn: $label must be an AbstractVector, got $(typeof(raw))"))
+    Base.require_one_based_indexing(raw)
+    _audit_raw_eltype(fn, raw)
+    length(raw) == ntotal || throw(DimensionMismatch(
+        "$fn: $label has length $(length(raw)), expected $ntotal"))
+    if raw isa Vector{T}
+        @inbounds for i in 1:ntotal
+            x = raw[i]
+            x isa Dual && throw(ArgumentError("$fn: $label must not contain Dual entries"))
+            isfinite(x) || throw(ArgumentError("$fn: $label contains non-finite values"))
+        end
+        return raw
+    end
+    out = Vector{T}(undef, ntotal)
+    for i in 1:ntotal
+        x = raw[i]
+        x isa Dual && throw(ArgumentError("$fn: $label must not contain Dual entries"))
+        isfinite(x) || throw(ArgumentError("$fn: $label contains non-finite values"))
+        val = convert(T, x)
+        isfinite(val) || throw(ArgumentError("$fn: $label contains non-finite values"))
+        out[i] = val
+    end
+    return out
+end
+
+function _extract_ms_trace_z(::Type{T}, fn::AbstractString, trace, step::Int,
+        ntotal::Int) where {T <: AbstractFloat}
+    trace === nothing && throw(ArgumentError("$fn: trace at step $step is nothing"))
+    raw = if trace isa NamedTuple
+        hasfield(typeof(trace), :z) || throw(ArgumentError(
+            "$fn: trace at step $step must carry field z"))
+        getfield(trace, :z)
+    elseif trace isa AbstractVector
+        trace
+    else
+        throw(ArgumentError(
+            "$fn: trace at step $step must be an AbstractVector or NamedTuple with field z, got $(typeof(trace))"))
+    end
+    return _extract_ms_diag_vector(T, fn, "trace at step $step", raw, ntotal)
+end
+
+function _check_ms_diag_time(::Type{T}, fn::AbstractString, tval,
+        step::Int) where {T <: AbstractFloat}
+    tval isa Bool && throw(ArgumentError("$fn: time at step $step must not be Bool"))
+    tval isa Dual && throw(ArgumentError("$fn: time at step $step must not be Dual"))
+    tval isa Real || throw(ArgumentError(
+        "$fn: time at step $step must be a real number, got $(typeof(tval))"))
+    isfinite(tval) || throw(ArgumentError(
+        "$fn: time at step $step must be finite, got $tval"))
+    t = convert(T, tval)
+    isfinite(t) || throw(ArgumentError(
+        "$fn: time at step $step must be finite, got $tval"))
+    return t
+end
+
+"""
+    solution_data(problem::MultisymplecticPDEProblem{T}, result) -> (t, x, u)
+
+Extract the step times `t` (`0:steps`), spatial grid `x`, and primary field matrices `u[1:D]` of
+size `(steps + 1) × nx` in native precision `T` from a [`MultisymplecticPDEProblem`](@ref) run.
+
+A run that stopped early ends at `steps = min(ntime(result.solution), length(result.traces))`.
+Validates 1-based indexing, exact state lengths `state_dim(problem) * nx`, and finite real entries,
+throwing `DimensionMismatch` on wrong state lengths and `ArgumentError` on invalid indexing, types,
+or non-finite values.
+"""
+function solution_data(problem::MultisymplecticPDEProblem{T}, result) where {T}
+    D = problem.D
+    n = state_dim(problem)
+    D ≤ n || throw(ArgumentError(
+        "solution_data: problem.D ($D) exceeds state_dim ($n)"))
+    solution = result.solution
+    x = collect(xgrid(problem))
+    nx = length(x)
+    ntotal = n * nx
+    Base.require_one_based_indexing(result.traces)
+    steps = min(ntime(solution), length(result.traces))
+    t = Vector{T}(undef, steps + 1)
+    u = [Matrix{T}(undef, steps + 1, nx) for _ in 1:D]
+    for step in 0:steps
+        t[step + 1] = _check_ms_diag_time(T, "solution_data", solution.t[step], step)
+        state = _extract_ms_diag_vector(
+            T, "solution_data", "state at step $step", solution.z[step], ntotal)
+        row = step + 1
+        for d in 1:D
+            ud = u[d]
+            off = (d - 1) * nx
+            @inbounds for j in 1:nx
+                ud[row, j] = state[off + j]
+            end
+        end
+    end
+    return t, x, u
+end
+
+"""
+    solution_error(problem::MultisymplecticPDEProblem{T}, result; components = :field) -> Union{Vector{T}, Nothing}
+
+Maximum-norm error per stored step of a [`MultisymplecticPDEProblem`](@ref) run against
+`problem.solutions`, returning `nothing` when `problem.solutions === nothing`.
+
+When `components === :field` (default), compares only the primary field entries `1:(D * nx)` for an
+apples-to-apples comparison with [`LagrangianPDEProblem`](@ref). When `components === :all`,
+compares the full multisymplectic state `z` across `1:(state_dim(problem) * nx)`.
+
+Throws `ArgumentError` for any `components` value other than `:field` or `:all`, or for non-1-based,
+non-real/`Bool`/`Dual`, or non-finite states or times; throws `DimensionMismatch` on wrong state
+lengths.
+"""
+function solution_error(problem::MultisymplecticPDEProblem{T}, result;
+        components = :field) where {T}
+    (components === :field || components === :all) || throw(ArgumentError(
+        "solution_error: components must be :field or :all, got $(repr(components))"))
+    problem.solutions === nothing && return nothing
+    D = problem.D
+    n = state_dim(problem)
+    D ≤ n || throw(ArgumentError(
+        "solution_error: problem.D ($D) exceeds state_dim ($n)"))
+    solution = result.solution
+    nodes = collect(xgrid(problem))
+    nx = length(nodes)
+    ntotal = n * nx
+    Base.require_one_based_indexing(result.traces)
+    steps = min(ntime(solution), length(result.traces))
+    ncomp = components === :field ? D * nx : ntotal
+    errors = Vector{T}(undef, steps)
+    for step in 1:steps
+        tn = _check_ms_diag_time(T, "solution_error", solution.t[step], step)
+        state = _extract_ms_diag_vector(
+            T, "solution_error", "state at step $step", solution.z[step], ntotal)
+        closed = _extract_ms_diag_vector(
+            T, "solution_error", "exact solution at step $step",
+            problem.solutions(tn, nodes, problem.params), ntotal)
+        worst = zero(T)
+        @inbounds for i in 1:ncomp
+            worst = max(worst, abs(state[i] - closed[i]))
+        end
+        errors[step] = worst
+    end
+    return errors
+end
+
+function _ms_periodic_totals(problem::MultisymplecticPDEProblem{T}, traces,
+        fn::AbstractString, kind::Symbol) where {T}
+    is_periodic(problem) || throw(ArgumentError(
+        "$fn: only periodic MultisymplecticPDEProblem is supported, got bc = :$(problem.bc)"))
+    Base.require_one_based_indexing(traces)
+    isempty(traces) && throw(ArgumentError("$fn: traces must be non-empty"))
+    grid = xgrid(problem)
+    N = length(grid)
+    n = state_dim(problem)
+    ntotal = N * n
+    Δx = (xspan(problem)[2] - xspan(problem)[1]) / T(N)
+    two_dx = T(2) * Δx
+    totals = Vector{T}(undef, length(traces))
+    zj = Vector{T}(undef, n)
+    zxj = Vector{T}(undef, n)
+    for m in eachindex(traces)
+        z = _extract_ms_trace_z(T, fn, traces[m], m, ntotal)
+        acc = zero(T)
+        for j in 1:N
+            jp = j == N ? 1 : j + 1
+            jm = j == 1 ? N : j - 1
+            zx_finite = true
+            @inbounds for k in 1:n
+                off = (k - 1) * N
+                zj[k] = z[off + j]
+                zxk = _scaled_diff(z[off + jp], z[off + jm], two_dx)
+                zxj[k] = zxk
+                isfinite(zxk) || (zx_finite = false)
+            end
+            if zx_finite
+                dens = kind === :energy ?
+                       multisymplectic_energy_density(problem, zj, zxj;
+                    params = _ms_point_parameters(problem.params, grid[j])) :
+                       multisymplectic_momentum_density(problem, zj, zxj)
+                acc += Δx * convert(T, dens)
+            else
+                @inbounds for k in 1:n
+                    off = (k - 1) * N
+                    zxj[k] = z[off + jp] / T(2) - z[off + jm] / T(2)
+                end
+                term = if kind === :energy
+                    p_j = _ms_point_parameters(problem.params, grid[j])
+                    Δx * convert(T, problem.hamiltonian(zj, p_j)) -
+                    _ms_half_bilinear_form(T, problem.L, zj, zxj)
+                else
+                    _ms_half_bilinear_form(T, problem.K, zj, zxj)
+                end
+                acc += term
+            end
+        end
+        totals[m] = acc
+    end
+    return totals
+end
+
+function _ms_relative_drift(totals::Vector{T}, floor::T) where {T <: AbstractFloat}
+    t1 = totals[1]
+    isfinite(t1) || return fill(T(NaN), length(totals))
+    denom = max(abs(t1), floor)
+    out = Vector{T}(undef, length(totals))
+    out[1] = zero(T)
+    for m in 2:length(totals)
+        diff = totals[m] - t1
+        out[m] = isfinite(diff) ? abs(diff) / denom :
+                 abs(totals[m] / denom - t1 / denom)
+    end
+    return out
+end
+
+"""
+    energy_error(problem::MultisymplecticPDEProblem{T}, method::SpaceTimeMethod, traces) -> Vector{T}
+
+Relative global energy drift `|H_n - H_1| / max(|H_1|, eps(T))` (`first == zero(T)` when `H_1` is
+finite, or `T(NaN)` throughout when `H_1` overflows to non-finite) of a periodic
+[`MultisymplecticPDEProblem`](@ref) run, where `H_n` integrates
+[`multisymplectic_energy_density`](@ref) over `xgrid(problem)` using central periodic finite
+differences for `z_x` and uniform cell width `Δx`.
+
+Throws `ArgumentError` on non-periodic problems, empty or non-1-based `traces`, missing/malformed
+traces, or `Bool`/`Dual`/non-real/non-finite entries; throws `DimensionMismatch` on wrong trace
+lengths.
+"""
+function energy_error(problem::MultisymplecticPDEProblem{T}, ::SpaceTimeMethod,
+        traces) where {T}
+    energies = _ms_periodic_totals(problem, traces, "energy_error", :energy)
+    return _ms_relative_drift(energies, eps(T))
+end
+
+"""
+    momentum_error(problem::MultisymplecticPDEProblem{T}, method::SpaceTimeMethod, traces) -> Vector{T}
+
+Global momentum drift `|P_n - P_1| / max(|P_1|, one(T))` (`first == zero(T)` when `P_1` is finite,
+or `T(NaN)` throughout when `P_1` overflows to non-finite) of a periodic
+[`MultisymplecticPDEProblem`](@ref) run, where `P_n` integrates
+[`multisymplectic_momentum_density`](@ref) over `xgrid(problem)` using central periodic finite
+differences for `z_x` and uniform cell width `Δx`.
+
+Using `max(|P_1|, one(T))` as the scale denominator keeps standing waves (whose initial momentum
+`P_1` vanishes to round-off) from amplifying round-off noise into an `O(1)` ratio while still
+reporting relative drift whenever `|P_1| ≥ 1`.
+
+Throws `ArgumentError` on non-periodic problems, empty or non-1-based `traces`, missing/malformed
+traces, or `Bool`/`Dual`/non-real/non-finite entries; throws `DimensionMismatch` on wrong trace
+lengths.
+"""
+function momentum_error(problem::MultisymplecticPDEProblem{T}, ::SpaceTimeMethod,
+        traces) where {T}
+    momenta = _ms_periodic_totals(problem, traces, "momentum_error", :momentum)
+    return _ms_relative_drift(momenta, one(T))
+end
+
+function _has_ms_hamiltonian_rotation_symmetry(problem::MultisymplecticPDEProblem{T},
+        z_probe::Vector{T}, z_rots::Tuple{Vector{T}, Vector{T}}, params) where {T}
+    s0 = convert(T, problem.hamiltonian(z_probe, params))
+    isfinite(s0) || return false
+    scale_s = max(one(T), abs(s0))
+    for z_rot in z_rots
+        s1 = convert(T, problem.hamiltonian(z_rot, params))
+        isfinite(s1) || return false
+        diff_s = s1 - s0
+        rel_s = isfinite(diff_s) ? abs(diff_s) / scale_s :
+                abs(s1 / scale_s - s0 / scale_s)
+        rel_s ≤ 64 * eps(T) || return false
+    end
+    return true
+end
+
+function _has_ms_rotation_symmetry(problem::MultisymplecticPDEProblem{T}) where {T}
+    (problem.D == 2 && state_dim(problem) == 6) || return false
+    K = problem.K
+    tol_K = 64 * eps(T)
+    for j in 1:6, i in 1:6
+
+        expected = if (i == 1 && j == 3) || (i == 2 && j == 4)
+            -one(T)
+        elseif (i == 3 && j == 1) || (i == 4 && j == 2)
+            one(T)
+        else
+            zero(T)
+        end
+        abs(K[i, j] - expected) ≤ tol_K || return false
+    end
+    L = problem.L
+    max_L = maximum(abs, L)
+    isfinite(max_L) || return false
+    z_probe = T[T(7) / 10, T(3) / 10, T(1) / 2, T(-9) / 10, T(-2) / 5, T(3) / 5]
+    angles = (T(π) / 4, one(T))
+    z_rots = map(angles) do θ
+        c = cos(θ)
+        s = sin(θ)
+        R = zeros(T, 6, 6)
+        for blk in (0, 2, 4)
+            R[blk + 1, blk + 1] = c
+            R[blk + 1, blk + 2] = -s
+            R[blk + 2, blk + 1] = s
+            R[blk + 2, blk + 2] = c
+        end
+        if max_L > zero(T)
+            eL = -exponent(max_L)
+            Ls = _ms_ldexp.(L, eL)
+            Ls_rot = transpose(R) * Ls * R
+            tol_Ls = 64 * eps(T) * _ms_ldexp(max_L, eL)
+            for idx in eachindex(Ls)
+                abs(Ls_rot[idx] - Ls[idx]) ≤ tol_Ls || return nothing
+            end
+        end
+        return R * z_probe
+    end
+    (z_rots[1] === nothing || z_rots[2] === nothing) && return false
+    rots = (z_rots[1]::Vector{T}, z_rots[2]::Vector{T})
+    params = problem.params
+    if params isa NamedTuple && hasfield(typeof(params), :x)
+        for xj in xgrid(problem)
+            _has_ms_hamiltonian_rotation_symmetry(
+                problem, z_probe, rots, _ms_point_parameters(params, xj)) || return false
+        end
+        xsp = xspan(problem)
+        x_int = xsp[1] + (xsp[2] - xsp[1]) * (T(37) / 100)
+        return _has_ms_hamiltonian_rotation_symmetry(
+            problem, z_probe, rots, _ms_point_parameters(params, x_int))
+    end
+    return _has_ms_hamiltonian_rotation_symmetry(problem, z_probe, rots, params)
+end
+
+@inline function _ms_split_prod(a::T, b::T) where {T <: AbstractFloat}
+    (iszero(a) || iszero(b)) && return (zero(T), 0, false)
+    ma, ea = frexp(a)
+    mb, eb = frexp(b)
+    mp, ep = frexp(ma * mb)
+    return (mp, ea + eb + ep, true)
+end
+
+function _ms_noether_charge_step(z::Vector{T}, N::Int, Δx::T) where {T <: AbstractFloat}
+    (N == 0 || iszero(Δx)) && return zero(T)
+    e_max = typemin(Int)
+    has_nz = false
+    @inbounds for j in 1:N
+        a = _ms_split_prod(z[j], z[3 * N + j])
+        b = _ms_split_prod(z[N + j], z[2 * N + j])
+        _, ej, nz = _split_diff(a..., b...)
+        if nz && (!has_nz || ej > e_max)
+            e_max = ej
+            has_nz = true
+        end
+    end
+    has_nz || return zero(T)
+    acc = zero(T)
+    @inbounds for j in 1:N
+        a = _ms_split_prod(z[j], z[3 * N + j])
+        b = _ms_split_prod(z[N + j], z[2 * N + j])
+        mj, ej, nz = _split_diff(a..., b...)
+        nz && (acc += ldexp(mj, ej - e_max))
+    end
+    iszero(acc) && return zero(T)
+    ma, ea = frexp(acc)
+    mdx, edx = frexp(Δx)
+    mp, ep = frexp(mdx * ma)
+    return ldexp(mp, e_max + ea + edx + ep)
+end
+
+"""
+    noether_charge(problem::MultisymplecticPDEProblem{T}, method::SpaceTimeMethod, traces) -> Union{Vector{T}, Nothing}
+
+The `SO(2)` rotation Noether charge `J_n = ∑_j Δx (u₁(x_j) p₂(x_j) - u₂(x_j) p₁(x_j))` in native
+precision `T` for a periodic two-component [`MultisymplecticPDEProblem`](@ref) with `D == 2`,
+`state_dim(problem) == 6`, canonical `u`-`p` symplectic pairing in `K`, and `SO(2)`-invariant `L`
+and `S(z)` (matching [`PeriodicVectorWave`](@ref)). Returns `nothing` when the problem lacks this
+structure.
+
+Throws `ArgumentError` when a symmetric problem is non-periodic or when `traces` has non-1-based
+indexing, missing/malformed entries, or `Bool`/`Dual`/non-real/non-finite values; throws
+`DimensionMismatch` on wrong trace lengths.
+"""
+function noether_charge(problem::MultisymplecticPDEProblem{T}, ::SpaceTimeMethod,
+        traces) where {T}
+    _has_ms_rotation_symmetry(problem) || return nothing
+    is_periodic(problem) || throw(ArgumentError(
+        "noether_charge: only periodic MultisymplecticPDEProblem is supported, got bc = :$(problem.bc)"))
+    Base.require_one_based_indexing(traces)
+    N = length(xgrid(problem))
+    ntotal = 6 * N
+    Δx = (xspan(problem)[2] - xspan(problem)[1]) / T(N)
+    charges = Vector{T}(undef, length(traces))
+    for m in eachindex(traces)
+        z = _extract_ms_trace_z(T, "noether_charge", traces[m], m, ntotal)
+        charges[m] = _ms_noether_charge_step(z, N, Δx)
+    end
+    return charges
 end

@@ -28,13 +28,15 @@ end
 
 """
     integrate(problem::LagrangianPDEProblem, method::SpaceTimeMethod; on_failure = :warn, kwargs...)
+    integrate(problem::MultisymplecticPDEProblem, method::SpaceTimeMethod; on_failure = :warn, kwargs...)
     integrate(integrator::GeometricIntegrator; on_failure = :warn)
 
 Integrate `problem` with `method` and return the named tuple `(; solution, traces, stats)`.
 
 `solution` is the `GeometricSolution` on the output grid, and `traces` holds one entry per stored
-step: the top trace `(u, v, w)` of that step at the nodes of the space quadrature, as the method's
-[`top_trace`](@ref) gives it, or `nothing` where the method keeps none. The trace is needed at the
+step: the top trace `(u, v, w)` of that step at the nodes of the space quadrature (or `(; z)` on a
+[`MultisymplecticPDEProblem`](@ref)), as the method's [`top_trace`](@ref) gives it, or `nothing`
+where the method keeps none. The trace is needed at the
 quadrature nodes rather than the interior ones because the energy diagnostics integrate it there, at
 the accuracy of the Gauss rule.
 
@@ -135,15 +137,17 @@ function integrate(problem::LagrangianPDEProblem, method::SpaceTimeMethod;
     return integrate(GeometricIntegrator(problem, method; kwargs...); on_failure)
 end
 
+function integrate(problem::MultisymplecticPDEProblem, method::SpaceTimeMethod;
+        on_failure = :warn, kwargs...)
+    return integrate(GeometricIntegrator(problem, method; kwargs...); on_failure)
+end
+
 function integrate(::LagrangianPDEProblem, ansatz::SpaceTimeAnsatz; kwargs...)
     throw(ArgumentError("$(nameof(typeof(ansatz))) is an ansatz, not a method; " *
                         "integrate with SpaceTimeGalerkin(ansatz)"))
 end
 
-function integrate(
-        integrator::GeometricIntegrator{
-            <:SpaceTimeMethod, <:LagrangianPDEProblem};
-        on_failure = :warn)
+function _integrate_spacetime(integrator::GeometricIntegrator, on_failure)
     check_on_failure(on_failure)
     c = cache(integrator)
     reset!(c)
@@ -155,6 +159,20 @@ function integrate(
     record = solve_stats(c)
     stats = record === nothing ? nothing : map(entries -> entries[1:length(traces)], record)
     return (; solution, traces, stats)
+end
+
+function integrate(
+        integrator::GeometricIntegrator{
+            <:SpaceTimeMethod, <:LagrangianPDEProblem};
+        on_failure = :warn)
+    return _integrate_spacetime(integrator, on_failure)
+end
+
+function integrate(
+        integrator::GeometricIntegrator{
+            <:SpaceTimeMethod, <:MultisymplecticPDEProblem};
+        on_failure = :warn)
+    return _integrate_spacetime(integrator, on_failure)
 end
 
 """

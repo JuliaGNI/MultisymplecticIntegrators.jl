@@ -4,9 +4,11 @@
 # with those of SymbolicNeuralNetworks, and the tangent bubble method of the same chain — each
 # built at `T ∈ (Float64, Float32)` and `D ∈ (1, 2)`, unforced and forced; `quality_comoving_entry`
 # for `CoMovingSplineAnsatz` with `CoefficientRestriction` on `SineGordon.problem`; and
-# `QUALITY_SPECIALIZED_CASES` for five specialized integrator families (`LowVariationalCoupling`
-# 1D/2D/3D, `FibredSchurCoupling`, `VlasovMaxwellSplitting`, `VariationalFTTAnsatz`, and
-# `RationalChebyshevKvHAnsatz`) at `T ∈ (Float64, Float32)`. The unforced problem is `Wave.problem`
+# `QUALITY_SPECIALIZED_CASES` for specialized integrator families (`LowVariationalCoupling`
+# 1D/2D/3D, `FibredSchurCoupling`, `VlasovMaxwellSplitting`, `VariationalFTTAnsatz`,
+# `RationalChebyshevKvHAnsatz`, first-order `BoxScheme` / `EulerBoxScheme`, and
+# arbitrary-order `GaussLegendreMRK` / `LobattoIIIAIIIBMRK` on `MultisymplecticPDEProblem`) at
+# `T ∈ (Float64, Float32)`. The unforced problem is `Wave.problem`
 # for `D = 1` and `VectorWave.problem` for `D = 2`; the forced one is the manufactured problem of
 # `manufactured.jl`, whose forcing returns a real number at `D = 1` and one value per component at
 # `D = 2`, the two forms a forcing may take. Every method is built at a small size, because the
@@ -17,8 +19,8 @@ using MultisymplecticIntegrators
 using MultisymplecticIntegrators: vftt_lagrangian, vftt_mass_matrix, vftt_model,
                                   vftt_step!, vftt_stepper
 using SimpleSplines: Dirichlet, Free
-using GeometricIntegratorsBase: GeometricIntegrator, cache, current, nlsolution,
-                                solutionstep
+using GeometricIntegratorsBase: GeometricIntegrator, cache, current, history,
+                                integrate_step!, nlsolution, residual!, solutionstep
 using GeometricBase: parameters, timestep
 using GeometricEquations: problem as gproblem
 using GeometricSolutions: GeometricSolution
@@ -211,6 +213,49 @@ function _quality_kvh_calls(T)
         ("integrate", integrate, (problem, ansatz)))
 end
 
+function _quality_ms_forced_problem(::Type{T}) where {T <: AbstractFloat}
+    base = Wave.multisymplectic_problem(; T = T, bc = :periodic,
+        timespan = (zero(T), T(0.2)), timestep = T(0.1), xspan = (zero(T), one(T)),
+        xstep = one(T) / 8)
+    forcing_fn = (t, x, p) -> (sin(2 * T(π) * x) * cos(t), zero(T), zero(T))
+    return MultisymplecticPDEProblem(base.K, base.L, hamiltonian(base);
+        D = base.D, bc = :periodic, ics_function = base.ics_function,
+        timespan = base.timespan, timestep = base.timestep,
+        xspan = base.xspan, xstep = base.xstep,
+        params = parameters(base), forcing = forcing_fn)
+end
+
+function _quality_ms_method_calls(method, ::Type{T}) where {T <: AbstractFloat}
+    prob_u = Wave.multisymplectic_problem(; T = T, bc = :periodic,
+        timespan = (zero(T), T(0.2)), timestep = T(0.1), xspan = (zero(T), one(T)),
+        xstep = one(T) / 8)
+    int_u = GeometricIntegrator(prob_u, method)
+    x_u = copy(nlsolution(cache(int_u)))
+    b_u = similar(x_u)
+    ss_u = solutionstep(int_u, GeometricSolution(prob_u)[0])
+
+    prob_f = _quality_ms_forced_problem(T)
+    int_f = GeometricIntegrator(prob_f, method)
+    x_f = copy(nlsolution(cache(int_f)))
+    b_f = similar(x_f)
+    ss_f = solutionstep(int_f, GeometricSolution(prob_f)[0])
+
+    return (
+        ("residual! (unforced)", residual!,
+            (b_u, x_u, nothing, parameters(gproblem(int_u)), int_u)),
+        ("integrate_step! (unforced)", integrate_step!,
+            (current(ss_u), history(ss_u), parameters(gproblem(int_u)), int_u)),
+        ("residual! (forced)", residual!,
+            (b_f, x_f, current(ss_f), parameters(gproblem(int_f)), int_f)),
+        ("integrate_step! (forced)", integrate_step!,
+            (current(ss_f), history(ss_f), parameters(gproblem(int_f)), int_f)))
+end
+
+_quality_ms_box_calls(T) = _quality_ms_method_calls(BoxScheme(), T)
+_quality_euler_box_calls(T) = _quality_ms_method_calls(EulerBoxScheme(), T)
+_quality_gauss_mrk_calls(T) = _quality_ms_method_calls(GaussLegendreMRK(), T)
+_quality_lobatto_mrk_calls(T) = _quality_ms_method_calls(LobattoIIIAIIIBMRK(), T)
+
 # Specialized integrator families by name, each mapping `T` to a tuple of `(label, f, args)` calls.
 const QUALITY_SPECIALIZED_CASES = [
     "Low variational coupling 1D" => _quality_low1d_calls,
@@ -219,5 +264,9 @@ const QUALITY_SPECIALIZED_CASES = [
     "Fibred Schur coupling" => _quality_fibred_calls,
     "Vlasov-Maxwell splitting" => _quality_vlasov_maxwell_calls,
     "Variational FTT ansatz" => _quality_vftt_calls,
-    "Rational-Chebyshev KvH ansatz" => _quality_kvh_calls
+    "Rational-Chebyshev KvH ansatz" => _quality_kvh_calls,
+    "Multisymplectic box scheme" => _quality_ms_box_calls,
+    "Euler box scheme" => _quality_euler_box_calls,
+    "Gauss-Legendre MRK" => _quality_gauss_mrk_calls,
+    "Lobatto IIIA-IIIB MRK" => _quality_lobatto_mrk_calls
 ]

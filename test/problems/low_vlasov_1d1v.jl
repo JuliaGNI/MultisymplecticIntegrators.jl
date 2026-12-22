@@ -1,3 +1,4 @@
+using ForwardDiff: derivative
 using GeometricBase: datatype, parameters, timespan, timestep
 using JET
 using LinearAlgebra: Diagonal, Symmetric, bunchkaufman, mul!, norm
@@ -10,7 +11,10 @@ using Test
 const M = MultisymplecticIntegrators
 
 include("../helpers/nonlinear_vp_reference.jl")
+include("../helpers/low_reference_cases.jl")
 include("../helpers/low_landau_reference.jl")
+include("../helpers/low_two_stream_reference.jl")
+include("../helpers/low_bump_on_tail_reference.jl")
 
 @testset "Low Vlasov 1D1V (nonlinear flow-map variational slab)" begin
     @testset "Constructors, accessors, and validation guards" begin
@@ -263,7 +267,8 @@ include("../helpers/low_landau_reference.jl")
         res = integrate(prob, SpaceTimeGalerkin(ans))
 
         # The converged Fourier reference at the test's times, from
-        # `scripts/low_landau_reference.jl reference`; its own error is below 5e-5.
+        # `scripts/low_vlasov_references.jl reference landau`; the differences of its
+        # refinements in dt, Nv and Nx are in the header of its file.
         ref = LOW_LANDAU_REFERENCE.electric_energy
         @test LOW_LANDAU_REFERENCE.timestep == timestep(prob)
         @test length(ref) == length(res.times)
@@ -285,8 +290,8 @@ include("../helpers/low_landau_reference.jl")
         @test res.max_iterations <= 10
         @test all(>=(0.0), res.weights)
         @test isapprox(sum(res.weights), xspan(prob)[2]; rtol = 8 * eps(Float64))
-        # The bounds come from `scripts/low_landau_reference.jl errors`. The trace error is
-        # 1.08e-3 to 1.13e-3 on every grid of ≥ 480 velocity particles at h = 0.1: it is
+        # The bounds come from `scripts/low_vlasov_references.jl errors landau`. The trace error
+        # is 1.08e-3 to 1.13e-3 on every grid of ≥ 480 velocity particles at h = 0.1: it is
         # temporal error, and the bound is about twice that. At h = 0.1 the rebound peak lies
         # 1.79 % below the reference on 768 × 1280 particles. This is the temporal error of
         # the midpoint: −1.63 %, −0.29 % and +0.04 % at h = 0.1, 0.05 and 0.025 on 128 × 640
@@ -334,6 +339,113 @@ include("../helpers/low_landau_reference.jl")
         # Zero momentum by the (x, v) ↦ (-x, -v) symmetry of the preset, not by the scheme.
         @test dP < 1e-12
         @test max_gauss < 1e-13
+    end
+
+    @testset "Reference cases: one density with the preset, $name" for (name, preset) in (
+        (:landau, NonlinearVlasovPoisson.landau_damping()),
+        (:two_stream, NonlinearVlasovPoisson.two_stream()))
+        # The largest value is 0.60 for `landau` and 0.31 for `two_stream`, so 1e-14 is 90 and
+        # 180 ulp of it.
+        case = LOW_REFERENCE_CASES[name]
+        @test xspan(preset) == (0.0, 2π / case.k)
+        @test vspan(preset) == (-case.vmax, case.vmax)
+        for i in 0:7, j in 0:15
+
+            x, v = i * π / 2, -6 + j * 0.75
+            @test isapprox(case.f0(x, v, case.amplitude),
+                preset.initial_distribution(x, v, parameters(preset)); atol = 1e-14, rtol = 0)
+        end
+    end
+
+    @testset "Reference cases: linear growth rate, $name" for name in (
+        :two_stream, :bump_on_tail)
+        case = LOW_REFERENCE_CASES[name]
+        # The dielectric function 1 - k⁻² ∫ F′(v)/(v - ω/k) dv. The trapezoidal rule converges
+        # exponentially for Im ω > 0.
+        F(v) = case.f0(0.0, v, 0.0)
+        vs = range(-14.0, 14.0; length = 4001)
+        integral(ω) = sum(derivative(F, v) / (v - ω / case.k) for v in vs) * step(vs)
+        dielectric(ω) = 1 - integral(ω) / case.k^2
+        @test abs(dielectric(case.omega)) < 1e-8
+        # The control: a root whose growth rate is 1 % larger is no root.
+        @test abs(dielectric(real(case.omega) + 1.01im * imag(case.omega))) > 1e-3
+
+        # At this amplitude the run is linear up to t = 35, so ½ log E grows with Im ω once the
+        # damped modes are gone.
+        run = reference_nonlinear_vp((x, v) -> case.f0(x, v, 1e-5), 2π / case.k,
+            case.vmax, 35.0, 0.1; Nx = 16, Nv = 128)
+        idx = findall(t -> 24.95 < t < 35.05, run.ts)
+        fit = [ones(length(idx)) run.ts[idx]] \ (log.(run.E_pot[idx]) ./ 2)
+        @test isapprox(fit[2], imag(case.omega); rtol = 1e-2)
+    end
+
+    @testset "Stored reference traces: $name" for (name, stored) in (
+        (:landau, LOW_LANDAU_REFERENCE), (:two_stream, LOW_TWO_STREAM_REFERENCE),
+        (:bump_on_tail, LOW_BUMP_ON_TAIL_REFERENCE))
+        case = LOW_REFERENCE_CASES[name]
+        @test stored.timestep == 0.1
+        @test stored.grid == case.grid
+        @test length(stored.electric_energy) == round(Int, case.tend / 0.1) + 1
+        @test keys(stored.refinement) == (:dt, :Nv, :Nx)
+        for d in stored.refinement
+            @test keys(d) == (:coarse, :fine)
+            @test all(p -> keys(p) == (:trace, :deviation, :peak), d)
+            @test d.fine.trace <= d.coarse.trace
+            @test d.fine.trace < 1e-2
+            @test d.fine.deviation < 1e-2
+            @test abs(d.fine.peak) < 1e-2
+        end
+
+        # The field energy of the density 1 + α cos(k x) on one period; the cut of the velocity
+        # interval at 6 removes 1.5e-7 of it for the two streams.
+        @test isapprox(stored.electric_energy[1],
+            π * case.amplitude^2 / (2 * case.k^3); rtol = 1e-6)
+
+        # The header states the parameters of the case, so a changed case needs a new trace.
+        file = joinpath(@__DIR__, "..", "helpers", "low_$(name)_reference.jl")
+        lines = readlines(file)
+        @test any(
+            endswith("amplitude $(case.amplitude), k = $(case.k) and vmax = $(case.vmax)"),
+            lines)
+        @test any(contains("peak on t ∈ [$(join(case.window, ", "))]."), lines)
+
+        # The header prints the same table, with one digit after the point.
+        header = filter(contains(r"^# +(dt|Nv|Nx) "), lines)
+        @test length(header) == 3
+        for (line, (direction, d)) in zip(header, pairs(stored.refinement))
+            words = split(line)
+            @test words[2] == string(direction)
+            printed = parse.(Float64, words[3:end])
+            entries = [values(d.coarse)...; values(d.fine)...]
+            @test length(printed) == length(entries)
+            @test all(isapprox.(printed, entries; rtol = 0.06))
+        end
+    end
+
+    @testset "Low slab against the stored trace: $name" for (name, stored, band) in (
+        (:two_stream, LOW_TWO_STREAM_REFERENCE, (-6.0e-4, 0.0)),
+        (:bump_on_tail, LOW_BUMP_ON_TAIL_REFERENCE, (-6.5e-4, 0.0)))
+        case = LOW_REFERENCE_CASES[name]
+        ref = stored.electric_energy
+        xs, vs = (0.0, 2π / case.k), (-case.vmax, case.vmax)
+        prob = LowVlasovProblem(;
+            initial_distribution = (x, v, ::Any) -> case.f0(x, v, case.amplitude),
+            timespan = (0.0, case.tend), timestep = stored.timestep, xspan = xs, vspan = vs)
+        ans = LowFlowMapAnsatz(; degree = 3, ncells = 24, xspan = xs, vspan = vs,
+            nparticles = (64, 640))
+        res = integrate(prob, SpaceTimeGalerkin(ans))
+        @test res.converged
+        @test length(res.electric_energy) == length(ref)
+        # The trace error is 9.6e-3 for `two_stream` and 5.6e-3 for `bump_on_tail`.
+        @test norm(res.electric_energy .- ref) / norm(ref) < 2e-2
+        # The peak lies 2.5e-4 and 4.0e-4 below the reference. Explicit position Verlet, the
+        # midpoint without its h²/4 term, has its peak 1.09e-3 and 9.1e-4 below it, outside the
+        # band, while its trace error is smaller than that of the midpoint. So the band of the
+        # peak, and not the bound on the trace, tells the two schemes apart.
+        idx = findall(t -> case.window[1] <= t <= case.window[2], res.times)
+        peak_err = (maximum(res.electric_energy[idx]) - maximum(ref[idx])) /
+                   maximum(ref[idx])
+        @test band[1] < peak_err < band[2]
     end
 
     @testset "4-level temporal order-2 convergence" begin
