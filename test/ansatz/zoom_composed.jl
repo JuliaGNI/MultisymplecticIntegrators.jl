@@ -10,6 +10,7 @@ using MultisymplecticIntegrators: zoom_lagrangian, zoom_mass_matrix, zoom_step, 
 using SimpleSplines: Dirichlet, Periodic
 using Test
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 
 # The warp of one axis, written from its definition: `x(ξ) = a + L (g(ξ) - g(a)) / (g(b) - g(a))`,
@@ -1063,11 +1064,6 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
     end
 
     @testset "_zoom_energies scratch guards and warm allocations" begin
-        zoom_alloc_bytes(model, q, q̇, scratch) = (
-            MultisymplecticIntegrators._vftt_lagrangian(model, q, q̇, scratch);
-            @allocated MultisymplecticIntegrators._vftt_lagrangian(model, q, q̇, scratch)
-        )
-
         @testset "scratch guards, d = $d, T = $T" for d in (1, 2), T in (Float64, Float32)
 
             problem = d == 1 ? problem_1d(T; steps = 1) : problem_2d(T; steps = 1)
@@ -1137,7 +1133,8 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
                     L, E = MultisymplecticIntegrators._vftt_lagrangian(
                         model, q, q̇, scratch)
                     @test typeof(L) === T && typeof(E) === T
-                    zoom_alloc_bytes(model, q, q̇, scratch)
+                    min_allocated(
+                        MultisymplecticIntegrators._vftt_lagrangian, model, q, q̇, scratch)
                 end
                 @test abs(b_large - b_small) <= 64
                 @test b_large <= 64

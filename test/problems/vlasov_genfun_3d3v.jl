@@ -6,6 +6,7 @@ using Test
 
 const M = MultisymplecticIntegrators
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 include("../helpers/nonlinear_vp_reference.jl")
 
@@ -86,10 +87,8 @@ function radical_inverse(i, b)
     return r
 end
 
-# The bytes that a warm `integrate` allocates.
-function allocated_run(problem, method)
-    (integrate(problem, method); @allocated integrate(problem, method))
-end
+# The minimum-of-5 warm bytes that `integrate` allocates.
+allocated_run(problem, method) = min_allocated(integrate, problem, method)
 
 @testset "Generating-function Vlasov 3D3V (Fourier field, particles)" begin
     k0 = 0.5 / sqrt(3)

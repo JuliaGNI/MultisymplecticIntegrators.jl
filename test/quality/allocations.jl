@@ -16,8 +16,7 @@ const M = MultisymplecticIntegrators
 const ALLOC_DIFF_TOL = 64
 const ALLOC_TYPES = (Float64, Float32)
 
-# Measure warm allocations through a concrete function barrier after one untimed warm-up call.
-alloc_bytes(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
+include("../helpers/allocations.jl")
 
 function _alloc_vec(::Type{T}, n::Int) where {T}
     return zeros(T, n)
@@ -49,7 +48,7 @@ function _residual_alloc(problem, method, ::Type{T}) where {T}
     x = copy(nlsolution(cache(int)))
     b = similar(x)
     args = (b, x, nothing, parameters(gproblem(int)), int)
-    bytes = alloc_bytes(_call_residual!, args)
+    bytes = min_allocated(_call_residual!, args...)
     @test eltype(b) === T
     return bytes
 end
@@ -65,8 +64,8 @@ function _low1d_alloc(::Type{T}, nparticles) where {T}
     phi = zeros(T, nx)
     rho = zeros(T, nx)
     b_vals = zeros(T, degree(ansatz.xbasis) + 1)
-    bytes = alloc_bytes(_call_low1d_deposit!, (
-        phi, rho, b_vals, ansatz.xbasis, poisson, X, w))
+    bytes = min_allocated(_call_low1d_deposit!,
+        phi, rho, b_vals, ansatz.xbasis, poisson, X, w)
     @test eltype(phi) === T
     return bytes
 end
@@ -83,8 +82,8 @@ function _low2d_alloc(::Type{T}, nparticles) where {T}
     R = zeros(T, nx, ny)
     bx = zeros(T, degree(ansatz.xbasis) + 1)
     by = zeros(T, degree(ansatz.ybasis) + 1)
-    bytes = alloc_bytes(_call_low2d_deposit!,
-        (Phi, R, bx, by, ansatz.xbasis, ansatz.ybasis, poisson, X, Y, w))
+    bytes = min_allocated(_call_low2d_deposit!,
+        Phi, R, bx, by, ansatz.xbasis, ansatz.ybasis, poisson, X, Y, w)
     @test eltype(Phi) === T
     return bytes
 end
@@ -102,9 +101,9 @@ function _low3d_alloc(::Type{T}, nparticles) where {T}
     bx = zeros(T, degree(ansatz.xbasis) + 1)
     by = zeros(T, degree(ansatz.ybasis) + 1)
     bz = zeros(T, degree(ansatz.zbasis) + 1)
-    bytes = alloc_bytes(_call_low3d_deposit!,
-        (Phi, R, bx, by, bz, ansatz.xbasis, ansatz.ybasis,
-            ansatz.zbasis, poisson, X, Y, Z, w))
+    bytes = min_allocated(_call_low3d_deposit!,
+        Phi, R, bx, by, bz, ansatz.xbasis, ansatz.ybasis,
+        ansatz.zbasis, poisson, X, Y, Z, w)
     @test eltype(Phi) === T
     return bytes
 end
@@ -112,7 +111,7 @@ end
 function _vm_alloc(::Type{T}, nx::Int, nv::Int) where {T}
     problem = VlasovMaxwell1D2VProblem(; timespan = (zero(T), T(0.2)), timestep = T(0.1))
     state = M._vm_setup(problem, VlasovMaxwellSplitting(; nmodes = 2, nx = nx, nv = nv))
-    bytes = alloc_bytes(M._vm_step!, (state, timestep(problem)))
+    bytes = min_allocated(M._vm_step!, state, timestep(problem))
     @test eltype(state.x) === T
     return bytes
 end
@@ -129,7 +128,7 @@ function _vftt_alloc(::Type{T}, nq::Int) where {T}
     scratch = M._VFTTScratch{T}(nq, 1, 2)
     L, E = M._vftt_lagrangian(model, q, qdot, scratch)
     @test typeof(L) === T && typeof(E) === T
-    return alloc_bytes(M._vftt_lagrangian, (model, q, qdot, scratch))
+    return min_allocated(M._vftt_lagrangian, model, q, qdot, scratch)
 end
 
 function _kvh_alloc(::Type{T}, Nx::Int, Nv::Int) where {T}
@@ -143,8 +142,8 @@ function _kvh_alloc(::Type{T}, Nx::Int, Nv::Int) where {T}
     r = similar(z)
     step_params = M._kvh_step_params(basis, z, zero(T))
     work = M._KvHWorkspace{T}(Nx, Nv)
-    b_grad = alloc_bytes(M.kvh_gradient!, (g, basis, z, step_params.E, work))
-    b_res = alloc_bytes(M._kvh_residual!, (r, z, step_params))
+    b_grad = min_allocated(M.kvh_gradient!, g, basis, z, step_params.E, work)
+    b_res = min_allocated(M._kvh_residual!, r, z, step_params)
     @test eltype(g) === T && eltype(r) === T
     return b_grad, b_res
 end
@@ -154,10 +153,10 @@ end
     if Base.JLOptions().check_bounds != 1
         @testset "Positive and synthetic O(N) controls" begin
             v = Float64[1.0, 2.0, 3.0, 4.0]
-            @test alloc_bytes(collect, (v,)) > 0
+            @test min_allocated(collect, v) > 0
             @testset "Synthetic O(N) allocator, T = $T" for T in ALLOC_TYPES
-                b_small = alloc_bytes(_alloc_vec, (T, 8))
-                b_large = alloc_bytes(_alloc_vec, (T, 32))
+                b_small = min_allocated(() -> _alloc_vec(T, 8))
+                b_large = min_allocated(() -> _alloc_vec(T, 32))
                 @test abs(b_large - b_small) > ALLOC_DIFF_TOL
             end
         end

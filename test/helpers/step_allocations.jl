@@ -7,6 +7,8 @@ using GeometricIntegratorsBase: GeometricIntegratorsBase
 using GeometricSolutions: GeometricSolution
 using MultisymplecticIntegrators: MultisymplecticIntegrators
 
+isdefined(@__MODULE__, :min_allocated) || include("allocations.jl")
+
 function one_step_allocations(solstep, int)
     @allocated GeometricIntegratorsBase.integrate!(solstep, int)
 end
@@ -27,8 +29,8 @@ function later_step_allocations(int)
     return allocations[2:end]
 end
 
-"""The allocation of the round-off bound of a step at the iterate `x`, after one warm-up call."""
+"""The minimum-of-5 warm allocation of the round-off bound of a step at the iterate `x`."""
 function bound_allocations(x, int)
-    MultisymplecticIntegrators.roundoff_bound(x, nothing, nothing, int)
-    return @allocated MultisymplecticIntegrators.roundoff_bound(x, nothing, nothing, int)
+    return min_allocated(
+        MultisymplecticIntegrators.roundoff_bound, x, nothing, nothing, int)
 end

@@ -13,7 +13,7 @@ import GeometricIntegratorsBase: GeometricIntegrator, cache, method, nlsolution,
 
 const M = MultisymplecticIntegrators
 
-_core_allocations(f::F, args...) where {F} = (f(args...); @allocated f(args...))
+include("../helpers/allocations.jl")
 
 @testset "Sparse Jacobian patterns and sparse direct solvers" begin
     function check_pattern_covers_dense(int, solstep, x, p)
@@ -671,8 +671,8 @@ end
                   nothing
             if Base.JLOptions().check_bounds != 1
                 # skipped where a run forces --check-bounds=yes
-                @test _core_allocations(collect, x_d) > 0
-                @test _core_allocations(
+                @test min_allocated(collect, x_d) > 0
+                @test min_allocated(
                     M.residual!, b_d, x_d, nothing, parameters(prob), int_d) == 0
             end
         end

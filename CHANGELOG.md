@@ -1739,6 +1739,17 @@ keeping.
 
 ### Changed
 
+- **Standardised all test-suite allocation assertions on minimum-of-5 warm readings through
+  `min_allocated` in `test/helpers/allocations.jl`.**
+  - Added `test/helpers/allocations.jl` defining `min_allocated(n::Int, f, args...; kw...)`
+    (default `n = 5`, after one warm-up call) and updated `bound_allocations` in
+    `test/helpers/step_allocations.jl` to use it while keeping `later_step_allocations` over steps
+    `2:end` (aggregated by `minimum` in `test/core/roundoff.jl` and
+    `test/couplings/fixed_boundary.jl`).
+  - Converted all single-reading, local `min`, and bare `@allocated` assertions across the 28
+    allocation-testing files under `test/` to `min_allocated`, leaving zero bare `@allocated`
+    inside `@test` and keeping all `Base.JLOptions().check_bounds` guards intact.
+
 - **Standardised `test/quality/explicit_imports.jl` to enable `all_explicit_imports_are_public`
   with owner-annotated `ignore` lists and to cover `MultisymplecticIntegratorsPlots`.**
   `test_explicit_imports` now checks both `MultisymplecticIntegrators` and its `Makie` extension

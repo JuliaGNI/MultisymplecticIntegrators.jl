@@ -6,6 +6,7 @@ using Test
 
 const M = MultisymplecticIntegrators
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 include("../helpers/nonlinear_vp_reference.jl")
 
@@ -724,19 +725,14 @@ Base.setindex!(m::ZeroBasedKvHMat, x, i::Int, j::Int) = (m.data[i + 1, j + 1] = 
                  isfinite(ForwardDiff.partials(d, 1)), r_jvp)
 
         # Warm 0 B allocations through concrete function barriers (primal, RunningError, 1-partial JVP).
-        alloc_ctrl(f::F, v::V) where {F, V} = (f(v); @allocated f(v))
-        alloc_g5(f::F, g::G, b::B, z::Z, e::E_, w::W) where {F, G, B, Z, E_, W} = (
-            f(g, b, z, e, w); @allocated f(g, b, z, e, w))
-        alloc_r3(f::F, r::R, z::Z, pr::P) where {F, R, Z, P} = (
-            f(r, z, pr); @allocated f(r, z, pr))
         if Base.JLOptions().check_bounds != 1
-            @test alloc_ctrl(collect, z0) > 0
-            @test alloc_g5(M.kvh_gradient!, g_w, basis, z0, E, work) == 0
-            @test alloc_g5(M.kvh_gradient!, g_w, basis, z0, t, work) == 0
-            @test alloc_r3(M._kvh_residual!, r_w, z1, p) == 0
-            @test alloc_r3(M._kvh_residual!, r_w, z1, p_full) == 0
-            @test alloc_r3(M._kvh_residual!, r_err, z_err, p_full) == 0
-            @test alloc_r3(M._kvh_residual!, r_jvp, z_jvp, p_full) == 0
+            @test min_allocated(collect, z0) > 0
+            @test min_allocated(M.kvh_gradient!, g_w, basis, z0, E, work) == 0
+            @test min_allocated(M.kvh_gradient!, g_w, basis, z0, t, work) == 0
+            @test min_allocated(M._kvh_residual!, r_w, z1, p) == 0
+            @test min_allocated(M._kvh_residual!, r_w, z1, p_full) == 0
+            @test min_allocated(M._kvh_residual!, r_err, z_err, p_full) == 0
+            @test min_allocated(M._kvh_residual!, r_jvp, z_jvp, p_full) == 0
         end
 
         # Buffer size, 1-based indexing, and non-mutation guards.
@@ -894,14 +890,12 @@ Base.setindex!(m::ZeroBasedKvHMat, x, i::Int, j::Int) = (m.data[i + 1, j + 1] = 
 
         # Persistent solver and workspace keep per-step allocations to the output-vector entries.
         if Base.JLOptions().check_bounds != 1
-            alloc_int(f::F, pr::P, an::A) where {F, P, A} = (
-                f(pr, an); @allocated f(pr, an))
             p2 = landau(T; tend = 0.1)
             p10 = landau(T; tend = 0.5)
             a8 = RationalChebyshevKvHAnsatz(;
                 Nx = 8, Nv = 32, Lv = T(2.5), Vc = T(7), vanhove)
-            b2 = alloc_int(integrate, p2, a8)
-            b10 = alloc_int(integrate, p10, a8)
+            b2 = min_allocated(integrate, p2, a8)
+            b10 = min_allocated(integrate, p10, a8)
             @test b10 - b2 < 10_000
         end
     end

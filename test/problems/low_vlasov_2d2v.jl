@@ -8,6 +8,8 @@ using Test
 
 const M = MultisymplecticIntegrators
 
+include("../helpers/allocations.jl")
+
 # The 1D1V Fourier–Fourier Strang splitting reference. By rotational invariance of 2D2V
 # Vlasov–Poisson, an oblique 2D wave with wavevector `k = (kx, ky)` matches the 1D1V electric
 # energy density `E_pot / L` at wavenumber `‖k‖₂`.
@@ -1083,10 +1085,6 @@ include("../helpers/nonlinear_vp_reference.jl")
     end
 
     @testset "SpectralOperator 2D Poisson vs dense, allocations, and mixed-mesh fallback" begin
-        _alloc_mul2d(y::Y, op::O, x::X) where {Y, O, X} = (
-            mul!(y, op, x); @allocated mul!(y, op, x))
-        _alloc_ctrl2d(a::A) where {A} = (collect(a); @allocated collect(a))
-
         @testset "Spectral vs dense, $T, n=$nc, d=$deg" for T in (Float32, Float64),
             (nc, deg) in (((4, 5), (3, 3)), ((7, 8), (3, 2)))
 
@@ -1164,9 +1162,9 @@ include("../helpers/nonlinear_vp_reference.jl")
             # Warm 0-byte mul! behind concrete barrier
             # (skipped where a run forces --check-bounds=yes)
             if Base.JLOptions().check_bounds != 1
-                @test _alloc_ctrl2d(po_s.G) > 0
-                @test _alloc_mul2d(Phi_s, po_s.op_inv, po_s.G) == 0
-                @test _alloc_mul2d(po_s.Hat, po_s.op_fwd, Phi_s) == 0
+                @test min_allocated(collect, po_s.G) > 0
+                @test min_allocated(mul!, Phi_s, po_s.op_inv, po_s.G) == 0
+                @test min_allocated(mul!, po_s.Hat, po_s.op_fwd, Phi_s) == 0
             end
         end
 

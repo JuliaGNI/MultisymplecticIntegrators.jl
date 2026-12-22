@@ -9,6 +9,7 @@ import GeometricIntegratorsBase: GeometricIntegrator, cache, solver
 import GeometricEquations
 import GeometricSolvers
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 include("../helpers/fem_stencil.jl")
 include("../helpers/reference_values.jl")
@@ -194,14 +195,12 @@ end
         b = similar(c.x)
         x = copy(c.x)
         p = parameters(problem)
-        residual(y) = M.residual!(b, y, nothing, p, int)
-        allocations(f::F, a::A) where {F, A} = (f(a); @allocated f(a))
         # the helper sees an allocation, so a zero below is the residual's and not the helper's
-        @test allocations(collect, x) > 0
+        @test min_allocated(collect, x) > 0
         # the clause's domain is `--check-bounds=auto`; `Pkg.test()` runs the floor under
         # `--check-bounds=yes`, so the count is asserted under the clause's flag only
         if Base.JLOptions().check_bounds != 1
-            @test allocations(residual, x) == 0
+            @test min_allocated(M.residual!, b, x, nothing, p, int) == 0
         end
         @test @inferred(cache(int, T)) === c
         # the step counter is a field of the cache, not a box that its readers dereference
@@ -259,7 +258,6 @@ end
         @test length(methods(M.density_derivatives!)) == 1
         params = VectorWave.default_parameters()
         vw_nl_density = VectorWave.vector_density(; params = params, β = 0.5)
-        allocations(f::F, a::A) where {F, A} = (f(a); @allocated f(a))
         for T in (Float64, Float32)
             template = VectorWave.problem(
                 T = T, params = params, timespan = (zero(T), T(0.05)),
@@ -279,10 +277,9 @@ end
                 b = similar(c.x)
                 x = copy(c.x)
                 p = parameters(prob)
-                res(y) = M.residual!(b, y, nothing, p, int)
                 if Base.JLOptions().check_bounds != 1
-                    @test allocations(collect, x) > 0
-                    @test allocations(res, x) == 0
+                    @test min_allocated(collect, x) > 0
+                    @test min_allocated(M.residual!, b, x, nothing, p, int) == 0
                 end
             end
             # D = 3 unrolled branches in density_derivatives!, momentum_load! and flux_load!
@@ -309,9 +306,12 @@ end
             @test all(x -> isapprox(x, ∂v1; rtol = 8 * eps(T)), ml3)
             @test all(x -> isapprox(x, ∂w1; rtol = 8 * eps(T)), fl3)
             if Base.JLOptions().check_bounds != 1
-                @test allocations(dd3, u3) == 0
-                @test allocations(ml_fn, u2) == 0
-                @test allocations(fl_fn, u2) == 0
+                @test min_allocated(
+                    M.density_derivatives!, du3, dv3, dw3, vw3_density, u3, v3, w3, params) ==
+                      0
+                @test min_allocated(
+                    M.momentum_load!, ml3, vw3_density, u2, v2, w2, params) == 0
+                @test min_allocated(M.flux_load!, fl3, vw3_density, u2, v2, w2, params) == 0
             end
             # D > 3: a scalar density goes component by component, and agrees with the point
             # loop behind the function barrier, which every other density takes
@@ -347,9 +347,8 @@ end
                 c = cache(int)
                 b = similar(c.x)
                 p = parameters(prob)
-                res(y) = M.residual!(b, y, nothing, p, int)
                 if Base.JLOptions().check_bounds != 1
-                    @test allocations(res, copy(c.x)) == 0
+                    @test min_allocated(M.residual!, b, copy(c.x), nothing, p, int) == 0
                 end
             end
         end
@@ -703,13 +702,11 @@ end
                 b = similar(c.x)
                 x = copy(c.x)
                 pr = parameters(prob)
-                res(y) = M.residual!(b, y, nothing, pr, int)
                 @test (@inferred M.residual!(b, x, nothing, pr, int)) === nothing
-                allocs(f::F, v::V) where {F, V} = (f(v); @allocated f(v))
                 # skipped where a run forces --check-bounds=yes
                 if Base.JLOptions().check_bounds != 1
-                    @test allocs(collect, x) > 0
-                    @test allocs(res, x) == 0
+                    @test min_allocated(collect, x) > 0
+                    @test min_allocated(M.residual!, b, x, nothing, pr, int) == 0
                 end
             end
         end

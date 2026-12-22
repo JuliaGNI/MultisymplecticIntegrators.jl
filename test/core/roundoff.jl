@@ -7,16 +7,11 @@ using LinearAlgebra: norm
 using MultisymplecticIntegrators
 using Test
 
+include("../helpers/allocations.jl")
 include("../helpers/step_allocations.jl")
 
 const M = MultisymplecticIntegrators
 const RE = M.RunningError
-
-"""The allocations of one residual evaluation at `z`, after one warm-up call."""
-function residual_allocations(b, z, int)
-    M.residual!(b, z, nothing, nothing, int)
-    return @allocated M.residual!(b, z, nothing, nothing, int)
-end
 
 # Each rule of the running error analysis, against its closed form on operands whose values and
 # bounds are exact in both element types.
@@ -190,16 +185,6 @@ end
 # `UMFPACKFactorization()`, colored Jacobian evaluation (`GeometricSolvers.jacobian!!`) and
 # triangular solve (`GeometricSolvers.ldiv!!`) allocate 0 B, while a warm step stays within
 # 128 KiB (UMFPACK's internal refactorisation workspace).
-function _jac_allocations(J, jp, prob, x, p)
-    GS.jacobian!!(J, jp, prob, x, p)
-    return @allocated GS.jacobian!!(J, jp, prob, x, p)
-end
-
-function _ldiv_allocations(d, fac, r)
-    GS.ldiv!!(d, fac, r)
-    return @allocated GS.ldiv!!(d, fac, r)
-end
-
 @testset "the bound allocates nothing after its first evaluation, $T" for T in (Float64, Float32)
     main = T === Float64 ? (tbs = 576, direct = 0, box = 3936) :
            (tbs = 304, direct = 0, box = 2896)
@@ -223,11 +208,11 @@ end
         steps = later_step_allocations(int)
         x = copy(M.nlsolution(int))
         z = RE{T}.(x)
-        r = residual_allocations(similar(z), z, int)
+        r = min_allocated(M.residual!, similar(z), z, nothing, nothing, int)
         # the clause's domain is `--check-bounds=auto`; skipped where a run forces
         # `--check-bounds=yes`
         if Base.JLOptions().check_bounds != 1
-            @test (@allocated collect(x)) > 0
+            @test min_allocated(collect, x) > 0
             if name === :box
                 @test r == 0
                 @test bound_allocations(x, int) == 0
@@ -246,7 +231,7 @@ end
         steps_sp = later_step_allocations(int_sp)
         x_sp = copy(M.nlsolution(int_sp))
         z_sp = RE{T}.(x_sp)
-        r_sp = residual_allocations(similar(z_sp), z_sp, int_sp)
+        r_sp = min_allocated(M.residual!, similar(z_sp), z_sp, nothing, nothing, int_sp)
         if Base.JLOptions().check_bounds != 1
             @test bound_allocations(x_sp, int_sp) == 0
             name === :box && @test r_sp == 0
@@ -259,22 +244,19 @@ end
                     GeometricIntegratorsBase.solutionstep(int_sp, GeometricSolution(problem)[0]))
                 p_step = (sol0, parameters(problem),
                     GeometricIntegratorsBase.withoutsolver(int_sp))
-                @test _jac_allocations(st.J, st.jacprep, s.prob, x_sp, p_step) == 0
+                @test min_allocated(
+                    GS.jacobian!!, st.J, st.jacprep, s.prob, x_sp, p_step) ==
+                      0
                 # SparseArrays v1.14.0 UMFPACK ldiv! allocates a 2000 B internal workspace per call
                 if VERSION < v"1.14-"
-                    @test _ldiv_allocations(copy(st.d), st.fac, copy(st.Fx)) == 0
+                    @test min_allocated(GS.ldiv!!, copy(st.d), st.fac, copy(st.Fx)) == 0
                 else
-                    @test _ldiv_allocations(copy(st.d), st.fac, copy(st.Fx)) ≤ 4096
+                    @test min_allocated(GS.ldiv!!, copy(st.d), st.fac, copy(st.Fx)) ≤ 4096
                 end
                 @test minimum(steps_sp) ≤ 128 * 1024
             end
         end
     end
-end
-
-function _fused_allocations(f::F, x, p, int) where {F}
-    f(x, nothing, p, int)
-    return @allocated f(x, nothing, p, int)
 end
 
 @testset "fused residual and round-off bound, $T" for T in (Float64, Float32)
@@ -326,9 +308,9 @@ end
         @test r_step === r_fused && β_step === β_fused
         # skipped where a run forces `--check-bounds=yes`
         if Base.JLOptions().check_bounds != 1
-            @test (@allocated collect(x)) > 0
-            @test _fused_allocations(M.roundoff_residual_and_bound, x, pars, int) == 0
-            @test _fused_allocations(M.step_residual_and_bound, x, pars, int) == 0
+            @test min_allocated(collect, x) > 0
+            @test min_allocated(M.roundoff_residual_and_bound, x, nothing, pars, int) == 0
+            @test min_allocated(M.step_residual_and_bound, x, nothing, pars, int) == 0
         end
 
         # Non-default tolerances disable the round-off bound: β === zero(T), r₀ matches guess_residual
