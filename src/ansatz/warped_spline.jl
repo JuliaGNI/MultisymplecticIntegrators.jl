@@ -47,11 +47,12 @@ truncated SVD's minimum-norm step chooses it, and the field stays determined. Th
 Under [`CoefficientRestriction`](@ref) a positive `eps_alpha` can hold the shift fixed on
 `LinearTransport`, where the exact shift is `c t`. An example in `Float64` with `ψ = 0`, `c = 1`,
 `h = 0.025`, 16 cells and `t ≤ 0.5`: at `1e-6` and `1e-2` the shift stays at zero, and at `1e-8`
-the solver moves it. These values do not carry over to another step, grid, speed or final time,
-where steps can also end unconverged with a shift in between. The momenta and the symplectic form
-of a step of `CoefficientRestriction` with `eps_alpha > 0` are those of the regularised action `S`
-above, with its inertia term. Under [`TangentAdjoint`](@ref) the shift moves with the flow of a
-field whose slope does not vanish, and `eps_alpha` enters the recorded mesh energy only.
+the solver moves it, with some steps unconverged. These values need not carry over to another step,
+grid, speed or final time, where steps can also end unconverged with a shift in between. The momenta
+and the symplectic form of a step of `CoefficientRestriction` with `eps_alpha > 0` are those of the
+regularised action `S` above, with its inertia term. Under [`TangentAdjoint`](@ref) the shift moves
+with the flow of a field whose slope does not vanish, and `eps_alpha` enters the recorded mesh
+energy only.
 
 `degree`, `ncells`, `xspan`, `xmesh` and `n` are those of [`CoMovingSplineAnsatz`](@ref), whose
 guards apply, and in addition the length `b - a` must be finite. `Periodic()` takes `nwarp ≥ 0` and

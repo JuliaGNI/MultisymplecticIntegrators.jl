@@ -6,8 +6,8 @@ The tangent-adjoint coupling of a [`WarpedSplineAnsatz`](@ref) on the doubled-fi
 does not vanish; on a constant field the gauge below is zero for every shift.
 
 That density is linear in the velocity, so the action does not depend on the shift `s` of a rigid
-warp: under [`CoefficientRestriction`](@ref) the shift is frozen by the mesh inertia `ε_α > 0`, and
-is a gauge direction that the solver chooses at `ε_α = 0`. This coupling keeps the field rows of the
+warp: under [`CoefficientRestriction`](@ref) a mesh inertia `ε_α > 0` that is large enough freezes
+the shift, and at `ε_α = 0` it is a gauge direction that the solver chooses. This coupling keeps the field rows of the
 restriction and the momentum it hands on, and replaces the warp row by the dynamic-orthogonality
 gauge
 

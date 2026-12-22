@@ -474,9 +474,10 @@ residual_agrees(a, b, T, scale) = all(abs.(a .- b) .<= 8 * eps(T) * scale)
 
     @testset "The Weibel growth rate against its linear dispersion relation: $T" for T in (
         Float64, Float32)
-        # The seed is small enough that the mode stays linear up to t = 35.
+        # The seed is small enough that the mode stays linear up to t = 35, and large enough that
+        # the round-off of a Float32 run does not change the rate: at 1e-6 it moves it by 1.4 %.
         problem = VlasovMaxwell1D2VProblem(;
-            timespan = (T(0), T(35)), timestep = T(0.1), beta0 = T(1.0e-6))
+            timespan = (T(0), T(35)), timestep = T(0.1), beta0 = T(1.0e-5))
         r = integrate(problem, VlasovMaxwellSplitting(nmodes = 2, nx = 16, nv = 64))
         @test isapprox(r.times[201], 20; rtol = 8 * eps(T))
         @test isapprox(r.times[351], 35; rtol = 8 * eps(T))
@@ -497,8 +498,8 @@ residual_agrees(a, b, T, scale) = all(abs.(a .- b) .<= 8 * eps(T) * scale)
             γ = (a + b) / 2
             relation(γ) < 0 ? (a = γ) : (b = γ)
         end
-        # The run differs from the root by less than 1 %; a current of 0.9 times its value lowers
-        # the rate by 4.7 %, outside the bound.
+        # The run differs from the root by less than 1 %; a current of 0.9 times its value gives
+        # a rate 4.7 % below the root, outside the bound.
         @test isapprox(rate, a; rtol = 0.02)
     end
 
