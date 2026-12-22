@@ -53,8 +53,13 @@ which is why the rule is reached through the ansatz rather than through the prob
 relative to the first step and not to the initial time, because the trace of a step exists only at
 the top of the slab it solved, and no trace of `t₀` is stored.
 
-A run whose first energy vanishes — an all-zero trace, for one — has no relative scale, and its
-deviation is the absolute one.
+A run whose first energy is round-off — an all-zero trace, or a transport run whose adjoint field is
+zero — has no relative scale, and its deviation is the absolute one. A first energy counts as
+round-off where its magnitude is at most `64 eps(T) S`. `S = Σ_r |w_r| Σ_{f, d} |∂E/∂f_d|(r) max |f|`
+is the round-off scale of the first trace, with the weights `w_r` of the energy sum, the energy
+density `E`, the fields `f` in `u, v, w` with their components `d`, and the maximum of `|f|` over all
+nodes and components. The series of a [`BoxScheme`](@ref), a [`MethodOfLines`](@ref) and a
+[`TangentBubbleMethod`](@ref) run is absolute only where the first energy is exactly zero.
 
 A run that stored no trace raises an `ArgumentError`: the energy of a step is a function of its
 trace, and no other value of the run carries the velocity and the slope at the quadrature nodes. A
@@ -78,10 +83,12 @@ end
 
 The relative energy deviation of a fixed-boundary run: at the top of each slab,
 `Σ_r w_r E(u, u_t, u_x)` on the space rule of the network's basis, with `E = v ∂L/∂v − L` the
-[`energy_density`](@ref) of the problem's own density, relative to the first stored step. It reads
-the trace, whose `u_t` is the field's own derivative in time at the top of the slab; that velocity
-differs from the discrete Legendre velocity of the momentum the step hands on by the time
-discretisation — for a density with diagonal quadratic kinetic term and `c_kin,d ≠ 0`,
+[`energy_density`](@ref) of the problem's own density, relative to the first stored step, or absolute
+where the first energy is at most `64 eps(T) S`, with the round-off scale `S` of
+[`energy_error`](@ref) of a slab method. It reads the trace, whose `u_t` is the field's own
+derivative in time at the top of the slab; that velocity differs from the
+discrete Legendre velocity of the momentum the step hands on by the time discretisation — for a
+density with diagonal quadratic kinetic term and `c_kin,d ≠ 0`,
 `Σ_j (p_{n+1,j,d} / c_kin,d) Φ_j + (I − Φ Φᵀ W) ∂_t ℓ_d` in component `d` — so this energy drifts
 by more than the discrete energy of `(q, p)`.
 """
@@ -113,17 +120,129 @@ function quadrature_energy_error(problem::LagrangianPDEProblem{T}, weights::Abst
     # barrier, so the `D` values of a node are a tuple whose length is a compile-time constant. The
     # barrier is given the density and the parameters rather than the problem: a call whose `Val` is
     # built from a runtime `Int` is dynamic, and boxing the problem in it costs more than it saves.
-    step_energies!(
+    return step_energy_deviation!(
         energies, problem.density, problem.params, weights, traces, Val(problem.D), nodes)
-    return relative_deviation(energies)
+end
+
+# Fill in the energies of the traces, and return their deviation from the first one at the round-off
+# scale of the first trace.
+function step_energy_deviation!(energies::AbstractVector, density, params,
+        weights::AbstractVector, traces, ::Val{D}, nodes) where {D}
+    step_energies!(energies, density, params, weights, traces, Val(D), nodes)
+    threshold = energy_roundoff_scale(
+        density, params, weights, first(traces), Val(D), nodes,
+        64 * eps(eltype(energies)))
+    return _relative_deviation(energies, threshold)
 end
 
 # The deviation of an energy series from its first entry: relative where that entry is a scale, and
-# absolute where it vanishes, so that an all-zero first trace still has a series.
-function relative_deviation(energies)
+# absolute where it lies within `64 eps` of the round-off scale `scale` of the terms it is summed
+# from. At the default scale of zero that is the entry zero alone. A first entry or a scale that is
+# `NaN` fails the comparison, and the deviation is then relative.
+function relative_deviation(energies, scale = zero(eltype(energies)))
+    return _relative_deviation(energies, 64 * eps(eltype(energies)) * scale)
+end
+
+function _relative_deviation(energies, threshold)
     reference = first(energies)
-    return iszero(reference) ? abs.(energies .- reference) :
+    return abs(reference) ≤ threshold ?
+           abs.(energies .- reference) :
            abs.((energies .- reference) ./ reference)
+end
+
+# The round-off scale of the energy of one trace, `factor * Σ_r |w_r| Σ_{f, d} |∂E/∂f_d|(r) · max |f|`:
+# the change of the energy sum under a perturbation of each field `f` in `u, v, w` by its own largest
+# value, over all nodes and components, scaled by `factor` (with `0 < factor ≤ 1`) before summing so
+# that neither a per-node sum nor the total overflows when `factor * S` is finite. Round-off of a
+# field is relative to that value and not to the entry it lands on, so a component that is zero up
+# to round-off counts with the size of the field. The trace is one that `step_energy` has read, so
+# its shape is checked.
+function energy_roundoff_scale(density, params, weights::AbstractVector, trace,
+        ::Val{D}, nodes = nothing, factor = one(eltype(trace.u))) where {D}
+    nq = length(weights)
+    largest = (maximum(abs, trace.u), maximum(abs, trace.v), maximum(abs, trace.w))
+    scale = zero(promote_type(eltype(trace.u), eltype(weights), typeof(factor)))
+    for j in 1:nq
+        pr = nodes === nothing ? params : point_parameters(params, nodes[j])
+        scale += node_energy_sensitivity(
+            density, trace, j, nq, Val(D), pr, largest, abs(weights[j]), factor)
+    end
+    return scale
+end
+
+# The sum `factor * weight * Σ_{f, d} |∂E/∂f_d| · max |f|` at node `j`, with the split between a
+# density of one component at a time and a coupled one that `node_energy_density` makes.
+@inline function node_energy_sensitivity(density::LagrangianDensity, trace, j::Integer,
+        nq::Integer, ::Val{D}, params, largest, weight, factor) where {D}
+    sensitivity = zero(promote_type(eltype(trace.u), typeof(weight), typeof(factor)))
+    for d in 1:D
+        i = (d - 1) * nq + j
+        sensitivity += energy_sensitivity(
+            density, trace.u[i], trace.v[i], trace.w[i], params, largest, weight, factor)
+    end
+    return sensitivity
+end
+
+@inline function node_energy_sensitivity(density, trace, j::Integer, nq::Integer, ::Val{D},
+        params, largest, weight, factor) where {D}
+    return energy_sensitivity(density,
+        node_values(trace.u, j, nq, Val(D)),
+        node_values(trace.v, j, nq, Val(D)),
+        node_values(trace.w, j, nq, Val(D)), params, largest, weight, factor)
+end
+
+# The ForwardDiff tag of the gradient of the energy density. It is ordered before every ForwardDiff
+# `Tag`, so that a density whose own derivatives are ForwardDiff's nests its duals inside these.
+struct EnergyScaleTag end
+
+≺(::Type{EnergyScaleTag}, ::Type{<:Tag}) = true
+≺(::Type{<:Tag}, ::Type{EnergyScaleTag}) = false
+
+# `factor * weight * Σ_{f, d} |∂E/∂f_d| · max |f|` of the energy density at one point, whose fields
+# are scalars or `D`-tuples: one forward pass with all `3D` entries seeded at once, so that the
+# density is evaluated at the fields themselves and `u`, `v` and `w` have one element type inside it.
+@inline function energy_sensitivity(density, u, v, w, params, largest, weight, factor)
+    D = Val(length(u))
+    energy = energy_density(density, seeded_field(u, 0, D), seeded_field(v, 1, D),
+        seeded_field(w, 2, D), params)
+    return weighted_partials(energy, largest, D, weight, factor)
+end
+
+# The values of field `f` (0, 1, 2 for `u, v, w`) with the unit partials `f D + 1, …, f D + D`.
+@inline function seeded_field(values::NTuple{D, Any}, f::Integer, ::Val{D}) where {D}
+    return ntuple(d -> seeded_value(values[d], f * D + d, Val(3 * D)), Val(D))
+end
+@inline seeded_field(x::Real, f::Integer, ::Val{1}) = seeded_value(x, f + 1, Val(3))
+
+@inline function seeded_value(x::Real, k::Integer, ::Val{N}) where {N}
+    return Dual{EnergyScaleTag}(x, ntuple(i -> oftype(x, i == k), Val(N)))
+end
+
+@inline function weighted_partials(energy, largest, ::Val{D}, weight, factor) where {D}
+    ∂E = dual_partials(EnergyScaleTag, energy)
+    isempty(∂E) &&
+        return zero(promote_type(eltype(∂E), eltype(largest), typeof(weight), typeof(factor)))
+    return sum(ntuple(
+        i -> scaled_product(factor, weight, abs(∂E[i]), largest[(i - 1) ÷ D + 1]),
+        Val(3 * D)))
+end
+
+# Product `w * p * m` of non-negative scalars without avoidable intermediate overflow or underflow:
+# combine `w` first with the larger of `(p, m)` when `w ≤ 1` and with the smaller when `w > 1`.
+@inline function scaled_product(w, p, m)
+    return (w ≤ one(w)) === (p ≥ m) ? (w * p) * m : p * (w * m)
+end
+
+# Product `factor * w * p * m` with `0 < factor ≤ 1`: apply `factor` to the largest factor first so
+# that shrinking does not underflow a small factor while preventing overflow of the remaining three.
+@inline function scaled_product(factor, w, p, m)
+    if w ≥ p && w ≥ m
+        return scaled_product(factor * w, p, m)
+    elseif p ≥ m
+        return scaled_product(w, factor * p, m)
+    else
+        return scaled_product(w, p, factor * m)
+    end
 end
 
 """

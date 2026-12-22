@@ -90,6 +90,26 @@ function lt_problem(::Type{T}) where {T}
         xspan = (zero(T), L), xstep = L / 256, params = (c = one(T),))
 end
 
+# A periodic Gaussian pulse on `(0, 1)`, transported at speed 1 together with the adjoint field
+# `A sin 2πx`, over 20 steps.
+function adjoint_problem(::Type{T}, A) where {T}
+    σ, τ = T(0.04), 2 * T(π)
+    offset(x) = mod(x, one(x)) - one(x) / 2
+    pulse(x) = exp(-offset(x)^2 / (2 * σ^2))
+    dpulse(x) = -offset(x) / σ^2 * pulse(x)
+    ψ(x) = A * sin(τ * x)
+    dψ(x) = A * τ * cos(τ * x)
+    sols = (u = field_exact((t, x, p) -> (pulse(x - t), ψ(x - t)), 2),
+        v = field_exact((t, x, p) -> (-dpulse(x - t), -dψ(x - t)), 2),
+        w = field_exact((t, x, p) -> (dpulse(x - t), dψ(x - t)), 2))
+    params = (c = one(T),)
+    return LagrangianPDEProblem(LinearTransport.density(; params); D = 2,
+        ics_function = (x, p) -> field_initial_data(sols, x, p, 2, zero(T)),
+        bcs_function = (t, p) -> field_side_data(sols, t, p, 2, (zero(T), one(T))),
+        solutions = sols, timespan = (zero(T), T(0.5)), timestep = T(0.025),
+        xspan = (zero(T), one(T)), xstep = T(1) / 64, params)
+end
+
 function ll_problem(::Type{T}) where {T}
     return LinearLayer.problem(T = T, timespan = (zero(T), T(0.5)), timestep = T(0.025),
         xstep = T(0.01))
@@ -711,6 +731,107 @@ end
         @test abs(gt0[1] - gt[1]) ≤ 8 * 2 * eps(T)
         @test isapprox(et0, et; rtol = 8 * eps(T))
         @test all(s -> abs(s - gt[1]) > 8 * 2 * eps(T), chosen_shifts)
+    end
+
+    @testset "The energy deviation of a transport run" for T in (Float64, Float32)
+        warp(eps_alpha) = WarpedSplineAnsatz(; degree = (1, 3), ncells = (1, 24),
+            xspan = (zero(T), one(T)), warp = Periodic(), nwarp = 0, eps_alpha)
+        comoving = CoMovingSplineAnsatz(;
+            degree = (1, 3), ncells = (1, 24), xspan = (zero(T), one(T)))
+        # With ψ = 0 the energy density -c ψ u_x is zero and every energy is round-off, so the
+        # deviation is the absolute one. The mesh energy is zero or round-off as well: the mesh is
+        # at rest, or has no inertia. The bound is some thousand rounding errors of the fields,
+        # whose largest value is 1; the relative rule gives more than 0.1 in each run.
+        zero_adjoint = adjoint_problem(T, zero(T))
+        for method in (SpaceTimeGalerkin(warp(1e-2), CoefficientRestriction()),
+            SpaceTimeGalerkin(warp(0), CoefficientRestriction()),
+            SpaceTimeGalerkin(warp(0), TangentAdjoint()),
+            SpaceTimeGalerkin(comoving, CoefficientRestriction()))
+            # the rank-deficient steps of a mesh without inertia can end in a failed line search
+            r = integrate(zero_adjoint, method)
+            d = energy_error(zero_adjoint, method, r.traces)
+            @test d isa Vector{T}
+            @test length(d) == length(r.traces) == 20
+            @test iszero(d[1])
+            @test maximum(d) ≤ 4096 * eps(T)
+        end
+        # The control: ψ ≠ 0 has a genuine energy and keeps its relative deviation. The inertia
+        # holds the mesh at rest, and the deviation is 8.1e-3 in either precision.
+        moving = adjoint_problem(T, T(3) / 10)
+        method = SpaceTimeGalerkin(warp(1e-2), CoefficientRestriction())
+        r = integrate(moving, method)
+        d = energy_error(moving, method, r.traces)
+        @test T(8.0e-3) < maximum(d) < T(8.3e-3)
+        ω = MSI.space_quadrature_weights(ansatz(method))
+        E = [-sum(ω .* t.J .* t.u[(length(ω) + 1):end] .* t.w[1:length(ω)]) + t.mesh
+             for t in r.traces]
+        # The energy is a sum of terms of either sign, so its round-off is larger than `eps` times
+        # its value.
+        @test isapprox(d, abs.((E .- E[1]) ./ E[1]); atol = 4096 * eps(T))
+
+        # The mesh energy counts in the first energy and not in the round-off scale: with ψ = 0 and
+        # a mesh energy `m₁`, the deviation is relative where `m₁` lies above the bound, and absolute
+        # where it lies below.
+        trace = first(integrate(zero_adjoint, method).traces)
+        ψ = (length(ω) + 1):(2 * length(ω))
+        at_rest = map(copy, trace)
+        at_rest.u[ψ] .= 0
+        # `S = Σ_r ω_r J_r c |∂ₓu| max|(u, ψ)|` at `ψ = 0`, with `J` another value than 1
+        stretched(mesh) = merge(at_rest, (; J = trace.J .* T(5) ./ 4, mesh = T(mesh)))
+        S = sum(ω .* T(5) ./ 4 .* trace.J .* abs.(at_rest.w[1:length(ω)])) *
+            maximum(abs, at_rest.u)
+        energies = zeros(T, 1)
+        @test MSI.warped_step_energies!(energies, moving.density, moving.params, ω,
+            [stretched(1)], Val(2)) ≈ S
+        above, below = 128 * eps(T) * S, 32 * eps(T) * S
+        a = ansatz(method)
+        @test energy_error(moving, a, [stretched(above), stretched(3 * above)]) ≈ T[0, 2]
+        @test energy_error(moving, a, [stretched(below), stretched(3 * below)]) ≈
+              [zero(T), 2 * below]
+        # the scale is that of the first trace, whatever the size of a later one
+        wide = merge(stretched(3 * above), (; J = 100 .* trace.J))
+        @test energy_error(moving, a, [stretched(above), wide]) ≈ T[0, 2]
+    end
+
+    @testset "The round-off scale at the physical points" for T in (Float64, Float32)
+        # Where the parameters carry a key `:x`, the scale reads the potential at the physical
+        # point of the trace: `S = Σ_r ω_r J_r |V(x_r) u| max|u|` for a trace of `u` alone.
+        prob, a = ll_problem(T), ll_ansatz(T; nwarp = 1)
+        ω = MSI.space_quadrature_weights(a)
+        n = length(ω)
+        # physical points that are not the reference nodes
+        x = T(1) / 2 .+ T(1) / 2 .* collect(MSI.space_quadrature_nodes(a))
+        u = cospi.(x)
+        J = fill(T(1) / 2, n)
+        trace = (; u, v = zeros(T, n), w = zeros(T, n), J, mesh = zero(T), x)
+        p = prob.params
+        V = p.ω^2 .+ p.a^2 .* (p.z2 .+ p.a .* x)
+        S = MSI.warped_step_energies!(zeros(T, 1), prob.density, p, ω, [trace], Val(1))
+        @test S isa T
+        @test S ≈ sum(ω ./ 2 .* abs.(V .* u)) * maximum(abs, u)
+    end
+
+    @testset "The round-off scale does not overflow before weights and threshold" for T in (
+        Float64, Float32)
+        big_val = T === Float64 ? 1e154 : 1.5f19
+        params = merge(Wave.default_parameters(), (c = one(T),))
+        for span_end in (T(1) / 4, one(T))
+            xspan = (zero(T), span_end)
+            prob = Wave.problem(T = T, params = params, xspan = xspan, xstep = span_end / 5)
+            a = WarpedSplineAnsatz(; degree = (1, 2), ncells = (1, 5), xspan = xspan,
+                nwarp = 1, warp = Dirichlet())
+            ω = MSI.space_quadrature_weights(a)
+            nq = length(ω)
+            J = ones(T, nq)
+            x = collect(MSI.space_quadrature_nodes(a))
+            t1 = (; u = zeros(T, nq), v = fill(big_val, nq), w = fill(big_val, nq),
+                J, mesh = zero(T), x)
+            t2 = (; u = zeros(T, nq), v = fill(big_val / 2, nq), w = fill(big_val / 2, nq),
+                J, mesh = zero(T), x)
+            err = energy_error(prob, a, [t1, t2])
+            @test err isa Vector{T}
+            @test isapprox(err, T[0, 0.75]; rtol = 64 * eps(T))
+        end
     end
 
     @testset "Periodic SineGordon pulse with a stretching warp" for T in (Float64, Float32)
