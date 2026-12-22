@@ -21,6 +21,19 @@ const MULTISYMPLECTIC_RESOLUTIONS = (
     (N = 32, timestep = 0.025)
 )
 
+# `SineGordon` uses default wave speed `c = 4.0`, so its dyadic time-step ladder uses
+# `0.025` and `0.0125` on `timespan = (0.0, 0.2)` to keep every row convergent while
+# preserving dyadic grid and time inclusion for `attach_references!`.
+const MULTISYMPLECTIC_SINE_GORDON_RESOLUTIONS = (
+    (N = 16, timestep = 0.025),
+    (N = 32, timestep = 0.0125)
+)
+
+function _ms_resolutions(problem::Symbol)
+    return problem === :sine_gordon ? MULTISYMPLECTIC_SINE_GORDON_RESOLUTIONS :
+           MULTISYMPLECTIC_RESOLUTIONS
+end
+
 const MULTISYMPLECTIC_METHODS = (
     (method = :ms_box, label = "BoxScheme (first-order)", kind = :multisymplectic,
         problems = (:wave, :sine_gordon, :periodic_vector_wave)),
@@ -57,7 +70,7 @@ const MULTISYMPLECTIC_MATRIX = Tuple(
             timestep = res.timestep))
 for m in MULTISYMPLECTIC_METHODS
 for problem in m.problems
-for res in MULTISYMPLECTIC_RESOLUTIONS
+for res in _ms_resolutions(problem)
 )
 
 function _ms_problem_xspan(problem::Symbol)

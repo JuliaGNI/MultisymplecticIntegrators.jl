@@ -147,7 +147,9 @@ end
                         @test length(q) == length(res.traces)
                         ω = PeriodicVectorWave.frequency(prob.params)
                         expected_J = -2 * T(π) * prob.params.a^2 * ω
-                        @test all(j -> isapprox(j, expected_J; rtol = T(0.1)), q)
+                        q_rtol = method isa GaussLegendreMRK ? T(1e-2) :
+                                 (T === Float64 ? T(1e-12) : T(1e-5))
+                        @test all(j -> isapprox(j, expected_J; rtol = q_rtol), q)
                     else
                         @test q === nothing
                     end
@@ -167,6 +169,10 @@ end
         ee_b = energy_error(p_w_big, BoxScheme(), res_w_big.traces)
         pe_b = momentum_error(p_w_big, BoxScheme(), res_w_big.traces)
         assert_no_upcast((ef_b, ea_b, ee_b, pe_b), T)
+        @test all(isfinite, ef_b)
+        @test all(isfinite, ea_b)
+        @test all(isfinite, ee_b)
+        @test all(isfinite, pe_b)
         @test first(ee_b) == zero(T)
         @test first(pe_b) == zero(T)
         @test noether_charge(p_w_big, BoxScheme(), res_w_big.traces) === nothing
@@ -177,6 +183,7 @@ end
         res_pvw_big = integrate(p_pvw_big, BoxScheme())
         q_b = noether_charge(p_pvw_big, BoxScheme(), res_pvw_big.traces)
         assert_no_upcast(q_b, T)
+        @test all(isfinite, q_b)
         ω_b = PeriodicVectorWave.frequency(p_pvw_big.params)
         @test isapprox(first(q_b), -2 * T(π) * p_pvw_big.params.a^2 * ω_b; rtol = T(1e-2))
     end
@@ -292,12 +299,106 @@ end
             @test pe_zero[1] === zero(T)
             @test isapprox(pe_zero[2], abs(P_a); rtol = 32 * eps(T))
 
+            # Momentum scale 0 < |P_1| < 1 still uses the one(T) floor rather than |P_1|
+            s_small = sqrt(T(0.25) / abs(P_a))
+            z_small = s_small .* z_a
+            _, P_small = independent_periodic_energy_momentum(prob, z_small)
+            @test zero(T) < abs(P_small) < one(T)
+            pe_small = momentum_error(prob, BoxScheme(), [(z = z_small,), (z = z_b,)])
+            @test isapprox(pe_small[2], abs(P_b - P_small); rtol = 32 * eps(T))
+            @test !isapprox(pe_small[2], abs(P_b - P_small) / abs(P_small); rtol = T(1e-2))
+
             # Momentum scale > 1 triggers relative denominator |P_1|
             z_big = T(3) .* z_a
-            H_big, P_big = independent_periodic_energy_momentum(prob, z_big)
+            _, P_big = independent_periodic_energy_momentum(prob, z_big)
             @test abs(P_big) > one(T)
             pe_big = momentum_error(prob, BoxScheme(), [(z = z_big,), (z = z_b,)])
             @test isapprox(pe_big[2], abs(P_b - P_big) / abs(P_big); rtol = 32 * eps(T))
+        end
+    end
+
+    @testset "D10 overflow safety in energy_error, momentum_error, and noether_charge" begin
+        zs3 = MultisymplecticIntegrators.Symbolics.variables(:z, 1:3)
+        H_lin = MultisymplecticHamiltonian(zs3[1], zs3)
+        for T in (Float64, Float32)
+            # 1. Opposite-sign finite energies whose difference overflows floatmax(T)
+            pw = Wave.multisymplectic_problem(; T = T,
+                timespan = (zero(T), T(0.1)), timestep = T(0.05), xstep = one(T) / 8)
+            p_lin = MultisymplecticPDEProblem(pw.K, zeros(T, 3, 3), H_lin;
+                D = 1, bc = :periodic,
+                ics_function = (x, pr) -> zeros(T, length(x), 3),
+                timespan = pw.timespan, timestep = pw.timestep,
+                xspan = pw.xspan, xstep = pw.xstep)
+            z1 = zeros(T, 24)
+            z1[1:8] .= floatmax(T) * T(0.7)
+            z2 = zeros(T, 24)
+            z2[1:8] .= -floatmax(T) * T(0.7)
+            ee_opp = energy_error(p_lin, BoxScheme(), [z1, z2])
+            assert_no_upcast(ee_opp, T)
+            @test ee_opp[1] === zero(T)
+            @test isfinite(ee_opp[2]) && isapprox(ee_opp[2], T(2); rtol = 8 * eps(T))
+
+            # Non-finite initial energy (overflow in S(z)) returns NaN throughout, including [1]
+            z_huge = zeros(T, 24)
+            z_huge[9:16] .= sqrt(floatmax(T)) * T(10)
+            ee_nf = energy_error(pw, BoxScheme(), [z_huge, z_huge])
+            assert_no_upcast(ee_nf, T)
+            @test all(isnan, ee_nf)
+
+            # 2. Opposite-sign finite momenta whose difference overflows floatmax(T)
+            xg = collect(xgrid(pw))
+            zm1 = zeros(T, 24)
+            zm2 = zeros(T, 24)
+            amp = sqrt(floatmax(T)) * T(0.5)
+            for j in 1:8
+                zm1[j] = amp * cos(2 * T(π) * xg[j])
+                zm1[8 + j] = amp * sin(2 * T(π) * xg[j])
+                zm2[j] = amp * cos(2 * T(π) * xg[j])
+                zm2[8 + j] = -amp * sin(2 * T(π) * xg[j])
+            end
+            pe_opp = momentum_error(pw, BoxScheme(), [zm1, zm2])
+            assert_no_upcast(pe_opp, T)
+            @test pe_opp[1] === zero(T)
+            @test isfinite(pe_opp[2]) && isapprox(pe_opp[2], T(2); rtol = 8 * eps(T))
+
+            # 3. Central periodic difference numerator overflow on finite z with large Δx
+            pw_wide = Wave.multisymplectic_problem(; T = T,
+                params = (
+                    c = one(T), A1 = one(T), A2 = zero(T), B1 = zero(T), B2 = zero(T),
+                    l = T(80)),
+                timespan = (zero(T), T(0.1)), timestep = T(0.05),
+                xspan = (zero(T), T(80)), xstep = T(10))
+            z_ov = zeros(T, 24)
+            z_ov[1] = floatmax(T) * T(0.7)
+            z_ov[3] = -floatmax(T) * T(0.7)
+            @test energy_error(pw_wide, BoxScheme(), [z_ov, z_ov]) == zeros(T, 2)
+            @test momentum_error(pw_wide, BoxScheme(), [z_ov, z_ov]) == zeros(T, 2)
+
+            # 4. noether_charge intermediate product overflow when Δx * u₁ * p₂ is finite
+            p_base = PeriodicVectorWave.multisymplectic_problem(; T = T,
+                timespan = (zero(T), T(0.1)), timestep = T(0.05), xstep = 2 * T(π) / 8)
+            p_tiny = MultisymplecticPDEProblem(p_base.K, p_base.L, p_base.hamiltonian;
+                D = 2, bc = :periodic,
+                ics_function = (x, pr) -> copy(p_base.ics),
+                timespan = (zero(T), T(0.1)), timestep = T(0.05),
+                xspan = (zero(T), T(1e-10)), xstep = T(1e-10) / 8, params = p_base.params)
+            big_val = T === Float64 ? T(1e156) : T(1.0f22)
+            zq1 = zeros(T, 48)
+            zq1[1] = big_val
+            zq1[25] = big_val
+            expected_q = T((big(p_tiny.xspan[2] - p_tiny.xspan[1]) / 8) *
+                           (big(big_val) * big(big_val)))
+            q_ov1 = noether_charge(p_tiny, BoxScheme(), [zq1])
+            assert_no_upcast(q_ov1, T)
+            @test isfinite(q_ov1[1])
+            @test isapprox(q_ov1[1], expected_q; rtol = 8 * eps(T))
+
+            zq2 = copy(zq1)
+            zq2[9] = big_val
+            zq2[17] = big_val
+            q_ov2 = noether_charge(p_tiny, BoxScheme(), [zq2])
+            assert_no_upcast(q_ov2, T)
+            @test isfinite(q_ov2[1]) && q_ov2[1] === zero(T)
         end
     end
 
@@ -311,6 +412,23 @@ end
             xspan = p_base.xspan, xstep = p_base.xstep, params = p_base.params)
         @test noether_charge(p_badK, BoxScheme(), [(z = vec(p_badK.ics),)]) === nothing
 
+        # Negated K (-K) with D = 2, n = 6 returns nothing
+        p_negK = MultisymplecticPDEProblem(-p_base.K, p_base.L, p_base.hamiltonian;
+            D = 2, bc = :periodic, ics_function = p_base.ics_function,
+            timespan = p_base.timespan, timestep = p_base.timestep,
+            xspan = p_base.xspan, xstep = p_base.xstep, params = p_base.params)
+        @test noether_charge(p_negK, BoxScheme(), [(z = vec(p_negK.ics),)]) === nothing
+
+        # Canonical K with anisotropic L (breaks SO(2) symmetry) returns nothing
+        L_aniso = copy(p_base.L)
+        L_aniso[1, 5] *= 2.0
+        L_aniso[5, 1] *= 2.0
+        p_anisoL = MultisymplecticPDEProblem(p_base.K, L_aniso, p_base.hamiltonian;
+            D = 2, bc = :periodic, ics_function = p_base.ics_function,
+            timespan = p_base.timespan, timestep = p_base.timestep,
+            xspan = p_base.xspan, xstep = p_base.xstep, params = p_base.params)
+        @test noether_charge(p_anisoL, BoxScheme(), [(z = vec(p_anisoL.ics),)]) === nothing
+
         # Canonical K & L with anisotropic S(z) (breaks SO(2) symmetry) returns nothing
         z_sym = MultisymplecticIntegrators.Symbolics.variables(:z, 1:6)
         H_aniso = MultisymplecticHamiltonian(
@@ -322,6 +440,18 @@ end
             timespan = p_base.timespan, timestep = p_base.timestep,
             xspan = p_base.xspan, xstep = p_base.xstep)
         @test noether_charge(p_aniso, BoxScheme(), [(z = vec(p_aniso.ics),)]) === nothing
+
+        # C_8-symmetric non-SO(2) Hamiltonian Re((u₁ + i u₂)^8): invariant under π/4 but not SO(2)
+        u1s, u2s = z_sym[1], z_sym[2]
+        re_u8 = u1s^8 - 28 * u1s^6 * u2s^2 + 70 * u1s^4 * u2s^4 - 28 * u1s^2 * u2s^6 + u2s^8
+        H_c8 = MultisymplecticHamiltonian(
+            (z_sym[3]^2 + z_sym[4]^2) / 2 - (z_sym[5]^2 + z_sym[6]^2) / 2 + re_u8,
+            z_sym)
+        p_c8 = MultisymplecticPDEProblem(p_base.K, p_base.L, H_c8;
+            D = 2, bc = :periodic, ics_function = (x, p) -> copy(p_base.ics),
+            timespan = p_base.timespan, timestep = p_base.timestep,
+            xspan = p_base.xspan, xstep = p_base.xstep)
+        @test noether_charge(p_c8, BoxScheme(), [(z = vec(p_c8.ics),)]) === nothing
 
         # Empty traces on canonical periodic problem returns empty Float64[]
         q_empty = noether_charge(p_base, BoxScheme(), NamedTuple[])
@@ -351,6 +481,7 @@ end
 
         z_ok = vec(copy(p_w.ics))
         z_short = z_ok[1:(end - 1)]
+        z_long = vcat(z_ok, 0.0)
         z_nan = copy(z_ok)
         z_nan[2] = NaN
         z_inf = copy(z_ok)
@@ -358,11 +489,29 @@ end
         z_off = ZeroBasedMSVec(copy(z_ok))
         z_bool = fill(true, ntotal_w)
         z_dual = [Dual(v, 1.0) for v in z_ok]
+        z_cplx = ComplexF64.(z_ok)
+        z_str = fill("bad", ntotal_w)
+        z_mat = reshape(copy(z_ok), 1, :)
+
+        # Offset result.traces rejected by solution_data and solution_error (D1)
+        fake_off_tr = (
+            solution = FakeMSSolution(Dict(0 => 0.0, 1 => 0.05),
+                Dict(0 => z_ok, 1 => z_ok), 1),
+            traces = ZeroBasedMSVec([(z = z_ok,)]))
+        @test_throws r"^ArgumentError: offset arrays are not supported" solution_data(
+            p_w, fake_off_tr)
+        @test_throws r"^ArgumentError: offset arrays are not supported" solution_error(
+            p_w, fake_off_tr)
 
         for (bad_z, err_re) in (
+            (z_mat,
+            r"^ArgumentError: solution_data: state at step 0 must be an AbstractVector"),
             (z_off, r"^ArgumentError: offset arrays are not supported"),
             (z_short, r"^DimensionMismatch: solution_data: state at step 0 has length"),
+            (z_long, r"^DimensionMismatch: solution_data: state at step 0 has length"),
             (z_bool, r"^ArgumentError: solution_data: Bool entries"),
+            (z_cplx, r"^ArgumentError: solution_data: expected real numeric entries"),
+            (z_str, r"^ArgumentError: solution_data: expected real numeric entries"),
             (z_dual, r"^ArgumentError: solution_data: .*Dual"),
             (z_nan, r"^ArgumentError: solution_data: state at step 0 contains non-finite"),
             (z_inf, r"^ArgumentError: solution_data: state at step 0 contains non-finite")
@@ -371,15 +520,27 @@ end
                 traces = NamedTuple[])
             @test_throws err_re solution_data(p_w, fake)
         end
-        fake_bad_t = (solution = FakeMSSolution(Dict(0 => NaN), Dict(0 => z_ok), 0),
-            traces = NamedTuple[])
-        @test_throws r"^ArgumentError: solution_data: time at step 0 must be finite" solution_data(
-            p_w, fake_bad_t)
+        for (bad_t, err_re) in (
+            (true, r"^ArgumentError: solution_data: time at step 0 must not be Bool"),
+            (Dual(0.0, 1.0),
+            r"^ArgumentError: solution_data: time at step 0 must not be Dual"),
+            ("0.0", r"^ArgumentError: solution_data: time at step 0 must be a real number"),
+            (NaN, r"^ArgumentError: solution_data: time at step 0 must be finite")
+        )
+            fake_bad_t = (solution = FakeMSSolution(Dict(0 => bad_t), Dict(0 => z_ok), 0),
+                traces = NamedTuple[])
+            @test_throws err_re solution_data(p_w, fake_bad_t)
+        end
 
         for (bad_z, err_re) in (
+            (z_mat,
+            r"^ArgumentError: solution_error: state at step 1 must be an AbstractVector"),
             (z_off, r"^ArgumentError: offset arrays are not supported"),
             (z_short, r"^DimensionMismatch: solution_error: state at step 1 has length"),
+            (z_long, r"^DimensionMismatch: solution_error: state at step 1 has length"),
             (z_bool, r"^ArgumentError: solution_error: Bool entries"),
+            (z_cplx, r"^ArgumentError: solution_error: expected real numeric entries"),
+            (z_str, r"^ArgumentError: solution_error: expected real numeric entries"),
             (z_dual, r"^ArgumentError: solution_error: .*Dual"),
             (z_nan, r"^ArgumentError: solution_error: state at step 1 contains non-finite"),
             (z_inf, r"^ArgumentError: solution_error: state at step 1 contains non-finite")
@@ -390,12 +551,45 @@ end
                 traces = [(z = z_ok,)])
             @test_throws err_re solution_error(p_w, fake)
         end
-        fake_se_t = (
-            solution = FakeMSSolution(Dict(0 => 0.0, 1 => Inf),
-                Dict(0 => z_ok, 1 => z_ok), 1),
-            traces = [(z = z_ok,)])
+        for (bad_t, err_re) in (
+            (false, r"^ArgumentError: solution_error: time at step 1 must not be Bool"),
+            (Dual(0.05, 1.0),
+            r"^ArgumentError: solution_error: time at step 1 must not be Dual"),
+            (0.05 + 1.0im,
+            r"^ArgumentError: solution_error: time at step 1 must be a real number"),
+            (Inf, r"^ArgumentError: solution_error: time at step 1 must be finite")
+        )
+            fake_se_t = (
+                solution = FakeMSSolution(Dict(0 => 0.0, 1 => bad_t),
+                    Dict(0 => z_ok, 1 => z_ok), 1),
+                traces = [(z = z_ok,)])
+            @test_throws err_re solution_error(p_w, fake_se_t)
+        end
+
+        # Float64(1e40) overflow on conversion into Float32 (both state/trace and time)
+        p_w32 = Wave.multisymplectic_problem(; T = Float32, timespan = (0.0f0, 0.1f0),
+            timestep = 0.05f0, xstep = 1.0f0 / 8)
+        z32_ok = vec(copy(p_w32.ics))
+        z_ov32 = fill(0.0, length(z32_ok))
+        z_ov32[1] = 1.0e40
+        @test_throws r"^ArgumentError: solution_data: state at step 0 contains non-finite" solution_data(
+            p_w32,
+            (solution = FakeMSSolution(Dict(0 => 0.0f0), Dict(0 => z_ov32), 0),
+                traces = NamedTuple[]))
+        @test_throws r"^ArgumentError: solution_data: time at step 0 must be finite" solution_data(
+            p_w32,
+            (solution = FakeMSSolution(Dict(0 => 1.0e40), Dict(0 => z32_ok), 0),
+                traces = NamedTuple[]))
         @test_throws r"^ArgumentError: solution_error: time at step 1 must be finite" solution_error(
-            p_w, fake_se_t)
+            p_w32,
+            (
+                solution = FakeMSSolution(Dict(0 => 0.0f0, 1 => 1.0e40),
+                    Dict(0 => z32_ok, 1 => z32_ok), 1),
+                traces = [(z = z32_ok,)]))
+        @test_throws r"^ArgumentError: energy_error: trace at step 1 contains non-finite" energy_error(
+            p_w32, BoxScheme(), [(z = z_ov32,)])
+        @test_throws r"^ArgumentError: momentum_error: trace at step 1 contains non-finite" momentum_error(
+            p_w32, BoxScheme(), [(z = z_ov32,)])
 
         # D > state_dim(problem) refused by solution_data and solution_error
         p_bad_D = MultisymplecticPDEProblem(p_w.K, p_w.L, p_w.hamiltonian;
@@ -424,12 +618,26 @@ end
                 p_w, BoxScheme(), [nothing])
             @test_throws Regex("^ArgumentError: $(name): trace at step 1 must carry field z") fn(
                 p_w, BoxScheme(), [(a = z_ok,)])
+            @test_throws Regex("^ArgumentError: $(name): trace at step 1 must be an AbstractVector or NamedTuple") fn(
+                p_w, BoxScheme(), [42])
+            @test_throws Regex("^ArgumentError: $(name): trace at step 1 must be an AbstractVector") fn(
+                p_w, BoxScheme(), [(z = z_mat,)])
+            @test_throws Regex("^ArgumentError: $(name): trace at step 2 is nothing") fn(
+                p_w, BoxScheme(), Any[(z = z_ok,), nothing])
+            @test_throws Regex("^ArgumentError: $(name): trace at step 2 contains non-finite") fn(
+                p_w, BoxScheme(), [(z = z_ok,), (z = z_nan,)])
             @test_throws r"^ArgumentError: offset arrays are not supported" fn(
                 p_w, BoxScheme(), [(z = z_off,)])
             @test_throws Regex("^DimensionMismatch: $(name): trace at step 1 has length") fn(
                 p_w, BoxScheme(), [(z = z_short,)])
+            @test_throws Regex("^DimensionMismatch: $(name): trace at step 1 has length") fn(
+                p_w, BoxScheme(), [(z = z_long,)])
             @test_throws Regex("^ArgumentError: $(name): Bool entries") fn(
                 p_w, BoxScheme(), [(z = z_bool,)])
+            @test_throws Regex("^ArgumentError: $(name): expected real numeric entries") fn(
+                p_w, BoxScheme(), [(z = z_cplx,)])
+            @test_throws Regex("^ArgumentError: $(name): expected real numeric entries") fn(
+                p_w, BoxScheme(), [(z = z_str,)])
             @test_throws Regex("^ArgumentError: $(name): .*Dual") fn(
                 p_w, BoxScheme(), [(z = z_dual,)])
             @test_throws Regex("^ArgumentError: $(name): trace at step 1 contains non-finite") fn(
@@ -516,7 +724,7 @@ end
         end
 
         # Execute representative rows across all 7 methods and 3 problems (N = 16, plus N = 32
-        # for SineGordon reference attachment and Wave box-vs-B-spline comparison).
+        # for SineGordon reference attachment including ms_gauss_22, and Wave box-vs-B-spline).
         selected_stems = Set([
             "wave-ms_box-n16-h0.05",
             "wave-ms_box-n32-h0.025",
@@ -527,10 +735,12 @@ end
             "wave-ms_bspline-n16-h0.05",
             "wave-ms_bspline-n32-h0.025",
             "wave-ms_lagrangian_box-n16-h0.05",
-            "sine_gordon-ms_box-n16-h0.05",
-            "sine_gordon-ms_box-n32-h0.025",
-            "sine_gordon-ms_bspline-n16-h0.05",
-            "sine_gordon-ms_bspline-n32-h0.025",
+            "sine_gordon-ms_box-n16-h0.025",
+            "sine_gordon-ms_box-n32-h0.0125",
+            "sine_gordon-ms_gauss_22-n16-h0.025",
+            "sine_gordon-ms_gauss_22-n32-h0.0125",
+            "sine_gordon-ms_bspline-n16-h0.025",
+            "sine_gordon-ms_bspline-n32-h0.0125",
             "periodic_vector_wave-ms_box-n16-h0.05",
             "periodic_vector_wave-ms_gauss_22-n16-h0.05",
             "periodic_vector_wave-ms_bspline-n16-h0.05",
@@ -572,20 +782,33 @@ end
         @test data_one["steps"] == 1
         @test isnan(data_one["multisymplectic_residual"])
 
-        # Reference attachment on SineGordon (MU4)
+        # Unconverged MultisymplecticPDEProblem run with kept >= 2 still computes
+        # multisymplectic_residual when the residual solve succeeds (gated on kept >= 2, not :ok).
+        p_unconv = SineGordon.multisymplectic_problem(; timespan = (0.0, 0.1),
+            timestep = 0.05, xstep = 1 / 16)
+        entry_unconv = (stem = "sg-unconv-box", label = "sg unconv box",
+            method = :ms_box, problem = :sine_gordon, problem_label = "SineGordon",
+            tag = :multisymplectic, resolution = (N = 16, timestep = 0.05),
+            parameters = (scheme = :ms_box,),
+            solver = (max_iterations = 1, f_reltol = 1e-14))
+        data_unconv = harness.benchmark_run(p_unconv, BoxScheme(), entry_unconv)
+        @test data_unconv["steps"] == 2
+        @test data_unconv["status"] === :unconverged
+        @test isfinite(data_unconv["multisymplectic_residual"])
+        @test data_unconv["multisymplectic_residual"] < 1e-9
+
+        # Reference attachment on SineGordon (MU4), including ms_gauss_22
         runs_vec = collect(values(run_map))
         changed = harness.attach_references!(runs_vec)
         @test !isempty(changed)
-        @test run_map["sine_gordon-ms_box-n32-h0.025"]["reference_stem"] ==
-              "sine_gordon-ms_box-n32-h0.025"
-        @test all(isnan, run_map["sine_gordon-ms_box-n32-h0.025"]["error"])
-        @test run_map["sine_gordon-ms_box-n16-h0.05"]["reference_stem"] ==
-              "sine_gordon-ms_box-n32-h0.025"
-        @test all(e -> isfinite(e) && e > 0, run_map["sine_gordon-ms_box-n16-h0.05"]["error"])
-        @test run_map["sine_gordon-ms_bspline-n16-h0.05"]["reference_stem"] ==
-              "sine_gordon-ms_bspline-n32-h0.025"
-        @test all(
-            e -> isfinite(e) && e > 0, run_map["sine_gordon-ms_bspline-n16-h0.05"]["error"])
+        for mname in ("ms_box", "ms_gauss_22", "ms_bspline")
+            coarse_stem = "sine_gordon-$(mname)-n16-h0.025"
+            fine_stem = "sine_gordon-$(mname)-n32-h0.0125"
+            @test run_map[fine_stem]["reference_stem"] == fine_stem
+            @test all(isnan, run_map[fine_stem]["error"])
+            @test run_map[coarse_stem]["reference_stem"] == fine_stem
+            @test all(e -> isfinite(e) && e > 0, run_map[coarse_stem]["error"])
+        end
 
         # Tables format one per problem and final time
         tables = harness.benchmark_tables(runs_vec; records = ())

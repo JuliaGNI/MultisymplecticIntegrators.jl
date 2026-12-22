@@ -2622,6 +2622,7 @@ function solution_data(problem::MultisymplecticPDEProblem{T}, result) where {T}
     x = collect(xgrid(problem))
     nx = length(x)
     ntotal = n * nx
+    Base.require_one_based_indexing(result.traces)
     steps = min(ntime(solution), length(result.traces))
     t = Vector{T}(undef, steps + 1)
     u = [Matrix{T}(undef, steps + 1, nx) for _ in 1:D]
@@ -2668,6 +2669,7 @@ function solution_error(problem::MultisymplecticPDEProblem{T}, result;
     nodes = collect(xgrid(problem))
     nx = length(nodes)
     ntotal = n * nx
+    Base.require_one_based_indexing(result.traces)
     steps = min(ntime(solution), length(result.traces))
     ncomp = components === :field ? D * nx : ntotal
     errors = Vector{T}(undef, steps)
@@ -2712,7 +2714,7 @@ function _ms_periodic_totals(problem::MultisymplecticPDEProblem{T}, traces,
             @inbounds for k in 1:n
                 off = (k - 1) * N
                 zj[k] = z[off + j]
-                zxj[k] = (z[off + jp] - z[off + jm]) / two_dx
+                zxj[k] = _scaled_diff(z[off + jp], z[off + jm], two_dx)
             end
             dens = kind === :energy ? multisymplectic_energy_density(problem, zj, zxj) :
                    multisymplectic_momentum_density(problem, zj, zxj)
@@ -2723,10 +2725,25 @@ function _ms_periodic_totals(problem::MultisymplecticPDEProblem{T}, traces,
     return totals
 end
 
+function _ms_relative_drift(totals::Vector{T}, floor::T) where {T <: AbstractFloat}
+    t1 = totals[1]
+    isfinite(t1) || return fill(T(NaN), length(totals))
+    denom = max(abs(t1), floor)
+    out = Vector{T}(undef, length(totals))
+    out[1] = zero(T)
+    for m in 2:length(totals)
+        diff = totals[m] - t1
+        out[m] = isfinite(diff) ? abs(diff) / denom :
+                 abs(totals[m] / denom - t1 / denom)
+    end
+    return out
+end
+
 """
     energy_error(problem::MultisymplecticPDEProblem{T}, method::SpaceTimeMethod, traces) -> Vector{T}
 
-Relative global energy drift `|H_n - H_1| / max(|H_1|, eps(T))` (`first == zero(T)`) of a periodic
+Relative global energy drift `|H_n - H_1| / max(|H_1|, eps(T))` (`first == zero(T)` when `H_1` is
+finite, or `T(NaN)` throughout when `H_1` overflows to non-finite) of a periodic
 [`MultisymplecticPDEProblem`](@ref) run, where `H_n` integrates
 [`multisymplectic_energy_density`](@ref) over `xgrid(problem)` using central periodic finite
 differences for `z_x` and uniform cell width `Δx`.
@@ -2738,20 +2755,14 @@ lengths.
 function energy_error(problem::MultisymplecticPDEProblem{T}, ::SpaceTimeMethod,
         traces) where {T}
     energies = _ms_periodic_totals(problem, traces, "energy_error", :energy)
-    h1 = energies[1]
-    denom = max(abs(h1), eps(T))
-    out = Vector{T}(undef, length(energies))
-    out[1] = zero(T)
-    for m in 2:length(energies)
-        out[m] = abs(energies[m] - h1) / denom
-    end
-    return out
+    return _ms_relative_drift(energies, eps(T))
 end
 
 """
     momentum_error(problem::MultisymplecticPDEProblem{T}, method::SpaceTimeMethod, traces) -> Vector{T}
 
-Global momentum drift `|P_n - P_1| / max(|P_1|, one(T))` (`first == zero(T)`) of a periodic
+Global momentum drift `|P_n - P_1| / max(|P_1|, one(T))` (`first == zero(T)` when `P_1` is finite,
+or `T(NaN)` throughout when `P_1` overflows to non-finite) of a periodic
 [`MultisymplecticPDEProblem`](@ref) run, where `P_n` integrates
 [`multisymplectic_momentum_density`](@ref) over `xgrid(problem)` using central periodic finite
 differences for `z_x` and uniform cell width `Δx`.
@@ -2767,14 +2778,7 @@ lengths.
 function momentum_error(problem::MultisymplecticPDEProblem{T}, ::SpaceTimeMethod,
         traces) where {T}
     momenta = _ms_periodic_totals(problem, traces, "momentum_error", :momentum)
-    p1 = momenta[1]
-    denom = max(abs(p1), one(T))
-    out = Vector{T}(undef, length(momenta))
-    out[1] = zero(T)
-    for m in 2:length(momenta)
-        out[m] = abs(momenta[m] - p1) / denom
-    end
-    return out
+    return _ms_relative_drift(momenta, one(T))
 end
 
 function _has_ms_rotation_symmetry(problem::MultisymplecticPDEProblem{T}) where {T}
@@ -2792,27 +2796,64 @@ function _has_ms_rotation_symmetry(problem::MultisymplecticPDEProblem{T}) where 
         end
         abs(K[i, j] - expected) ≤ tol_K || return false
     end
-    θ = T(π) / 4
-    c = cos(θ)
-    s = sin(θ)
-    R = zeros(T, 6, 6)
-    for blk in (0, 2, 4)
-        R[blk + 1, blk + 1] = c
-        R[blk + 1, blk + 2] = -s
-        R[blk + 2, blk + 1] = s
-        R[blk + 2, blk + 2] = c
-    end
     L = problem.L
-    L_rot = transpose(R) * L * R
-    tol_L = 64 * eps(T) * max(one(T), maximum(abs, L))
-    for idx in eachindex(L)
-        abs(L_rot[idx] - L[idx]) ≤ tol_L || return false
-    end
+    max_L = maximum(abs, L)
+    isfinite(max_L) || return false
     z_probe = T[T(7) / 10, T(3) / 10, T(1) / 2, T(-9) / 10, T(-2) / 5, T(3) / 5]
-    z_rot = R * z_probe
     s0 = convert(T, problem.hamiltonian(z_probe, problem.params))
-    s1 = convert(T, problem.hamiltonian(z_rot, problem.params))
-    return isfinite(s0) && isfinite(s1) && abs(s1 - s0) ≤ 64 * eps(T) * max(one(T), abs(s0))
+    isfinite(s0) || return false
+    scale_s = max(one(T), abs(s0))
+    for θ in (T(π) / 4, one(T))
+        c = cos(θ)
+        s = sin(θ)
+        R = zeros(T, 6, 6)
+        for blk in (0, 2, 4)
+            R[blk + 1, blk + 1] = c
+            R[blk + 1, blk + 2] = -s
+            R[blk + 2, blk + 1] = s
+            R[blk + 2, blk + 2] = c
+        end
+        if max_L > zero(T)
+            eL = _ms_scale_exp(max_L)
+            Ls = _ms_ldexp.(L, eL)
+            Ls_rot = transpose(R) * Ls * R
+            tol_Ls = 64 * eps(T) * max(one(T), _ms_ldexp(max_L, eL))
+            for idx in eachindex(Ls)
+                abs(Ls_rot[idx] - Ls[idx]) ≤ tol_Ls || return false
+            end
+        end
+        z_rot = R * z_probe
+        s1 = convert(T, problem.hamiltonian(z_rot, problem.params))
+        isfinite(s1) || return false
+        diff_s = s1 - s0
+        rel_s = isfinite(diff_s) ? abs(diff_s) / scale_s :
+                abs(s1 / scale_s - s0 / scale_s)
+        rel_s ≤ 64 * eps(T) || return false
+    end
+    return true
+end
+
+function _ms_noether_charge_step(z::Vector{T}, N::Int, Δx::T) where {T <: AbstractFloat}
+    mu = zero(T)
+    mp = zero(T)
+    @inbounds for j in 1:(2 * N)
+        mu = max(mu, abs(z[j]))
+        mp = max(mp, abs(z[2 * N + j]))
+    end
+    (iszero(mu) || iszero(mp)) && return zero(T)
+    eu = _ms_scale_exp(mu)
+    ep = _ms_scale_exp(mp)
+    e_dx = _ms_scale_exp(Δx)
+    dxs = _ms_ldexp(Δx, e_dx)
+    acc = zero(T)
+    @inbounds for j in 1:N
+        u1 = _ms_ldexp(z[j], eu)
+        u2 = _ms_ldexp(z[N + j], eu)
+        p1 = _ms_ldexp(z[2 * N + j], ep)
+        p2 = _ms_ldexp(z[3 * N + j], ep)
+        acc += dxs * (u1 * p2 - u2 * p1)
+    end
+    return _ms_ldexp(acc, -(eu + ep + e_dx))
 end
 
 """
@@ -2840,11 +2881,7 @@ function noether_charge(problem::MultisymplecticPDEProblem{T}, ::SpaceTimeMethod
     charges = Vector{T}(undef, length(traces))
     for m in eachindex(traces)
         z = _extract_ms_trace_z(T, "noether_charge", traces[m], m, ntotal)
-        acc = zero(T)
-        @inbounds for j in 1:N
-            acc += Δx * (z[j] * z[3 * N + j] - z[N + j] * z[2 * N + j])
-        end
-        charges[m] = acc
+        charges[m] = _ms_noether_charge_step(z, N, Δx)
     end
     return charges
 end

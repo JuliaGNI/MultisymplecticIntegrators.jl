@@ -721,6 +721,9 @@ end
                 hms_w = [plt for ax in axes_w for plt in ax.scene.plots if plt isa Heatmap]
                 @test length(hms_w) == 1
                 @test size(hms_w[1][3][]) == (nx_w, nt_w)
+                _, _, u_w = solution_data(p_w, r_w)
+                @test isapprox(hms_w[1][3][], Float32.(permutedims(u_w[1]));
+                    rtol = 8 * eps(Float32))
                 lbls_w = filter(x -> x isa Label, fig_w.content)
                 @test length(lbls_w) == 1
                 @test only(lbls_w).font[] == Diagnostics.plot_theme().Label.font[]
@@ -758,6 +761,11 @@ end
                            for plt in ax.scene.plots if plt isa Heatmap]
                 @test length(hms_pvw) == 2
                 @test all(hm -> size(hm[3][]) == (nx_pvw, nt_pvw), hms_pvw)
+                _, _, u_pvw = solution_data(p_pvw, r_pvw)
+                for d in 1:2
+                    @test isapprox(hms_pvw[d][3][], Float32.(permutedims(u_pvw[d]));
+                        rtol = 8 * eps(Float32))
+                end
 
                 mp4_pvw = joinpath(directory, "ms-pvw-$(T).mp4")
                 anim_pvw = Diagnostics.animate_solution(p_pvw, r_pvw; path = mp4_pvw)

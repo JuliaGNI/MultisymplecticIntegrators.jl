@@ -177,29 +177,17 @@ end
 
 function Diagnostics.animate_solution(problem::M.LagrangianPDEProblem, result; path,
         framerate = 15, title = nothing, figsize = nothing)
-    fields = solution_fields(problem, result)
-    heading = title === nothing ? "" : title
-    figure = with_theme(PLOT_THEME) do
-        u = fields.u[1]
-        fig = Figure(size = _figsize(figsize, 1))
-        ax = Axis(fig[1, 1]; xlabel = "x", ylabel = "u", title = heading)
-        profile = Observable(collect(view(u, 1, :)))
-        lines!(ax, fields.x, profile)
-        record(fig, path, axes(u, 1); framerate = framerate) do n
-            copyto!(profile[], view(u, n, :))
-            notify(profile)
-            ax.title = isempty(heading) ? "t = $(fields.t[n])" :
-                       "$(heading), t = $(fields.t[n])"
-            return nothing
-        end
-        fig
-    end
-    return figure
+    return draw_animation(solution_fields(problem, result); path = path,
+        framerate = framerate, title = title, figsize = figsize)
 end
 
 function Diagnostics.animate_solution(problem::M.MultisymplecticPDEProblem, result; path,
         framerate = 15, title = nothing, figsize = nothing)
-    fields = solution_fields(problem, result)
+    return draw_animation(solution_fields(problem, result); path = path,
+        framerate = framerate, title = title, figsize = figsize)
+end
+
+function draw_animation(fields; path, framerate = 15, title = nothing, figsize = nothing)
     heading = title === nothing ? "" : title
     figure = with_theme(PLOT_THEME) do
         u = fields.u[1]

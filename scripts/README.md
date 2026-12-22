@@ -179,7 +179,8 @@ figure guessed at would be drawn from the wrong keys.
 |:--|:--|
 | `"solution"` | `"kind"`, `"stem"`, `"label"`, `"problem_label"`, `"timestep"`, `"t"`, `"x"`, `"u"` (one matrix per component) |
 | `"energy"` | `"kind"`, `"stem"`, `"title"`, `"labels"`, `"t"` and `"errors"` (one vector per series) |
-| `"benchmark"` | `"kind"`, `"stem"`, `"label"`, `"method"`, `"problem"`, `"tag"`, `"resolution"`, `"parameters"`, `"status"`, `"exception"`, `"message"`, `"failed_at_step"`, `"steps"`, `"t"`, `"x"`, `"u"`, `"converged"`, `"residuals"`, `"initial_residuals"`, `"iterations"`, `"error"`, `"error_kind"`, `"reference_stem"`, `"energy_drift"`, `"charge"`, `"cost"`, `"wall_per_step"`, `"wall_time"`, `"pid"`, `"load"`, `"threads"`, `"blas_threads"`, `"julia"`, `"check_bounds"` |
+| `"pareto"` | `"kind"`, `"stem"`, `"title"`, `"labels"`, `"dofs"`, `"errors"`, and optional `"cond_M"` and `"rel_dE"` (one vector per series) |
+| `"benchmark"` | `"kind"`, `"stem"`, `"label"`, `"method"`, `"problem"`, `"tag"`, `"resolution"`, `"parameters"`, `"status"`, `"exception"`, `"message"`, `"failed_at_step"`, `"steps"`, `"t"`, `"x"`, `"u"`, `"converged"`, `"residuals"`, `"initial_residuals"`, `"iterations"`, `"error"`, `"error_kind"`, `"reference_stem"`, `"energy_drift"`, `"charge"`, `"cost"`, `"wall_per_step"`, `"wall_time"`, `"pid"`, `"load"`, `"threads"`, `"blas_threads"`, `"julia"`, `"check_bounds"`, plus `"momentum_drift"` and `"multisymplectic_residual"` for `MultisymplecticPDEProblem` rows |
 
 Every key is read: the `"solution"` figure reads the run's identity, its time step and its three
 value arrays, and nothing else is stored. A run's energy error is reported by the run that computed
@@ -195,6 +196,9 @@ or `SINGULAR` ends the run as a step that throws does: `"exception"` is then `"S
 `"message"` names the status's code. `"converged"`, `"residuals"`,
 `"initial_residuals"`, `"iterations"`, `"error"`, `"energy_drift"` and `"cost"` hold one entry per
 stored step; `"wall_per_step"` holds one entry per step after the first and `"wall_time"` their sum.
+Rows on `MultisymplecticPDEProblem` also store `"momentum_drift"` (one entry per stored step) and
+`"multisymplectic_residual"` (maximum absolute cellwise discrete 2-form residual over stored traces
+when `steps ≥ 2`, `NaN` otherwise or if the residual solve fails).
 `"error_kind"` is `"exact"` where the problem has an exact solution, and `"reference"` where it has
 none: the finest row of a method on that problem records `NaN` and names itself in
 `"reference_stem"`, and each coarser row records its difference from that row at the times and nodes
