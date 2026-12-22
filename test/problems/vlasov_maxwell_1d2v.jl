@@ -2,6 +2,7 @@ using GeometricBase: timespan, timestep
 using JET
 using MultisymplecticIntegrators
 using Random: Xoshiro
+using SpecialFunctions: erfcx
 using Test
 
 const M = MultisymplecticIntegrators
@@ -469,6 +470,36 @@ residual_agrees(a, b, T, scale) = all(abs.(a .- b) .<= 8 * eps(T) * scale)
             # the control's harness reproduces the package's run with the package's sub-flow
             @test max_gauss_residual(problem, method, M._vm_flow_px!, 350) <= G
         end
+    end
+
+    @testset "The Weibel growth rate against its linear dispersion relation: $T" for T in (
+        Float64, Float32)
+        # The seed is small enough that the mode stays linear up to t = 35.
+        problem = VlasovMaxwell1D2VProblem(;
+            timespan = (T(0), T(35)), timestep = T(0.1), beta0 = T(1.0e-6))
+        r = integrate(problem, VlasovMaxwellSplitting(nmodes = 2, nx = 16, nv = 64))
+        @test isapprox(r.times[201], 20; rtol = 8 * eps(T))
+        @test isapprox(r.times[351], 35; rtol = 8 * eps(T))
+        # `B_z` grows as exp(γ t), so its energy grows as exp(2 γ t).
+        rate = log(r.Bz_energy[351] / r.Bz_energy[201]) /
+               (2 * (r.times[351] - r.times[201]))
+        # The relation of two symmetric Maxwellian beams with immobile ions for real γ > 0:
+        # γ² + k² + 1 = (v_b² + σ_y²)/σ_x² (1 - √π y erfcx(y)), y = γ/(√2 k σ_x).
+        k, v_b, σ_x, σ_y = 1.25, 0.3, 0.02, 0.02
+        function relation(γ)
+            y = γ / (sqrt(2) * k * σ_x)
+            return γ^2 + k^2 + 1 - (v_b^2 + σ_y^2) / σ_x^2 * (1 - sqrt(π) * y * erfcx(y))
+        end
+        # Its root by bisection.
+        a, b = 0.05, 0.4
+        @test relation(a) < 0 < relation(b)
+        for _ in 1:50
+            γ = (a + b) / 2
+            relation(γ) < 0 ? (a = γ) : (b = γ)
+        end
+        # The run differs from the root by less than 1 %; a current of 0.9 times its value lowers
+        # the rate by 4.7 %, outside the bound.
+        @test isapprox(rate, a; rtol = 0.02)
     end
 
     @testset "Guards" begin
