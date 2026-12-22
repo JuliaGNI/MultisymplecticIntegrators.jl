@@ -2814,10 +2814,10 @@ function _has_ms_rotation_symmetry(problem::MultisymplecticPDEProblem{T}) where 
             R[blk + 2, blk + 2] = c
         end
         if max_L > zero(T)
-            eL = _ms_scale_exp(max_L)
+            eL = -exponent(max_L)
             Ls = _ms_ldexp.(L, eL)
             Ls_rot = transpose(R) * Ls * R
-            tol_Ls = 64 * eps(T) * max(one(T), _ms_ldexp(max_L, eL))
+            tol_Ls = 64 * eps(T) * _ms_ldexp(max_L, eL)
             for idx in eachindex(Ls)
                 abs(Ls_rot[idx] - Ls[idx]) ≤ tol_Ls || return false
             end
@@ -2833,27 +2833,40 @@ function _has_ms_rotation_symmetry(problem::MultisymplecticPDEProblem{T}) where 
     return true
 end
 
+@inline function _ms_split_prod(a::T, b::T) where {T <: AbstractFloat}
+    (iszero(a) || iszero(b)) && return (zero(T), 0, false)
+    ma, ea = frexp(a)
+    mb, eb = frexp(b)
+    mp, ep = frexp(ma * mb)
+    return (mp, ea + eb + ep, true)
+end
+
 function _ms_noether_charge_step(z::Vector{T}, N::Int, Δx::T) where {T <: AbstractFloat}
-    mu = zero(T)
-    mp = zero(T)
-    @inbounds for j in 1:(2 * N)
-        mu = max(mu, abs(z[j]))
-        mp = max(mp, abs(z[2 * N + j]))
+    (N == 0 || iszero(Δx)) && return zero(T)
+    e_max = typemin(Int)
+    has_nz = false
+    @inbounds for j in 1:N
+        a = _ms_split_prod(z[j], z[3 * N + j])
+        b = _ms_split_prod(z[N + j], z[2 * N + j])
+        _, ej, nz = _split_diff(a..., b...)
+        if nz && (!has_nz || ej > e_max)
+            e_max = ej
+            has_nz = true
+        end
     end
-    (iszero(mu) || iszero(mp)) && return zero(T)
-    eu = _ms_scale_exp(mu)
-    ep = _ms_scale_exp(mp)
-    e_dx = _ms_scale_exp(Δx)
-    dxs = _ms_ldexp(Δx, e_dx)
+    has_nz || return zero(T)
     acc = zero(T)
     @inbounds for j in 1:N
-        u1 = _ms_ldexp(z[j], eu)
-        u2 = _ms_ldexp(z[N + j], eu)
-        p1 = _ms_ldexp(z[2 * N + j], ep)
-        p2 = _ms_ldexp(z[3 * N + j], ep)
-        acc += dxs * (u1 * p2 - u2 * p1)
+        a = _ms_split_prod(z[j], z[3 * N + j])
+        b = _ms_split_prod(z[N + j], z[2 * N + j])
+        mj, ej, nz = _split_diff(a..., b...)
+        nz && (acc += ldexp(mj, ej - e_max))
     end
-    return _ms_ldexp(acc, -(eu + ep + e_dx))
+    iszero(acc) && return zero(T)
+    ma, ea = frexp(acc)
+    mdx, edx = frexp(Δx)
+    mp, ep = frexp(mdx * ma)
+    return ldexp(mp, e_max + ea + edx + ep)
 end
 
 """

@@ -13,8 +13,8 @@
 
 using MultisymplecticIntegrators
 using Printf
-using LinearAlgebra: BLAS
-using GeometricBase: ntime, timesteps
+using LinearAlgebra: BLAS, SingularException
+using GeometricBase: datatype, ntime, timesteps
 using GeometricIntegratorsBase: GeometricIntegrator, solutionstep, cache, current, reset!,
                                 integrate!, nlsolution
 using GeometricSolutions: GeometricSolution
@@ -66,6 +66,11 @@ function row_cost(method::SpaceTimeMethod, problem::MultisymplecticPDEProblem)
     return length(nlsolution(GeometricIntegrator(problem, method)))
 end
 
+_copy_benchmark_trace(::LagrangianPDEProblem, trace) = deepcopy(trace)
+function _copy_benchmark_trace(::MultisymplecticPDEProblem, trace)
+    return MultisymplecticIntegrators.copy_trace(trace)
+end
+
 """
     drive_steps(problem, method) -> NamedTuple
 
@@ -84,11 +89,6 @@ The construction of the integrator is outside this function's `try`: a row whose
 does not support is a failure of the row before a step runs, and the caller records it with
 `failed_at_step = 0`.
 """
-_copy_benchmark_trace(::LagrangianPDEProblem, trace) = deepcopy(trace)
-function _copy_benchmark_trace(::MultisymplecticPDEProblem, trace)
-    return MultisymplecticIntegrators.copy_trace(trace)
-end
-
 function drive_steps(problem::Union{LagrangianPDEProblem, MultisymplecticPDEProblem},
         method::SpaceTimeMethod; solver_keywords = (;))
     steps = ntime(problem)
@@ -135,6 +135,53 @@ function recorded(series, kept::Integer)
     return collect(series[1:min(kept, length(series))])
 end
 
+function _benchmark_ms_residual(problem::MultisymplecticPDEProblem{T},
+        method::SpaceTimeMethod, traces) where {T}
+    length(traces) ≥ 2 || return NaN
+    first_trace = traces[1]
+    L = hasproperty(first_trace, :a) ? length(first_trace.a) : length(first_trace.z)
+    δ1 = T[sin(2 * T(π) * k / L) for k in 1:L]
+    δ2 = T[cos(2 * T(π) * k / L) for k in 1:L]
+    mat = try
+        multisymplectic_residual(problem, method, traces, δ1, δ2)
+    catch err
+        is_solver_failure = err isa SingularException ||
+                            (err isa ArgumentError &&
+                             (startswith(err.msg,
+            "multisymplectic_residual: base nonlinear step failed with status ") ||
+                              startswith(err.msg,
+            "multisymplectic_residual: base nonlinear step failed to converge ")))
+        is_solver_failure || rethrow()
+        return NaN
+    end
+    return Float64(maximum(abs, mat))
+end
+
+function _ms_traces_finite(traces)
+    return all(traces) do tr
+        if tr isa NamedTuple
+            all(isfinite, tr.z) || return false
+            hasproperty(tr, :a) && !all(isfinite, tr.a) && return false
+            if hasproperty(tr, :t)
+                t_ok = tr.t isa Number ? isfinite(tr.t) : all(isfinite, tr.t)
+                t_ok || return false
+            end
+            return true
+        end
+        return all(isfinite, tr)
+    end
+end
+
+function _ms_solution_finite(solution, kept::Int)
+    solution === nothing && return false
+    steps = min(ntime(solution), kept)
+    for step in 0:steps
+        isfinite(solution.t[step]) || return false
+        all(isfinite, solution.z[step]) || return false
+    end
+    return true
+end
+
 """
     benchmark_run(problem, method, entry) -> Dict{String, Any}
 
@@ -159,30 +206,6 @@ A row may name its solver's keywords in a `solver` field — `(max_iterations = 
 a family that compares a solver's settings needs — and they reach the integrator's constructor as
 they are. A row that names none is solved at the method's own defaults.
 """
-function _benchmark_ms_residual(problem::MultisymplecticPDEProblem{T},
-        method::SpaceTimeMethod, traces) where {T}
-    length(traces) ≥ 2 || return NaN
-    first_trace = traces[1]
-    L = hasproperty(first_trace, :a) ? length(first_trace.a) : length(first_trace.z)
-    δ1 = T[sin(2 * T(π) * k / L) for k in 1:L]
-    δ2 = T[cos(2 * T(π) * k / L) for k in 1:L]
-    mat = try
-        multisymplectic_residual(problem, method, traces, δ1, δ2)
-    catch err
-        err isa InterruptException && rethrow()
-        (err isa ArgumentError && occursin("needs at least 2 traces", err.msg)) && rethrow()
-        return NaN
-    end
-    return Float64(maximum(abs, mat))
-end
-
-function _ms_traces_finite(traces)
-    return all(traces) do tr
-        raw = tr isa NamedTuple ? tr.z : tr
-        all(isfinite, raw)
-    end
-end
-
 function benchmark_run(problem::Union{LagrangianPDEProblem, MultisymplecticPDEProblem},
         method::SpaceTimeMethod, entry)
     load = collect(Sys.loadavg())
@@ -226,21 +249,21 @@ function benchmark_run(problem::Union{LagrangianPDEProblem, MultisymplecticPDEPr
     # once the selection's archives exist, and a run that stored no step records no value either way.
     exact = problem.solutions !== nothing
     if problem isa MultisymplecticPDEProblem
+        T = datatype(problem)
         finite_traces = kept > 0 && _ms_traces_finite(run.traces)
-        errors = exact && run.solution !== nothing && (kept == 0 || finite_traces) ?
-                 solution_error(problem, measured) : nothing
-        drift = kept == 0 ? Float64[] :
+        finite_solution = _ms_solution_finite(run.solution, kept)
+        errors = exact && finite_solution ? solution_error(problem, measured) : nothing
+        drift = kept == 0 ? T[] :
                 (finite_traces ? energy_error(problem, method, run.traces) :
-                 fill(NaN, kept))
-        mom_drift = kept == 0 ? Float64[] :
+                 fill(T(NaN), kept))
+        mom_drift = kept == 0 ? T[] :
                     (finite_traces ? momentum_error(problem, method, run.traces) :
-                     fill(NaN, kept))
+                     fill(T(NaN), kept))
         ms_res = finite_traces ? _benchmark_ms_residual(problem, method, run.traces) : NaN
         charge = kept == 0 ? nothing :
                  (finite_traces ? noether_charge(problem, method, run.traces) : nothing)
-        t, x, u = run.solution === nothing || (kept > 0 && !finite_traces) ?
-                  (Float64[], Float64[], [Float64[]]) :
-                  solution_data(problem, measured)
+        t, x, u = finite_solution ? solution_data(problem, measured) :
+                  (Float64[], Float64[], [Float64[]])
     else
         errors = exact && run.solution !== nothing ? solution_error(problem, measured) :
                  nothing

@@ -399,6 +399,196 @@ end
             q_ov2 = noether_charge(p_tiny, BoxScheme(), [zq2])
             assert_no_upcast(q_ov2, T)
             @test isfinite(q_ov2[1]) && q_ov2[1] === zero(T)
+
+            # 5. Disjoint spike, mid-range spike, same-node opposite pair, node-local cancellation,
+            #    reverse Δx cancellation, subnormal × floatmax, non-power-of-two 1e±8 with spike,
+            #    true overflow, zero state, empty/1-element traces, and NaN/Inf refusal
+            p_unit = MultisymplecticPDEProblem(p_base.K, p_base.L, p_base.hamiltonian;
+                D = 2, bc = :periodic,
+                ics_function = (x, pr) -> copy(p_base.ics),
+                timespan = (zero(T), T(0.1)), timestep = T(0.05),
+                xspan = (zero(T), T(8)), xstep = one(T), params = p_base.params)
+            spike = T === Float64 ? T(1e308) : T(1.0f38)
+            small_fac = T === Float64 ? T(1e-20) : T(1.0f-10)
+            large_fac = T === Float64 ? T(1e20) : T(1.0f10)
+
+            # Disjoint spike
+            z_disj = zeros(T, 48)
+            z_disj[1] = spike
+            z_disj[2] = small_fac
+            z_disj[26] = large_fac
+            q_disj = noether_charge(p_unit, BoxScheme(), [z_disj])
+            assert_no_upcast(q_disj, T)
+            @test isapprox(q_disj[1], one(T); rtol = 8 * eps(T))
+
+            # Mid-range spike
+            z_mid = zeros(T, 48)
+            z_mid[1] = T === Float64 ? T(1e200) : T(1.0f25)
+            z_mid[2] = T === Float64 ? T(1e-130) : T(1.0f-15)
+            z_mid[26] = T === Float64 ? T(1e130) : T(1.0f15)
+            q_mid = noether_charge(p_unit, BoxScheme(), [z_mid])
+            assert_no_upcast(q_mid, T)
+            @test isapprox(q_mid[1], one(T); rtol = 8 * eps(T))
+
+            # Same-node opposite pair -> -1
+            z_same = zeros(T, 48)
+            z_same[1] = spike
+            z_same[9] = small_fac
+            z_same[17] = large_fac
+            q_same = noether_charge(p_unit, BoxScheme(), [z_same])
+            assert_no_upcast(q_same, T)
+            @test isapprox(q_same[1], -one(T); rtol = 8 * eps(T))
+
+            # Node-local cancellation at node 1 (spike * 1 - spike * 1 = 0) while node 2 gives 1
+            z_cancel = zeros(T, 48)
+            z_cancel[1] = spike
+            z_cancel[25] = one(T)
+            z_cancel[9] = spike
+            z_cancel[17] = one(T)
+            z_cancel[2] = one(T)
+            z_cancel[26] = one(T)
+            q_cancel = noether_charge(p_unit, BoxScheme(), [z_cancel])
+            assert_no_upcast(q_cancel, T)
+            @test isapprox(q_cancel[1], one(T); rtol = 8 * eps(T))
+
+            # Reverse Δx cancellation: tiny u*p with huge Δx
+            dx_huge = T === Float64 ? T(1e160) : T(1.0f20)
+            tiny_fac = T === Float64 ? T(1e-160) : T(1.0f-20)
+            p_huge_dx = MultisymplecticPDEProblem(p_base.K, p_base.L, p_base.hamiltonian;
+                D = 2, bc = :periodic,
+                ics_function = (x, pr) -> copy(p_base.ics),
+                timespan = (zero(T), T(0.1)), timestep = T(0.05),
+                xspan = (zero(T), T(8) * dx_huge), xstep = dx_huge, params = p_base.params)
+            z_tiny = zeros(T, 48)
+            z_tiny[1] = tiny_fac
+            z_tiny[25] = tiny_fac
+            q_rev = noether_charge(p_huge_dx, BoxScheme(), [z_tiny])
+            assert_no_upcast(q_rev, T)
+            @test isapprox(q_rev[1], tiny_fac; rtol = 8 * eps(T))
+
+            # Subnormal × floatmax both ways (state × state × 1 and state × 1 × subnormal Δx)
+            sn = nextfloat(zero(T))
+            expected_sn = T(big(sn) * big(floatmax(T)))
+            z_sn1 = zeros(T, 48)
+            z_sn1[1] = sn
+            z_sn1[25] = floatmax(T)
+            q_sn1 = noether_charge(p_unit, BoxScheme(), [z_sn1])
+            assert_no_upcast(q_sn1, T)
+            @test isapprox(q_sn1[1], expected_sn; rtol = 8 * eps(T))
+
+            p_sn_dx = MultisymplecticPDEProblem(p_base.K, p_base.L, p_base.hamiltonian;
+                D = 2, bc = :periodic,
+                ics_function = (x, pr) -> copy(p_base.ics),
+                timespan = (zero(T), T(0.1)), timestep = T(0.05),
+                xspan = (zero(T), T(8) * sn), xstep = sn, params = p_base.params)
+            z_sn2 = zeros(T, 48)
+            z_sn2[1] = floatmax(T)
+            z_sn2[25] = one(T)
+            q_sn2 = noether_charge(p_sn_dx, BoxScheme(), [z_sn2])
+            assert_no_upcast(q_sn2, T)
+            @test isapprox(q_sn2[1], expected_sn; rtol = 8 * eps(T))
+
+            # Non-power-of-two 1e±8 with spike: Δx = 1.3, 1.7e-8 * 3.0e8 * 1.3 = 6.63
+            p_np2 = MultisymplecticPDEProblem(p_base.K, p_base.L, p_base.hamiltonian;
+                D = 2, bc = :periodic,
+                ics_function = (x, pr) -> copy(p_base.ics),
+                timespan = (zero(T), T(0.1)), timestep = T(0.05),
+                xspan = (zero(T), T(8) * T(1.3)), xstep = T(1.3), params = p_base.params)
+            z_np2 = zeros(T, 48)
+            z_np2[1] = spike
+            z_np2[2] = T(1.7e-8)
+            z_np2[26] = T(3.0e8)
+            q_np2 = noether_charge(p_np2, BoxScheme(), [z_np2])
+            assert_no_upcast(q_np2, T)
+            @test isapprox(q_np2[1], T(6.63); rtol = 8 * eps(T))
+
+            # True overflow -> Inf
+            z_true_ov = zeros(T, 48)
+            z_true_ov[1] = floatmax(T)
+            z_true_ov[25] = floatmax(T)
+            q_true_ov = noether_charge(p_unit, BoxScheme(), [z_true_ov])
+            assert_no_upcast(q_true_ov, T)
+            @test q_true_ov[1] === T(Inf)
+
+            # Zero state, empty trace, 1-element trace, and NaN/Inf refusal in T
+            z_zero_nc = zeros(T, 48)
+            q_zero_nc = noether_charge(p_unit, BoxScheme(), [z_zero_nc])
+            assert_no_upcast(q_zero_nc, T)
+            @test length(q_zero_nc) == 1 && q_zero_nc[1] === zero(T)
+            q_emp_nc = noether_charge(p_unit, BoxScheme(), NamedTuple[])
+            assert_no_upcast(q_emp_nc, T)
+            @test isempty(q_emp_nc)
+            z_nan_nc = copy(z_zero_nc)
+            z_nan_nc[1] = T(NaN)
+            z_inf_nc = copy(z_zero_nc)
+            z_inf_nc[1] = T(Inf)
+            @test_throws r"^ArgumentError: noether_charge: trace at step 1 contains non-finite" noether_charge(
+                p_unit, BoxScheme(), [z_nan_nc])
+            @test_throws r"^ArgumentError: noether_charge: trace at step 1 contains non-finite" noether_charge(
+                p_unit, BoxScheme(), [z_inf_nc])
+        end
+
+        # 6. BigFloat D10 checks for noether_charge, energy_error, and momentum_error
+        let T = BigFloat
+            p_base_b = PeriodicVectorWave.multisymplectic_problem(; T = T,
+                timespan = (zero(T), T(1) / 10), timestep = T(1) / 20,
+                xstep = 2 * T(π) / 8)
+            p_b1 = MultisymplecticPDEProblem(p_base_b.K, p_base_b.L, p_base_b.hamiltonian;
+                D = 2, bc = :periodic, ics_function = (x, pr) -> copy(p_base_b.ics),
+                timespan = p_base_b.timespan, timestep = p_base_b.timestep,
+                xspan = (zero(T), T(8) * big"1.3"), xstep = big"1.3",
+                params = p_base_b.params)
+            zb1 = zeros(T, 48)
+            zb1[1] = big"1e1000"
+            zb1[2] = big"1e-100"
+            zb1[26] = big"1e100"
+            qb1 = noether_charge(p_b1, BoxScheme(), [zb1])
+            assert_no_upcast(qb1, T)
+            @test isapprox(qb1[1], big"1.3"; rtol = 8 * eps(T))
+
+            p_b2 = MultisymplecticPDEProblem(p_base_b.K, p_base_b.L, p_base_b.hamiltonian;
+                D = 2, bc = :periodic, ics_function = (x, pr) -> copy(p_base_b.ics),
+                timespan = p_base_b.timespan, timestep = p_base_b.timestep,
+                xspan = (zero(T), T(8) * big"1e-5000"), xstep = big"1e-5000",
+                params = p_base_b.params)
+            zb2 = zeros(T, 48)
+            zb2[1] = big"1e5000"
+            zb2[25] = big"1e5000"
+            qb2 = noether_charge(p_b2, BoxScheme(), [zb2])
+            assert_no_upcast(qb2, T)
+            @test isapprox(qb2[1], big"1e5000"; rtol = 8 * eps(T))
+
+            # BigFloat opposite-sign 1e±1000 energy_error and momentum_error
+            pw_b = Wave.multisymplectic_problem(; T = T,
+                timespan = (zero(T), T(1) / 10), timestep = T(1) / 20, xstep = one(T) / 8)
+            p_lin_b = MultisymplecticPDEProblem(pw_b.K, zeros(T, 3, 3), H_lin;
+                D = 1, bc = :periodic,
+                ics_function = (x, pr) -> zeros(T, length(x), 3),
+                timespan = pw_b.timespan, timestep = pw_b.timestep,
+                xspan = pw_b.xspan, xstep = pw_b.xstep)
+            ze1 = zeros(T, 24)
+            ze1[1:8] .= big"1e1000"
+            ze2 = zeros(T, 24)
+            ze2[1:8] .= -big"1e1000"
+            ee_b = energy_error(p_lin_b, BoxScheme(), [ze1, ze2])
+            assert_no_upcast(ee_b, T)
+            @test ee_b[1] == zero(T)
+            @test isfinite(ee_b[2]) && isapprox(ee_b[2], T(2); rtol = 8 * eps(T))
+
+            xg_b = collect(xgrid(pw_b))
+            zm1_b = zeros(T, 24)
+            zm2_b = zeros(T, 24)
+            amp_b = big"1e500"
+            for j in 1:8
+                zm1_b[j] = amp_b * cos(2 * T(π) * xg_b[j])
+                zm1_b[8 + j] = amp_b * sin(2 * T(π) * xg_b[j])
+                zm2_b[j] = amp_b * cos(2 * T(π) * xg_b[j])
+                zm2_b[8 + j] = -amp_b * sin(2 * T(π) * xg_b[j])
+            end
+            pe_b = momentum_error(pw_b, BoxScheme(), [zm1_b, zm2_b])
+            assert_no_upcast(pe_b, T)
+            @test pe_b[1] == zero(T)
+            @test isfinite(pe_b[2]) && isapprox(pe_b[2], T(2); rtol = 8 * eps(T))
         end
     end
 
@@ -456,6 +646,29 @@ end
         # Empty traces on canonical periodic problem returns empty Float64[]
         q_empty = noether_charge(p_base, BoxScheme(), NamedTuple[])
         @test q_empty isa Vector{Float64} && isempty(q_empty)
+
+        # Subnormal L symmetry detection (Float64 1e-323 and Float32 nextfloat(0.0f0))
+        for (T, sub_val) in ((Float64, 1.0e-323), (Float32, nextfloat(0.0f0)))
+            pb = PeriodicVectorWave.multisymplectic_problem(; T = T,
+                timespan = (zero(T), T(0.1)), timestep = T(0.05), xstep = 2 * T(π) / 8)
+            L_sym_sub = sub_val .* pb.L
+            p_sym_sub = MultisymplecticPDEProblem(pb.K, L_sym_sub, pb.hamiltonian;
+                D = 2, bc = :periodic, ics_function = (x, pr) -> copy(pb.ics),
+                timespan = pb.timespan, timestep = pb.timestep,
+                xspan = pb.xspan, xstep = pb.xstep, params = pb.params)
+            q_sym_sub = noether_charge(p_sym_sub, BoxScheme(), [zeros(T, 48)])
+            @test q_sym_sub isa Vector{T} && length(q_sym_sub) == 1 &&
+                  q_sym_sub[1] === zero(T)
+
+            L_asym_sub = copy(L_sym_sub)
+            L_asym_sub[1, 5] = zero(T)
+            L_asym_sub[5, 1] = zero(T)
+            p_asym_sub = MultisymplecticPDEProblem(pb.K, L_asym_sub, pb.hamiltonian;
+                D = 2, bc = :periodic, ics_function = (x, pr) -> copy(pb.ics),
+                timespan = pb.timespan, timestep = pb.timestep,
+                xspan = pb.xspan, xstep = pb.xstep, params = pb.params)
+            @test noether_charge(p_asym_sub, BoxScheme(), [zeros(T, 48)]) === nothing
+        end
     end
 
     @testset "Strict guards with distinct inputs and anchored regexes (MU6)" begin
@@ -796,6 +1009,142 @@ end
         @test data_unconv["status"] === :unconverged
         @test isfinite(data_unconv["multisymplectic_residual"])
         @test data_unconv["multisymplectic_residual"] < 1e-9
+
+        # _benchmark_ms_residual fail-closed allowlist: rethrow non-solver errors, return NaN on
+        # SingularException and the two MRK base nonlinear step failure prefixes
+        pw_res = Wave.multisymplectic_problem(;
+            timespan = (0.0, 0.1), timestep = 0.05, xstep = 1 / 16)
+        @test_throws r"^DimensionMismatch: multisymplectic_residual: .*has length 1, expected " harness._benchmark_ms_residual(
+            pw_res, EulerBoxScheme(), [(z = zeros(1),), (z = zeros(1),)])
+        pw_dir = Wave.multisymplectic_problem(; bc = :dirichlet,
+            timespan = (0.0, 0.1), timestep = 0.05, xstep = 1 / 8)
+        z_dir = vec(copy(pw_dir.ics))
+        @test_throws r"^ArgumentError: multisymplectic_residual on MultisymplecticPDEProblem requires bc === :periodic" harness._benchmark_ms_residual(
+            pw_dir, BoxScheme(), [(z = z_dir,), (z = z_dir,)])
+        res_mrk_ok = integrate(pw_res, GaussLegendreMRK(2, 2))
+        bad_t_traces = [
+            res_mrk_ok.traces[1],
+            (z = res_mrk_ok.traces[2].z, a = res_mrk_ok.traces[2].a, t = 0.99)
+        ]
+        @test_throws r"^ArgumentError: multisymplectic_residual: step timestamps .* are inconsistent with timestep" harness._benchmark_ms_residual(
+            pw_res, GaussLegendreMRK(2, 2), bad_t_traces)
+
+        # Failing MRK benchmark_run (base nonlinear step failed to converge) returns NaN
+        p_sg_mrk_fail = SineGordon.multisymplectic_problem(;
+            timespan = (0.0, 0.05), timestep = 0.025, xstep = 1 / 32)
+        entry_mrk_fail = (stem = "sg-unconv-mrk", label = "sg unconv mrk",
+            method = :ms_gauss_22, problem = :sine_gordon, problem_label = "SineGordon",
+            tag = :multisymplectic, resolution = (N = 32, timestep = 0.025),
+            parameters = (scheme = :ms_gauss_22,),
+            solver = (max_iterations = 1, f_reltol = 1e-14))
+        data_mrk_fail = harness.benchmark_run(
+            p_sg_mrk_fail, GaussLegendreMRK(2, 2), entry_mrk_fail)
+        @test data_mrk_fail["steps"] == 2
+        @test data_mrk_fail["status"] === :unconverged
+        @test isnan(data_mrk_fail["multisymplectic_residual"])
+
+        # MRK base nonlinear step failed with status NONFINITE -> NaN
+        p_sg_nf = SineGordon.multisymplectic_problem(;
+            timespan = (0.0, 0.05), timestep = 0.025, xstep = 1 / 8)
+        res_sg_nf = integrate(p_sg_nf, GaussLegendreMRK(2, 2))
+        nf_mrk_traces = [
+            (z = fill(1e307, length(res_sg_nf.traces[1].z)),
+                a = fill(1e307, length(res_sg_nf.traces[1].a)), t = 0.025),
+            (z = fill(1e307, length(res_sg_nf.traces[1].z)),
+                a = fill(1e307, length(res_sg_nf.traces[1].a)), t = 0.05)
+        ]
+        @test isnan(harness._benchmark_ms_residual(
+            p_sg_nf, GaussLegendreMRK(2, 2), nf_mrk_traces))
+
+        # SingularException in BoxScheme tangent linear solve -> NaN
+        zs_sing = MultisymplecticIntegrators.Symbolics.variables(:z, 1:3)
+        H_zero = MultisymplecticHamiltonian(0 * zs_sing[1], zs_sing)
+        p_sing = MultisymplecticPDEProblem(pw_res.K, pw_res.L, H_zero;
+            D = 1, bc = :periodic,
+            ics_function = (x, pr) -> zeros(length(x), 3),
+            timespan = pw_res.timespan, timestep = pw_res.timestep,
+            xspan = pw_res.xspan, xstep = 1 / 8)
+        z_sing = zeros(24)
+        @test isnan(harness._benchmark_ms_residual(
+            p_sing, BoxScheme(), [(z = z_sing,), (z = z_sing,)]))
+
+        # _ms_traces_finite checks .z, .a, and .t (scalar and vector)
+        @test harness._ms_traces_finite([(z = [1.0], a = [2.0], t = 0.05)])
+        @test !harness._ms_traces_finite([(z = [1.0], a = [NaN], t = 0.05)])
+        @test !harness._ms_traces_finite([(z = [1.0], a = [2.0], t = NaN)])
+        @test !harness._ms_traces_finite([(z = [1.0], a = [2.0], t = [0.05, Inf])])
+
+        # benchmark_run !finite_traces on Float32: preserves finite solution_data and uses T(NaN),
+        # and returns empty t, x, u when run.solution is non-finite in z or t
+        Base.eval(harness,
+            quote
+                struct _FakeNonFiniteMSMethod <: SpaceTimeMethod
+                    sol_mode::Symbol
+                end
+                function drive_steps(problem::MultisymplecticPDEProblem{T},
+                        m::_FakeNonFiniteMSMethod;
+                        solver_keywords = (;)) where {T <: AbstractFloat}
+                    z0 = vec(copy(problem.ics))
+                    z1 = copy(z0)
+                    t0 = zero(T)
+                    t1 = T(0.05)
+                    if m.sol_mode === :nan_z
+                        z1[1] = T(NaN)
+                    elseif m.sol_mode === :nan_t
+                        t1 = T(NaN)
+                    end
+                    sol = $(FakeMSSolution)(
+                        Dict(0 => t0, 1 => t1), Dict(0 => z0, 1 => z1), 1)
+                    tr = (z = copy(z1), a = T[T(NaN)], t = t1)
+                    return (; solution = sol, traces = [tr],
+                        stats = (iterations = [1], residuals = [0.0],
+                            initial_residuals = [0.0], converged = [true]),
+                        wall = Float64[], status = :ok, exception = nothing,
+                        message = nothing, failed_at_step = 0, cost = length(z0))
+                end
+            end)
+        p_w32_b = Wave.multisymplectic_problem(; T = Float32,
+            timespan = (0.0f0, 0.05f0), timestep = 0.05f0, xstep = 1.0f0 / 8)
+        entry_f32 = (stem = "wave-f32-nf", label = "wave f32 nf",
+            method = :ms_gauss_22, problem = :wave, problem_label = "Wave",
+            tag = :multisymplectic, resolution = (N = 8, timestep = 0.05f0),
+            parameters = (scheme = :ms_gauss_22,))
+        data_f32_ok_sol = Base.invokelatest(harness.benchmark_run, p_w32_b,
+            Base.invokelatest(harness._FakeNonFiniteMSMethod, :finite), entry_f32)
+        @test data_f32_ok_sol["status"] === :ok
+        @test data_f32_ok_sol["steps"] == 1
+        @test !isempty(data_f32_ok_sol["t"]) && eltype(data_f32_ok_sol["t"]) === Float32
+        @test !isempty(data_f32_ok_sol["x"]) && eltype(data_f32_ok_sol["x"]) === Float32
+        @test size(data_f32_ok_sol["u"][1]) == (2, 8)
+        @test length(data_f32_ok_sol["energy_drift"]) == 1
+        @test length(data_f32_ok_sol["momentum_drift"]) == 1
+        @test eltype(data_f32_ok_sol["energy_drift"]) === Float32
+        @test eltype(data_f32_ok_sol["momentum_drift"]) === Float32
+        @test all(isnan, data_f32_ok_sol["energy_drift"])
+        @test all(isnan, data_f32_ok_sol["momentum_drift"])
+        @test isnan(data_f32_ok_sol["multisymplectic_residual"])
+
+        data_f32_nan_z = Base.invokelatest(harness.benchmark_run, p_w32_b,
+            Base.invokelatest(harness._FakeNonFiniteMSMethod, :nan_z), entry_f32)
+        @test data_f32_nan_z["status"] === :ok
+        @test data_f32_nan_z["steps"] == 1
+        @test isempty(data_f32_nan_z["t"]) && isempty(data_f32_nan_z["x"]) &&
+              data_f32_nan_z["u"] == [Float64[]]
+        @test length(data_f32_nan_z["energy_drift"]) == 1
+        @test length(data_f32_nan_z["momentum_drift"]) == 1
+        @test eltype(data_f32_nan_z["energy_drift"]) === Float32
+        @test eltype(data_f32_nan_z["momentum_drift"]) === Float32
+        @test all(isnan, data_f32_nan_z["energy_drift"])
+        @test all(isnan, data_f32_nan_z["momentum_drift"])
+        @test length(data_f32_nan_z["error"]) == 1 && all(isnan, data_f32_nan_z["error"])
+
+        data_f32_nan_t = Base.invokelatest(harness.benchmark_run, p_w32_b,
+            Base.invokelatest(harness._FakeNonFiniteMSMethod, :nan_t), entry_f32)
+        @test data_f32_nan_t["status"] === :ok
+        @test data_f32_nan_t["steps"] == 1
+        @test isempty(data_f32_nan_t["t"]) && isempty(data_f32_nan_t["x"]) &&
+              data_f32_nan_t["u"] == [Float64[]]
+        @test length(data_f32_nan_t["error"]) == 1 && all(isnan, data_f32_nan_t["error"])
 
         # Reference attachment on SineGordon (MU4), including ms_gauss_22
         runs_vec = collect(values(run_map))
