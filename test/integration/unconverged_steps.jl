@@ -9,6 +9,8 @@ using MultisymplecticIntegrators
 using SimpleSplines: Dirichlet
 using Test
 
+include("../helpers/allocations.jl")
+
 const M = MultisymplecticIntegrators
 const VP = NonlinearVlasovPoisson
 
@@ -206,16 +208,6 @@ function low_case(::Type{T}, d, h, n) where {T}
     return problem,
     LowFlowMap3DAnsatz(; degree = (2, 2, 2), ncells = (4, 4, 4), xspan = xspan(problem),
         vspan = vspan(problem), nparticles = (2, 2, 2, 4))
-end
-
-# The least allocation of `run(args...)` over `n` warm readings.
-function min_allocated(n::Int, run::F, args...) where {F}
-    run(args...)
-    bytes = typemax(Int)
-    for _ in 1:n
-        bytes = min(bytes, @allocated run(args...))
-    end
-    return bytes
 end
 
 @testset "Low, $(d)D, $T" for d in 1:3, T in (Float64, Float32)
