@@ -9,6 +9,7 @@ using LinearAlgebra: Diagonal, I, Symmetric, UpperTriangular, axpy!,
                      mul!, norm, qr, schur, svd!, svdvals!
 using LinearAlgebra.LAPACK: gbtrf!, gbtrs!
 using SimpleSplines
+import ForwardDiff
 import GeometricSolvers
 import DiffRules: diffrule, diffrules
 import Base: mightalias
@@ -72,6 +73,9 @@ export MultisymplecticEquation, MultisymplecticHamiltonian,
        MultisymplecticPDEProblem, state_dim, spatial_bc, is_periodic,
        structure_matrices, hamiltonian, image_basis,
        covariant_legendre_transform, multisymplectic_problem
+
+include("problems/scalar_law.jl")
+export ScalarLawEquation, ScalarLawProblem
 
 include("problems/wave.jl")
 export Wave, VectorWave
@@ -235,6 +239,11 @@ export NestedSymbolicAnsatz, fit_parameters
 # the moving atoms of a method of lines: Gaussian wavepackets and a breather
 include("ansatz/moving_atoms.jl")
 export MovingAtomAnsatz
+
+# the families of densities on a leaf of a scalar law, and the periodic sum of an atom's primitive
+include("ansatz/leaf_ansatz.jl")
+export LeafAnsatz, primitive, periodic_sum
+public density, variation
 
 include("core/method_of_lines.jl")
 export MethodOfLines
