@@ -1111,7 +1111,8 @@ end
             tag = :multisymplectic, resolution = (N = 2, timestep = 2.0),
             parameters = (scheme = :ms_gauss_11,))
         @test_throws r"^ArgumentError: multisymplectic_residual: base nonlinear step failed to converge \(status MAXITERS" multisymplectic_residual(
-            p_mrk_fail, GaussLegendreMRK(1, 1), [zeros(4), zeros(4)], ones(4), collect(1.0:4.0))
+            p_mrk_fail, GaussLegendreMRK(1, 1), [(; a = zeros(4)), (; a = zeros(4))],
+            (; a = ones(4)), (; a = collect(1.0:4.0)))
         data_mrk_fail = harness.benchmark_run(
             p_mrk_fail, GaussLegendreMRK(1, 1), entry_mrk_fail)
         @test data_mrk_fail["steps"] == 2
