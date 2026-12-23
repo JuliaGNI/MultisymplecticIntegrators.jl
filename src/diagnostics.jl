@@ -3042,7 +3042,7 @@ end
     mb, eb = frexp(b)
     mp, ep = frexp(ma * mb)
     # `frexp(::BigFloat)` returns a `Clong` exponent, which is `Int32` on Windows.
-    return (mp, Int(ea + eb + ep), true)
+    return (mp, Int(ea) + Int(eb) + Int(ep), true)
 end
 
 function _ms_noether_charge_step(z::Vector{T}, N::Int, Δx::T) where {T <: AbstractFloat}
