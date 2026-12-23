@@ -8,7 +8,8 @@ The problem layer: the Lagrangian density, the Lagrangian and first-order multis
 types, and the data a slab of a problem hands out. Then the eight example problems, each of which
 lives in its own submodule, and the figures of a run (`MultisymplecticIntegrators.Diagnostics`).
 The scalar and local conservation-law diagnostics of `src/diagnostics.jl` live on
-[Diagnostics](diagnostics.md).
+[Diagnostics](diagnostics.md), and the problem of a scalar Hamiltonian conservation law on
+[Scalar laws and families on a leaf](leaf_ansatz.md).
 
 ```@autodocs
 Modules = [MultisymplecticIntegrators]

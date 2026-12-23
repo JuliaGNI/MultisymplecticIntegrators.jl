@@ -313,7 +313,7 @@ struct MultisymplecticPDEProblem{T <: AbstractFloat, PT, HT, ICT, BCT, SOT, FT} 
             timespan::NTuple{2, T}, timestep::T, xspan::NTuple{2, T}, xstep::T,
             forcing::FT) where {T <: AbstractFloat, PT, HT, ICT, BCT, SOT, FT}
         D_int, tspan, xsp, h, xh, grid = _validate_ms_geometry(
-            T, D, bc, timespan, timestep, xspan, xstep)
+            T, "MultisymplecticPDEProblem", D, bc, timespan, timestep, xspan, xstep)
         K_mat, L_mat, n = _validate_ms_matrices(T, K, L, hamiltonian)
         _check_ms_dirichlet_present(bc, bcs_function)
         if bc === :dirichlet
@@ -343,32 +343,36 @@ end
 _hamiltonian_params(H::MultisymplecticHamiltonian) = H.params
 _hamiltonian_params(H) = hasproperty(H, :params) ? H.params : NamedTuple()
 
-function _ms_interval(::Type{T}, span, name::Symbol) where {T <: AbstractFloat}
+# The checks of the geometry serve every problem type of the package that calls them: `fn` is the
+# name of that type, and each message starts with it.
+function _ms_interval(
+        ::Type{T}, fn::AbstractString, span, name::Symbol) where {T <: AbstractFloat}
     length(span) == 2 || throw(ArgumentError(
-        "MultisymplecticPDEProblem: $name must hold two values, got $span"))
+        "$fn: $name must hold two values, got $span"))
     a_raw, b_raw = span[1], span[2]
     for v in (a_raw, b_raw)
         v isa Bool && throw(ArgumentError(
-            "MultisymplecticPDEProblem: $name must not contain Bool entries"))
+            "$fn: $name must not contain Bool entries"))
         (v isa Real && !(v isa Dual)) || throw(ArgumentError(
-            "MultisymplecticPDEProblem: $name must contain real numbers, got $(typeof(v))"))
+            "$fn: $name must contain real numbers, got $(typeof(v))"))
     end
     a, b = convert(T, a_raw), convert(T, b_raw)
     (isfinite(a) && isfinite(b) && isfinite(b - a)) || throw(ArgumentError(
-        "MultisymplecticPDEProblem: $name must be finite, got ($a, $b)"))
+        "$fn: $name must be finite, got ($a, $b)"))
     a < b || throw(ArgumentError(
-        "MultisymplecticPDEProblem: $name must increase, got ($a, $b)"))
+        "$fn: $name must increase, got ($a, $b)"))
     return (a, b)
 end
 
-function _ms_step(::Type{T}, step_raw, name::Symbol) where {T <: AbstractFloat}
+function _ms_step(
+        ::Type{T}, fn::AbstractString, step_raw, name::Symbol) where {T <: AbstractFloat}
     step_raw isa Bool && throw(ArgumentError(
-        "MultisymplecticPDEProblem: $name must not be Bool"))
+        "$fn: $name must not be Bool"))
     (step_raw isa Real && !(step_raw isa Dual)) || throw(ArgumentError(
-        "MultisymplecticPDEProblem: $name must be a real number, got $(typeof(step_raw))"))
+        "$fn: $name must be a real number, got $(typeof(step_raw))"))
     h = convert(T, step_raw)
     (isfinite(h) && h > zero(T)) || throw(ArgumentError(
-        "MultisymplecticPDEProblem: $name must be finite and positive, got $h"))
+        "$fn: $name must be finite and positive, got $h"))
     return h
 end
 
@@ -418,26 +422,27 @@ function _grid_strictly_increasing(grid)
     return true
 end
 
-function _ms_xgrid(xsp::NTuple{2, T}, xh::T, bc::Symbol) where {T <: AbstractFloat}
+function _ms_xgrid(fn::AbstractString, xsp::NTuple{2, T}, xh::T,
+        bc::Symbol) where {T <: AbstractFloat}
     width = xsp[2] - xsp[1]
     intervals = round(width / xh)
     (isfinite(intervals) && intervals < typemax(Int) ÷ 2) || throw(ArgumentError(
-        "MultisymplecticPDEProblem: xstep $xh leaves more grid points on xspan $xsp than an Int counts"))
+        "$fn: xstep $xh leaves more grid points on xspan $xsp than an Int counts"))
     nc = Int(intervals)
     if bc === :periodic
         nc ≥ 2 || throw(ArgumentError(
-            "MultisymplecticPDEProblem: xstep $xh is too large for periodic xspan $xsp (need at least 2 cells, got $nc)"))
+            "$fn: xstep $xh is too large for periodic xspan $xsp (need at least 2 cells, got $nc)"))
         dx = width / nc
         grid = range(xsp[1]; step = dx, length = nc)
         (_grid_strictly_increasing(grid) && last(grid) < xsp[2]) || throw(ArgumentError(
-            "MultisymplecticPDEProblem: periodic grid has zero width cells on xspan $xsp with xstep $xh"))
+            "$fn: periodic grid has zero width cells on xspan $xsp with xstep $xh"))
         return grid
     else
         nc ≥ 1 || throw(ArgumentError(
-            "MultisymplecticPDEProblem: xstep $xh is too large for dirichlet xspan $xsp (need at least 1 cell, got $nc)"))
+            "$fn: xstep $xh is too large for dirichlet xspan $xsp (need at least 1 cell, got $nc)"))
         grid = range(xsp[1], xsp[2]; length = nc + 1)
         _grid_strictly_increasing(grid) || throw(ArgumentError(
-            "MultisymplecticPDEProblem: dirichlet grid has zero width cells on xspan $xsp with xstep $xh"))
+            "$fn: dirichlet grid has zero width cells on xspan $xsp with xstep $xh"))
         return grid
     end
 end
@@ -489,34 +494,34 @@ function _check_ms_forcing(
     return nothing
 end
 
-function _validate_ms_geometry(::Type{T}, D::Integer, bc, timespan, timestep, xspan,
-        xstep) where {T}
+function _validate_ms_geometry(::Type{T}, fn::AbstractString, D::Integer, bc, timespan,
+        timestep, xspan, xstep) where {T}
     T <: AbstractFloat || throw(ArgumentError(
-        "MultisymplecticPDEProblem: the element type of timespan must be a float, got $T"))
+        "$fn: the element type of timespan must be a float, got $T"))
     isconcretetype(T) || throw(ArgumentError(
-        "MultisymplecticPDEProblem: the element type of timespan must be concrete, got $T"))
+        "$fn: the element type of timespan must be concrete, got $T"))
     T === Float16 && throw(ArgumentError(
-        "MultisymplecticPDEProblem: Float16 problems are not supported"))
+        "$fn: Float16 problems are not supported"))
     D isa Bool && throw(ArgumentError(
-        "MultisymplecticPDEProblem: D must not be Bool"))
+        "$fn: D must not be Bool"))
     (D ≥ 1 && D ≤ typemax(Int)) || throw(ArgumentError(
-        "MultisymplecticPDEProblem: D must be an integer in 1:$(typemax(Int)), got $D"))
+        "$fn: D must be an integer in 1:$(typemax(Int)), got $D"))
     D_int = Int(D)
     (bc === :periodic || bc === :dirichlet) || throw(ArgumentError(
-        "MultisymplecticPDEProblem: bc must be :periodic or :dirichlet, got $bc"))
+        "$fn: bc must be :periodic or :dirichlet, got $bc"))
 
-    tspan = _ms_interval(T, timespan, :timespan)
-    xsp = _ms_interval(T, xspan, :xspan)
-    h = _ms_step(T, timestep, :timestep)
-    xh = _ms_step(T, xstep, :xstep)
+    tspan = _ms_interval(T, fn, timespan, :timespan)
+    xsp = _ms_interval(T, fn, xspan, :xspan)
+    h = _ms_step(T, fn, timestep, :timestep)
+    xh = _ms_step(T, fn, xstep, :xstep)
 
     dt_steps = (tspan[2] - tspan[1]) / h
     (isfinite(dt_steps) && dt_steps < typemax(Int) ÷ 2) || throw(ArgumentError(
-        "MultisymplecticPDEProblem: timespan $tspan holds more steps of timestep $h than an Int counts"))
+        "$fn: timespan $tspan holds more steps of timestep $h than an Int counts"))
     ntimesteps(tspan..., h) ≥ 1 || throw(ArgumentError(
-        "MultisymplecticPDEProblem: timespan $tspan holds no whole step of timestep $h"))
+        "$fn: timespan $tspan holds no whole step of timestep $h"))
 
-    grid = _ms_xgrid(xsp, xh, bc)
+    grid = _ms_xgrid(fn, xsp, xh, bc)
     return D_int, tspan, xsp, h, xh, grid
 end
 
@@ -557,7 +562,7 @@ function MultisymplecticPDEProblem(K::AbstractMatrix, L::AbstractMatrix, hamilto
         forcing = nothing)
     T = eltype(timespan)
     D_int, tspan, xsp, h, xh, grid = _validate_ms_geometry(
-        T, D, bc, timespan, timestep, xspan, xstep)
+        T, "MultisymplecticPDEProblem", D, bc, timespan, timestep, xspan, xstep)
     K_mat, L_mat, n = _validate_ms_matrices(T, K, L, hamiltonian)
 
     if bc === :dirichlet
@@ -629,7 +634,7 @@ xspan(problem::MultisymplecticPDEProblem) = problem.xspan
 xstep(problem::MultisymplecticPDEProblem) = problem.xstep
 components(problem::MultisymplecticPDEProblem) = problem.D
 function xgrid(problem::MultisymplecticPDEProblem)
-    _ms_xgrid(problem.xspan, problem.xstep, problem.bc)
+    _ms_xgrid("MultisymplecticPDEProblem", problem.xspan, problem.xstep, problem.bc)
 end
 
 function ntime(problem::MultisymplecticPDEProblem)

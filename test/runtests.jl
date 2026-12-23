@@ -6,6 +6,7 @@ const TESTS = [
         "Lagrangian density" => "problems/lagrangian_density.jl",
         "Lagrangian problem" => "problems/lagrangian_problem.jl",
         "Multisymplectic problem" => "problems/multisymplectic_problem.jl",
+        "Scalar law" => "problems/scalar_law.jl",
         "Linear transport" => "problems/linear_transport.jl",
         "Sine-Gordon" => "problems/sine_gordon.jl",
         "Linear layer" => "problems/linear_layer.jl",
@@ -64,6 +65,7 @@ const TESTS = [
         "Nested symbolic ansatz" => "ansatz/nested_symbolic.jl",
         "Nested symbolic ansatz: derivatives" => "ansatz/nested_symbolic_derivatives.jl",
         "Moving-atom ansatz" => "ansatz/moving_atoms.jl",
+        "Leaf ansatz" => "ansatz/leaf_ansatz.jl",
         "Tangent bubble method" => "ansatz/tangent_bubble.jl"
     ],
     "couplings" => [

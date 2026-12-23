@@ -1220,3 +1220,15 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   the larger differences in the failing job is not known.
 - kind: not verified
 - found: 2026-12-23, CI run 51288741039
+
+### K241 · `xgrid` of a problem in `BigFloat` infers as a union of two range types.
+
+- location: `src/problems/multisymplectic_problem.jl` `function _ms_xgrid(`
+- evidence: the periodic branch returns `range(a; step, length)` and the Dirichlet branch
+  `range(a, b; length)`, and in `BigFloat` these have different types. For a periodic
+  `MultisymplecticPDEProblem` in `BigFloat`, `Base.return_types(xgrid, (typeof(problem),))` gives
+  `Union{LinRange{BigFloat, Int64}, StepRangeLen{BigFloat, BigFloat, BigFloat, Int64}}` on
+  `cb09a0eb` (Julia 1.13.5), and a `ScalarLawProblem`, which calls the same function, gives the
+  same union. In `Float32` and `Float64` both branches return one concrete type.
+- kind: defect
+- found: 2026-12-23

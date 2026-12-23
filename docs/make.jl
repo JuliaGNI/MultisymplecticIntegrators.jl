@@ -37,6 +37,7 @@ makedocs(;
         "The Koopman–van Hove wavefunction" => "rational_chebyshev_kvh.md",
         "The method of lines" => "method_of_lines.md",
         "The moving-atom ansatz" => "moving_atoms.md",
+        "Scalar laws and families on a leaf" => "leaf_ansatz.md",
         "Couplings and initial guesses" => "couplings.md",
         "Multisymplectic integrators" => "multisymplectic_integrators.md",
         "Multisymplectic Runge–Kutta integrators" => "multisymplectic_rk.md",

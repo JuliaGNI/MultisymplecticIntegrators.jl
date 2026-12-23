@@ -552,6 +552,20 @@ keeping.
 
 ### New Features
 
+- **`ScalarLawProblem` holds a scalar Hamiltonian conservation law `u_t = −∂ₓ δH/δu` on a period,
+  and `LeafAnsatz` is a family of densities of fixed mass.** The problem takes the density
+  `h(u, uₓ, x, params)` of the Hamiltonian and the initial data on a periodic grid, in `Float32`,
+  `Float64` or `BigFloat`; transport, transport with a variable speed, Burgers and Korteweg–de Vries
+  are four densities. A family is a subtype of `LeafAnsatz` with one method, `primitive(ansatz, θ,
+  x)`. The package differentiates it by ForwardDiff to `density`, `u = ∂ₓU`, and `variation`,
+  `∂_V U`; a family without a closed primitive overloads both. These two names are public and not
+  exported, because Makie exports `density` and StatsBase exports `variation`.
+  `periodic_sum(G, x, s, w, L)` is the primitive of an atom and all its images on a circle, for a
+  `G` such as `erf` or `tanh`: it takes as many images as the width needs, follows the atom into
+  any period, and is `NaN` for a width that is not positive. No integrator of the package takes the
+  problem or a family yet. The new exports are `ScalarLawEquation`, `ScalarLawProblem`,
+  `LeafAnsatz`, `primitive` and `periodic_sum`.
+
 - **The round-off arithmetic `RunningError` has a rule for `erf`, keeps its precision beside an
   irrational constant, and has a plain value.** `erf` of SpecialFunctions threw a `MethodError`; it
   now carries `|2 exp(-v²)/√π| bound(x) + 2 |erf(v)|`. The rounding term counts two roundings,
