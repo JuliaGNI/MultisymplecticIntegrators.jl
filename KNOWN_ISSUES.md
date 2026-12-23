@@ -572,18 +572,19 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: 2026-12-14
 
-### K147 · `NestedSymbolicAnsatz` `residual!` still allocates per quadrature node inside upstream chain and symbolic-kernel evaluations.
+### K147 · `NestedSymbolicAnsatz` `residual!` still allocates in proportion to the quadrature node count inside upstream chain and symbolic-kernel evaluations.
 
 - location: `src/core/method_of_lines.jl` `@inline function _node_state(::Val{D}, a::ForwardDiffNestedAnsatz,`
 - evidence: chunked `ForwardDiff` differentiation, cached `SpatialEmbeddings`, and tuple-based
   `_node_state` eliminate all package-side per-node allocations (`MovingAtomAnsatz` `residual!`
-  allocates 0 B at both 96 and 384 nodes). The remaining per-node allocations on
+  allocates 0 B at both 96 and 384 nodes). The remaining node-proportional allocations on
   `NestedSymbolicAnsatz` come from out-of-place `AbstractNeuralNetworks.Chain` layer evaluations
-  (`a.chain(x_buf, ps)`) and `SymbolicNeuralNetworks` `build_flat_function` kernels
-  (`a.kernels.value`, `slope`, `gradient`), which allocate fresh output arrays on each node call.
-  Warm `residual!` on the 2-parameter kink (`--check-bounds=auto`, Julia 1.13.5): 49 760 B at 96
-  nodes and 197 216 B at 384 nodes (512 B/node) for `:forwarddiff`, and 80 096 B at 96 nodes and
-  319 712 B at 384 nodes (832 B/node) for `:symbolic`.
+  (`a.chain(x_buf, ps)`) per node on `:forwarddiff` and out-of-place batched
+  `SymbolicNeuralNetworks.build_nn_function` kernels (`a.kernels.value.fn`, `slope.fn`,
+  `gradient.fn`) per chunk on `:symbolic`, which allocate fresh output matrices on each call.
+  Warm `residual!` on the 2-parameter kink (`--check-bounds=auto`, Julia 1.13.5, `Float64`):
+  49 760 B at 96 nodes and 197 216 B at 384 nodes (512 B/node) for `:forwarddiff`, and 10 880 B
+  at 96 nodes and 41 600 B at 384 nodes (~107 B/node) for `:symbolic`.
 - kind: upstream
 - found: 2026-12-14
 

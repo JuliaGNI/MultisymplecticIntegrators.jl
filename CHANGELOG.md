@@ -1861,6 +1861,16 @@ keeping.
 
 ### Changed
 
+- **Batched symbolic-kernel evaluation, hoisted unseeded `TangentBubbleMethod` node passes, and
+  cached `RunningError` spatial node embeddings for `NestedSymbolicAnsatz`.**
+  - `chain_kernels` wraps `SymbolicNeuralNetworks.build_nn_function` kernels in `_FlatKernel` so
+    `MethodOfLines` and `TangentBubbleMethod` unflatten parameters once per chunk and evaluate all
+    quadrature nodes in batched matrix calls instead of unflattening and allocating per node.
+  - `TangentBubbleMethod` precomputes the unseeded endpoint's node values (`θₙ₊₁` for `Val(1)` and
+    `Val(3)` across `residual!`, and `(θₙ, a)` for `Val(2)`) once before chunked gradient passes.
+  - `Cache{RunningError{T}}` precomputes `node_embeddings` in `RunningError{T}` arithmetic
+    (keeping `grid_embeddings` empty) so `roundoff_bound` reuses cached embeddings instead of
+    recomputing trigonometric embeddings on every chunk pass.
 - **Eliminated runtime allocations in `zoom_field`, `zoom_inverse`, and `zoom_map`, and reduced
   allocations in `vftt_step!` and `_zoom_perp`.**
   - `_build_vftt_stepper` preallocates a persistent `GeometricSolvers.NonlinearSolver`, AD

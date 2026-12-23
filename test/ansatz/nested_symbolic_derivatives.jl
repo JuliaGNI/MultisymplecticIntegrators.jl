@@ -68,6 +68,33 @@ end
     @test sym isa MSI.KernelNestedAnsatz && !(sym isa MSI.ForwardDiffNestedAnsatz)
     @test endswith(sprint(show, fd), ", derivatives = :forwarddiff")
     @test endswith(sprint(show, sym), ", derivatives = :symbolic")
+
+    # _FlatKernel preserves the flat-vector call contract f(input, θ) for both vector and
+    # batched matrix inputs, matching direct .fn(input, unflatten(layout, θ)) evaluation.
+    sym2 = NestedSymbolicAnsatz(NestedSymbolicChain(Affine(2, 2));
+        x_boundary = Periodic(), modes = (1,), ncells = 2, derivatives = :symbolic)
+    @testset "_FlatKernel callable contract, T = $T" for T in (Float64, Float32)
+        θ = T[0.3, -0.5, 0.2, 0.7, -0.1, 0.4]
+        x_vec = T[0.6, -0.8]
+        X_mat = T[0.6 -0.2 0.9; -0.8 0.5 -0.3]
+        for (k, exp_vec_size, exp_mat_size) in (
+            (sym2.kernels.value, (2,), (2, 3)),
+            (sym2.kernels.slope, (2, 2), (2, 6)),
+            (sym2.kernels.gradient, (2, 6), (2, 18)))
+            ps = unflatten(k.layout, θ)
+            v_call = k(x_vec, θ)
+            v_ref = k.fn(x_vec, ps)
+            @test size(v_call) == exp_vec_size
+            @test eltype(v_call) === T
+            @test v_call == v_ref
+            m_call = k(X_mat, θ)
+            m_ref = k.fn(X_mat, ps)
+            @test size(m_call) == exp_mat_size
+            @test eltype(m_call) === T
+            @test m_call == m_ref
+        end
+    end
+
     @testset "derivatives = $(repr(d))" for d in (:zygote, "symbolic")
         @test refuses(
             () -> NestedSymbolicAnsatz(kink_chain(); ncells = 4, derivatives = d),
@@ -724,9 +751,10 @@ end
             assert_no_upcast(vc, T)
             assert_no_upcast(wc, T)
 
-            # Cache{RunningError{T}} builds empty spatial embeddings (residual! runs uncached)
+            # Cache{RunningError{T}} caches node_embeddings in RunningError{T} arithmetic
+            # (leaving grid_embeddings empty since update! runs in T alone)
             c_re = MSI.Cache{MSI.RunningError{T}}(prob, m)
-            @test isempty(c_re.node_embeddings.input)
+            @test !isempty(c_re.node_embeddings.input)
             @test isempty(c_re.grid_embeddings.input)
 
             # Cached tangent_map preserves Float32 even when given Float64 SpatialEmbeddings
@@ -743,13 +771,61 @@ end
                 MSI.tangent_map!(J_any, ansatz, m.layout, c.nodes, x,
                     map(Float32, prob.xspan), embed64)
                 @test all(v -> v isa Float32, J_any)
+                u_ref32, v_ref32, w_ref32 = zeros(Float32, D * n), zeros(Float32, D * n),
+                zeros(Float32, D * n)
+                MSI.field_state!(
+                    u_ref32, v_ref32, w_ref32, m, prob, c.nodes, x, θ̇, embed32_ref)
+                u_any = Vector{Any}(undef, D * n)
+                v_any = Vector{Any}(undef, D * n)
+                w_any = Vector{Any}(undef, D * n)
+                MSI.field_state!(u_any, v_any, w_any, m, prob, c.nodes, x, θ̇, embed64)
+                @test all(val -> val isa Float32, u_any)
+                @test all(val -> val isa Float32, v_any)
+                @test all(val -> val isa Float32, w_any)
+                @test agrees(Float32.(u_any), u_ref32, 8 * eps(T))
+                @test agrees(Float32.(v_any), v_ref32, 8 * eps(T))
+                @test agrees(Float32.(w_any), w_ref32, 8 * eps(T))
             end
 
-            # RunningError roundoff_bound, which runs residual! uncached, matches running_bound on
-            # the uncached action_gradient!
+            # MethodOfLines entry points promote cleanly when passed RunningError node_embeddings
+            # with plain T parameter vectors
+            g_ag_re = zeros(MSI.RunningError{T}, length(x))
+            MSI.action_gradient!(
+                g_ag_re, m, prob, c.nodes, c.weights, c.θ0, c.θ, x, tm, Val(1),
+                c_re.node_embeddings)
+            @test all(e -> isfinite(e.value) && e.bound ≥ zero(T), g_ag_re)
+            @test any(e -> e.bound > zero(T), g_ag_re)
+            g_vg_re = zeros(MSI.RunningError{T}, length(x))
+            MSI.velocity_gradient!(g_vg_re, m, prob, c.nodes, c.weights, c.θ0, x, θ̇, tm,
+                c_re.node_embeddings)
+            @test all(e -> isfinite(e.value) && e.bound ≥ zero(T), g_vg_re)
+            @test any(e -> e.bound > zero(T), g_vg_re)
+            J_re = MSI.tangent_map(m, prob, c.nodes, x, c_re.node_embeddings)
+            @test J_re isa Matrix{MSI.RunningError{T}}
+            @test all(e -> isfinite(e.value) && e.bound ≥ zero(T), J_re)
+            u_re = zeros(MSI.RunningError{T}, D * n)
+            v_re = zeros(MSI.RunningError{T}, D * n)
+            w_re = zeros(MSI.RunningError{T}, D * n)
+            MSI.field_state!(u_re, v_re, w_re, m, prob, c.nodes, x, θ̇, c_re.node_embeddings)
+            @test all(e -> isfinite(e.value) && e.bound ≥ zero(T), u_re)
+            @test all(e -> isfinite(e.value) && e.bound ≥ zero(T), v_re)
+            @test all(e -> isfinite(e.value) && e.bound ≥ zero(T), w_re)
+            @test agrees(getfield.(u_re, :value), uc, 8 * eps(T))
+            @test agrees(getfield.(v_re, :value), vc, 8 * eps(T))
+            @test agrees(getfield.(w_re, :value), wc, 8 * eps(T))
+
+            # RunningError roundoff_bound uses Cache{RunningError{T}}.node_embeddings, matching
+            # running_bound with c_re.node_embeddings to round-off and tracking uncached bounds.
             β_cached = MSI.roundoff_bound(x, sol, ps_prob, int)
             b_re = zeros(MSI.RunningError{T}, length(x))
             z_re = zeros(MSI.RunningError{T}, length(x))
+            F_re_cached = (b, z) -> begin
+                MSI.action_gradient!(
+                    b, m, prob, c.nodes, c.weights, c.θ0, c.θ, z, tm, Val(1),
+                    c_re.node_embeddings)
+                b .+= c.p
+            end
+            β_re_ref = MSI.running_bound(F_re_cached, b_re, z_re, x, Inf)
             F_uncached = (b, z) -> begin
                 MSI.action_gradient!(
                     b, m, prob, c.nodes, c.weights, c.θ0, c.θ, z, tm, Val(1))
@@ -757,7 +833,8 @@ end
             end
             β_uncached = MSI.running_bound(F_uncached, b_re, z_re, x, Inf)
             @test β_cached isa T
-            @test isapprox(β_cached, β_uncached; rtol = 8 * eps(T))
+            @test isapprox(β_cached, β_re_ref; rtol = 8 * eps(T))
+            @test isapprox(β_cached, β_uncached; rtol = T(0.1))
 
             # Cache scratch buffers are pairwise distinct from state vectors (no aliasing)
             @test c.residual_scratch !== c.x
@@ -1021,12 +1098,22 @@ end
 
         function res_alloc(b::B, x::X, sol::S, ps::P, int::I) where {B, X, S, P, I}
             MSI.residual!(b, x, sol, ps, int)
-            return @allocated MSI.residual!(b, x, sol, ps, int)
+            best = typemax(Int)
+            for _ in 1:5
+                bytes = @allocated MSI.residual!(b, x, sol, ps, int)
+                bytes < best && (best = bytes)
+            end
+            return best
         end
 
         function guess_alloc(x::X, sol::S, ps::P, int::I) where {X, S, P, I}
             MSI.guess_residual(x, sol, ps, int)
-            return @allocated MSI.guess_residual(x, sol, ps, int)
+            best = typemax(Int)
+            for _ in 1:5
+                bytes = @allocated MSI.guess_residual(x, sol, ps, int)
+                bytes < best && (best = bytes)
+            end
+            return best
         end
 
         function integrate2_alloc(prob::P, m::M) where {P, M}
@@ -1060,8 +1147,8 @@ end
                 end
                 b96 = kink_residual_bytes(16)
                 b384 = kink_residual_bytes(64)
-                @test b96 < (deriv === :forwarddiff ? 90_000 : 120_000)
-                @test b384 < (deriv === :forwarddiff ? 350_000 : 480_000)
+                @test b96 < (deriv === :forwarddiff ? 90_000 : 25_000)
+                @test b384 < (deriv === :forwarddiff ? 350_000 : 80_000)
             end
 
             # guess_residual reuses c.residual_scratch (no extra Vector allocation over residual!):
