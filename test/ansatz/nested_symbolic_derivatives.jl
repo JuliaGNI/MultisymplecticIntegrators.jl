@@ -724,9 +724,10 @@ end
             assert_no_upcast(vc, T)
             assert_no_upcast(wc, T)
 
-            # Cache{RunningError{T}} builds empty spatial embeddings (residual! runs uncached)
+            # Cache{RunningError{T}} caches node_embeddings in RunningError{T} arithmetic
+            # (leaving grid_embeddings empty since update! runs in T alone)
             c_re = MSI.Cache{MSI.RunningError{T}}(prob, m)
-            @test isempty(c_re.node_embeddings.input)
+            @test !isempty(c_re.node_embeddings.input)
             @test isempty(c_re.grid_embeddings.input)
 
             # Cached tangent_map preserves Float32 even when given Float64 SpatialEmbeddings
@@ -745,11 +746,18 @@ end
                 @test all(v -> v isa Float32, J_any)
             end
 
-            # RunningError roundoff_bound, which runs residual! uncached, matches running_bound on
-            # the uncached action_gradient!
+            # RunningError roundoff_bound uses Cache{RunningError{T}}.node_embeddings, matching
+            # running_bound with c_re.node_embeddings to round-off and tracking uncached bounds.
             β_cached = MSI.roundoff_bound(x, sol, ps_prob, int)
             b_re = zeros(MSI.RunningError{T}, length(x))
             z_re = zeros(MSI.RunningError{T}, length(x))
+            F_re_cached = (b, z) -> begin
+                MSI.action_gradient!(
+                    b, m, prob, c.nodes, c.weights, c.θ0, c.θ, z, tm, Val(1),
+                    c_re.node_embeddings)
+                b .+= c.p
+            end
+            β_re_ref = MSI.running_bound(F_re_cached, b_re, z_re, x, Inf)
             F_uncached = (b, z) -> begin
                 MSI.action_gradient!(
                     b, m, prob, c.nodes, c.weights, c.θ0, c.θ, z, tm, Val(1))
@@ -757,7 +765,8 @@ end
             end
             β_uncached = MSI.running_bound(F_uncached, b_re, z_re, x, Inf)
             @test β_cached isa T
-            @test isapprox(β_cached, β_uncached; rtol = 8 * eps(T))
+            @test isapprox(β_cached, β_re_ref; rtol = 8 * eps(T))
+            @test isapprox(β_cached, β_uncached; rtol = T(0.1))
 
             # Cache scratch buffers are pairwise distinct from state vectors (no aliasing)
             @test c.residual_scratch !== c.x
@@ -1060,8 +1069,8 @@ end
                 end
                 b96 = kink_residual_bytes(16)
                 b384 = kink_residual_bytes(64)
-                @test b96 < (deriv === :forwarddiff ? 90_000 : 120_000)
-                @test b384 < (deriv === :forwarddiff ? 350_000 : 480_000)
+                @test b96 < (deriv === :forwarddiff ? 90_000 : 25_000)
+                @test b384 < (deriv === :forwarddiff ? 350_000 : 80_000)
             end
 
             # guess_residual reuses c.residual_scratch (no extra Vector allocation over residual!):

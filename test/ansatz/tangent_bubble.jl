@@ -982,3 +982,45 @@ end
             st, st!, u, v, w, m1, prob1, ZeroBasedBubbleVec(copy(nodes)), θ1, θ1, θ1)
     end
 end
+
+@testset "TangentBubbleMethod allocation regressions" begin
+    # skipped where a run forces --check-bounds=yes
+    if Base.JLOptions().check_bounds != 1
+        function min_alloc(f::F, args::A; n::Int = 5) where {F, A}
+            f(args...)
+            best = typemax(Int)
+            for _ in 1:n
+                b = @allocated f(args...)
+                b < best && (best = b)
+            end
+            return best
+        end
+
+        @test min_alloc(collect, (Float64[1.0, 2.0, 3.0, 4.0],)) > 0
+
+        ansätze = Dict(deriv => periodic_ansatz(; derivatives = deriv)
+        for deriv in (:forwarddiff, :symbolic))
+
+        @testset "deriv = $deriv, T = $T" for deriv in (:forwarddiff, :symbolic),
+            T in (Float64, Float32)
+
+            prob = PeriodicVectorWave.problem(;
+                T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05))
+            θ = T[0.5, 0.1, -0.2, 0.4, 0.05, -0.1, 0.15, -0.05]
+            m = TangentBubbleMethod(ansätze[deriv], θ; gauge_check = false)
+            int = GeometricIntegrator(prob, m)
+            x = copy(nlsolution(cache(int)))
+            b = similar(x)
+            ps = parameters(gproblem(int))
+            b_res = min_alloc(MSI.residual!, (b, x, nothing, ps, int))
+            b_re = min_alloc(MSI.roundoff_bound, (x, nothing, ps, int))
+            if deriv === :forwarddiff
+                @test b_res < (T === Float64 ? 180_000 : 110_000)
+                @test b_re < (T === Float64 ? 500_000 : 300_000)
+            else
+                @test b_res < (T === Float64 ? 320_000 : 190_000)
+                @test b_re < (T === Float64 ? 900_000 : 500_000)
+            end
+        end
+    end
+end

@@ -36,7 +36,7 @@ import AbstractNeuralNetworks: MishActivation, RationalActivation, SiLUActivatio
                                SinActivation, SnakeActivation, SwishActivation
 import NeuralNetworkParameters: flatten, unflatten
 import SymbolicNeuralNetworks: SymbolicNeuralNetwork, Jacobian, derivative,
-                               build_flat_function, flat_parameter_gradient
+                               build_nn_function, flat_parameter_gradient
 import GeometricBase: datatype, timetype, arrtype, equtype, timespan, timestep, parameters,
                       periodicity, ntime, initialstate, integrate, update!, nodes
 import GeometricEquations: initial_conditions, GeometricProblem, GeometricEquation,
