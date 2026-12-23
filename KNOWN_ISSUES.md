@@ -1126,21 +1126,6 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: 2026-12-21, the critic (matches problem layer and `BoxScheme` baseline)
 
-### K226 · The V-FTT, zoom, KvH, Low and generating-function runs go on after an unconverged step with no warning, and their `converged` is one `Bool` that does not name the step.
-
-- location: `src/ansatz/variational_ftt.jl` `converged &= success`
-- evidence: `integrate` of a `VariationalFTTAnsatz` with 6 ranks on the data of `sep-2d-vftt-smoke` ends with a
-  field error of 1.6e9 and prints nothing. The slab integrator warns by default and names the step. The
-  docstrings document the `Bool`. The V-FTT and zoom results also hold the `residual` and the `bound` of each
-  step, from which a caller can find the step. The `RationalChebyshevKvHAnsatz` loop in
-  `src/ansatz/rational_chebyshev_kvh.jl` `converged &= step_converged(res, zero(T), bound, options)` holds
-  each step's `residual` but omits per-step `bound`. The generating-function result holds the `gauss_residual` of
-  each step, but no record of the particle solves. The Low result holds only the largest iteration count.
-  One warning with the first unconverged step, or the `on_failure` option of the slab integrator, closes
-  it. The KvH, Low and generating-function loops are read, not run to failure.
-- kind: defect
-- found: 2026-12-21, audit
-
 ### K234 · `_validated_mrk_sol_time` reads `first(sol.t)` without checking the shape or indexing of `sol.t`.
 
 - location: `src/integrators/multisymplectic_rk.jl` `function _validated_mrk_sol_time(`
