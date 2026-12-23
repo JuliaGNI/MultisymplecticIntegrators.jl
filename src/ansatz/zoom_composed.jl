@@ -778,6 +778,31 @@ end
 # which a step that does not succeed can leave.
 function _zoom_perp(model::ZoomModel{d, T}, q::AbstractVector{T},
         q̇::AbstractVector{T}, ws::_ZoomPerpWorkspace{d, T, D2}) where {d, T, D2}
+    Base.require_one_based_indexing(q, q̇)
+    nq = model.nq
+    M = model.M
+    expected = 2d + M^d
+    length(q) == expected || throw(DimensionMismatch(
+        "_zoom_perp: q has length $(length(q)), expected $expected"))
+    length(q̇) == expected || throw(DimensionMismatch(
+        "_zoom_perp: q̇ has length $(length(q̇)), expected $expected"))
+    dims = ntuple(_ -> nq, Val(d))
+    mode_dims = ntuple(_ -> M, Val(d))
+    N = nq^d
+    (size(ws.U) == dims &&
+     all(a -> size(a) == dims, ws.Uξ) &&
+     all(a -> size(a) == dims, ws.Uξξ) &&
+     (d == 1 || size(ws.tmp) == (nq, M)) &&
+     all(a -> length(a) == nq, ws.axis) &&
+     length(ws.a_pde) == N &&
+     length(ws.a_curv) == N &&
+     length(ws.weights) == N &&
+     size(ws.J_u) == (N, expected) &&
+     all(a -> size(a) == (nq, M), ws.Φ_dd) &&
+     size(ws.C_dd) == mode_dims &&
+     size(ws.U_dd) == dims &&
+     (d == 1 || size(ws.tmp_dd) == (nq, M))) || throw(DimensionMismatch(
+        "_zoom_perp: workspace sizes do not match $dims / ($nq, $M)"))
     C = _zoom_coefficients(model, q)
     Cq̇ = _zoom_coefficients(model, q̇)
     U, Uξ, Uξξ, tmp = ws.U, ws.Uξ, ws.Uξξ, ws.tmp
@@ -835,7 +860,6 @@ function _zoom_perp(model::ZoomModel{d, T}, q::AbstractVector{T},
     T1 = Tag{_ZoomCurvTag1, T}
     T2 = Tag{_ZoomCurvTag2, T}
     s_dd = Dual{T2}(Dual{T1}(zero(T), one(T)), Dual{T1}(one(T), zero(T)))
-    M = model.M
     for μ in 1:d
         c_dd = q[2μ - 1] + s_dd * q̇[2μ - 1]
         β_dd = q[2μ] + s_dd * q̇[2μ]

@@ -1855,18 +1855,23 @@ keeping.
 
 ### Changed
 
-- **Eliminated per-step and per-point runtime allocations in `vftt_step!`, `zoom_field`,
-  `zoom_inverse`, `zoom_map`, and `_zoom_perp`.**
-  - `_build_vftt_stepper` preallocates `RunningError` dual scratch buffers for `running_bound`, and
-    `vftt_step!` evaluates both the round-off bound and the final residual/momentum (`p_{n+1}`) via
-    buffered `_VFTTBottomAction` and `_VFTTTopAction` gradients instead of unbuffered `2n`-variable
-    `VFTTAction` passes.
+- **Eliminated runtime allocations in `zoom_field`, `zoom_inverse`, and `zoom_map`, and reduced
+  allocations in `vftt_step!` and `_zoom_perp`.**
+  - `_build_vftt_stepper` preallocates a persistent `GeometricSolvers.NonlinearSolver`, AD
+    configs, dual scratch buffers, and `RunningError` dual scratch buffers for `running_bound`.
+    `vftt_step!` evaluates the round-off bound, step solve, and final residual/momentum (`p_{n+1}`)
+    via buffered `_VFTTBottomAction` and `_VFTTTopAction` gradients instead of unbuffered
+    `2n`-variable `VFTTAction` passes, reducing per-step allocations from ~9.4 MB (zoom 2D) and
+    ~160 KB (VFTT 2D) to ~288–944 B for the returned `q_next`/`p_next` vectors and solver
+    wrappers.
   - `zoom_map`, `zoom_inverse`, and `zoom_field` use a stack-allocated `_ZoomGeometry` instead of
-    rebuilding `vftt_model` quadrature tables, and `_zoom_value` evaluates the 1D and 2D sine series
-    without temporary basis vectors.
+    rebuilding `vftt_model` quadrature tables, and `_zoom_value` evaluates the 1D and 2D sine
+    series without temporary basis vectors (0 B allocated).
   - `_zoom_perp` reuses a `_ZoomPerpWorkspace` across `vftt_run` and evaluates `a_curv` via
-    separable 1D nested `ForwardDiff.Dual` inverse-warp corrections and `_tensor_apply!` instead of
-    nested `ForwardDiff.jacobian` calls over every grid node.
+    separable 1D nested `ForwardDiff.Dual` inverse-warp corrections and `_tensor_apply!` instead
+    of nested `ForwardDiff.jacobian` calls over every grid node, reducing allocations (~1.49 MB to
+    ~689 KB in 2D `Float64`; ~808 KB to ~354 KB in 2D `Float32`) while `normal_manifold_residual`
+    still allocates.
 
 - **Standardised `test/quality/explicit_imports.jl` to enable `all_explicit_imports_are_public`
   with owner-annotated `ignore` lists and to cover `MultisymplecticIntegratorsPlots`.**

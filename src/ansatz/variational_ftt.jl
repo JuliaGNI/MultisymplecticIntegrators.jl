@@ -735,8 +735,8 @@ function (f::_VFTTBottomAction)(q_a::AbstractVector)
 end
 
 # Discrete action `q_b -> S(q_a, q_b)` at fixed `q_a`, reusing preallocated midpoint and scratch
-# buffers when supplied, for the top momentum `p_{n+1} = ∂S/∂q_{n+1}(q_n, q_{n+1})`.
-struct _VFTTTopAction{M <: SeparableModel, T, U <: AbstractVector, S, V}
+# buffers, for the top momentum `p_{n+1} = ∂S/∂q_{n+1}(q_n, q_{n+1})`.
+struct _VFTTTopAction{M <: SeparableModel, T, U <: AbstractVector, S, V <: AbstractVector}
     model::M
     h::T
     q_a::U
@@ -750,15 +750,11 @@ function (f::_VFTTTopAction)(q_b::AbstractVector)
     h = f.h
     qm = f.q_mid
     qdm = f.q̇_mid
-    if qm !== nothing
-        @inbounds for i in eachindex(qm)
-            qm[i] = (q_a[i] + q_b[i]) / 2
-            qdm[i] = (q_b[i] - q_a[i]) / h
-        end
-        L, _ = _vftt_lagrangian(f.model, qm, qdm, f.scratch)
-        return h * L
+    @inbounds for i in eachindex(qm)
+        qm[i] = (q_a[i] + q_b[i]) / 2
+        qdm[i] = (q_b[i] - q_a[i]) / h
     end
-    L, _ = _vftt_lagrangian(f.model, (q_a .+ q_b) ./ 2, (q_b .- q_a) ./ h)
+    L, _ = _vftt_lagrangian(f.model, qm, qdm, f.scratch)
     return h * L
 end
 

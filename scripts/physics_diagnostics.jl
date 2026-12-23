@@ -1174,8 +1174,13 @@ function vftt_step_map(problem::SeparableLagrangianPDEProblem{d, T},
                 nothing; b = pT, options = options)
             status.code == GeometricSolvers.SUCCESS ||
                 error("vftt_step_map did not converge: $(status.code) (fnorm=$(status.fnorm))")
-            ForwardDiff.gradient!(stepper.gradient, stepper.action, x̂, stepper.config)
-            return Float64.(x̂[(n + 1):(2n)]), Float64.(stepper.gradient[(n + 1):(2n)])
+            p1 = Vector{T}(undef, n)
+            q1 = view(x̂, (n + 1):(2n))
+            sr = stepper.step_res
+            f_top = MultisymplecticIntegrators._VFTTTopAction(
+                sr.model, sr.h, view(x̂, 1:n), sr.scratch1, sr.q_mid1, sr.q̇_mid1)
+            ForwardDiff.gradient!(p1, f_top, q1, sr.gcfg, Val(false))
+            return Float64.(q1), Float64.(p1)
         end
     end
     return step_vftt, q0, p0
@@ -1219,8 +1224,13 @@ function zoom_step_map(problem::SeparableLagrangianPDEProblem{d, T},
                 nothing; b = pT, options = options)
             status.code == GeometricSolvers.SUCCESS ||
                 error("zoom_step_map did not converge: $(status.code) (fnorm=$(status.fnorm))")
-            ForwardDiff.gradient!(stepper.gradient, stepper.action, x̂, stepper.config)
-            return Float64.(x̂[(n + 1):(2n)]), Float64.(stepper.gradient[(n + 1):(2n)])
+            p1 = Vector{T}(undef, n)
+            q1 = view(x̂, (n + 1):(2n))
+            sr = stepper.step_res
+            f_top = MultisymplecticIntegrators._VFTTTopAction(
+                sr.model, sr.h, view(x̂, 1:n), sr.scratch1, sr.q_mid1, sr.q̇_mid1)
+            ForwardDiff.gradient!(p1, f_top, q1, sr.gcfg, Val(false))
+            return Float64.(q1), Float64.(p1)
         end
     end
     return step_zoom, q0, p0
