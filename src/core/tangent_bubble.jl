@@ -221,15 +221,10 @@ end
     return nθ ≥ C ? _alloc_b_nodes(Dual{GradientTag, S, C}, D, n) : nothing
 end
 
-@inline _embed_node_scalar(::Type{S}, ::Nothing) where {S} = S
-@inline function _embed_node_scalar(::Type{S}, ::SpatialEmbeddings{E}) where {S, E}
-    return _is_running_error(E) ? promote_type(S, E) : S
-end
-
 # Evaluate `(Φb, wb)` of the right end `θb` across all `n` nodes into `b_buf`, decoupled from the
 # problem's density and forcing so the quadrature loop compiles once per `(D, density, Sa, Sb)`.
 function _eval_b_nodes!(b_buf, an::KernelNestedAnsatz, layout, span, D::Int, nodes, θb,
-        embed::Union{Nothing, SpatialEmbeddings}, ::Type{T}) where {T}
+        embed::Union{Nothing, SpatialEmbeddings})
     n = length(nodes)
     Sb = eltype(b_buf.Φb)
     psb = _bubble_seeded_b(an, layout, θb, Sb)
@@ -268,7 +263,7 @@ end
 
 function _eval_b_nodes!(
         b_buf, an::ForwardDiffNestedAnsatz, layout, span, D::Int, nodes, θb,
-        embed::Union{Nothing, SpatialEmbeddings}, ::Type{T}) where {T}
+        embed::Union{Nothing, SpatialEmbeddings})
     n = length(nodes)
     Sb = eltype(b_buf.Φb)
     psb = _bubble_seeded_b(an, layout, θb, Sb)
@@ -301,14 +296,14 @@ function _eval_b_nodes(an::NestedSymbolicAnsatz, layout, span, D::Int, nodes, θ
         embed::Union{Nothing, SpatialEmbeddings}, ::Type{T}) where {T}
     Sb = _embed_node_scalar(promote_type(eltype(θb), T), embed)
     return _eval_b_nodes!(
-        _alloc_b_nodes(Sb, D, length(nodes)), an, layout, span, D, nodes, θb, embed, T)
+        _alloc_b_nodes(Sb, D, length(nodes)), an, layout, span, D, nodes, θb, embed)
 end
 
 # Evaluate `(Φa, wa, b, bx)` of the left end `(θa, a)` across all `n` nodes into `a_buf`, decoupled
 # from the problem's density and forcing.
 function _eval_a_nodes!(
         a_buf, an::KernelNestedAnsatz, layout, span, D::Int, nodes, θa, a,
-        embed::Union{Nothing, SpatialEmbeddings}, ::Type{T}) where {T}
+        embed::Union{Nothing, SpatialEmbeddings})
     n = length(nodes)
     Sa = eltype(a_buf.Φa)
     psa = _bubble_seeded_a(an, layout, θa, a, Sa)
@@ -354,7 +349,7 @@ end
 
 function _eval_a_nodes!(
         a_buf, an::ForwardDiffNestedAnsatz, layout, span, D::Int, nodes, θa, a,
-        embed::Union{Nothing, SpatialEmbeddings}, ::Type{T}) where {T}
+        embed::Union{Nothing, SpatialEmbeddings})
     n = length(nodes)
     Sa = eltype(a_buf.Φa)
     Ea = Dual{TangentBubbleTag, Sa, 1}
@@ -397,7 +392,7 @@ function _eval_a_nodes(an::NestedSymbolicAnsatz, layout, span, D::Int, nodes, θ
         embed::Union{Nothing, SpatialEmbeddings}, ::Type{T}) where {T}
     Sa = _embed_node_scalar(promote_type(eltype(θa), eltype(a), T), embed)
     return _eval_a_nodes!(
-        _alloc_a_nodes(Sa, D, length(nodes)), an, layout, span, D, nodes, θa, a, embed, T)
+        _alloc_a_nodes(Sa, D, length(nodes)), an, layout, span, D, nodes, θa, a, embed)
 end
 
 # Slab field integral from pre-evaluated endpoint node tables `(a_nodes, b_nodes)`:
@@ -517,7 +512,7 @@ function slab_action(method::TangentBubbleMethod, problem::LagrangianPDEProblem{
     elseif work_buf !== nothing && haskey(work_buf, :Φa) &&
            eltype(work_buf.Φa) ===
            _embed_node_scalar(promote_type(eltype(θa), eltype(a), T), embed)
-        _eval_a_nodes!(work_buf, an, layout, span, D, nodes, θa, a, embed, T)
+        _eval_a_nodes!(work_buf, an, layout, span, D, nodes, θa, a, embed)
     else
         _eval_a_nodes(an, layout, span, D, nodes, θa, a, embed, T)
     end
@@ -525,7 +520,7 @@ function slab_action(method::TangentBubbleMethod, problem::LagrangianPDEProblem{
         b_cache
     elseif work_buf !== nothing && haskey(work_buf, :Φb) &&
            eltype(work_buf.Φb) === _embed_node_scalar(promote_type(eltype(θb), T), embed)
-        _eval_b_nodes!(work_buf, an, layout, span, D, nodes, θb, embed, T)
+        _eval_b_nodes!(work_buf, an, layout, span, D, nodes, θb, embed)
     else
         _eval_b_nodes(an, layout, span, D, nodes, θb, embed, T)
     end

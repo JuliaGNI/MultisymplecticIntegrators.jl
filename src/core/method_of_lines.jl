@@ -333,6 +333,11 @@ end
     return promote_type(E, S) === S ? embed.input : S.(embed.input)
 end
 
+@inline _embed_node_scalar(::Type{S}, ::Nothing) where {S} = S
+@inline function _embed_node_scalar(::Type{S}, ::SpatialEmbeddings{E}) where {S, E}
+    return _is_running_error(E) ? promote_type(S, E) : S
+end
+
 # Construct a C-partial Dual{TT, S, C} with partial `d` in slot `k` (or all zeros).
 @inline function _unit_dual(::Type{TT}, ::Val{C}, v::S, k::Int, d::S) where {TT, C, S}
     z = zero(S)
@@ -806,7 +811,7 @@ end
 function _action_gradient_chunk!(g::AbstractVector, method::MethodOfLines,
         problem::LagrangianPDEProblem{T}, nodes, weights, θ0, θa, θb, tm,
         ::Val{side}, embed, offset::Int, ::Val{C}) where {T, side, C}
-    S = promote_type(eltype(θa), eltype(θb), T)
+    S = _embed_node_scalar(promote_type(eltype(θa), eltype(θb), T), embed)
     h = timestep(problem)
     dm = one(S) / 2
     dv = side == 1 ? -one(S) / h : one(S) / h
@@ -894,7 +899,7 @@ function action_gradient!(g::AbstractVector, method::MethodOfLines,
     _check_parameter_count(ansatz(method), nθ, "action_gradient!")
     _check_embeddings(embed, ansatz(method), length(nodes))
     nθ == 0 && return g
-    S = promote_type(eltype(θa), eltype(θb), T)
+    S = _embed_node_scalar(promote_type(eltype(θa), eltype(θb), T), embed)
     cap = _action_chunk_cap(S)
     if nθ > 1 && (_might_alias(g, θa) || _might_alias(g, θb) || _might_alias(g, θ0))
         return _action_gradient_chunks!(g, method, problem, nodes, weights,
@@ -957,7 +962,7 @@ end
 function _velocity_gradient_chunk!(g::AbstractVector, method::MethodOfLines,
         problem::LagrangianPDEProblem{T}, nodes, weights, θ, θ̇, t, embed,
         offset::Int, ::Val{C}) where {T, C}
-    S = promote_type(eltype(θ), eltype(θ̇), T)
+    S = _embed_node_scalar(promote_type(eltype(θ), eltype(θ̇), T), embed)
     TT = GradientTag
     L_int = _velocity_lagrangian_chunk(ansatz(method), method, problem, nodes, weights,
         θ, θ̇, t, embed, offset, Val(C), S, TT)
@@ -1007,7 +1012,7 @@ function velocity_gradient!(g::AbstractVector, method::MethodOfLines,
     _check_parameter_count(ansatz(method), nθ, "velocity_gradient!")
     _check_embeddings(embed, ansatz(method), length(nodes))
     nθ == 0 && return g
-    S = promote_type(eltype(θ), eltype(θ̇), T)
+    S = _embed_node_scalar(promote_type(eltype(θ), eltype(θ̇), T), embed)
     cap = _action_chunk_cap(S)
     if nθ > 1 && (_might_alias(g, θ) || _might_alias(g, θ̇))
         return _velocity_gradient_chunks!(g, method, problem, nodes, weights,
@@ -1032,8 +1037,9 @@ function tangent_map(method::MethodOfLines, problem::LagrangianPDEProblem,
         nodes::AbstractVector, θ::AbstractVector{S},
         embed::Union{Nothing, SpatialEmbeddings}) where {S}
     D = components(problem)
-    J = zeros(S, D * length(nodes), length(θ))
-    tangent_map!(J, ansatz(method), method.layout, nodes, θ, map(S, xspan(problem)), embed)
+    Se = _embed_node_scalar(S, embed)
+    J = zeros(Se, D * length(nodes), length(θ))
+    tangent_map!(J, ansatz(method), method.layout, nodes, θ, map(Se, xspan(problem)), embed)
     return J
 end
 
@@ -1090,23 +1096,26 @@ end
 function _tangent_map_chunk!(J::AbstractMatrix, a::MovingAtomAnsatz, layout, nodes,
         θ::AbstractVector{S}, span, embed, offset::Int, ::Val{C}) where {C, S}
     TT = StateTag
-    ps = ChunkTangentParams{C, S, TT, typeof(θ)}(θ, offset)
-    _tangent_map_write!(J, a, ps, nodes, span, embed, offset, Val(C), S, TT)
+    Se = _embed_node_scalar(S, embed)
+    ps = ChunkTangentParams{C, Se, TT, typeof(θ)}(θ, offset)
+    _tangent_map_write!(J, a, ps, nodes, span, embed, offset, Val(C), Se, TT)
     return nothing
 end
 
 function _tangent_map_chunk!(J::AbstractMatrix, a::ForwardDiffNestedAnsatz, layout, nodes,
         θ::AbstractVector{S}, span, embed, offset::Int, ::Val{C}) where {C, S}
     TT = StateTag
+    Se = _embed_node_scalar(S, embed)
     nθ = length(θ)
-    seeded = Vector{Dual{TT, S, C}}(undef, nθ)
+    seeded = Vector{Dual{TT, Se, C}}(undef, nθ)
     @inbounds for j in 1:nθ
+        v = Se(θ[j])
         seeded[j] = (offset < j ≤ offset + C) ?
-                    _unit_dual(TT, Val(C), θ[j], j - offset, one(S)) :
-                    _zero_dual(TT, Val(C), θ[j])
+                    _unit_dual(TT, Val(C), v, j - offset, one(Se)) :
+                    _zero_dual(TT, Val(C), v)
     end
     ps = unflatten(layout, seeded)
-    _tangent_map_write!(J, a, ps, nodes, span, embed, offset, Val(C), S, TT)
+    _tangent_map_write!(J, a, ps, nodes, span, embed, offset, Val(C), Se, TT)
     return nothing
 end
 
@@ -1137,7 +1146,7 @@ function tangent_map!(J::AbstractMatrix, a::ForwardDiffAnsatz, layout,
     _check_parameter_count(a, nθ, "tangent_map!")
     _check_embeddings(embed, a, n)
     nθ == 0 && return J
-    cap = _action_chunk_cap(S)
+    cap = _action_chunk_cap(_embed_node_scalar(S, embed))
     if nθ > 1 && _might_alias(J, θ)
         return _tangent_map_chunks!(J, a, layout, nodes, copy(θ), span, embed, cap)
     end
@@ -1167,15 +1176,16 @@ function _tangent_map_kernel!(J::AbstractMatrix, a::KernelNestedAnsatz, layout,
     nθ = length(θ)
     D = _ansatz_components(a)
     bnd = a.x_boundary
-    ps_θ = unflatten(layout, θ)
-    X_in = _embed_input_for(embed, S)
+    Se = _embed_node_scalar(S, embed)
+    ps_θ = unflatten(layout, Se === S ? θ : Se.(θ))
+    X_in = _embed_input_for(embed, Se)
     CG_all = a.kernels.gradient.fn(X_in, ps_θ)
     @inbounds for i in 1:n
-        B = S(embed.B[i])
+        B = Se(embed.B[i])
         off = (i - 1) * nθ
         for j in 1:nθ, d in 1:D
 
-            J[(d - 1) * n + i, j] = _embedded_scale(bnd, B, CG_all[d, off + j])
+            J[(d - 1) * n + i, j] = Se(_embedded_scale(bnd, B, CG_all[d, off + j]))
         end
     end
     return J
@@ -1243,14 +1253,16 @@ function _field_state_loop!(u::AbstractVector, v::AbstractVector, w::AbstractVec
     x_buf = Vector{Dual{TT, T, 2}}(undef, size(embed.input, 1))
     bnd = a.x_boundary
     @inbounds for i in 1:n
-        out, B, B′ = _cached_fd_node(a, ps, embed, x_buf, i, TT)
+        out, B_raw, B′_raw = _cached_fd_node(a, ps, embed, x_buf, i, TT)
+        B = T(B_raw)
+        B′ = T(B′_raw)
         for d in eachindex(out)
             k = (d - 1) * n + i
             o = out[d]
             cd = value(TT, o)
-            u[k] = _embedded_scale(bnd, B, cd)
-            w[k] = embedded_slope(bnd, B, B′, cd, dual_partials(TT, o, 1))
-            v[k] = _embedded_scale(bnd, B, dual_partials(TT, o, 2))
+            u[k] = T(_embedded_scale(bnd, B, cd))
+            w[k] = T(embedded_slope(bnd, B, B′, cd, dual_partials(TT, o, 1)))
+            v[k] = T(_embedded_scale(bnd, B, dual_partials(TT, o, 2)))
         end
     end
     return nothing
@@ -1294,17 +1306,17 @@ function _field_state_loop!(u::AbstractVector, v::AbstractVector, w::AbstractVec
     CX_all = a.kernels.slope.fn(X_in, ps_θ)
     CG_all = a.kernels.gradient.fn(X_in, ps_θ)
     @inbounds for i in 1:n
-        B = embed.B[i]
-        B′ = embed.B′[i]
+        B = T(embed.B[i])
+        B′ = T(embed.B′[i])
         off_x = (i - 1) * nin
         off_g = (i - 1) * nθ
         for d in 1:D
             k = (d - 1) * n + i
             cd = C_all[d, i]
-            u[k] = _embedded_scale(bnd, B, cd)
-            w[k] = embedded_slope(bnd, B, B′, cd,
-                _batch_col_dot(CX_all, d, off_x, embed.slope, i))
-            v[k] = _embedded_scale(bnd, B, _batch_row_dot(CG_all, d, off_g, θ̇))
+            u[k] = T(_embedded_scale(bnd, B, cd))
+            w[k] = T(embedded_slope(bnd, B, B′, cd,
+                _batch_col_dot(CX_all, d, off_x, embed.slope, i)))
+            v[k] = T(_embedded_scale(bnd, B, _batch_row_dot(CG_all, d, off_g, θ̇)))
         end
     end
     return nothing
@@ -1329,8 +1341,9 @@ function field_state!(u::AbstractVector, v::AbstractVector, w::AbstractVector,
         throw(DimensionMismatch(
             "field_state!: θ has length $(length(θ)), θ̇ has length $(length(θ̇))"))
     _check_embeddings(embed, a, n)
-    ps = seeded_parameters(a, method.layout, θ, θ̇, T, StateTag)
-    _field_state_loop!(u, v, w, a, ps, points, xspan(problem), embed, T)
+    S = _embed_node_scalar(T, embed)
+    ps = seeded_parameters(a, method.layout, θ, θ̇, S, StateTag)
+    _field_state_loop!(u, v, w, a, ps, points, xspan(problem), embed, S)
     return nothing
 end
 
