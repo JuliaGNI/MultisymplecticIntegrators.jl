@@ -1119,6 +1119,40 @@ end
         @test data_mrk_fail["status"] === :unconverged
         @test isnan(data_mrk_fail["multisymplectic_residual"])
 
+        # Converging full-rank-K MRK run (ndyn == N * state_dim): benchmark_run names the tangents
+        # `(; a = ...)` and `_benchmark_ms_residual` on `(; z = ...)`-only traces names them
+        # `(; z = ...)`, avoiding the plain-vector ambiguity error in `multisymplectic_residual`.
+        H_fr = let u = MultisymplecticIntegrators.Symbolics.variable(:uq_fr_cmp),
+            p_fr = MultisymplecticIntegrators.Symbolics.variable(:pq_fr_cmp)
+
+            MultisymplecticHamiltonian(
+                0.7 * p_fr^2 / 2 + 1.3 * u^2 / 2 + 0.25 * u^4 / 4, [u, p_fr])
+        end
+        p_mrk_ok = MultisymplecticPDEProblem(
+            [0.0 -1.0; 1.0 0.0], [0.0 0.3; -0.3 0.0], H_fr;
+            D = 1, bc = :periodic,
+            ics_function = (xs, pr) -> hcat(0.4 .* sin.(2π .* xs), 0.3 .* cos.(2π .* xs)),
+            timespan = (0.0, 0.2), timestep = 0.05, xspan = (0.0, 1.0), xstep = 0.25)
+        entry_mrk_ok = (stem = "fullrank-ok-mrk", label = "fullrank ok mrk",
+            method = :ms_gauss_11, problem = :fullrank, problem_label = "FullRank",
+            tag = :multisymplectic, resolution = (N = 4, timestep = 0.05),
+            parameters = (scheme = :ms_gauss_11,))
+        data_mrk_ok = harness.benchmark_run(
+            p_mrk_ok, GaussLegendreMRK(1, 1), entry_mrk_ok)
+        @test data_mrk_ok["steps"] == 4
+        @test data_mrk_ok["status"] === :ok
+        @test isfinite(data_mrk_ok["multisymplectic_residual"])
+        @test data_mrk_ok["multisymplectic_residual"] < 1e-9
+        res_mrk_fr = integrate(p_mrk_ok, GaussLegendreMRK(1, 1))
+        z_only_fr_traces = [(; z = tr.z) for tr in res_mrk_fr.traces]
+        @test_throws r"^ArgumentError: multisymplectic_residual: plain vector " multisymplectic_residual(
+            p_mrk_ok, GaussLegendreMRK(1, 1), z_only_fr_traces,
+            ones(8), collect(1.0:8.0))
+        res_mrk_fr_z = harness._benchmark_ms_residual(
+            p_mrk_ok, GaussLegendreMRK(1, 1), z_only_fr_traces)
+        @test isfinite(res_mrk_fr_z)
+        @test res_mrk_fr_z < 1e-9
+
         # _benchmark_ms_residual accepts plain AbstractVector traces (matching _ms_traces_finite)
         res_w_box = integrate(pw_res, BoxScheme())
         vec_traces = [tr.z for tr in res_w_box.traces]
