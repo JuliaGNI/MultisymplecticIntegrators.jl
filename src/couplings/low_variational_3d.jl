@@ -12,7 +12,8 @@ function integrate(::LowVlasov3DProblem, ansatz::LowFlowMap3DAnsatz; kwargs...)
 end
 
 function integrate(::LowVlasov3DProblem,
-        method::SpaceTimeGalerkin{<:LowFlowMap3DAnsatz, <:SlabCoupling})
+        method::SpaceTimeGalerkin{<:LowFlowMap3DAnsatz, <:SlabCoupling};
+        kwargs...)
     throw(ArgumentError("$(nameof(typeof(coupling(method)))) cannot pair with a " *
                         "LowFlowMap3DAnsatz; use LowVariationalCoupling()"))
 end
@@ -1257,7 +1258,8 @@ end
 
 """
     integrate(problem::LowVlasov3DProblem,
-              method::SpaceTimeGalerkin{<:LowFlowMap3DAnsatz, <:LowVariationalCoupling})
+              method::SpaceTimeGalerkin{<:LowFlowMap3DAnsatz, <:LowVariationalCoupling};
+              on_failure = :warn)
 
 Integrate a 3D3V (`t + x + y + z + vₓ + v_y + v_z`) [`LowVlasov3DProblem`](@ref) with a
 [`LowFlowMap3DAnsatz`](@ref) and [`LowVariationalCoupling`](@ref) using the exact 3D periodic
@@ -1290,16 +1292,23 @@ velocities_y, velocities_z, weights, phi_coeffs, max_iterations, converged)`:
   potential `ϕ`.
 - `max_iterations`: maximum fixed-point iteration count reached across all steps.
 - `converged`: `true` if every step satisfied the fixed-point tolerance within `max_iterations`.
+
+A step that does not converge warns with `on_failure = :warn`, the default, and the run goes on;
+with `on_failure = :error` it throws an `ErrorException`. Both name the step and its iteration
+count. Any other value of `on_failure` throws an `ArgumentError` before the first step.
 """
 function integrate(problem::LowVlasov3DProblem,
-        method::SpaceTimeGalerkin{<:LowFlowMap3DAnsatz, <:LowVariationalCoupling})
+        method::SpaceTimeGalerkin{<:LowFlowMap3DAnsatz, <:LowVariationalCoupling};
+        on_failure = :warn)
     a = ansatz(method)
     _check_low_3d_compatibility(problem, a)
-    return _integrate_low_3d(problem, a, coupling(method))
+    return _integrate_low_3d(problem, a, coupling(method); on_failure)
 end
 
 function _integrate_low_3d(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DAnsatz{T},
-        c::LowVariationalCoupling{TT, M}) where {T <: AbstractFloat, TT, M}
+        c::LowVariationalCoupling{TT, M};
+        on_failure = :warn) where {T <: AbstractFloat, TT, M}
+    check_on_failure(on_failure)
     t0, t1 = timespan(problem)
     h = timestep(problem)
     nsteps = ntimesteps(t0, t1, h)
@@ -1315,7 +1324,8 @@ function _integrate_low_3d(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DAnsatz
 
     poisson = _build_low3d_poisson(a)
     return _integrate_low_3d_run!(
-        problem, a, poisson, t0, h, nsteps, tol, max_iters, scheme, diag_ev, Val(M))
+        problem, a, poisson, t0, h, nsteps, tol, max_iters, scheme, diag_ev, Val(M),
+        on_failure)
 end
 
 @inline function _low3d_record_diag!(
@@ -1339,7 +1349,8 @@ end
 
 function _integrate_low_3d_run!(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DAnsatz{T},
         poisson::PO, t0::T, h::T, nsteps::Int, tol::T, max_iters::Int,
-        scheme::Symbol, diag_ev::Int, ::Val{M}) where {T <: AbstractFloat, PO, M}
+        scheme::Symbol, diag_ev::Int, ::Val{M},
+        on_failure::Symbol) where {T <: AbstractFloat, PO, M}
     xbasis = a.xbasis
     ybasis = a.ybasis
     zbasis = a.zbasis
@@ -1413,6 +1424,8 @@ function _integrate_low_3d_run!(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DA
                     h, tol, max_iters, record_step, need_final_phi)
                 max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
+                step_conv || report_unconverged(
+                    on_failure, step, "stopped after $iters iterations.")
                 if record_step
                     rec_idx = _low3d_record_diag!(times, electric_energy, kinetic_energy,
                         total_energy, momentum_x, momentum_y, momentum_z, gauss_residual,
@@ -1455,6 +1468,8 @@ function _integrate_low_3d_run!(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DA
                     iters, step_conv, record_step, need_final_phi)
                 max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
+                step_conv || report_unconverged(
+                    on_failure, step, "stopped after $iters iterations.")
                 if record_step
                     rec_idx = _low3d_record_diag!(times, electric_energy, kinetic_energy,
                         total_energy, momentum_x, momentum_y, momentum_z, gauss_residual,
@@ -1491,6 +1506,8 @@ function _integrate_low_3d_run!(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DA
                     record_step)
                 max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
+                step_conv || report_unconverged(
+                    on_failure, step, "stopped after $iters iterations.")
                 if record_step
                     rec_idx = _low3d_record_diag!(times, electric_energy, kinetic_energy,
                         total_energy, momentum_x, momentum_y, momentum_z, gauss_residual,
@@ -1537,6 +1554,8 @@ function _integrate_low_3d_run!(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DA
                     iters, step_conv, record_step)
                 max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
+                step_conv || report_unconverged(
+                    on_failure, step, "stopped after $iters iterations.")
                 if record_step
                     rec_idx = _low3d_record_diag!(times, electric_energy, kinetic_energy,
                         total_energy, momentum_x, momentum_y, momentum_z, gauss_residual,
@@ -1571,6 +1590,8 @@ function _integrate_low_3d_run!(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DA
                     h, tol, max_iters, record_step, need_final_phi)
                 max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
+                step_conv || report_unconverged(
+                    on_failure, step, "stopped after $iters iterations.")
                 if record_step
                     rec_idx = _low3d_record_diag!(times, electric_energy, kinetic_energy,
                         total_energy, momentum_x, momentum_y, momentum_z, gauss_residual,
@@ -1623,6 +1644,8 @@ function _integrate_low_3d_run!(problem::LowVlasov3DProblem{T}, a::LowFlowMap3DA
                     h, h2, half_h, ba1, ba2, iters, step_conv, record_step, need_final_phi)
                 max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
+                step_conv || report_unconverged(
+                    on_failure, step, "stopped after $iters iterations.")
                 if record_step
                     rec_idx = _low3d_record_diag!(times, electric_energy, kinetic_energy,
                         total_energy, momentum_x, momentum_y, momentum_z, gauss_residual,

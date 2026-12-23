@@ -180,3 +180,187 @@ end
     @test_throws r"^ArgumentError: on_failure must be :warn or :error, got " M._integrate_kvh(
         problem, ansatz; step = no_step, on_failure = :ignore)
 end
+
+# The problem over `n` steps of `h` and the ansatz of the Low coupling in `d` dimensions.
+function low_case(::Type{T}, d, h, n) where {T}
+    time = (; timespan = (zero(T), T(n * h)), timestep = T(h))
+    if d == 1
+        problem = landau(T, h, n)
+        return problem,
+        LowFlowMapAnsatz(; degree = 3, ncells = 8, xspan = xspan(problem),
+            vspan = vspan(problem), nparticles = (12, 16))
+    elseif d == 2
+        problem = VP.landau_damping_2d(; T, time...)
+        return problem,
+        LowFlowMap2DAnsatz(; degree = (2, 2), ncells = (6, 6), xspan = xspan(problem),
+            vspan = vspan(problem), nparticles = (2, 2, 2, 2))
+    end
+    problem = VP.landau_damping_3d(; T, time...)
+    return problem,
+    LowFlowMap3DAnsatz(; degree = (2, 2, 2), ncells = (4, 4, 4), xspan = xspan(problem),
+        vspan = vspan(problem), nparticles = (2, 2, 2, 4))
+end
+
+# The least allocation of `run(args...)` over `n` warm readings.
+function min_allocated(n::Int, run::F, args...) where {F}
+    run(args...)
+    bytes = typemax(Int)
+    for _ in 1:n
+        bytes = min(bytes, @allocated run(args...))
+    end
+    return bytes
+end
+
+@testset "Low, $(d)D, $T" for d in 1:3, T in (Float64, Float32)
+
+    problem, ansatz = low_case(T, d, 0.1, 3)
+    @testset "$scheme, anderson = $anderson" for scheme in (
+            :midpoint, :energy_conserving, :gauss4),
+        anderson in (0, 2)
+
+        # one iteration cannot reach this tolerance, so every step fails
+        method = SpaceTimeGalerkin(ansatz,
+            LowVariationalCoupling(; scheme, anderson, tol = 1e-15, max_iterations = 1))
+        test_failing_run(r -> 1:3, (r, n) -> "stopped after 1 iterations.") do kwargs
+            integrate(problem, method; kwargs...)
+        end
+    end
+    method = SpaceTimeGalerkin(ansatz)
+    test_converging_run(kwargs -> integrate(problem, method; kwargs...))
+    test_no_step(kwargs -> integrate(first(low_case(T, d, 0.1, 0.5)), method; kwargs...))
+
+    if d == 1
+        # the default coupling at a step that is too large, which reaches its cap of 40
+        test_failing_run(r -> 1:4, (r, n) -> "stopped after 40 iterations.") do kwargs
+            integrate(landau(T, 2, 4), method; kwargs...)
+        end
+    end
+
+    # A step that converges builds no text: eight more steps allocate nothing. The bound is skipped
+    # where a run forces `--check-bounds=yes`.
+    @testset "allocations, $scheme" for scheme in (:midpoint, :energy_conserving, :gauss4)
+        quiet = SpaceTimeGalerkin(
+            ansatz, LowVariationalCoupling(; scheme, diagnostics_every = 0))
+        short, long = first(low_case(T, d, 0.1, 2)), first(low_case(T, d, 0.1, 10))
+        @test integrate(long, quiet).converged
+        bytes_short = min_allocated(5, integrate, short, quiet)
+        bytes_long = min_allocated(5, integrate, long, quiet)
+        @test bytes_short > 0
+        if Base.JLOptions().check_bounds != 1
+            @test abs(bytes_long - bytes_short) ≤ 64
+        end
+    end
+end
+
+# A field solve that solves with GeometricSolvers and reports the code `codes[n]` at its call `n`.
+function solve_with_codes(codes)
+    calls = Ref(0)
+    return function (residual, guess, method, cache; options)
+        θ, status = GeometricSolvers.solve(residual, guess, method, cache; options)
+        return θ, (; iterations = status.iterations, code = codes[calls[] += 1])
+    end
+end
+
+@testset "generating function, $T" for T in (Float64, Float32)
+    ansatz = GeneratingFunctionVlasovAnsatz(;
+        sampler = HaltonSampler(npairs = 200, sigma = 1.6))
+    detail = Regex("^field residual (\\S+) after (\\d+) iterations with status (\\w+); " *
+                   "(\\d+) of (\\d+) particle solves miss their stop\\.\$")
+    # The parts of the report of each step in `steps`, whose field residual the result holds.
+    function reports(result, logs, steps)
+        @test result.converged === (isempty(steps))
+        @test length(logs) == length(steps)
+        return map(steps, logs) do n, log
+            @test log.level == Warn
+            @test startswith(log.message, report(n, ""))
+            parts = match(detail, chopprefix(log.message, report(n, "")))
+            @test parts !== nothing
+            @test parts[1] == string(result.gauss_residual[n + 1])
+            @test parts[5] == string(length(result.weights))
+            return (iterations = parse(Int, parts[2]), code = parts[3],
+                particles = parse(Int, parts[4]))
+        end
+    end
+
+    @testset "$(nameof(typeof(c))), h = $h" for (c, h) in (
+        (PoincareGeneratingVlasov(), 4), (PoincareGeneratingVlasov(order = 4), 2),
+        (ComposedFlowMapVlasov(), 8), (Type2GeneratingVlasov(), 2))
+        call(; kwargs...) = integrate(landau(T, h, 4), SpaceTimeGalerkin(ansatz, c); kwargs...)
+        result, logs = logged(call)
+        parts = reports(result, logs, 1:4)
+        @test maximum(p -> p.iterations, parts) == result.max_iterations
+        exception, before = thrown(() -> call(; on_failure = :error))
+        @test exception isa ErrorException
+        @test exception.msg == first(logs).message
+        @test isempty(before)
+    end
+
+    problem = landau(T, 0.1, 3)
+    c = PoincareGeneratingVlasov()
+    iterations = M._PARTICLE_ITERATIONS
+    test_converging_run(kwargs -> integrate(
+        problem, SpaceTimeGalerkin(ansatz, c); kwargs...))
+    test_no_step(kwargs -> integrate(
+        landau(T, 0.1, 0.5), SpaceTimeGalerkin(ansatz, c); kwargs...))
+    @test_throws r"^ArgumentError: on_failure must be :warn or :error, got " M._integrate_genfun(
+        problem, ansatz, c, iterations, no_step; on_failure = :ignore)
+
+    # the field solve alone fails, in step 1
+    (; SUCCESS, STALLED) = (; GeometricSolvers.SUCCESS, GeometricSolvers.STALLED)
+    result, logs = logged(() -> M._integrate_genfun(
+        problem, ansatz, c, iterations, solve_with_codes([STALLED, SUCCESS, SUCCESS])))
+    parts = only(reports(result, logs, 1:1))
+    @test (parts.code, parts.particles) == ("STALLED", 0)
+    # the particle solves alone fail: with no iteration, each of them misses its stop
+    result, logs = logged(() -> M._integrate_genfun(
+        problem, ansatz, c, 0, solve_with_codes(fill(SUCCESS, 3))))
+    parts = reports(result, logs, 1:3)
+    @test all(p -> p.code == "SUCCESS" && p.particles == length(result.weights), parts)
+
+    # a state that is not finite is refused, with no report of its step
+    function nan_solve(residual, guess, method, cache; options)
+        θ, status = GeometricSolvers.solve(residual, guess, method, cache; options)
+        return fill(T(NaN), length(θ)), (; iterations = status.iterations, code = STALLED)
+    end
+    for on_failure in (:warn, :error)
+        exception, logs = thrown(() -> M._integrate_genfun(
+            problem, ansatz, ComposedFlowMapVlasov(), iterations, nan_solve; on_failure))
+        @test exception isa ArgumentError
+        @test startswith(exception.msg, "step 1 of timestep $(T(0.1)) leaves a non-finite state")
+        @test isempty(logs)
+    end
+
+    # the method of the 2D2V and 3D3V problems, on a field solve that is capped at one step
+    plane = VP.landau_damping_2d(; T, timespan = (zero(T), T(0.3)), timestep = T(0.1))
+    capped = SpaceTimeGalerkin(
+        ansatz, PoincareGeneratingVlasov(; max_iterations = 1, tol = 1e-15))
+    result, logs = logged(() -> integrate(plane, capped))
+    parts = reports(result, logs, 1:3)
+    @test all(p -> p.iterations == 1 && p.code != "SUCCESS", parts)
+    exception, before = thrown(() -> integrate(plane, capped; on_failure = :error))
+    @test exception isa ErrorException
+    @test exception.msg == first(logs).message
+    @test isempty(before)
+    @test_throws r"^ArgumentError: on_failure must be :warn or :error, got " integrate(
+        plane, capped; on_failure = missing)
+end
+
+# A coupling that the ansatz does not take is refused by its name, with the keyword as without.
+@testset "The refusals take the keyword" begin
+    @testset "$(nameof(typeof(ansatz)))" for (problem, ansatz) in (
+        low_case(Float64, d, 0.1, 1) for d in 1:3)
+        method = SpaceTimeGalerkin(ansatz, CoefficientRestriction())
+        message = "CoefficientRestriction cannot pair with a $(nameof(typeof(ansatz))); " *
+                  "use LowVariationalCoupling()"
+        @test_throws ArgumentError(message) integrate(problem, method)
+        @test_throws ArgumentError(message) integrate(problem, method; on_failure = :error)
+    end
+    method = SpaceTimeGalerkin(
+        GeneratingFunctionVlasovAnsatz(; sampler = HaltonSampler(npairs = 10)),
+        CoefficientRestriction())
+    message = "CoefficientRestriction cannot pair with a GeneratingFunctionVlasovAnsatz; use " *
+              "ComposedFlowMapVlasov(), PoincareGeneratingVlasov() or Type2GeneratingVlasov()"
+    problem = landau(Float64, 0.1, 1)
+    @test_throws ArgumentError(message) integrate(problem, method)
+    @test_throws ArgumentError(message) integrate(problem, method; on_failure = :error)
+end
