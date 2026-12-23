@@ -16,6 +16,22 @@ keeping.
 
 ### Breaking Changes
 
+- **A step that does not converge warns in the runs of `VariationalFTTAnsatz`, `ZoomComposedAnsatz`,
+  `RationalChebyshevKvHAnsatz`, `LowVariationalCoupling` and the generating-function couplings, and
+  throws with `on_failure = :error`.** These runs went on in silence, and their one `converged` did
+  not name the step. The eight `integrate` methods, of which the Low coupling has three and the
+  generating-function couplings have two, take the keyword `on_failure` of the slab integrator:
+  `:warn`, the default, gives one warning per step that does not converge, `:error` throws an
+  `ErrorException` with the same text at the first such step, and any other value throws an
+  `ArgumentError` before the first step. The text names the step and gives the residual and its
+  round-off bound (V-FTT and zoom), the residual (KvH), the iteration count (Low), or the field
+  residual, the iteration count and the status of the field solve and the number of particle solves
+  that miss their stop (generating functions). The rule by which a step converges, the results and
+  the type of `converged` are as before. The methods that refuse a coupling which a Low ansatz or
+  `GeneratingFunctionVlasovAnsatz` does not take accept the keyword too, and throw their
+  `ArgumentError` in place of a `MethodError`. `on_failure = missing` throws the `ArgumentError` in
+  the slab integrator as well, where it threw a `TypeError`. `KNOWN_ISSUES.md` loses K226.
+
 - **`TensorBSplineAnsatz` now defaults its interior time quadrature to `n_t = p` Gauss–Legendre
   nodes per time cell (`degree[1]`), making one-cell B-spline slabs unconditionally stable on the
   wave equation at degrees 1 and 2 across all three couplings, and closing K62.** Previously the
@@ -1221,11 +1237,12 @@ keeping.
   (`PoincareGeneratingVlasov(; order)`), or by the type-2 generating function. A solve that does
   not converge, whether it reaches `max_iterations` or GeometricSolvers ends it with `STALLED`
   when a Newton step falls below its relative step tolerance before the residual test holds, sets
-  the `converged` of the result to `false` and the run goes on, so check `converged`, and
-  `gauss_residual` where the residual matters. `integrate` returns the energy, momentum and Gauss-residual
-  histories, the coefficients of every step, the final particles, and the smallest caustic margin
-  of the particle steps, `det(I - (h/2) J H_G)` for the Poincaré couplings, as `min_caustic` and
-  `caustic_free`; a step across a caustic is reported, not refused, but `Type2GeneratingVlasov`
+  the `converged` of the result to `false`; the run warns and goes on, or throws with
+  `on_failure = :error`. Check `gauss_residual` where the residual matters. `integrate` returns
+  the energy, momentum and Gauss-residual histories, the coefficients of every step, the final
+  particles, and the smallest caustic margin of the particle steps, `det(I - (h/2) J H_G)` for the
+  Poincaré couplings, as `min_caustic` and `caustic_free`; a step across a caustic is reported, not
+  refused, but `Type2GeneratingVlasov`
   refuses a step whose Jacobian determinant `1 + (h²/2) φ''(xₙ)` is zero or not finite at the
   field that moves the particles, after the field solve, with an `ArgumentError`. Inside the field
   solve, a trial field at which a Type-2 step is singular or not finite gives a `NaN` residual, so
@@ -1900,7 +1917,7 @@ keeping.
     speed, `τ` the width of a time cell and `κ` the largest modulus of an eigenvalue of the space
     derivative, and on which time slabs the default rule conserves the norm without such a bound.
     The bound of the full rule on the wave equation names `τ` too, in place of the time step. This
-    closes the remaining documentation half of K225.
+    closes the documentation half of K225, which is removed from `KNOWN_ISSUES.md`.
   - The docstrings of `integrate` for `LowVariationalCoupling` in one, two and three dimensions and
     for `FibredSchurCoupling` say that `gauss_residual` measures the field solve and not the
     evolution, in the fibred coupling on the non-constant modes. This closes K227; no check of the
@@ -2693,11 +2710,10 @@ keeping.
   `mass_projection_error` and `l2_projection_error` hold the error of the initial projection. The
   keys `mass_rel_drift_exact` and `l2_rel_drift_exact` hold the drifts of the exact solution at the
   same times, physical nodes and weights. The case `transport-per-bspline-smoke` also drops `n = 4`
-  and takes the default time rule, which closes the half of K225 on the driver; the half on the
-  documentation stays open. Its drifts are 6.9e-16 for the mass and 8.4e-16 for the L² norm, where
-  the archive held 6.45e-5 and 2.18e-3. `transport_drift_diagnostics` in
-  `scripts/physics_diagnostics.jl` computes the values, and the self-check covers it. K224 is
-  removed from `KNOWN_ISSUES.md`.
+  and takes the default time rule, which closes the half of K225 on the driver. Its drifts are
+  6.9e-16 for the mass and 8.4e-16 for the L² norm, where the archive held 6.45e-5 and 2.18e-3.
+  `transport_drift_diagnostics` in `scripts/physics_diagnostics.jl` computes the values, and the
+  self-check covers it. K224 is removed from `KNOWN_ISSUES.md`.
 
 - **The two-dimensional V-FTT cases of the benchmark driver record their field error, and the known
   issues K221, K228 and K229 are closed.**

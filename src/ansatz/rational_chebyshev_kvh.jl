@@ -828,7 +828,7 @@ function _kvh_record(basis::KvHBasis{T}, z::AbstractVector{T}, t::T,
 end
 
 """
-    integrate(problem::LowVlasovProblem, ansatz::RationalChebyshevKvHAnsatz)
+    integrate(problem::LowVlasovProblem, ansatz::RationalChebyshevKvHAnsatz; on_failure = :warn)
 
 Integrate a 1D1V [`LowVlasovProblem`](@ref) with the Koopman–van Hove wavefunction of a
 [`RationalChebyshevKvHAnsatz`](@ref) by the implicit midpoint rule. Returns
@@ -842,8 +842,11 @@ Integrate a 1D1V [`LowVlasovProblem`](@ref) with the Koopman–van Hove wavefunc
 - `residual`: the max norm of the midpoint residual of each step.
 - `state`: the final state `z = (vec Re χ, vec Im χ)`.
 - `converged`: `true` if the residual of every step is at most `8 eps(T)` plus its round-off
-  bound, as [`kvh_step`](@ref) judges it; a step that does not converge keeps its iterate, and the
-  run goes on.
+  bound, as [`kvh_step`](@ref) judges it.
+
+A step that does not converge warns with `on_failure = :warn`, the default: it keeps its iterate,
+and the run goes on. With `on_failure = :error` it throws an `ErrorException`. Both name the step
+and its residual. Any other value of `on_failure` throws an `ArgumentError` before the first step.
 
 Throws `ArgumentError` if the element types of the problem and the ansatz differ, if the timespan
 holds fewer than 1 step, and for a value of the initial distribution that is negative or not
@@ -851,16 +854,18 @@ finite, a start integral that `kvh_initial_state` does not resolve within its pa
 start of zero norm.
 """
 function integrate(problem::LowVlasovProblem{TP},
-        ansatz::RationalChebyshevKvHAnsatz{TA}) where {TP, TA}
+        ansatz::RationalChebyshevKvHAnsatz{TA}; on_failure = :warn) where {TP, TA}
     TP === TA || throw(ArgumentError(
         "problem element type $TP does not match ansatz element type $TA"))
-    return _integrate_kvh(problem, ansatz)
+    return _integrate_kvh(problem, ansatz; on_failure)
 end
 
 # `step(basis, zₙ, tₙ)`, whose first three values are `(zₙ₊₁, residual, converged)`, is
 # `kvh_step`; the tests pass another step to set the status of a step.
 function _integrate_kvh(problem::LowVlasovProblem{T},
-        ansatz::RationalChebyshevKvHAnsatz{T}; step::S = kvh_step) where {T, S}
+        ansatz::RationalChebyshevKvHAnsatz{T}; step::S = kvh_step,
+        on_failure = :warn) where {T, S}
+    check_on_failure(on_failure)
     t0, t1 = timespan(problem)
     h = timestep(problem)
     nsteps = ntimesteps(t0, t1, h)
@@ -900,7 +905,9 @@ function _integrate_kvh(problem::LowVlasovProblem{T},
             _kvh_residual!(r_buf, z, p)
             res = maximum(abs, r_buf)
             residual[n] = res
-            converged &= step_converged(res, zero(T), bound, options)
+            ok = step_converged(res, zero(T), bound, options)
+            converged &= ok
+            ok || report_unconverged(on_failure, n, "residual $res.")
             τ = convert(T, n) * h
             times[n + 1] = t0 + τ
             electric_energy[n + 1], kinetic_energy[n + 1], norm[n + 1] = _kvh_record(
@@ -911,6 +918,7 @@ function _integrate_kvh(problem::LowVlasovProblem{T},
         for n in 1:nsteps
             z, residual[n], ok = step(basis, z, convert(T, n - 1) * h)
             converged &= ok
+            ok || report_unconverged(on_failure, n, "residual $(residual[n]).")
             τ = convert(T, n) * h
             times[n + 1] = t0 + τ
             electric_energy[n + 1], kinetic_energy[n + 1], norm[n + 1] = _kvh_record(
