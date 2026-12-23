@@ -1241,7 +1241,8 @@ keeping.
   `on_failure = :error`. Check `gauss_residual` where the residual matters. `integrate` returns
   the energy, momentum and Gauss-residual histories, the coefficients of every step, the final
   particles, and the smallest caustic margin of the particle steps, `det(I - (h/2) J H_G)` for the
-  Poincaré couplings, as `min_caustic` and `caustic_free`; a step across a caustic is reported, not refused, but `Type2GeneratingVlasov`
+  Poincaré couplings, as `min_caustic` and `caustic_free`; a step across a caustic is reported, not
+  refused, but `Type2GeneratingVlasov`
   refuses a step whose Jacobian determinant `1 + (h²/2) φ''(xₙ)` is zero or not finite at the
   field that moves the particles, after the field solve, with an `ArgumentError`. Inside the field
   solve, a trial field at which a Type-2 step is singular or not finite gives a `NaN` residual, so

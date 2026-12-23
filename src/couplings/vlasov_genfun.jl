@@ -821,7 +821,7 @@ end
 # `particle_iterations` caps the Newton steps of each implicit particle solve; a test lowers it to
 # reach the unconverged branch. `field_solve` is the solve of the slab coefficients, called as
 # `GeometricSolvers.solve` is; a test passes a wrapper of it to read the options of each solve and
-# to set the iteration count of its status.
+# to set the field that it returns, or the iteration count or the code of its status.
 function _integrate_genfun(
         problem::Union{LowVlasovProblem{T}, _LowVlasovMultiD{T}},
         a::GeneratingFunctionVlasovAnsatz,
