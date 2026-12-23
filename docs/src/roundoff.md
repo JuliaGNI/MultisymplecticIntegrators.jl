@@ -13,6 +13,12 @@ The step of the variational functional tensor train adds the bound, in the max n
 and the step of the Koopman–van Hove wavefunction judges its residual by it (see
 [`running_bound`](@ref)).
 
+The arithmetic has a rule for the elementary functions of `Base` and for `erf` of
+SpecialFunctions. The sum, difference, product or quotient of a `RunningError{T}` and an irrational
+constant, such as `π`, keeps the precision `T`. [`plain_value`](@ref) gives the number that a
+`RunningError`, or a `Dual` over one, holds, for a decision that reads the value alone, such as the
+count of whole periods.
+
 ```@autodocs
 Modules = [MultisymplecticIntegrators]
 Pages = ["src/core/roundoff.jl"]

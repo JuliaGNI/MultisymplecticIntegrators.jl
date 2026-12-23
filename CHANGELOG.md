@@ -276,9 +276,9 @@ keeping.
     who names the default values gets the defaults, bound included (`roundoff_bounded`).
     The bound evaluates the step equation in `RunningError` arithmetic, which has no method for
     `mod`, `rem`, `mod2pi`, `rem2pi`, `ldexp`, the rounding functions or the functions of other
-    modules; at its default tolerances `MethodOfLines` throws a `MethodError` on a chain that calls
-    one of them, where it ran such a chain before, and a tolerance that the caller names turns the
-    bound off and restores the run (K151, and the `MethodOfLines` docstring).
+    modules except `erf`; at its default tolerances `MethodOfLines` throws a `MethodError` on a
+    chain that calls one of them, where it ran such a chain before, and a tolerance that the caller
+    names turns the bound off and restores the run (K151, and the `MethodOfLines` docstring).
   - `integrate_steps!`, `DirectLinearSolve` and the package's `initsolver` of a SimpleSolvers
     method are gone; `solver(integrator).options` replaces `config(solver(integrator))`. K63, K92
     and K93, which only a caller's SimpleSolvers `Newton` reached, are removed from
@@ -535,6 +535,18 @@ keeping.
   tabulated times. `transform_field!` is internal API.
 
 ### New Features
+
+- **The round-off arithmetic `RunningError` has a rule for `erf`, keeps its precision beside an
+  irrational constant, and has a plain value.** `erf` of SpecialFunctions threw a `MethodError`; it
+  now carries `|2 exp(-v²)/√π| bound(x) + 2 |erf(v)|`. The rounding term counts two roundings,
+  because the error of `erf` reaches 1.67 `u |erf(v)|` in `Float32`. No other function of
+  SpecialFunctions has a rule. `π * x` and the other sums, differences, products and quotients with
+  an irrational constant give a `RunningError{T}` for a `RunningError{T}`, where `Float16` and
+  `Float32` became `Float64`; so do the derivatives of `log2`, `exp2` and `y -> π * y` by
+  ForwardDiff, which became `Float64` too, and those of `erf`. `atan(x, π)` and the derivatives of
+  `x^π` and `log(π, x)` still give `Float64` for a `Float32`, as they do for a plain `Float32`. The
+  internal function `plain_value` returns the number that a `RunningError`, or a `Dual` of any
+  depth, holds, without its bound and its derivatives.
 
 - **The trace of a `CoMovingSplineAnsatz` run holds its physical points `x`.** The entries of
   `traces` that `integrate` returns, and `top_trace`, are `(u, v, w, x)` in place of `(u, v, w)`,

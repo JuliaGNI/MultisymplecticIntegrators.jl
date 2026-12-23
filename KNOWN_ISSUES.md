@@ -611,10 +611,11 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - location: `src/core/roundoff.jl` `const PIECEWISE_RULES = (:mod, :rem, :mod2pi, :rem2pi, :ldexp)`
 - evidence: the step's round-off bound evaluates the step equation in `RunningError` arithmetic,
   which has no method for the piecewise functions `mod`, `rem`, `mod2pi`, `rem2pi` and `ldexp`,
-  the rounding functions and the functions of other modules; ForwardDiff differentiates each of
-  them. `NestedSymbolicChain(Affine(1, 1), DictionaryLayer(1, (mod2pi,)))`, `Free()`,
-  `ncells = 16`, `nq = 4`, on `SineGordon.problem(timespan = (0, 0.1), timestep = 0.05)` from
-  `θ = [1, 1]` (Julia 1.13.5): in `Float64` and in `Float32` the first step throws
+  the rounding functions and the functions of other modules except `erf`; ForwardDiff
+  differentiates each of them. `NestedSymbolicChain(Affine(1, 1), DictionaryLayer(1, (mod2pi,)))`,
+  `Free()`, `ncells = 16`, `nq = 4`, on
+  `SineGordon.problem(timespan = (0, 0.1), timestep = 0.05)` from `θ = [1, 1]`
+  (Julia 1.13.5): in `Float64` and in `Float32` the first step throws
   `MethodError: no method matching rem2pi(::RunningError{T}, ::RoundingMode{:Down})`, and with
   `f_abstol = 16 eps(T)`, which turns the bound off, both runs converge. Before #125 the method
   had no bound and ran this chain. `test/ansatz/nested_symbolic.jl` runs it at the named
