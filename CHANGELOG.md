@@ -543,10 +543,11 @@ keeping.
   SpecialFunctions has a rule. `π * x` and the other sums, differences, products and quotients with
   an irrational constant give a `RunningError{T}` for a `RunningError{T}`, where `Float16` and
   `Float32` became `Float64`; so do the derivatives of `log2`, `exp2` and `y -> π * y` by
-  ForwardDiff, which became `Float64` too, and those of `erf`. `atan(x, π)` and the derivatives of
-  `x^π` and `log(π, x)` still give `Float64` for a `Float32`, as they do for a plain `Float32`. The
-  internal function `plain_value` returns the number that a `RunningError`, or a `Dual` of any
-  depth, holds, without its bound and its derivatives.
+  ForwardDiff, which became `Float64` too, and those of `erf`. `atan(x, π)` and `atan(π, x)`, and
+  the derivatives of `atan(x, π)`, `atan(π, x)`, `x^π`, `log(π, x)` and `log(x, π)`, still give
+  `Float64` for a `Float32`, as they do for a plain `Float32`. The internal function `plain_value`
+  returns the number that a `RunningError`, or a `Dual` of any depth, holds, without its bound
+  and its derivatives.
 
 - **The trace of a `CoMovingSplineAnsatz` run holds its physical points `x`.** The entries of
   `traces` that `integrate` returns, and `top_trace`, are `(u, v, w, x)` in place of `(u, v, w)`,
