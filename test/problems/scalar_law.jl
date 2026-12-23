@@ -214,6 +214,15 @@ end
         no_real = r"^ScalarLawProblem: the density of the Hamiltonian must return a real number"
         @test refuses(() -> scalar_law((u, uₓ, x, p) -> nothing), ArgumentError, no_real)
         @test refuses(() -> scalar_law((u, uₓ, x, p) -> u + im), ArgumentError, no_real)
+        @test refuses(
+            () -> scalar_law((u, uₓ, x, p) -> ForwardDiff.Dual(u, one(u))), ArgumentError,
+            no_real)
+        @test refuses(() -> scalar_law((u, uₓ, x, p) -> true), ArgumentError,
+            r"^ScalarLawProblem: the density of the Hamiltonian must not return Bool$")
+        no_finite = r"^ScalarLawProblem: the density of the Hamiltonian must return a finite real number"
+        @test refuses(() -> scalar_law((u, uₓ, x, p) -> NaN), ArgumentError, no_finite)
+        @test refuses(() -> scalar_law((u, uₓ, x, p) -> Inf), ArgumentError, no_finite)
+        @test refuses(() -> scalar_law((u, uₓ, x, p) -> -Inf), ArgumentError, no_finite)
     end
 
     @testset "A density that does not use every argument" begin

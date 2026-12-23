@@ -24,8 +24,8 @@ H[u] = \\int h(u, u_x, x) \\, dx, \\qquad
 ```
 
 `hamiltonian(u, uₓ, x, params)` is the density `h` of the Hamiltonian: a callable of the value `u`,
-the slope `uₓ = ∂ₓu`, the point `x` and the parameters, which returns a real number. It need not
-use every argument.
+the slope `uₓ = ∂ₓu`, the point `x` and the parameters, which returns a finite real number. It need
+not use every argument.
 
 `ics_function(x, params)` returns the initial data on the vector `x` of grid points, as a named
 tuple with the entry `u`, a vector of finite real numbers of the length of `x`. The grid is
@@ -65,9 +65,14 @@ struct ScalarLawProblem{T <: AbstractFloat, PT, HT, ICT} <:
             T, "ScalarLawProblem", 1, :periodic, timespan, timestep, xspan, xstep)
         ics = _scalar_law_data(T, ics_function(collect(grid), params), length(grid))
         density = hamiltonian(ics[1], zero(T), first(grid), params)
-        density isa Real || throw(ArgumentError(
+        density isa Bool && throw(ArgumentError(
+            "ScalarLawProblem: the density of the Hamiltonian must not return Bool"))
+        (density isa Real && !(density isa Dual)) || throw(ArgumentError(
             "ScalarLawProblem: the density of the Hamiltonian must return a real number, " *
             "got $(typeof(density))"))
+        isfinite(density) || throw(ArgumentError(
+            "ScalarLawProblem: the density of the Hamiltonian must return a finite real number, " *
+            "got $density"))
         return new{T, typeof(params), typeof(hamiltonian), typeof(ics_function)}(
             hamiltonian, params, ics_function, ics, tspan, h, xsp, xh)
     end

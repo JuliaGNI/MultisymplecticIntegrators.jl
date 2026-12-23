@@ -69,12 +69,12 @@ in `x`, `∂_V u = ∂ₓ ∂_V U`. The package does not check it. A constant in
 `variation`.
 
 A caller differentiates `variation` with tags of ForwardDiff, as it does `density`. The default
-forms the vector `θ + εV`, which allocates for a `Vector` and not for a static vector. It throws a
-`MethodError` where `V` is a `Float64` range with a step, such as `0.1:0.1:0.4`: collect such a
-range first.
+forms the vector `θ .+ ε .* V`, which allocates for a `Vector` and not for a static vector.
 """
 function variation(ansatz::LeafAnsatz, θ, V, x)
-    return ForwardDiff.derivative(ε -> primitive(ansatz, θ + ε * V, x), zero(x))
+    axes(θ) == axes(V) || throw(DimensionMismatch(
+        "variation: θ and V must have the same axes, got $(axes(θ)) and $(axes(V))"))
+    return ForwardDiff.derivative(ε -> primitive(ansatz, θ .+ ε .* V, x), zero(x))
 end
 
 # The most pairs of images of a periodic sum. It ends the search for a function that never equals
@@ -86,7 +86,8 @@ const MAX_IMAGE_PAIRS = 1000
 
 The primitive at `x` of the periodic density `Σ_j ∂ₓ G((x − s + jL)/w)`, summed over all integers
 `j`: the images of one atom with the centre `s` and the width `w` on the whole period `L`. `G` is a
-function that reaches its limits at `±Inf` in the working precision, such as `erf` or `tanh`.
+function that reaches its limits `G(±Inf)` in the working precision and stays equal to them for all
+larger `|z|`, such as a monotone primitive with fast tails like `erf` or `tanh`.
 
 With `k = round((x − s)/L)` and `y = x − s − kL`, the sum is
 
@@ -97,7 +98,9 @@ G(y/w) + k \\, (G(∞) - G(-∞)) +
 
   - The window of images follows `x − s`, so `x` and `s` can lie in any period.
   - The number `n` of pairs is the first `j` for which `G` equals both limits, in the working
-    precision, at the distance `(j − 1/2)L/w`. It grows with the width.
+    precision, at the distance `(j − 1/2)L/w`. It grows with the width. `periodic_sum` does not
+    verify permanent saturation beyond that distance, so an oscillating or compactly supported
+    function that touches its limits early can truncate too soon.
   - `k` and `n` come from the plain values of the arguments and carry no derivative. The constant
     `k (G(∞) − G(−∞))` makes up for the step of `k`.
   - One period further the sum is larger by the mass of `G`:
@@ -146,7 +149,7 @@ end
 
 # The number of pairs of images for the plain period `L` and width `w`, and 0 where there is none.
 function _image_pairs(G::F, upper, lower, L::T, w::T) where {F, T}
-    w > 0 || return 0
+    (isfinite(w) && w > 0) || return 0
     for j in 1:MAX_IMAGE_PAIRS
         distance = (j - one(T) / 2) * L / w
         G(distance) == upper && G(-distance) == lower && return j

@@ -179,6 +179,13 @@ end
             @test isnan(sum_w(G, x, s, -w, 1))
         end
         @test no_sum(atan, x, s, w, 1)
+        # w = Inf returns NaN immediately without looping over MAX_IMAGE_PAIRS
+        calls = Ref(0)
+        counted_tanh(z) = (calls[] += 1; tanh(z))
+        @test isnan(periodic_sum(counted_tanh, x, s, T(Inf), 1))
+        @test calls[] ≤ 4
+        odd_pulse(z) = isfinite(z) ? z * exp(-z^2) : zero(z)
+        @test isnan(periodic_sum(odd_pulse, x, s, T(Inf), 1))
         for L in (0, -1, T(NaN), T(Inf))
             for f in (sum_value, sum_x)
                 e = exception(() -> f(tanh, x, s, w, L))
@@ -261,6 +268,9 @@ end
             @test abs(density(atoms, θc, x) - u) ≤ 32 * eps(T)
             @test abs(variation(atoms, θc, Vc, x) - v) ≤ 32 * eps(T)
         end
+        V_range = T(0.1):T(0.1):T(0.4)
+        @test variation(atoms, θ, V_range, T(0.25)) ≈
+              variation(atoms, θ, collect(V_range), T(0.25)) rtol = 8 * eps(T)
     end
 
     @testset "The optional pair" begin

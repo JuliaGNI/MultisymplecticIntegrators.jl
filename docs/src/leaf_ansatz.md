@@ -40,7 +40,8 @@ problem = ScalarLawProblem(transport;
 A [`LeafAnsatz`](@ref) is one function, the [`primitive`](@ref) `U` of its density. Gaussian atoms
 with the fixed masses `m_k`, and with their centres and widths as the parameters
 `θ = (s₁, w₁, s₂, w₂, …)`, have the primitive `Σ_k m_k erf((x − s_k)/w_k)/2`.
-[`periodic_sum`](@ref) adds the images of each atom on the circle.
+[`periodic_sum`](@ref) adds the images of each atom on the circle. The example uses `erf` from
+`SpecialFunctions.jl`; add `SpecialFunctions` to the active environment before running it.
 
 ```julia
 using SpecialFunctions: erf
