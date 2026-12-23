@@ -69,7 +69,9 @@ in `x`, `∂_V u = ∂ₓ ∂_V U`. The package does not check it. A constant in
 `variation`.
 
 A caller differentiates `variation` with tags of ForwardDiff, as it does `density`. The default
-forms the vector `θ + εV`, which allocates for a `Vector` and not for a static vector.
+forms the vector `θ + εV`, which allocates for a `Vector` and not for a static vector. It throws a
+`MethodError` where `V` is a `Float64` range with a step, such as `0.1:0.1:0.4`: collect such a
+range first.
 """
 function variation(ansatz::LeafAnsatz, θ, V, x)
     return ForwardDiff.derivative(ε -> primitive(ansatz, θ + ε * V, x), zero(x))
@@ -110,6 +112,9 @@ infinite, and where the width is not positive or is infinite. It is `NaN` too wh
 not suffice: for a `G` that does not reach its limits, such as `atan`, and for a very wide atom, in
 `Float64` above `w/L = 52` for `tanh` and `168` for `erf`. A solver can thus reject the iterate. A
 period that is not finite and positive throws an `ArgumentError`.
+
+For a very small positive width the sum is finite, but a derivative is `NaN` where an inverse power
+of `w` in it overflows: the first derivative in `w` in `Float64` is `NaN` below about `w = 1e-154`.
 """
 function periodic_sum(G::F, x::Real, s::Real, w::Real, L::Real) where {F}
     plain = map(plain_value, (x, s, w, L))
