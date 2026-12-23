@@ -16,6 +16,7 @@ operation, and the modulus of its own rounded result:
 | `x * y` | `abs(value(x)) bound(y) + abs(value(y)) bound(x) + abs(z)` |
 | `x / y` | `(bound(x) + abs(z) bound(y)) / abs(value(y)) + abs(z)` |
 | `f(x)` | `abs(f′(value(x))) bound(x) + abs(z)` |
+| `erf(x)` | `abs(2 exp(-value(x)^2) / √π) bound(x) + 2 abs(z)` |
 
 The derivatives of the elementary functions of `Base`, and the partials of `atan`, `hypot`, `log`
 and `\\` of two arguments, are the rules of DiffRules, by which ForwardDiff differentiates a
@@ -28,13 +29,15 @@ power of a negative base has an integer exponent, which is exact, and the partia
 vanishes for a positive exponent. The partial in `x`, `y x^(y - 1)`, vanishes at a zero exponent,
 where the power is one at every base. The piecewise `mod`, `rem`, `mod2pi`, `rem2pi` and
 `ldexp`, the rounding functions `round`, `floor`, `ceil` and `trunc`, and the functions of other
-modules have none.
+modules except `erf` have none. `erf` of SpecialFunctions counts as two roundings of its result,
+`2 abs(z)`, because its error can exceed one.
 
 A sum of `n` terms thus carries the moduli of its `n` partial sums, the `γₙ` of a normwise
 analysis, and a difference that cancels keeps the bounds of its operands. A number converted from
 another real type is a datum that was rounded once, and carries `abs(value)`; `zero` and `one` are
-exact. An exact operand adds no term, also where its partial is not finite, as for `sqrt` at zero.
-A comparison reads the value alone.
+exact. The sum, difference, product or quotient of a `RunningError{T}` and an irrational constant,
+such as `π`, converts the constant to `T`. An exact operand adds no term, also where its partial is
+not finite, as for `sqrt` at zero. A comparison reads the value alone.
 """
 struct RunningError{T <: AbstractFloat} <: Real
     value::T
@@ -65,6 +68,11 @@ function Base.promote_rule(::Type{RunningError{T}}, ::Type{BigFloat}) where {T}
 end
 function Base.promote_rule(::Type{BigFloat}, ::Type{RunningError{T}}) where {T}
     RunningError{promote_type(T, BigFloat)}
+end
+# `Base` promotes an irrational constant with every `Real` through `Float64`; this rule keeps `T`,
+# also for the constants of IrrationalConstants, which the rules of DiffRules hold
+function Base.promote_rule(::Type{<:AbstractIrrational}, ::Type{RunningError{T}}) where {T}
+    RunningError{T}
 end
 
 Base.zero(::Type{RunningError{T}}) where {T} = RunningError{T}(zero(T), zero(T))
@@ -140,6 +148,15 @@ Base.hypot(x::RunningError{S}, y::RunningError{T}) where {S, T} = hypot(promote(
 Base.hypot(x::RunningError, y::RunningDatum) = hypot(promote(x, y)...)
 Base.hypot(x::RunningDatum, y::RunningError) = hypot(promote(x, y)...)
 
+# The error of `erf` can exceed one rounding of its result, so the rule counts two: `rounded` adds
+# one modulus, and the propagated bound carries the other.
+@eval function erf(x::RunningError{T}) where {T}
+    v = x.value
+    z = erf(v)
+    d = $(diffrule(:SpecialFunctions, :erf, :v))
+    return rounded(z, abs(z) + propagated(d, x.bound))
+end
+
 Base.:(==)(x::RunningError, y::RunningError) = x.value == y.value
 Base.:<(x::RunningError, y::RunningError) = x.value < y.value
 Base.:<=(x::RunningError, y::RunningError) = x.value <= y.value
@@ -149,6 +166,17 @@ Base.isinf(x::RunningError) = isinf(x.value)
 Base.isfinite(x::RunningError) = isfinite(x.value)
 Base.iszero(x::RunningError) = iszero(x.value)
 Base.signbit(x::RunningError) = signbit(x.value)
+
+"""
+    plain_value(x::Real)
+
+The number that `x` holds, without its derivatives and without its round-off bound: the value of a
+[`RunningError`](@ref) in its precision `T`, the plain value of the value of a `ForwardDiff.Dual`,
+at every depth, and `x` itself for any other real number.
+"""
+plain_value(x::Real) = x
+plain_value(x::RunningError) = x.value
+plain_value(x::Dual) = plain_value(value(x))
 
 """
     roundoff_bound(x, sol, params, int)

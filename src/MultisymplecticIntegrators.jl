@@ -22,6 +22,7 @@ using SparseMatrixColorings: GreedyColoringAlgorithm
 using Random: Xoshiro
 using RungeKutta: TableauGauss, TableauLobattoIIIAIIIB
 using SpecialFunctions: erfcinv
+import SpecialFunctions: erf
 using Symbolics
 
 import SimpleSplines: SplineQuadrature, SpectralOperator, TensorProductBasis,

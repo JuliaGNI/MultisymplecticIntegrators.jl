@@ -612,10 +612,11 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - location: `src/core/roundoff.jl` `const PIECEWISE_RULES = (:mod, :rem, :mod2pi, :rem2pi, :ldexp)`
 - evidence: the step's round-off bound evaluates the step equation in `RunningError` arithmetic,
   which has no method for the piecewise functions `mod`, `rem`, `mod2pi`, `rem2pi` and `ldexp`,
-  the rounding functions and the functions of other modules; ForwardDiff differentiates each of
-  them. `NestedSymbolicChain(Affine(1, 1), DictionaryLayer(1, (mod2pi,)))`, `Free()`,
-  `ncells = 16`, `nq = 4`, on `SineGordon.problem(timespan = (0, 0.1), timestep = 0.05)` from
-  `θ = [1, 1]` (Julia 1.13.5): in `Float64` and in `Float32` the first step throws
+  the rounding functions and the functions of other modules except `erf`; ForwardDiff
+  differentiates each of them. `NestedSymbolicChain(Affine(1, 1), DictionaryLayer(1, (mod2pi,)))`,
+  `Free()`, `ncells = 16`, `nq = 4`, on
+  `SineGordon.problem(timespan = (0, 0.1), timestep = 0.05)` from `θ = [1, 1]`
+  (Julia 1.13.5): in `Float64` and in `Float32` the first step throws
   `MethodError: no method matching rem2pi(::RunningError{T}, ::RoundingMode{:Down})`, and with
   `f_abstol = 16 eps(T)`, which turns the bound off, both runs converge. Before #125 the method
   had no bound and ran this chain. `test/ansatz/nested_symbolic.jl` runs it at the named
@@ -1197,3 +1198,25 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   equations) would restore cell-local conservation for non-separable Hamiltonians.
 - kind: defect
 - found: 2026-12-22, CodeRabbit review on #168
+
+### K240 · Two tests of the equivariance under a rotation exceed their round-off limits in one CI job on Julia 1.14.0-rc1.
+
+- location: `test/integrators/multisymplectic_rk.jl` `# Orthogonal rotation equivariance (balanced CFL`
+- evidence: both tests compare the final `Float64` solution of a rotated wave problem with the
+  rotated solution of the original one, for `GaussLegendreMRK(2, 2)` and for `BoxScheme()` (in
+  `test/integrators/multisymplectic_box.jl` `# Orthogonal equivariance z' = Q z for BoxScheme`).
+  The Linux job on Julia 1.14.0-rc1 of CI run 51288741039, on `0c191281`, gives:
+
+  ```
+  multisymplectic_rk.jl:1120   Evaluated: 2.9907187837352467e-12 ≤ 1.9587500508723704e-13
+  multisymplectic_box.jl:731   Evaluated: 1.6486811915683575e-14 ≤ 1.4210854715202004e-14
+  ```
+
+  The same job passes on `main` at `4edbf3bf` (run 51274402382) and on the head `29748ca6` of #180
+  (run 51285703608). Its log names the CPU `znver3` where it fails and `znver5` on `main`. On an
+  Apple M4 with Julia 1.13.5 the differences are `4.22e-14` and `1.15e-14`, and the solutions
+  behind them are bit for bit the same on `4edbf3bf` and on `0c191281`. The box limit,
+  which is `64 * eps(Float64)` for this solution, thus leaves a factor of 1.24 there. The cause of
+  the larger differences in the failing job is not known.
+- kind: not verified
+- found: 2026-12-23, CI run 51288741039

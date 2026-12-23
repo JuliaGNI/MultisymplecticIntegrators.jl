@@ -5,6 +5,7 @@ using GeometricSolutions: GeometricSolution
 import GeometricSolvers as GS
 using LinearAlgebra: norm
 using MultisymplecticIntegrators
+using SpecialFunctions: erf, erfc
 using Test
 
 include("../helpers/step_allocations.jl")
@@ -143,6 +144,117 @@ end
     @test sqrt(zero(RE{T})).bound == 0
     @test hypot(zero(RE{T}), zero(RE{T})).bound == 0
     @test isinf(sqrt(RE{T}(zero(T), T(1))).bound)
+end
+
+"""
+The grid points of `xs` at which `f`, evaluated in `RunningError{T}`, gives another type than
+`RunningError{T}` or an error above `u · bound` against the function `exact` in `BigFloat`: once at
+the exact operand `T(x)`, and once at the datum `x`, which the conversion rounds.
+"""
+function uncovered_points(f, exact, xs, ::Type{T}) where {T}
+    u = big(eps(T)) / 2
+    covered(z, e) = z isa RE{T} && abs(z.value - e) ≤ u * z.bound
+    operand = filter(x -> !covered(f(RE{T}(T(x), zero(T))), exact(big(T(x)))), xs)
+    datum = filter(x -> !covered(f(RE{T}(x)), exact(big(x))), xs)
+    return (; operand, datum)
+end
+
+# `erf` counts two roundings of its result: `|2 exp(-v²)/√π| bound(x) + 2 |erf(v)|`, against the
+# closed form and, in `Float32` and `Float64`, against the error in `BigFloat`.
+@testset "erf of RunningError, $T" for T in (Float32, Float64, BigFloat)
+    for v in (T(0.3), T(-1.7), T(3))
+        z = erf(RE{T}(v, T(5)))
+        @test z isa RE{T}
+        @test z.value == erf(v)
+        @test z.bound ≈ 10 * exp(-big(v)^2) / sqrt(big(π)) + 2 * abs(erf(big(v))) rtol = 16 *
+                                                                                         eps(T)
+    end
+    # no other function of SpecialFunctions has a rule
+    @test_throws r"^MethodError: no method matching \w*erfc\(::.*RunningError" erfc(RE{T}(T(0.3)))
+    T === BigFloat && continue
+
+    # the 4801 points of [-6, 6] at the distance 1/400, as exact rationals
+    xs = (-2400:2400) .// 400
+    ∂erf = x -> ForwardDiff.derivative(erf, x)
+    ∂²erf = x -> ForwardDiff.derivative(∂erf, x)
+    for (f, exact) in ((erf, erf), (∂erf, x -> 2 * exp(-x^2) / sqrt(big(π))),
+        (∂²erf, x -> -4 * x * exp(-x^2) / sqrt(big(π))))
+        failed = uncovered_points(f, exact, xs, T)
+        @test isempty(failed.operand)
+        @test isempty(failed.datum)
+    end
+
+    # an exact zero stays exact; a zero with a bound carries the derivative there, 2/√π
+    z = erf(zero(RE{T}))
+    @test z.value == 0 && z.bound == 0
+    z = erf(RE{T}(zero(T), one(T)))
+    @test z.value == 0
+    @test z.bound ≈ 2 / sqrt(big(π)) rtol = 16 * eps(T)
+    # the derivative underflows to zero, so the bound of the operand adds nothing
+    for v in (T(30), floatmax(T)), s in (1, -1)
+
+        z = erf(RE{T}(s * v))
+        @test z.value == s && z.bound == 2
+    end
+    # an exact infinity adds no term; a converted one has the term 0 · ∞, as in `tanh`
+    z = erf(RE{T}(T(Inf), zero(T)))
+    @test z.value == 1 && z.bound == 2
+    z = erf(RE{T}(T(Inf)))
+    @test z.value == 1 && isnan(z.bound)
+    z = erf(RE{T}(T(NaN)))
+    @test isnan(z.value) && isnan(z.bound)
+    v = nextfloat(zero(T))
+    z = erf(RE{T}(v))
+    @test z.value == erf(v) && isfinite(z.bound)
+    # the operand's bound carries a cancellation, which two roundings of the result do not cover
+    a, s = T === Float64 ? T(1e8) : T(1e4), T(0.3)
+    z = erf((RE{T}(a, zero(T)) + RE{T}(s, zero(T))) - RE{T}(a, zero(T)))
+    @test eps(T) * abs(z.value) < abs(z.value - erf(big(s))) ≤ big(eps(T)) / 2 * z.bound
+end
+
+# An irrational constant takes the element type of the `RunningError` beside it, in both orders of
+# the arguments and inside a derivative; the rules of DiffRules for `erf` and `log2` hold constants
+# of IrrationalConstants, which are no `Irrational`.
+@testset "an irrational constant keeps the element type, $T" for T in (
+    Float16, Float32, Float64, BigFloat)
+    x = RE{T}(T(0.375), T(0.25))
+    for P in (typeof(π), typeof(ℯ))
+        @test promote_type(RE{T}, P) === RE{T}
+        @test promote_type(P, RE{T}) === RE{T}
+    end
+    for y in (π * x, x * π, x + π, π - x, x / π, π / x)
+        @test y isa RE{T}
+    end
+    # the converted constant carries one rounding: |π| bound(x) + |x| |π| + |π x|
+    @test (π * x).value == T(π) * x.value
+    @test (π * x).bound ≈ T(π) * x.bound + 2 * T(π) * x.value rtol = 8 * eps(T)
+    for f in (erf, log2, exp2, y -> π * y)
+        ∂f = y -> ForwardDiff.derivative(f, y)
+        @test ∂f(x) isa RE{T}
+        @test ForwardDiff.derivative(∂f, x) isa RE{T}
+    end
+end
+
+# The plain value of a number at every depth of a `Dual`, whose partials and bounds hold other
+# numbers than its value, and every other real number as it is.
+@testset "plain_value, $T" for T in (Float32, Float64, BigFloat)
+    dual(tag, x, p) = ForwardDiff.Dual{tag}(x, oftype(x, p))
+    v = T(1.5)
+    x = RE{T}(v, T(3))
+    d₁ = dual(:a, x, 2)
+    d₂ = dual(:b, d₁, 4)
+    d₃ = dual(:c, d₂, 5)
+    for y in (v, x, d₁, d₂, d₃, dual(:b, dual(:a, v, 2), 4))
+        p = @inferred M.plain_value(y)
+        @test p isa T
+        @test p == 1.5
+    end
+    @test M.plain_value(3) === 3
+    @test M.plain_value(1 // 3) === 1 // 3
+    @test M.plain_value(true) === true
+    @test isnan(@inferred M.plain_value(RE{T}(T(NaN))))
+    @test M.plain_value(RE{T}(T(-Inf))) == -Inf
+    @test !Base.isexported(M, :plain_value)
 end
 
 # The bound of one residual evaluation in `Float32` bounds its error, componentwise, against the
