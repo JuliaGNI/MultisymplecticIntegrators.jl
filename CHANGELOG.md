@@ -2650,6 +2650,20 @@ keeping.
 
 ### Bug Fixes
 
+- **`benchmark_run` in `scripts/benchmark.jl` returns a record for a multisymplectic Runge–Kutta run
+  whose `K` has full rank.** Under such a `K`, the dynamical state `a` and the grid state `z` of a
+  trace can have the same length, and `multisymplectic_residual` refuses a plain vector that can be
+  either, as for `GaussLegendreMRK(1, 1)`. The script passed its two tangents as plain vectors, so
+  `benchmark_run` threw an `ArgumentError` after the integration and the run's data were lost. It
+  now passes them as `(; a = …)` or `(; z = …)`, after the field of the trace whose length they
+  take. The tangents hold the same numbers, so the residuals of all other runs are unchanged. The
+  registered families hold no such run, so no row of the benchmark matrix changes.
+
+- **`noether_charge` returns the charge for `BigFloat` traces of a `MultisymplecticPDEProblem` on
+  Windows.** There, `frexp` returns the exponent of a `BigFloat` as an `Int32`, and a helper of the
+  split sum takes an `Int`, so the call threw a `MethodError`. The product of two factors now
+  returns its exponent as an `Int` on every platform. No value on another platform changes.
+
 - **`energy_error` returns the absolute deviation where the first energy is round-off, and the known
   issue K223 is closed.** The canonical energy of `LinearTransport` with `ψ ≡ 0` is zero. On a
   moving mesh its first value was round-off and not exactly zero, so the function divided round-off
