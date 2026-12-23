@@ -2,7 +2,7 @@
 # train (V-FTT) and the zoom ansatz, the KvH ansatz, the Low coupling and the generating-function
 # couplings. A step that does not converge warns under `:warn` and throws under `:error`, as a step
 # of the slab integrator does. Each expected list of failed steps comes from the records of the
-# result, or from a step or a solve that the test sets to fail, never from the log.
+# result, or from a step, a solve or a tolerance that the test sets to fail, never from the log.
 using Base.CoreLogging: Warn, with_logger
 using GeometricSolvers: GeometricSolvers
 using MultisymplecticIntegrators
@@ -159,11 +159,18 @@ end
 @testset "KvH, $T" for T in (Float64, Float32)
     ansatz = RationalChebyshevKvHAnsatz(; Nx = 6, Nv = 8, Lv = T(2), Vc = T(7))
     detail(r, n) = "residual $(r.residual[n])."
-    # The result holds no bound. The converged steps of this run end below 1e-5 and the others
-    # above 1e-2.
-    test_failing_run(r -> findall(.!(r.residual .≤ 1.0f-2)), detail) do kwargs
-        integrate(landau(T, 5, 4), ansatz; kwargs...)
-    end
+    # Newton's method does not cope with a step of 20: it fails in some of the ten steps, and
+    # round-off decides in which. The result holds no bound, so `kvh_step` gives the bound of step
+    # `n` from the state that the run over `n - 1` steps ends in.
+    large(n) = landau(T, 20, n)
+    fine = RationalChebyshevKvHAnsatz(; Nx = 8, Nv = 16, Lv = T(2), Vc = T(7))
+    runs, _ = logged(() -> [integrate(large(n), fine) for n in 1:10])
+    basis = M.kvh_basis(large(1), fine)
+    states = [[M.kvh_initial_state(basis, large(1))]; [r.state for r in runs[1:9]]]
+    bound = [last(M.kvh_step(basis, z, T(20 * (n - 1)))) for (n, z) in enumerate(states)]
+    failed(r) = missed((; r.residual, bound))
+    test_failing_run(kwargs -> integrate(large(10), fine; kwargs...), failed, detail)
+    @test [r.converged for r in runs] == [all(>(n), failed(runs[10])) for n in 1:10]
     # the loop for a step other than `kvh_step`, whose second call reports a failure
     problem = landau(T, 0.05, 4; alpha = 0.05)
     test_failing_run(r -> [2], detail) do kwargs
@@ -233,6 +240,13 @@ end
         # the default coupling at a step that is too large, which reaches its cap of 40
         test_failing_run(r -> 1:4, (r, n) -> "stopped after 40 iterations.") do kwargs
             integrate(landau(T, 2, 4), method; kwargs...)
+        end
+        # A converged step after a failed one: the only iteration of a step changes the
+        # displacements by at most 0.25, 0.03, 0.13 and 0.06 in the four steps.
+        capped = LowVariationalCoupling(; anderson = 0, tol = 0.08, max_iterations = 1)
+        mixed = SpaceTimeGalerkin(ansatz, capped)
+        test_failing_run(r -> [1, 3], (r, n) -> "stopped after 1 iterations.") do kwargs
+            integrate(landau(T, 1, 4), mixed; kwargs...)
         end
     end
 
@@ -311,11 +325,15 @@ end
         problem, ansatz, c, iterations, solve_with_codes([STALLED, SUCCESS, SUCCESS])))
     parts = only(reports(result, logs, 1:1))
     @test (parts.code, parts.particles) == ("STALLED", 0)
-    # the particle solves alone fail: with no iteration, each of them misses its stop
-    result, logs = logged(() -> M._integrate_genfun(
-        problem, ansatz, c, 0, solve_with_codes(fill(SUCCESS, 3))))
-    parts = reports(result, logs, 1:3)
-    @test all(p -> p.code == "SUCCESS" && p.particles == length(result.weights), parts)
+    # the particle solves alone fail: one iteration is too few for some of them, and with no
+    # iteration each of them misses its stop
+    for cap in (1, 0)
+        result, logs = logged(() -> M._integrate_genfun(
+            problem, ansatz, c, cap, solve_with_codes(fill(SUCCESS, 3))))
+        parts = reports(result, logs, 1:3)
+        least = cap == 0 ? length(result.weights) : 1
+        @test all(p -> p.code == "SUCCESS" && p.particles ≥ least, parts)
+    end
 
     # a state that is not finite is refused, with no report of its step
     function nan_solve(residual, guess, method, cache; options)
