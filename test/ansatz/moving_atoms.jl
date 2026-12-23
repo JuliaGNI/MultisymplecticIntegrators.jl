@@ -19,6 +19,7 @@ using MultisymplecticIntegrators: step_action, xgrid
 using SimpleSplines: Periodic
 using Test
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 include("../helpers/quality_cases.jl")
 
@@ -972,29 +973,7 @@ end
     Float64, Float32)
     # skipped where a run forces --check-bounds=yes
     if Base.JLOptions().check_bounds != 1
-        alloc_collect(v::Vector{S}) where {S} = (collect(v); @allocated collect(v))
-        @test alloc_collect(T[1, 2, 3]) > 0
-
-        function res_alloc(b::B, x::X, sol::S, ps::P, int::I) where {B, X, S, P, I}
-            residual!(b, x, sol, ps, int)
-            return @allocated residual!(b, x, sol, ps, int)
-        end
-
-        function guess_alloc(x::X, sol::S, ps::P, int::I) where {X, S, P, I}
-            MSI.guess_residual(x, sol, ps, int)
-            return @allocated MSI.guess_residual(x, sol, ps, int)
-        end
-
-        function update_alloc(sol::S, ps::P, x::X, int::I) where {S, P, X, I}
-            MSI.update!(sol, ps, x, int)
-            return @allocated MSI.update!(sol, ps, x, int)
-        end
-
-        function field_state_alloc(u::U, v::V, w::W, m::M, p::P, pts::PT, θ::A,
-                θ̇::B) where {U, V, W, M, P, PT, A, B}
-            MSI.field_state!(u, v, w, m, p, pts, θ, θ̇)
-            return @allocated MSI.field_state!(u, v, w, m, p, pts, θ, θ̇)
-        end
+        @test min_allocated(collect, T[1, 2, 3]) > 0
 
         function atom_residual_bytes(kind, nq)
             if kind === :gaussian
@@ -1009,7 +988,7 @@ end
             int = GeometricIntegrator(p, m)
             x = copy(nlsolution(cache(int)))
             b = similar(x)
-            return res_alloc(b, x, nothing, parameters(gproblem(int)), int)
+            return min_allocated(residual!, b, x, nothing, parameters(gproblem(int)), int)
         end
 
         # MovingAtomAnsatz residual! allocations are O(1) in node count and stay within 256 B
@@ -1034,11 +1013,11 @@ end
         x9 = copy(nlsolution(c9))
         ps9 = parameters(gproblem(int9))
         sol9 = current(solutionstep(int9, GeometricSolution(p9)[0]))
-        @test guess_alloc(x9, nothing, ps9, int9) ≤ 32
-        u_bytes = update_alloc(sol9, ps9, x9, int9)
-        fs_nodes = field_state_alloc(c9.trace_u, c9.trace_v, c9.trace_w, m9, p9,
-            c9.nodes, c9.θm_scratch, c9.θ̇_scratch)
-        fs_grid = field_state_alloc(sol9.u, sol9.v, sol9.w, m9, p9,
+        @test min_allocated(MSI.guess_residual, x9, nothing, ps9, int9) ≤ 32
+        u_bytes = min_allocated(MSI.update!, sol9, ps9, x9, int9)
+        fs_nodes = min_allocated(MSI.field_state!, c9.trace_u, c9.trace_v, c9.trace_w,
+            m9, p9, c9.nodes, c9.θm_scratch, c9.θ̇_scratch)
+        fs_grid = min_allocated(MSI.field_state!, sol9.u, sol9.v, sol9.w, m9, p9,
             c9.grid, x9, c9.θ̇_scratch)
         @test abs(u_bytes - (fs_nodes + fs_grid)) ≤ 32
     end

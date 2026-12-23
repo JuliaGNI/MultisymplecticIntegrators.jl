@@ -10,6 +10,7 @@ using MultisymplecticIntegrators: RunningError, box_grid, xgrid
 using Random: Xoshiro
 using Test
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 
 # The two constant matrices of the first-order form, written here as the form states them: the test
@@ -277,8 +278,6 @@ end
 
     @testset "zero-allocation residual!, guess_residual, Hessian, and edge inputs, $T" for T in (
         Float64, Float32)
-        _box_alloc(f::F, args...) where {F} = (f(args...); @allocated f(args...))
-
         # Independent reference box residual formula for scalar/coupled densities. It divides by
         # `2h` where the scheme multiplies by its cached `inv(2h)`, an ulp or two per row, so each
         # `rtol = 8 * eps(T)` below, on values, partials and Hessians alike, is the 8-ulp
@@ -376,9 +375,9 @@ end
             @test isapprox(b, ref_box_residual(x, c, prob); rtol = 8 * eps(T))
             # skipped where a run forces `--check-bounds=yes`
             if Base.JLOptions().check_bounds != 1
-                @test _box_alloc(collect, x) > 0
-                @test _box_alloc(residual!, b, x, nothing, p, int) == 0
-                @test _box_alloc(
+                @test min_allocated(collect, x) > 0
+                @test min_allocated(residual!, b, x, nothing, p, int) == 0
+                @test min_allocated(
                     MultisymplecticIntegrators.guess_residual, x, nothing, p, int) == 0
             end
         end
@@ -450,7 +449,8 @@ end
         residual!(b1c, x1c, nothing, parameters(prob1c), int1c)
         @test isapprox(b1c, ref_box_residual(x1c, cache(int1c), prob1c); rtol = 8 * eps(T))
         if Base.JLOptions().check_bounds != 1
-            @test _box_alloc(residual!, b1c, x1c, nothing, parameters(prob1c), int1c) == 0
+            @test min_allocated(residual!, b1c, x1c, nothing, parameters(prob1c), int1c) ==
+                  0
         end
 
         # Batched D-partial Dual Hessian for coupled VectorWave density (D = 2, β != 0)
@@ -501,7 +501,8 @@ end
             @test isapprox(bD, ref_box_residual(xD, cD, probD); rtol = 8 * eps(T))
             # D == 3 takes the static Val(3) fast path with zero allocations (for both scalar & coupled)
             if D == 3 && Base.JLOptions().check_bounds != 1
-                @test _box_alloc(residual!, bD, xD, nothing, parameters(probD), intD) == 0
+                @test min_allocated(residual!, bD, xD, nothing, parameters(probD), intD) ==
+                      0
             end
             runD = integrate(intD)
             @test all(runD.stats.converged)
@@ -838,8 +839,6 @@ end
             end
             @test nnzs[2] / nnzs[1] < 5.0
 
-            _tangent_alloc(f::F, prob, λ, c², s0, s1, δs) where {F} = (
-                f(prob, λ, c², s0, s1, δs); @allocated f(prob, λ, c², s0, s1, δs))
             function _measure_box_tangent(::Type{T}, nx::Int) where {T}
                 p = Wave.problem(T = T, timespan = (zero(T), T(0.1)),
                     timestep = T(0.05), xstep = one(T) / T(nx - 1))
@@ -854,7 +853,7 @@ end
                 δ2 = (u = T.(rand(Xoshiro(504), ntot)), v = T.(rand(Xoshiro(505), ntot)),
                     w = T.(rand(Xoshiro(506), ntot)))
                 dense_bytes = sizeof(T) * bg.unknowns^2
-                alloc = _tangent_alloc(M.box_tangent_steps, p, λ, c²,
+                alloc = min_allocated(M.box_tangent_steps, p, λ, c²,
                     res.traces[1], res.traces[2], (δ1, δ2))
                 return alloc, dense_bytes, δ1.u
             end
@@ -862,7 +861,7 @@ end
                 alloc160, dense160, ctrl = _measure_box_tangent(T, 160)
                 # skipped where a run forces `--check-bounds=yes`
                 if Base.JLOptions().check_bounds != 1
-                    @test (@allocated collect(ctrl)) > 0
+                    @test min_allocated(collect, ctrl) > 0
                     if T === Float32
                         # Native-Float32 LAPACK banded LU stays well under dense_bytes / 4
                         @test alloc160 < dense160 ÷ 4

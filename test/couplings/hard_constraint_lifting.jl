@@ -12,6 +12,7 @@ import GeometricEquations: problem
 import GeometricIntegratorsBase: GeometricIntegrator, cache, current, reset!, solver,
                                  solutionstep
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 
 const M = MultisymplecticIntegrators
@@ -269,7 +270,6 @@ finite_states(x) = all(n -> all(isfinite, x[n]), eachindex(x))
 
     @testset "pre-tabulated BCs, zero-allocation residual!, off-node lifting, and edges, $T" for T in (
         Float64, Float32)
-        allocations(f::F, a...) where {F} = (f(a...); @allocated f(a...))
         # Counting BC wrapper on a non-zero time-dependent boundary condition so stale step-0 BCs
         # fail on step 2+ and any per-residual BC call is observed directly.
         xa, xb = zero(T), one(T)
@@ -315,8 +315,8 @@ finite_states(x) = all(n -> all(isfinite, x[n]), eachindex(x))
         @test bc_calls[] == 0
         if Base.JLOptions().check_bounds != 1
             # skipped where a run forces --check-bounds=yes
-            @test allocations(collect, θ_bs) > 0
-            @test allocations(
+            @test min_allocated(collect, θ_bs) > 0
+            @test min_allocated(
                 M.residual!, b_bs, θ_bs, nothing, parameters(td_prob), bs_int) == 0
         end
         # Advance to step 2 (c.steps == 1 > 0) and verify BCs refresh for the new slab start time
@@ -467,7 +467,6 @@ finite_states(x) = all(n -> all(isfinite, x[n]), eachindex(x))
 
     @testset "HardConstraintLifting with default reduced time rule, $T" for T in (
         Float64, Float32)
-        allocs(f::F, v::V) where {F, V} = (f(v); @allocated f(v))
         xa, xb = zero(T), one(T)
         h = T(0.05)
         bc_calls = Ref(0)
@@ -518,9 +517,8 @@ finite_states(x) = all(n -> all(isfinite, x[n]), eachindex(x))
             # skipped where a run forces --check-bounds=yes
             if Base.JLOptions().check_bounds != 1
                 pr = parameters(td_prob)
-                res(y) = M.residual!(b, y, nothing, pr, int)
-                @test allocs(collect, θ) > 0
-                @test allocs(res, θ) == 0
+                @test min_allocated(collect, θ) > 0
+                @test min_allocated(M.residual!, b, θ, nothing, pr, int) == 0
             end
         end
     end

@@ -4,20 +4,21 @@ using SimpleSplines
 using Symbolics
 using Test
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 
 @testset "Space-dependent densities, graded meshes, and periodic BCs" begin
     @testset "point_parameters inference and precision" for T in (Float64, Float32)
         p_nox = (c = one(T), k = T(2))
         @test (@inferred point_parameters(p_nox, T(0.25))) === p_nox
-        @test (@allocated point_parameters(p_nox, T(0.25))) == 0
+        @test min_allocated(point_parameters, p_nox, T(0.25)) == 0
 
         p_x = (c = one(T), x = zero(T), k = T(2))
         p_at = @inferred point_parameters(p_x, T(0.25))
         @test p_at === (c = one(T), x = T(0.25), k = T(2))
         @test keys(p_at) === keys(p_x)
         @test typeof(p_at.x) === T
-        @test (@allocated point_parameters(p_x, T(0.25))) == 0
+        @test min_allocated(point_parameters, p_x, T(0.25)) == 0
 
         other = T === Float64 ? Float32(0.5) : Float64(0.5)
         p_conv = @inferred point_parameters(p_x, other)

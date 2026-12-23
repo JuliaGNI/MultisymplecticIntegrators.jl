@@ -7,6 +7,7 @@ using MultisymplecticIntegrators
 using Symbolics
 using Test
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 
 # Minimal non-1-based 1D/2D wrapper to test 1-based indexing guards without adding dependencies.
@@ -24,35 +25,6 @@ end
 Base.size(m::ZeroBasedMatrix) = size(m.data)
 Base.axes(m::ZeroBasedMatrix) = (0:(size(m.data, 1) - 1), 0:(size(m.data, 2) - 1))
 Base.getindex(m::ZeroBasedMatrix, i::Int, j::Int) = m.data[i + 1, j + 1]
-
-# Function-barrier allocation helpers (warm-up once, then minimum of 5 warm readings).
-function _measure_allocs(f::F, a::A) where {F, A}
-    f(a)
-    best = typemax(Int)
-    for _ in 1:5
-        b = @allocated f(a)
-        b < best && (best = b)
-    end
-    return best
-end
-function _measure_grad_allocs(g::G, H::HT, z::Z, p::P) where {G, HT, Z, P}
-    gradient_S!(g, H, z, p)
-    best = typemax(Int)
-    for _ in 1:5
-        b = @allocated gradient_S!(g, H, z, p)
-        b < best && (best = b)
-    end
-    return best
-end
-function _measure_diag_allocs(f::F, prob::P, a::A, b::B) where {F, P, A, B}
-    f(prob, a, b)
-    best = typemax(Int)
-    for _ in 1:5
-        n = @allocated f(prob, a, b)
-        n < best && (best = n)
-    end
-    return best
-end
 
 # Custom D = 2 density whose derivatives return heterogeneous (Float32, Float64) momenta.
 struct _HetMomentumDensity end
@@ -272,19 +244,21 @@ end
 
             # Zero-byte warm allocation behind a function barrier (skipped where --check-bounds=yes)
             if Base.JLOptions().check_bounds != 1
-                @test _measure_allocs(collect, [1.0, 2.0, 3.0]) > 0
+                @test min_allocated(collect, [1.0, 2.0, 3.0]) > 0
                 for T in (Float64, Float32)
                     z3 = T[T(0.3), T(-0.8), T(0.5)]
                     g3 = zeros(T, 3)
-                    @test _measure_grad_allocs(g3, H_wave, z3, (c = T(0.7),)) == 0
-                    @test _measure_grad_allocs(g3, H_sg, z3, (c = T(4.0),)) == 0
-                    @test _measure_grad_allocs(g3, H_const_grad, z3, NamedTuple()) == 0
+                    @test min_allocated(gradient_S!, g3, H_wave, z3, (c = T(0.7),)) == 0
+                    @test min_allocated(gradient_S!, g3, H_sg, z3, (c = T(4.0),)) == 0
+                    @test min_allocated(gradient_S!, g3, H_const_grad, z3, NamedTuple()) ==
+                          0
                     z6v = T[T(0.3), T(-0.5), T(0.8), T(-0.2), T(0.4), T(-0.9)]
                     g6 = zeros(T, 6)
-                    @test _measure_grad_allocs(
-                        g6, H_vec, z6v, (c = T(0.6), m = T(0.4), β = T(0.7))) == 0
-                    @test _measure_grad_allocs(
-                        g3, H_x, z3, (c = T(0.7), x = T(0.43))) == 0
+                    @test min_allocated(
+                        gradient_S!, g6, H_vec, z6v, (c = T(0.6), m = T(0.4), β = T(0.7))) ==
+                          0
+                    @test min_allocated(
+                        gradient_S!, g3, H_x, z3, (c = T(0.7), x = T(0.43))) == 0
                 end
             end
 
@@ -1799,14 +1773,10 @@ end
             if Base.JLOptions().check_bounds != 1
                 z64 = [0.3, -0.5, 0.7]
                 dz64 = [0.2, 0.4, -0.6]
-                @test _measure_diag_allocs(multisymplectic_energy_flux, wp64, z64, dz64) ==
-                      0
-                @test _measure_diag_allocs(multisymplectic_momentum_density, wp64, z64, dz64) ==
-                      0
-                @test _measure_diag_allocs(multisymplectic_energy_density, wp64, z64, dz64) ==
-                      0
-                @test _measure_diag_allocs(multisymplectic_momentum_flux, wp64, z64, dz64) ==
-                      0
+                @test min_allocated(multisymplectic_energy_flux, wp64, z64, dz64) == 0
+                @test min_allocated(multisymplectic_momentum_density, wp64, z64, dz64) == 0
+                @test min_allocated(multisymplectic_energy_density, wp64, z64, dz64) == 0
+                @test min_allocated(multisymplectic_momentum_flux, wp64, z64, dz64) == 0
             end
 
             # Spatially varying :x-dependent Hamiltonian: ∂_t E + ∂_x F = 0, ∂_t I + ∂_x G = ∂S/∂x

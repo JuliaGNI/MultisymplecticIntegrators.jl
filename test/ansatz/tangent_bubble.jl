@@ -24,6 +24,7 @@ using Random: Xoshiro
 using SimpleSplines: Dirichlet, Free, Periodic
 using Test
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 include("../helpers/quality_cases.jl")
 
@@ -1006,17 +1007,7 @@ end
 @testset "TangentBubbleMethod allocation regressions" begin
     # skipped where a run forces --check-bounds=yes
     if Base.JLOptions().check_bounds != 1
-        function min_alloc(f::F, args::A; n::Int = 5) where {F, A}
-            f(args...)
-            best = typemax(Int)
-            for _ in 1:n
-                b = @allocated f(args...)
-                b < best && (best = b)
-            end
-            return best
-        end
-
-        @test min_alloc(collect, (Float64[1.0, 2.0, 3.0, 4.0],)) > 0
+        @test min_allocated(collect, Float64[1.0, 2.0, 3.0, 4.0]) > 0
 
         ansätze = Dict(deriv => periodic_ansatz(; derivatives = deriv)
         for deriv in (:forwarddiff, :symbolic))
@@ -1032,8 +1023,8 @@ end
             x = copy(nlsolution(cache(int)))
             b = similar(x)
             ps = parameters(gproblem(int))
-            b_res = min_alloc(MSI.residual!, (b, x, nothing, ps, int))
-            b_re = min_alloc(MSI.roundoff_bound, (x, nothing, ps, int))
+            b_res = min_allocated(MSI.residual!, b, x, nothing, ps, int)
+            b_re = min_allocated(MSI.roundoff_bound, x, nothing, ps, int)
             if deriv === :forwarddiff
                 @test b_res < (T === Float64 ? 180_000 : 110_000)
                 @test b_re < (T === Float64 ? 500_000 : 300_000)

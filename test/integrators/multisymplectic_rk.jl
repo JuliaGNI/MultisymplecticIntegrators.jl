@@ -15,6 +15,7 @@ using MultisymplecticIntegrators: AutoForwardDiff, _ms_box_subspaces,
 using Symbolics
 using Test
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 
 struct _MRKZeroBasedVector{T} <: AbstractVector{T}
@@ -31,17 +32,6 @@ end
 Base.size(m::_MRKZeroBasedMatrix) = size(m.data)
 Base.axes(m::_MRKZeroBasedMatrix) = (0:(size(m.data, 1) - 1), 0:(size(m.data, 2) - 1))
 Base.getindex(m::_MRKZeroBasedMatrix, i::Int, j::Int) = m.data[i + 1, j + 1]
-
-# Concrete function-barrier allocation helper (warm-up once, minimum of 5 warm readings).
-function _mrk_min_allocated(f::F, args...; kw...) where {F}
-    f(args...; kw...)
-    best = typemax(Int)
-    for _ in 1:5
-        b = @allocated f(args...; kw...)
-        b < best && (best = b)
-    end
-    return best
-end
 
 function _mrk_regrid_problem(base::MultisymplecticPDEProblem{T};
         timespan = base.timespan, timestep = base.timestep,
@@ -2128,7 +2118,7 @@ end
     @testset "Warm 0 B residual! and roundoff_bound allocations" begin
         # skipped where a run forces `--check-bounds=yes`
         if Base.JLOptions().check_bounds != 1
-            @test _mrk_min_allocated(collect, Float64[1.0, 2.0, 3.0, 4.0]) > 0
+            @test min_allocated(collect, Float64[1.0, 2.0, 3.0, 4.0]) > 0
             for T in (Float64, Float32)
                 prob_u = Wave.multisymplectic_problem(; T = T, bc = :periodic,
                     timespan = (zero(T), T(2) / 10), timestep = T(1) / 20,
@@ -2143,9 +2133,9 @@ end
                     int_u = GeometricIntegrator(prob_u, m)
                     x_u = copy(nlsolution(cache(int_u)))
                     b_u = similar(x_u)
-                    @test _mrk_min_allocated(
+                    @test min_allocated(
                         residual!, b_u, x_u, nothing, parameters(prob_u), int_u) == 0
-                    @test _mrk_min_allocated(
+                    @test min_allocated(
                         roundoff_bound, x_u, nothing, parameters(prob_u), int_u) == 0
 
                     int_f = GeometricIntegrator(prob_f, m)
@@ -2154,18 +2144,18 @@ end
                     ss_f = solutionstep(int_f, GeometricSolution(prob_f)[0])
                     sol_f = State(first(timespan(prob_f)) + timestep(prob_f),
                         (z = current(ss_f).z,))
-                    @test _mrk_min_allocated(
+                    @test min_allocated(
                         residual!, b_f, x_f, sol_f, parameters(prob_f), int_f) == 0
-                    @test _mrk_min_allocated(
+                    @test min_allocated(
                         roundoff_bound, x_f, sol_f, parameters(prob_f), int_f) == 0
                 end
                 for m in (GaussLegendreMRK(), LobattoIIIAIIIBMRK())
                     int_p = GeometricIntegrator(prob_pvw, m)
                     x_p = copy(nlsolution(cache(int_p)))
                     b_p = similar(x_p)
-                    @test _mrk_min_allocated(
+                    @test min_allocated(
                         residual!, b_p, x_p, nothing, parameters(prob_pvw), int_p) == 0
-                    @test _mrk_min_allocated(
+                    @test min_allocated(
                         roundoff_bound, x_p, nothing, parameters(prob_pvw), int_p) == 0
                 end
             end

@@ -25,6 +25,7 @@ using Random: Xoshiro
 using SimpleSplines: Dirichlet, Free, Periodic
 using Test
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 include("../helpers/quality_cases.jl")
 include("../helpers/nested_symbolic.jl")
@@ -805,17 +806,6 @@ end
     end
 end
 
-# The bytes that one call of `f` allocates, measured after a first call and with the collector off.
-function call_allocations(f::F, ansatz::A, ps::P, x::X, span::S) where {F, A, P, X, S}
-    f(ansatz, ps, x, span)
-    GC.enable(false)
-    try
-        return @allocated f(ansatz, ps, x, span)
-    finally
-        GC.enable(true)
-    end
-end
-
 @testset "The field allocates what the chain at its input allocates, T = $T" for T in (
     Float64, Float32)
     # the field of the default selection computes the chain's input and, for Dirichlet(), the
@@ -839,8 +829,8 @@ end
         u = MSI.nested_field(ansatz, ps, x, span)
         @test u == reference(ansatz, ps, x, span)
         @test eltype(u) === typeof(x)
-        @test call_allocations(MSI.nested_field, ansatz, ps, x, span) ≤
-              call_allocations(reference, ansatz, ps, x, span)
+        @test min_allocated(MSI.nested_field, ansatz, ps, x, span) ≤
+              min_allocated(reference, ansatz, ps, x, span)
     end
 end
 

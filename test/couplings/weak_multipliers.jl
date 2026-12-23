@@ -16,6 +16,7 @@ import GeometricIntegratorsBase: GeometricIntegrator, cache, copy_internal_varia
                                  current, integrate!, internal, nlsolution, reset!,
                                  solutionstep
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 include("../helpers/reference_values.jl")
 include("../helpers/weak_initial_condition_reference.jl")
@@ -156,12 +157,6 @@ function slab_jacobian(int)
         end
     end
     return J
-end
-
-"""The allocations of one residual evaluation, after one warm-up call."""
-function residual_allocations(b, x, p, int)
-    M.residual!(b, x, nothing, p, int)
-    return @allocated M.residual!(b, x, nothing, p, int)
 end
 
 """
@@ -491,7 +486,7 @@ end
         c = cache(int)
         b = similar(c.x)
         p = parameters(problem)
-        @test residual_allocations(b, c.x, p, int) == 0
+        @test min_allocated(M.residual!, b, c.x, nothing, p, int) == 0
         @test hasproperty(c.coupling, :projection)
         @test size(c.coupling.projection, 1) == size(c.coupling.initial_multiplier, 1)
     end
@@ -704,7 +699,6 @@ end
 
     @testset "split end_coefficients! and zero-allocation residual!, $T" for T in (
         Float64, Float32)
-        allocations(f::F, a...) where {F} = (f(a...); @allocated f(a...))
         prob = wave_problem(T; timespan = (zero(T), T(0.15)))
 
         # 1. TensorBSpline: end_coefficients! in coupling_term! leaves left_slopes / right_slopes
@@ -725,8 +719,9 @@ end
         @test all(==(T(-42)), c_bs.coupling.work.right_slopes)
         if Base.JLOptions().check_bounds != 1
             # skipped where a run forces --check-bounds=yes
-            @test allocations(collect, x_bs) > 0
-            @test allocations(M.residual!, b_bs, x_bs, nothing, parameters(prob), int_bs) ==
+            @test min_allocated(collect, x_bs) > 0
+            @test min_allocated(
+                M.residual!, b_bs, x_bs, nothing, parameters(prob), int_bs) ==
                   0
         end
         # coupling_guess! DOES compute left_slopes / right_slopes
@@ -735,7 +730,6 @@ end
     end
 
     @testset "precomputed sparse coupling operators and projected targets" begin
-        allocations(f::F, a...) where {F} = (f(a...); @allocated f(a...))
         @test fieldcount(M.MultiplierData) ≤ 12
 
         # 1. Sparsity scaling O(nx) for BSplineMultiplier at nx = 40 and nx = 160
@@ -899,8 +893,8 @@ end
                         b_got, x_vec, nothing, parameters(prob), int)) === nothing
                     if Base.JLOptions().check_bounds != 1
                         # skipped where a run forces --check-bounds=yes
-                        @test allocations(collect, x_vec) > 0
-                        @test allocations(
+                        @test min_allocated(collect, x_vec) > 0
+                        @test min_allocated(
                             M.residual!, b_got, x_vec, nothing, parameters(prob), int) == 0
                     end
                     if JET.JET_AVAILABLE && D == 1 && basis_sym === :bspline
@@ -1253,7 +1247,7 @@ end
                     if Base.JLOptions().check_bounds != 1
                         # skipped where a run forces --check-bounds=yes
                         b_e = similar(x_e)
-                        @test allocations(
+                        @test min_allocated(
                             M.residual!, b_e, x_e, nothing, parameters(p_edge), int_e) == 0
                     end
                 end

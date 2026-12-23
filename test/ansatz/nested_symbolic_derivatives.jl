@@ -18,6 +18,7 @@ using Random: Xoshiro
 using SimpleSplines: Dirichlet, Free, Periodic
 using Test
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 include("../helpers/nested_symbolic.jl")
 
@@ -1093,42 +1094,13 @@ end
 @testset "MethodOfLines allocation regressions" begin
     # skipped where a run forces --check-bounds=yes
     if Base.JLOptions().check_bounds != 1
-        # Concrete function barriers and positive control
-        alloc_collect(v::Vector{S}) where {S} = (collect(v); @allocated collect(v))
-
-        function res_alloc(b::B, x::X, sol::S, ps::P, int::I) where {B, X, S, P, I}
-            MSI.residual!(b, x, sol, ps, int)
-            best = typemax(Int)
-            for _ in 1:5
-                bytes = @allocated MSI.residual!(b, x, sol, ps, int)
-                bytes < best && (best = bytes)
-            end
-            return best
-        end
-
-        function guess_alloc(x::X, sol::S, ps::P, int::I) where {X, S, P, I}
-            MSI.guess_residual(x, sol, ps, int)
-            best = typemax(Int)
-            for _ in 1:5
-                bytes = @allocated MSI.guess_residual(x, sol, ps, int)
-                bytes < best && (best = bytes)
-            end
-            return best
-        end
-
-        function integrate2_alloc(prob::P, m::M) where {P, M}
-            integrate(prob, m)
-            int2 = GeometricIntegrator(prob, m)
-            return @allocated integrate(int2)
-        end
-
         kink_alloc_ansätze = Dict(
             (ncells, deriv) => NestedSymbolicAnsatz(kink_chain(); x_boundary = Free(),
                 ncells, nq = 6, quadrature_span = (-16, 16), derivatives = deriv)
         for ncells in (16, 64), deriv in (:forwarddiff, :symbolic))
 
         @testset "T = $T" for T in (Float64, Float32)
-            @test alloc_collect(T[1, 2, 3]) > 0
+            @test min_allocated(collect, T[1, 2, 3]) > 0
 
             # Residual allocations on the 2-parameter kink stay below the upstream chain/kernel
             # ceiling (K147 in KNOWN_ISSUES.md) in both Float64 and Float32 and both :forwarddiff
@@ -1143,7 +1115,8 @@ end
                     int = GeometricIntegrator(p, m)
                     x = copy(nlsolution(cache(int)))
                     b = similar(x)
-                    return res_alloc(b, x, nothing, parameters(gproblem(int)), int)
+                    return min_allocated(
+                        MSI.residual!, b, x, nothing, parameters(gproblem(int)), int)
                 end
                 b96 = kink_residual_bytes(16)
                 b384 = kink_residual_bytes(64)
@@ -1163,18 +1136,19 @@ end
             x_g = copy(nlsolution(cache(int_g)))
             b_g = similar(x_g)
             ps_g = parameters(gproblem(int_g))
-            @test guess_alloc(x_g, nothing, ps_g, int_g) ≤
-                  res_alloc(b_g, x_g, nothing, ps_g, int_g) + 32
+            @test min_allocated(MSI.guess_residual, x_g, nothing, ps_g, int_g) ≤
+                  min_allocated(MSI.residual!, b_g, x_g, nothing, ps_g, int_g) + 32
 
-            # 2-step integrate allocations on the 8-parameter periodic rotating wave stay below
-            # 5 MB in Float64 and 2.5 MB in Float32.
+            # 2-step `integrate(prob, method)` allocations (including integrator construction) on
+            # the 8-parameter periodic rotating wave stay below 5 MB in Float64 and 2.5 MB in
+            # Float32.
             prob_2 = PeriodicVectorWave.problem(
                 T = T, timespan = (zero(T), T(0.1)), timestep = T(0.05))
             a_2 = NestedSymbolicAnsatz(periodic_chain(); x_boundary = Periodic(),
                 modes = (1, 3), ncells = 16, nq = 4)
             θ_2 = T[0.5, 0.1, -0.2, 0.4, 0.05, -0.1, 0.15, -0.05]
             m_2 = MethodOfLines(a_2, θ_2; gauge_check = false)
-            b_2step = integrate2_alloc(prob_2, m_2)
+            b_2step = min_allocated(integrate, prob_2, m_2)
             @test b_2step < (T === Float64 ? 5_000_000 : 2_500_000)
         end
     end

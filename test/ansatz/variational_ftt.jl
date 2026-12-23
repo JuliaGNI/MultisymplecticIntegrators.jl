@@ -8,8 +8,8 @@ using MultisymplecticIntegrators: vftt_field, vftt_lagrangian, vftt_mass_matrix,
 using Random: Xoshiro
 using Test
 
-include("../helpers/testsetup.jl")
 include("../helpers/allocations.jl")
+include("../helpers/testsetup.jl")
 
 struct ZeroBasedVFTTVec{T} <: AbstractVector{T}
     data::Vector{T}
@@ -180,9 +180,6 @@ function normal_residual(problem, ansatz, q, q̇, nq)
     J_u = ForwardDiff.jacobian(p -> [field(p, x) for x in points], q)
     return normal_manifold_residual(a_pde, a_curv, J_u, weights).residual
 end
-
-# `@allocated` through a function barrier, after one call.
-allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
 
 @testset "Variational functional tensor train" begin
     @testset "the contractions against the tensor grid, d = $d, $T" for (d, nq, sides) in (
@@ -370,7 +367,7 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
             problem = scaling_problem(Float64, d)
             ansatz = VariationalFTTAnsatz(scaling_state(d)...; nq = 32, inertia = 1e-4)
             q, q̇ = scaling_state(d)
-            allocations(vftt_lagrangian, (problem, ansatz, q, q̇))
+            min_allocated(vftt_lagrangian, problem, ansatz, q, q̇)
         end
         @test bytes[2] ≤ 4 * bytes[1]
     end
@@ -790,8 +787,8 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
                 timespan = (zero(T), T(0.03)), timestep = T(0.015), c = T(0.5), m = T(0.5),
                 β = T(1.0))
             ans4 = VariationalFTTAnsatz(q4, q̇4; nq = 16, inertia = T(1e-4))
-            @test allocations(collect, (q4,)) > 0
-            @test allocations(vftt_mass_matrix, (prob4, ans4, q4)) < 50_000
+            @test min_allocated(collect, q4) > 0
+            @test min_allocated(vftt_mass_matrix, prob4, ans4, q4) < 50_000
         end
     end
 
@@ -868,12 +865,9 @@ allocations(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
             prob6 = SeparableLagrangianPDEProblem(; xspan = unit_box(T, 2),
                 timespan = (zero(T), 6 * h6), timestep = h6, c = T(0.5), m = T(0.5),
                 β = T(1.0))
-            alloc_diag(p::P, a::A, k::Int) where {P, A} = (
-                integrate(p, a; diagnostics_every = k);
-                @allocated integrate(p, a; diagnostics_every = k))
-            b1 = alloc_diag(prob6, ans_g, 1)
-            b0 = alloc_diag(prob6, ans_g, 0)
-            b2 = alloc_diag(prob6, ans_g, 2)
+            b1 = min_allocated(integrate, prob6, ans_g; diagnostics_every = 1)
+            b0 = min_allocated(integrate, prob6, ans_g; diagnostics_every = 0)
+            b2 = min_allocated(integrate, prob6, ans_g; diagnostics_every = 2)
             @test b1 - b0 > 10_000
             @test b1 - b2 > (b1 - b0) / 3
         end

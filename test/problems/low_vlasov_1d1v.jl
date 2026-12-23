@@ -10,6 +10,7 @@ using Test
 
 const M = MultisymplecticIntegrators
 
+include("../helpers/allocations.jl")
 include("../helpers/nonlinear_vp_reference.jl")
 include("../helpers/low_reference_cases.jl")
 include("../helpers/low_landau_reference.jl")
@@ -1008,10 +1009,6 @@ include("../helpers/low_bump_on_tail_reference.jl")
     end
 
     @testset "SpectralOperator 1D Poisson vs dense, allocations, and fallbacks" begin
-        _alloc_mul1d(y::Y, op::O, x::X) where {Y, O, X} = (
-            mul!(y, op, x); @allocated mul!(y, op, x))
-        _alloc_ctrl1d(a::A) where {A} = (collect(a); @allocated collect(a))
-
         @testset "Spectral vs dense, $T, n=$n, d=$d" for T in (Float32, Float64),
             (n, d) in ((4, 3), (6, 5), (7, 3), (8, 3))
 
@@ -1078,9 +1075,9 @@ include("../helpers/low_bump_on_tail_reference.jl")
             # Warm 0-byte mul! behind concrete barrier
             # (skipped where a run forces --check-bounds=yes)
             if Base.JLOptions().check_bounds != 1
-                @test _alloc_ctrl1d(po_s.rhs_buf) > 0
-                @test _alloc_mul1d(phi_s, po_s.op_inv, po_s.rhs_buf) == 0
-                @test _alloc_mul1d(po_s.kphi_buf, po_s.op_fwd, phi_s) == 0
+                @test min_allocated(collect, po_s.rhs_buf) > 0
+                @test min_allocated(mul!, phi_s, po_s.op_inv, po_s.rhs_buf) == 0
+                @test min_allocated(mul!, po_s.kphi_buf, po_s.op_fwd, phi_s) == 0
             end
         end
 

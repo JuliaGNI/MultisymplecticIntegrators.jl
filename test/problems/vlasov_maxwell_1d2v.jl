@@ -7,6 +7,7 @@ using Test
 
 const M = MultisymplecticIntegrators
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 
 # A state of `N = 8` particles and three modes whose every entry has a value of its own: seeded
@@ -846,14 +847,12 @@ residual_agrees(a, b, T, scale) = all(abs.(a .- b) .<= 8 * eps(T) * scale)
                 atol = 32 * eps(T))
         end
 
-        # Warm `@allocated == 0` on `_vm_step!` through a concrete function barrier.
-        alloc_step(f::F, st::S, dt::D) where {F, S, D} = (f(st, dt); @allocated f(st, dt))
-        alloc_ctrl(f::F, v::V) where {F, V} = (f(v); @allocated f(v))
+        # Minimum-of-5 warm allocations == 0 on `_vm_step!` through `min_allocated`.
         if Base.JLOptions().check_bounds != 1
             prob_a = VlasovMaxwell1D2VProblem(; timespan = (T(0), T(1)), timestep = T(0.1))
             s_a = M._vm_setup(prob_a, VlasovMaxwellSplitting(; nmodes = 6, nx = 8, nv = 8))
-            @test alloc_ctrl(collect, s_a.x) > 0
-            @test alloc_step(M._vm_step!, s_a, T(0.1)) == 0
+            @test min_allocated(collect, s_a.x) > 0
+            @test min_allocated(M._vm_step!, s_a, T(0.1)) == 0
         end
     end
 

@@ -7,6 +7,7 @@ using Test
 import GeometricIntegratorsBase: GeometricIntegrator, cache, integrate!, reset!,
                                  solutionstep
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 include("../helpers/reference_values.jl")
 
@@ -189,9 +190,7 @@ end
         @test dvec_pt.w isa NTuple{2, T}
         @test dvec_pt == dvec
         if Base.JLOptions().check_bounds != 1
-            alloc_pt(vd, up, vp, wp, pr) = (M.derivatives(vd, up, vp, wp, pr);
-                @allocated M.derivatives(vd, up, vp, wp, pr))
-            @test alloc_pt(vector, u_pt, v_pt, w_pt, params) == 0
+            @test min_allocated(M.derivatives, vector, u_pt, v_pt, w_pt, params) == 0
         end
         r² = sum(abs2, u)
         @test r² > zero(T)

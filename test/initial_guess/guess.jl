@@ -6,6 +6,7 @@ using Test
 
 import GeometricIntegratorsBase: GeometricIntegrator, cache
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 include("../helpers/reference_values.jl")
 
@@ -35,10 +36,9 @@ function Base.setindex!(a::ZeroBasedArray3, v, i::Int, j::Int, k::Int)
     return (a.data[i + 1, j + 1, k + 1] = v)
 end
 
-"""The allocations of one extrapolation of the previous slab, after one warm-up call."""
+"""The minimum-of-5 warm allocation of one extrapolation of the previous slab."""
 function extrapolation_allocations(sample, c, ansatz, problem)
-    M.evaluate!(sample, PreviousSlab(), c, ansatz, problem, nothing)
-    return @allocated M.evaluate!(sample, PreviousSlab(), c, ansatz, problem, nothing)
+    return min_allocated(M.evaluate!, sample, PreviousSlab(), c, ansatz, problem, nothing)
 end
 
 function guess_run(::Type{T}, guess; timestep = T(0.05), xstep = T(0.05),
@@ -304,8 +304,7 @@ end
         scale = max(one(T), maximum(abs, expected))
         @test maximum(abs, sample - expected) ≤ 8 * eps(T) * scale
         if Base.JLOptions().check_bounds != 1
-            alloc_ctrl(a) = (collect(a); @allocated collect(a))
-            @test alloc_ctrl(sample) > 0
+            @test min_allocated(collect, sample) > 0
             @test extrapolation_allocations(sample, c, ansatz, problem) == 0
         end
     end

@@ -9,6 +9,7 @@ using Test
 import GeometricIntegratorsBase: GeometricIntegrator, cache, current, history, reset!,
                                  solutionstep
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 include("../helpers/fixed_boundary_setup.jl")
 
@@ -44,7 +45,6 @@ end
         end
         @test a.mu_anchor isa T
     end
-    alloc_barrier(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
     for T in (Float32, Float64)
         problem = fb_problem(:wave, T; steps = 2)
         a = fb_network(problem)
@@ -64,8 +64,8 @@ end
         @test eltype(b) === T
         @test all(isfinite, b)
         if Base.JLOptions().check_bounds != 1
-            @test alloc_barrier(collect, (T[one(T)],)) > 0
-            @test alloc_barrier(M.residual!, (b, x, nothing, params, slab.int)) == 0
+            @test min_allocated(collect, T[one(T)]) > 0
+            @test min_allocated(M.residual!, b, x, nothing, params, slab.int) == 0
         end
     end
     # An accumulator that starts from a float literal sums a `Float32` slab in `Float64` and
@@ -227,7 +227,6 @@ end
 end
 
 @testset "side_derivative allocations and edge cases" begin
-    alloc_barrier(f::F, args::A) where {F, A} = (f(args...); @allocated f(args...))
     for T in (Float64, Float32)
         # side_derivative accuracy, element type, hostile inputs, and zero heap allocation
         sin2(τ) = sin(T(2) * τ)
@@ -256,9 +255,9 @@ end
             T(-3) * exp(T(-3) * T(0.4)); rtol = 8 * eps(T))
         @test isnan(M.side_derivative(sin2, T(NaN)))
         if Base.JLOptions().check_bounds != 1
-            @test alloc_barrier(collect, (T[one(T)],)) > 0
-            @test alloc_barrier(M.side_derivative, (sin2, T(0.3))) == 0
-            @test alloc_barrier(M.side_derivative, (zero_fn, T(0.3))) == 0
+            @test min_allocated(collect, T[one(T)]) > 0
+            @test min_allocated(M.side_derivative, sin2, T(0.3)) == 0
+            @test min_allocated(M.side_derivative, zero_fn, T(0.3)) == 0
         end
     end
 end

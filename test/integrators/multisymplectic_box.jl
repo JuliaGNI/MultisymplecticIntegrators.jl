@@ -14,6 +14,7 @@ using MultisymplecticIntegrators: AutoForwardDiff, _auto_nilpotent_splitting,
 using Symbolics
 using Test
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 
 # Minimal non-1-based wrappers to test 1-based indexing guards without extra dependencies.
@@ -30,17 +31,6 @@ end
 Base.size(m::_MSZeroBasedMatrix) = size(m.data)
 Base.axes(m::_MSZeroBasedMatrix) = (0:(size(m.data, 1) - 1), 0:(size(m.data, 2) - 1))
 Base.getindex(m::_MSZeroBasedMatrix, i::Int, j::Int) = m.data[i + 1, j + 1]
-
-# Concrete function-barrier allocation helper (warm-up once, minimum of 5 warm readings).
-function _min_allocated(f::F, args...; kw...) where {F}
-    f(args...; kw...)
-    best = typemax(Int)
-    for _ in 1:5
-        b = @allocated f(args...; kw...)
-        b < best && (best = b)
-    end
-    return best
-end
 
 # Reusable callable wrapper for initial-condition matrices so problems sharing a Hamiltonian
 # share one concrete `MultisymplecticPDEProblem` type and avoid duplicate solver compilation.
@@ -1497,7 +1487,7 @@ end
         if Base.JLOptions().check_bounds != 1
             # Positive control: verifies the barrier sees real allocations.
             ctrl = Float64[1.0, 2.0, 3.0, 4.0]
-            @test _min_allocated(collect, ctrl) > 0
+            @test min_allocated(collect, ctrl) > 0
 
             for T in (Float64, Float32)
                 fx = fixtures[T]
@@ -1510,9 +1500,9 @@ end
                         int_u = GeometricIntegrator(prob_u, method)
                         x_u = copy(nlsolution(cache(int_u)))
                         b_u = similar(x_u)
-                        @test _min_allocated(
+                        @test min_allocated(
                             residual!, b_u, x_u, nothing, parameters(prob_u), int_u) == 0
-                        @test _min_allocated(
+                        @test min_allocated(
                             roundoff_bound, x_u, nothing, parameters(prob_u), int_u) == 0
 
                         # Forced residual! and roundoff_bound
@@ -1520,10 +1510,10 @@ end
                         ss_f = solutionstep(int_f, GeometricSolution(prob_f)[0])
                         x_f = copy(nlsolution(cache(int_f)))
                         b_f = similar(x_f)
-                        @test _min_allocated(
+                        @test min_allocated(
                             residual!, b_f, x_f, current(ss_f), parameters(prob_f), int_f) ==
                               0
-                        @test _min_allocated(
+                        @test min_allocated(
                             roundoff_bound, x_f, current(ss_f), parameters(prob_f), int_f) ==
                               0
                     end

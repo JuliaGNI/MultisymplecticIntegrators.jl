@@ -14,6 +14,7 @@ using GeometricSolvers: DogLeg, LUFactorization, Newton
 
 const M = MultisymplecticIntegrators
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 
 elm(T; kwargs...) = SpatialELMAnsatz(; xspan = (zero(T), one(T)), kwargs...)
@@ -525,7 +526,6 @@ end
     end
 
     @testset "pre-tabulated BCs and zero-allocation residual!, $T" for T in (Float64, Float32)
-        allocations(f::F, a...) where {F} = (f(a...); @allocated f(a...))
         xa, xb = zero(T), one(T)
         h = T(0.05)
         # Non-zero time-dependent boundary values that change markedly across steps
@@ -568,8 +568,8 @@ end
             @test bc_calls[] == 0
             if Base.JLOptions().check_bounds != 1
                 # skipped where a run forces --check-bounds=yes
-                @test allocations(collect, x) > 0
-                @test allocations(residual!, b, x, nothing, parameters(td_prob), int) == 0
+                @test min_allocated(collect, x) > 0
+                @test min_allocated(residual!, b, x, nothing, parameters(td_prob), int) == 0
             end
             # Multi-step integration: step 2 and step 3 must match the time-dependent BCs at both ends
             res = integrate(td_prob, SpaceTimeGalerkin(a, CoefficientRestriction()))
@@ -627,7 +627,7 @@ end
         @test io_calls[] == 0
         if Base.JLOptions().check_bounds != 1
             # skipped where a run forces --check-bounds=yes
-            @test allocations(
+            @test min_allocated(
                 residual!, b_io, x_io, nothing, parameters(io_prob), int_io) == 0
         end
         res_io = integrate(io_prob, SpaceTimeGalerkin(a_io, CoefficientRestriction()))
@@ -671,7 +671,6 @@ end
     end
 
     @testset "sum-factorized BLAS and generic SpatialELMSlab kernels" begin
-        allocations(f::F, a...) where {F} = (f(a...); @allocated f(a...))
         for T in (Float64, Float32)
             h = T(0.37)
             cases = (
@@ -796,8 +795,8 @@ end
                       nothing
                 if Base.JLOptions().check_bounds != 1
                     # skipped where a run forces --check-bounds=yes
-                    @test allocations(collect, x_vec) > 0
-                    @test allocations(
+                    @test min_allocated(collect, x_vec) > 0
+                    @test min_allocated(
                         residual!, b_tmp, x_vec, nothing, parameters(prob), int) == 0
                 end
                 if JET.JET_AVAILABLE && label == "Dirichlet midpoint"

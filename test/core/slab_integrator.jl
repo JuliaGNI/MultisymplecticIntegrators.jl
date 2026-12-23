@@ -10,6 +10,7 @@ import GeometricIntegratorsBase: GeometricIntegrator, cache, solutionstep
 
 const M = MultisymplecticIntegrators
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 include("../helpers/action_oracle.jl")
 
@@ -282,8 +283,6 @@ end
     end
 end
 
-# Concrete function barriers for warm allocation measurements.
-_core_allocations(f::F, args...) where {F} = (f(args...); @allocated f(args...))
 _cache_at(int, ::Val{T}) where {T} = cache(int, T)
 
 @testset "the Jacobian, weak form, and cache core" begin
@@ -486,8 +485,8 @@ _cache_at(int, ::Val{T}) where {T} = cache(int, T)
         @test r0 isa T
         # skipped where a run forces `--check-bounds=yes`
         if Base.JLOptions().check_bounds != 1
-            @test _core_allocations(collect, x) > 0
-            @test _core_allocations(M.guess_residual, x, nothing, p, int_nl) == 0
+            @test min_allocated(collect, x) > 0
+            @test min_allocated(M.guess_residual, x, nothing, p, int_nl) == 0
         end
 
         # Direct linear solve: concrete linear_solver, single factorisation, matches nonlinear solve
@@ -496,7 +495,7 @@ _cache_at(int, ::Val{T}) where {T} = cache(int, T)
         c_lin = cache(int_lin)
         @test (@inferred cache(int_lin, T)) === c_lin
         if Base.JLOptions().check_bounds != 1
-            @test _core_allocations(_cache_at, int_lin, Val(T)) == 0
+            @test min_allocated(_cache_at, int_lin, Val(T)) == 0
         end
         res_lin = integrate(int_lin)
         res_nl = integrate(int_nl)

@@ -9,6 +9,7 @@ using Test
 
 const M = MultisymplecticIntegrators
 
+include("../helpers/allocations.jl")
 include("../helpers/nonlinear_vp_reference.jl")
 
 @testset "Low Vlasov 3D3V (6D flow-map variational slab)" begin
@@ -689,12 +690,6 @@ include("../helpers/nonlinear_vp_reference.jl")
             return out
         end
 
-        _kron3d_allocs(Out, Tmp1, Tmp2, A, B, C, In, add) = (
-            M._apply_kronecker_3d!(Out, Tmp1, Tmp2, A, B, C, In, add);
-            @allocated M._apply_kronecker_3d!(Out, Tmp1, Tmp2, A, B, C, In, add)
-        )
-        _alloc_control(a) = (collect(a); @allocated collect(a))
-
         @testset "Oracle agreement, edges, and allocations, $T" for T in (Float32, Float64)
             rng = Xoshiro(20260416)
             for (nx, ny, nz) in ((5, 7, 6), (4, 3, 5))
@@ -793,7 +788,7 @@ include("../helpers/nonlinear_vp_reference.jl")
             M._apply_kronecker_3d!(Out_2, Tmp1_2, Tmp2_2, Ap, Bp, Cp, In_ninf, false)
             @test all(x -> isinf(x) && x < zero(T), Out_2)
 
-            # Warm @allocated through a concrete function barrier
+            # Minimum-of-5 warm allocations through min_allocated
             # (skipped where a run forces --check-bounds=yes)
             if Base.JLOptions().check_bounds != 1
                 A8 = T.(randn(rng, 8, 8))
@@ -803,9 +798,11 @@ include("../helpers/nonlinear_vp_reference.jl")
                 Out8 = zeros(T, 8, 8, 8)
                 T1_8 = zeros(T, 8, 8, 8)
                 T2_8 = zeros(T, 8, 8, 8)
-                @test _alloc_control(In8) > 0
-                @test _kron3d_allocs(Out8, T1_8, T2_8, A8, B8, C8, In8, false) <= 512
-                @test _kron3d_allocs(Out8, T1_8, T2_8, A8, B8, C8, In8, true) <= 512
+                @test min_allocated(collect, In8) > 0
+                @test min_allocated(
+                    M._apply_kronecker_3d!, Out8, T1_8, T2_8, A8, B8, C8, In8, false) <= 512
+                @test min_allocated(
+                    M._apply_kronecker_3d!, Out8, T1_8, T2_8, A8, B8, C8, In8, true) <= 512
             end
         end
 
@@ -1195,10 +1192,6 @@ include("../helpers/nonlinear_vp_reference.jl")
     end
 
     @testset "SpectralOperator 3D Poisson vs dense, allocations, and mixed-mesh fallback" begin
-        _alloc_mul3d(y::Y, op::O, x::X) where {Y, O, X} = (
-            mul!(y, op, x); @allocated mul!(y, op, x))
-        _alloc_ctrl3d(a::A) where {A} = (collect(a); @allocated collect(a))
-
         @testset "Spectral vs dense, $T, n=$nc, d=$deg" for T in (Float32, Float64),
             (nc, deg) in (((4, 5, 6), (3, 2, 5)), ((7, 4, 5), (2, 2, 2)))
 
@@ -1285,9 +1278,9 @@ include("../helpers/nonlinear_vp_reference.jl")
             # Warm 0-byte mul! behind concrete barrier
             # (skipped where a run forces --check-bounds=yes)
             if Base.JLOptions().check_bounds != 1
-                @test _alloc_ctrl3d(po_s.G) > 0
-                @test _alloc_mul3d(Phi_s, po_s.op_inv, po_s.G) == 0
-                @test _alloc_mul3d(po_s.Hat, po_s.op_fwd, Phi_s) == 0
+                @test min_allocated(collect, po_s.G) > 0
+                @test min_allocated(mul!, Phi_s, po_s.op_inv, po_s.G) == 0
+                @test min_allocated(mul!, po_s.Hat, po_s.op_fwd, Phi_s) == 0
             end
         end
 

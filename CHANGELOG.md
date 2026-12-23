@@ -1905,6 +1905,20 @@ keeping.
 
 ### Changed
 
+- **Standardised all test-suite allocation assertions on minimum-of-5 warm readings through
+  `min_allocated` in `test/helpers/allocations.jl`.**
+  - Updated `min_allocated(n::Int, f, args...; kw...)` in `test/helpers/allocations.jl` (default
+    `n = 5`, after one warm-up call) to reject `n < 1` with `ArgumentError` before warm-up, added
+    unit tests for `min_allocated` in `test/quality/allocations.jl`, and updated
+    `bound_allocations` in `test/helpers/step_allocations.jl` to use `min_allocated` while keeping
+    `later_step_allocations` over steps `2:end` (aggregated by `minimum` in `test/core/roundoff.jl`,
+    and taking the per-step elementwise minimum across 5 runs in
+    `test/couplings/fixed_boundary.jl`).
+  - Converted all single-reading, local `min`, and bare `@allocated` assertions across 31 test
+    files under `test/` (32 allocation-testing files in total, with
+    `test/integration/unconverged_steps.jl` already using `min_allocated`), leaving `@allocated`
+    only inside `test/helpers/allocations.jl` and `test/helpers/step_allocations.jl`, zero bare
+    `@allocated` inside `@test`, and all `Base.JLOptions().check_bounds` guards intact.
 - **Batched symbolic-kernel evaluation, hoisted unseeded `TangentBubbleMethod` node passes, and
   cached `RunningError` spatial node embeddings for `NestedSymbolicAnsatz`.**
   - `chain_kernels` wraps `SymbolicNeuralNetworks.build_nn_function` kernels in `_FlatKernel` so

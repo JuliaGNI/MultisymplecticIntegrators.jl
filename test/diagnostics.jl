@@ -6,6 +6,7 @@ using MultisymplecticIntegrators: space_quadrature_nodes, space_quadrature_weigh
 using Random: Xoshiro
 using Test
 
+include("helpers/allocations.jl")
 include("helpers/testsetup.jl")
 
 # Five steps of the wave equation on the ansatz of `test/ansatz/tensor_bspline.jl`.
@@ -317,10 +318,8 @@ GeometricBase.ntime(s::FakeDiagSolution) = s.nt
     @testset "S2a the energy of a vector trace allocates no per-node container" begin
         # A density that couples the components of a point is handed them as a tuple whose length
         # is the problem's `D` at compile time; a container built per node escapes the call and
-        # grows with the node count. The reading is taken after one warm-up call inside a function
-        # of fixed arity, so that what is measured is the call and not its first dispatch.
-        allocations(problem, method, traces) = (energy_error(problem, method, traces);
-            @allocated energy_error(problem, method, traces))
+        # grows with the node count. The reading is the minimum of five warm calls through
+        # `min_allocated`, so that what is measured is the call and not its first dispatch.
         for T in (Float64, Float32)
             problem = coupled_problem(T)
             for ncells in ((4, 12), (4, 40))
@@ -336,7 +335,7 @@ GeometricBase.ntime(s::FakeDiagSolution) = s.nt
                 # `--check-bounds=yes` puts its checks inside the measured call, so the reading is
                 # skipped where a run forces `--check-bounds=yes` and taken under `auto`.
                 Base.JLOptions().check_bounds == 1 && continue
-                bytes = allocations(problem, method, traces)
+                bytes = min_allocated(energy_error, problem, method, traces)
                 @test bytes <= 512
             end
         end
@@ -2204,29 +2203,28 @@ GeometricBase.ntime(s::FakeDiagSolution) = s.nt
         # (n × n), `normal_manifold_residual` 2.36 and 5.67 (N × p, N doubled), `saddle_inf_sup`
         # 5.03 and 6.97 ((n + m)²). Each bound is the measured slope plus one half, so one more
         # temporary of the leading size fails it.
-        alloc(f::F, args...) where {F} = (f(args...);
-            minimum(@allocated(f(args...)) for _ in 1:3))
         if Base.JLOptions().check_bounds != 1
             rng = Xoshiro(77)
-            @test alloc(collect, ones(10)) > 0
+            @test min_allocated(collect, ones(10)) > 0
 
             sym(n) = (H = randn(rng, n, n); 0.01 .* (H .+ H'))
             H_80, H_160 = sym(80), sym(160)
-            @test (alloc(caustic_margin, H_160, 0.1) - alloc(caustic_margin, H_80, 0.1)) /
+            @test (min_allocated(caustic_margin, H_160, 0.1) -
+                   min_allocated(caustic_margin, H_80, 0.1)) /
                   (8 * (160^2 - 80^2)) ≤ 4.24 + 0.5
 
             nmr_args(N) = (
                 randn(rng, N), randn(rng, N), randn(rng, N, 40), rand(rng, N) .+ 0.1)
             args_400, args_800 = nmr_args(400), nmr_args(800)
-            @test (alloc(normal_manifold_residual, args_800...) -
-                   alloc(normal_manifold_residual, args_400...)) / (8 * 400 * 40) ≤
+            @test (min_allocated(normal_manifold_residual, args_800...) -
+                   min_allocated(normal_manifold_residual, args_400...)) / (8 * 400 * 40) ≤
                   2.36 + 0.5
 
             spd(n) = (A = randn(rng, n, n); A' * A + Matrix{Float64}(I, n, n))
             A_60, B_60 = spd(60), randn(rng, 20, 60)
             A_120, B_120 = spd(120), randn(rng, 40, 120)
-            @test (alloc(saddle_inf_sup, A_120, B_120) -
-                   alloc(saddle_inf_sup, A_60, B_60)) /
+            @test (min_allocated(saddle_inf_sup, A_120, B_120) -
+                   min_allocated(saddle_inf_sup, A_60, B_60)) /
                   (8 * (160^2 - 80^2)) ≤ 5.03 + 0.5
         end
 

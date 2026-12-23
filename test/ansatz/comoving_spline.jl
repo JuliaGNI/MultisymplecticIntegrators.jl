@@ -11,6 +11,7 @@ using SimpleSplines
 using Symbolics
 using Test
 
+include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 
 # Smooth graded periodic mesh on `[0, 2π]` concentrating cells near `x_center` with strength `beta`.
@@ -319,7 +320,6 @@ end
 
     @testset "shifted periodic output evaluation, scales, and NaN propagation, $T" for T in (
         Float64, Float32)
-        allocations(f::F, a...) where {F} = (f(a...); @allocated f(a...))
         L = T(2π)
         for (name, a) in (
             ("uniform p=2",
@@ -396,9 +396,9 @@ end
             w_buf = similar(u_buf)
             if Base.JLOptions().check_bounds != 1
                 # skipped where a run forces --check-bounds=yes
-                @test allocations(collect, x) > 0
-                @test allocations(residual!, b, x, nothing, parameters(prob), int) == 0
-                @test allocations(MultisymplecticIntegrators.top_values!,
+                @test min_allocated(collect, x) > 0
+                @test min_allocated(residual!, b, x, nothing, parameters(prob), int) == 0
+                @test min_allocated(MultisymplecticIntegrators.top_values!,
                     u_buf, v_buf, w_buf, s, s.output, timestep(prob)) == 0
             end
             # Extreme scales 3e8 and 3e-8 on linear wave residual (hold shift = 0 for linearity)
@@ -510,7 +510,6 @@ end
     end
 
     @testset "sum-factorized CoMovingSplineSlab kernels, AD, BigFloat, and zero allocations" begin
-        allocations(f::F, a...) where {F} = (f(a...); @allocated f(a...))
         for T in (Float64, Float32)
             L = T(2π)
             h = T(0.37)
@@ -661,8 +660,8 @@ end
                             b_tmp, x_vec, nothing, parameters(prob), int)) === nothing
                         if Base.JLOptions().check_bounds != 1
                             # skipped where a run forces --check-bounds=yes
-                            @test allocations(collect, x_vec) > 0
-                            @test allocations(
+                            @test min_allocated(collect, x_vec) > 0
+                            @test min_allocated(
                                 residual!, b_tmp, x_vec, nothing, parameters(prob), int) ==
                                   0
                         end
