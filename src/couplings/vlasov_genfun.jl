@@ -75,6 +75,10 @@ order 2 and `(x_{n+1} - x_n, v_{n+1} - v_n)` for order 4, which stops when the u
 2 × 2 Newton matrix at the converged midpoint, `1 + h² φ''(x̄)/4` for order 2. `order` is `2` or
 `4`, an integer that is not a `Bool`.
 
+`order` is the order of the particle step in a prescribed field that is constant in time:
+`order = 4` is of fourth order there. Both values of `order` are of second order in `h` in a
+self-consistent run, because one field, solved at the particles' midpoints, drives the whole slab.
+
 In `d > 1` dimensions only `order = 2` runs. Its Newton iteration solves the midpoint displacement
 `δ = x̄ - x_n` of `δ - (h/2) v_n - (h²/4) E(x_n + δ) = 0` with the matrix `I + (h²/4) ∇²φ`, under
 the same stop on `δ`, and sets `x_{n+1} = x_n + 2δ` and `v_{n+1} = v_n + h E(x̄)`; `min_caustic` is
