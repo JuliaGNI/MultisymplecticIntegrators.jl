@@ -734,6 +734,30 @@ function (f::_VFTTBottomAction)(q_a::AbstractVector)
     return h * L
 end
 
+# Discrete action `q_b -> S(q_a, q_b)` at fixed `q_a`, reusing preallocated midpoint and scratch
+# buffers, for the top momentum `p_{n+1} = ∂S/∂q_{n+1}(q_n, q_{n+1})`.
+struct _VFTTTopAction{M <: SeparableModel, T, U <: AbstractVector, S, V <: AbstractVector}
+    model::M
+    h::T
+    q_a::U
+    scratch::S
+    q_mid::V
+    q̇_mid::V
+end
+
+function (f::_VFTTTopAction)(q_b::AbstractVector)
+    q_a = f.q_a
+    h = f.h
+    qm = f.q_mid
+    qdm = f.q̇_mid
+    @inbounds for i in eachindex(qm)
+        qm[i] = (q_a[i] + q_b[i]) / 2
+        qdm[i] = (q_b[i] - q_a[i]) / h
+    end
+    L, _ = _vftt_lagrangian(f.model, qm, qdm, f.scratch)
+    return h * L
+end
+
 # Step residual `F!(r, q_{n+1}, sp)` for `∂S/∂q_n(q_n, q_{n+1}) + p_n = 0` with preallocated
 # `GradientConfig` and dual scratch buffers for primal residual and Jacobian passes.
 struct _VFTTStepResidual{M <: SeparableModel, T, GC, S1, V1, S2, V2}
@@ -782,14 +806,15 @@ function (jac::_VFTTStepJacobian)(J::AbstractMatrix, u::AbstractVector, sp)
     return J
 end
 
-# The problem, the method and the options of a step, the workspace of the momenta, the persistent
+# The problem, the method and the options of a step, the persistent
 # `GeometricSolvers.NonlinearSolver` (with compile-time chunk size `10` for `n ≥ 10` or
-# `min(1 + 2d, 10)` otherwise, and preallocated AD configs and dual scratch buffers), and the
-# workspace of the round-off bound in `RunningError` arithmetic. `problem` is retained for callers
-# driving `StationarityProblem` directly. Every solve takes at least two Newton steps: in `Float32`
-# the residual of the extrapolated guess, and the remainder of one Newton step, can already lie
-# below the stop, and a solve that stops there leaves the energy off the `Float64` trace. Every
-# step overwrites the buffers and the solver state, so one task at a time uses a stepper.
+# `min(1 + 2d, 10)` otherwise, and preallocated AD configs and dual scratch buffers reused for the
+# step residual and top momentum), and the workspace of the round-off bound in `RunningError`
+# arithmetic. `problem` is retained for callers driving `StationarityProblem` directly. Every solve
+# takes at least two Newton steps: in `Float32` the residual of the extrapolated guess, and the
+# remainder of one Newton step, can already lie below the stop, and a solve that stops there leaves
+# the energy off the `Float64` trace. Every step overwrites the buffers and the solver state, so one
+# task at a time uses a stepper.
 function _build_vftt_stepper(model::SeparableModel{d, T}, h::T, n::Int,
         step_chunk::Chunk{C}) where {d, T, C}
     S = VFTTAction(model, h, n)
@@ -799,12 +824,14 @@ function _build_vftt_stepper(model::SeparableModel{d, T}, h::T, n::Int,
     options = GeometricSolvers.Options(T; f_abstol = 8 * eps(T), f_reltol = zero(T),
         norm = GeometricSolvers.MaxNorm(), min_iterations = 2)
     x = zeros(T, 2n)
-    action = Base.Fix2(S, nothing)
-    grad_chunk = Chunk{1 + 2d}()
-    config = GradientConfig(action, x, grad_chunk)
     bound_x = zeros(RunningError{T}, 2n)
-    bound_gradient = similar(bound_x)
-    bound_config = GradientConfig(action, bound_x, grad_chunk)
+    bound_b = similar(bound_x, n)
+    bound_config = GradientConfig(
+        nothing, view(bound_x, 1:n), step_chunk, Tag(_VFTTGradTag(), RunningError{T}))
+    DB = eltype(bound_config.duals)
+    bound_scratch = _vftt_lagrangian_scratch(model, n, DB)
+    bound_q_mid = Vector{DB}(undef, n)
+    bound_q̇_mid = Vector{DB}(undef, n)
     q_n = zeros(T, n)
     p_n = zeros(T, n)
     r_buf = zeros(T, n)
@@ -825,8 +852,8 @@ function _build_vftt_stepper(model::SeparableModel{d, T}, h::T, n::Int,
     nlproblem = GeometricSolvers.NonlinearProblem(step_res, step_jac)
     solver_p = (; q_n, p_n, r_buf)
     solver = GeometricSolvers.init(nlproblem, solver_u, method, solver_p; options)
-    return (; problem, method, options, action, config, x, gradient = similar(x), n,
-        bound_x, bound_gradient, bound_config, bound_b = similar(bound_x, n),
+    return (; problem, method, options, x, n, step_res,
+        bound_x, bound_config, bound_b, bound_scratch, bound_q_mid, bound_q̇_mid,
         solver, solver_u, solver_p)
 end
 
@@ -847,7 +874,8 @@ end
 # initialised once in `vftt_stepper`.
 function vftt_step!(stepper, q_n::AbstractVector{T}, p_n::AbstractVector{T},
         guess::AbstractVector{T}) where {T}
-    (; options, action, config, x, gradient, n, solver, solver_u, solver_p) = stepper
+    (; options, x, n, step_res, bound_config, bound_scratch, bound_q_mid, bound_q̇_mid,
+        solver, solver_u, solver_p) = stepper
     Base.require_one_based_indexing(q_n, p_n, guess)
     length(q_n) == n || throw(DimensionMismatch(
         "vftt_step!: q_n has length $(length(q_n)), expected $n"))
@@ -857,10 +885,16 @@ function vftt_step!(stepper, q_n::AbstractVector{T}, p_n::AbstractVector{T},
         "vftt_step!: guess has length $(length(guess)), expected $n"))
     copyto!(view(x, 1:n), q_n)
     copyto!(view(x, (n + 1):(2n)), guess)
+    model = step_res.model
+    h = step_res.h
     bound = running_bound(stepper.bound_b, stepper.bound_x, x, Inf) do b, z
-        gradient!(stepper.bound_gradient, action, z, stepper.bound_config)
-        for i in 1:n
-            b[i] = stepper.bound_gradient[i] + p_n[i]
+        z_a = view(z, 1:n)
+        z_b = view(z, (n + 1):(2n))
+        f_bound = _VFTTBottomAction(
+            model, h, z_b, bound_scratch, bound_q_mid, bound_q̇_mid)
+        gradient!(b, f_bound, z_a, bound_config, Val(false))
+        @inbounds for i in 1:n
+            b[i] += p_n[i]
         end
     end
     copyto!(solver_p.q_n, q_n)
@@ -868,13 +902,17 @@ function vftt_step!(stepper, q_n::AbstractVector{T}, p_n::AbstractVector{T},
     copyto!(solver_u, guess)
     u_sol, _ = GeometricSolvers.solve!(solver, solver_u, solver_p;
         options = bounded_options(options, bound))
-    copyto!(view(x, (n + 1):(2n)), u_sol)
-    gradient!(gradient, action, x, config)
+    f_bot = _VFTTBottomAction(
+        model, h, u_sol, step_res.scratch1, step_res.q_mid1, step_res.q̇_mid1)
+    gradient!(solver_p.r_buf, f_bot, solver_p.q_n, step_res.gcfg, Val(false))
     q_next = copy(u_sol)
-    p_next = gradient[(n + 1):(2n)]
+    p_next = Vector{T}(undef, n)
+    f_top = _VFTTTopAction(
+        model, h, solver_p.q_n, step_res.scratch1, step_res.q_mid1, step_res.q̇_mid1)
+    gradient!(p_next, f_top, u_sol, step_res.gcfg, Val(false))
     residual = zero(T)
-    for i in 1:n
-        residual = max(residual, abs(gradient[i] + p_n[i]))
+    @inbounds for i in 1:n
+        residual = max(residual, abs(solver_p.r_buf[i] + p_n[i]))
     end
     return q_next, p_next, residual, step_converged(residual, zero(T), bound, options),
     bound
@@ -989,7 +1027,8 @@ end
 # The records of a run beside those of every model: none for the tensor train, whose run keeps the
 # fields of its result; `_perp_trace` and `_perp_record!` of another model add `R_perp`.
 _perp_trace(::VFTTModel, ::Int) = nothing
-_perp_record!(::Nothing, ::Int, model, q, q̇) = nothing
+_perp_workspace(::VFTTModel) = nothing
+_perp_record!(::Nothing, ::Int, model, q, q̇, ::Nothing) = nothing
 _perp_fields(::Nothing) = (;)
 _perp_fields(R_perp::AbstractVector) = (; R_perp)
 
@@ -1036,7 +1075,8 @@ function vftt_run(step!::F, problem::SeparableLagrangianPDEProblem{d, T},
         cond_M[1] = audit.cond
     end
     R_perp = _perp_trace(model, N)
-    _perp_record!(R_perp, 1, model, q₀, q̇₀)
+    perp_ws = _perp_workspace(model)
+    _perp_record!(R_perp, 1, model, q₀, q̇₀, perp_ws)
     stepper = vftt_stepper(model, h, n)
     guess = Vector{T}(undef, n)
     q_mid = Vector{T}(undef, n)
@@ -1065,7 +1105,7 @@ function vftt_run(step!::F, problem::SeparableLagrangianPDEProblem{d, T},
             q̇_mid[i] = (q_next[i] - q_n[i]) / h
         end
         _, energy[k + 1] = _vftt_lagrangian(model, q_mid, q̇_mid, scratch)
-        _perp_record!(R_perp, k + 1, model, q_mid, q̇_mid)
+        _perp_record!(R_perp, k + 1, model, q_mid, q̇_mid, perp_ws)
         if diag_every > 0 && (k % diag_every == 0 || k == N)
             diag_idx += 1
             cond_M[diag_idx] = vftt_cond(_vftt_mass_matrix(model, q_next))
