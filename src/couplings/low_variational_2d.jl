@@ -1041,7 +1041,8 @@ phi_coeffs, max_iterations, converged)`:
 - `momentum_x`, `momentum_y`: total characteristic momenta `∑ w_p Vx_p` and `∑ w_p Vy_p` at each
   recorded step.
 - `gauss_residual`: maximum discrete Gauss law residual `‖K_x Φ M_y + M_x Φ K_y - (b_1 - ρ)‖_∞`
-  at each recorded step.
+  at each recorded step. The `Φ` of each step is the solution of this linear system, so the
+  residual measures the field solve and not the evolution.
 - `positions_x`, `positions_y`, `velocities_x`, `velocities_y`, `weights`: final characteristic
   positions (wrapped into `xspan`), velocities, and non-negative normalised Liouville weights.
 - `phi_coeffs`: final tensor B-spline coefficient matrix `Φ` of the zero-mean doubly periodic

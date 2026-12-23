@@ -1281,6 +1281,8 @@ velocities_y, velocities_z, weights, phi_coeffs, max_iterations, converged)`:
   `∑ w_p Vy_p`, and `∑ w_p Vz_p` at each recorded step.
 - `gauss_residual`: maximum discrete Gauss law residual
   `‖(K_x ⊗ M_y ⊗ M_z + M_x ⊗ K_y ⊗ M_z + M_x ⊗ M_y ⊗ K_z) Φ - (b_1 - ρ)‖_∞` at each recorded step.
+  The `Φ` of each step is the solution of this linear system, so the residual measures the field
+  solve and not the evolution.
 - `positions_x`, `positions_y`, `positions_z`, `velocities_x`, `velocities_y`, `velocities_z`,
   `weights`: final characteristic positions (wrapped into `xspan`), velocities, and non-negative
   normalised Liouville weights.
