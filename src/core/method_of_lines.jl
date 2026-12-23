@@ -398,16 +398,6 @@ end
     a.kernels.gradient.fn(input, ps_θ), slope, B, B′
 end
 
-@inline function _kernel_node_eval(a::KernelNestedAnsatz, ps_θ, ::S, span,
-        embed::SpatialEmbeddings, r::Int) where {S}
-    input = @inbounds view(embed.input, :, r)
-    slope = @inbounds view(embed.slope, :, r)
-    B = @inbounds embed.B[r]
-    B′ = @inbounds embed.B′[r]
-    return a.kernels.value.fn(input, ps_θ), a.kernels.slope.fn(input, ps_θ),
-    a.kernels.gradient.fn(input, ps_θ), slope, B, B′
-end
-
 # Node state `(u, v, w)` as `NTuple{D, S}` for `D = 1, 2, 3` without per-node heap allocations.
 @inline function _node_state(::Val{D}, a::ForwardDiffAnsatz, ps, x::S, span, ::Nothing,
         ::Nothing, ::Int, ::Type{TT}) where {D, S, TT}
@@ -431,10 +421,10 @@ end
     return u, v, w
 end
 
-@inline function _node_state(::Val{D}, a::KernelNestedAnsatz, ps, x::S, span,
-        embed::Union{Nothing, SpatialEmbeddings}, ::Nothing, r::Int, ::Type) where {D, S}
-    θ, θ̇ = ps
-    c, cx, cθ, slope, B, B′ = _kernel_node_eval(a, θ, x, span, embed, r)
+@inline function _node_state(::Val{D}, a::KernelNestedAnsatz, ps, x::S, span, ::Nothing,
+        ::Nothing, r::Int, ::Type) where {D, S}
+    ps_θ, θ̇ = ps
+    c, cx, cθ, slope, B, B′ = _kernel_node_eval(a, ps_θ, x, span, nothing, r)
     bnd = a.x_boundary
     u = ntuple(d -> S(_embedded_scale(bnd, B, c[d])), Val(D))
     w = ntuple(d -> S(embedded_slope(bnd, B, B′, c[d], _row_dot(cx, d, slope))), Val(D))
@@ -471,10 +461,9 @@ function _node_state!(u::Vector{S}, v::Vector{S}, w::Vector{S}, a::ForwardDiffNe
 end
 
 function _node_state!(u::Vector{S}, v::Vector{S}, w::Vector{S}, a::KernelNestedAnsatz, ps,
-        x::S, span, embed::Union{Nothing, SpatialEmbeddings}, ::Nothing, r::Int,
-        ::Type) where {S}
-    θ, θ̇ = ps
-    c, cx, cθ, slope, B, B′ = _kernel_node_eval(a, θ, x, span, embed, r)
+        x::S, span, ::Nothing, ::Nothing, r::Int, ::Type) where {S}
+    ps_θ, θ̇ = ps
+    c, cx, cθ, slope, B, B′ = _kernel_node_eval(a, ps_θ, x, span, nothing, r)
     bnd = a.x_boundary
     @inbounds for d in eachindex(u)
         u[d] = S(_embedded_scale(bnd, B, c[d]))
@@ -486,8 +475,8 @@ end
 
 # The parameters `θ` with the direction `θ̇` in the form that `_node_state` reads: with ForwardDiff's
 # derivatives, `θ` seeded with `θ̇` in the second partial, unflattened into the chain's layout, or
-# flat where the layout is `nothing`; with the symbolic ones, the flat `θ` and `θ̇` in the element
-# type `S`, `θ` with its partials.
+# flat where the layout is `nothing`; with the symbolic ones, `θ` unflattened into the chain's
+# layout and flat `θ̇` in the element type `S`, `θ` with its partials.
 function seeded_parameters(::ForwardDiffAnsatz, layout, θ::AbstractVector,
         θ̇::AbstractVector, ::Type{S}, ::Type{TT}) where {S, TT}
     seeded = [Dual{TT}(S(θ[i]), zero(S), S(θ̇[i])) for i in eachindex(θ)]

@@ -783,7 +783,7 @@ Base.IndexStyle(::Type{<:ZeroBasedBubbleVec}) = Base.IndexLinear()
             deriv => MSI.spatial_embeddings(T, ansätze[(D, deriv)], nodes, base_prob.xspan)
         for deriv in (:forwarddiff, :symbolic))
 
-        # slab_action: 6-arg, 8-arg, uncached, cached, and forced (D = 4 hits _slab_field_integral_vec forcing)
+        # slab_action: 6-arg, 8-arg, uncached, cached, and forced (D = 4 hits _slab_quad_integral_vec forcing)
         S_fd = MSI.slab_action(methods[:forwarddiff], base_prob, θa, θb, a, tn)
         @test S_fd isa T
         for deriv in (:forwarddiff, :symbolic)
@@ -909,6 +909,26 @@ Base.IndexStyle(::Type{<:ZeroBasedBubbleVec}) = Base.IndexLinear()
             @test all(isfinite, sol.u) && all(isfinite, sol.v) && all(isfinite, sol.w)
             assert_no_upcast(sol.u, T)
             assert_no_upcast(c.trace_u, T)
+
+            # Cache{RunningError{T}} caches node_embeddings and leaves grid_embeddings empty;
+            # slab_action and slab_gradient! propagate RunningError through cached embeddings even
+            # when the unseeded endpoint carries plain T.
+            c_re = MSI.Cache{MSI.RunningError{T}}(forced_prob, methods[deriv])
+            @test !isempty(c_re.node_embeddings.input)
+            @test isempty(c_re.grid_embeddings.input)
+            θb_re = MSI.RunningError{T}.(θb)
+            S_re = MSI.slab_action(
+                methods[deriv], forced_prob, nodes, weights, θa, θb_re, a, tn,
+                c_re.node_embeddings)
+            @test S_re isa MSI.RunningError{T} && isfinite(S_re.value) &&
+                  S_re.bound > zero(T)
+            g_re = zeros(MSI.RunningError{T}, nθ)
+            for side in (Val(1), Val(2), Val(3))
+                MSI.slab_gradient!(
+                    g_re, methods[deriv], forced_prob, nodes, weights, θa, θb_re, a, tn,
+                    side, c_re.node_embeddings)
+                @test all(v -> isfinite(v.value) && v.bound > zero(T), g_re)
+            end
         end
     end
 end
