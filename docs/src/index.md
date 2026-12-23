@@ -28,6 +28,7 @@ the shell that drives an integrator over the slabs of the time span.
   [the Koopman–van Hove wavefunction](rational_chebyshev_kvh.md),
   [the method of lines](method_of_lines.md),
   [the moving-atom ansatz](moving_atoms.md),
+  [the scalar laws and families on a leaf](leaf_ansatz.md),
   [the couplings and initial guesses](couplings.md),
   [the multisymplectic integrators](multisymplectic_integrators.md),
   [the multisymplectic Runge–Kutta integrators](multisymplectic_rk.md),
