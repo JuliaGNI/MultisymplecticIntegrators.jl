@@ -1897,8 +1897,9 @@ keeping.
     `n = 5`, after one warm-up call) to reject `n < 1` with `ArgumentError` before warm-up, added
     unit tests for `min_allocated` in `test/quality/allocations.jl`, and updated
     `bound_allocations` in `test/helpers/step_allocations.jl` to use `min_allocated` while keeping
-    `later_step_allocations` over steps `2:end` (aggregated by `minimum` in `test/core/roundoff.jl`
-    and `test/couplings/fixed_boundary.jl`).
+    `later_step_allocations` over steps `2:end` (aggregated by `minimum` in `test/core/roundoff.jl`,
+    and taking the per-step elementwise minimum across 5 runs in
+    `test/couplings/fixed_boundary.jl`).
   - Converted all single-reading, local `min`, and bare `@allocated` assertions across 31 test
     files under `test/` (32 allocation-testing files in total, with
     `test/integration/unconverged_steps.jl` already using `min_allocated`), leaving `@allocated`

@@ -197,8 +197,8 @@ end
         p = parameters(problem)
         # the helper sees an allocation, so a zero below is the residual's and not the helper's
         @test min_allocated(collect, x) > 0
-        # the clause's domain is `--check-bounds=auto`; `Pkg.test()` runs the floor under
-        # `--check-bounds=yes`, so the count is asserted under the clause's flag only
+        # the clause's domain is `--check-bounds=auto`; skipped where a run forces
+        # `--check-bounds=yes`
         if Base.JLOptions().check_bounds != 1
             @test min_allocated(M.residual!, b, x, nothing, p, int) == 0
         end

@@ -28,12 +28,17 @@ include("../helpers/step_allocations.jl")
             @test eltype(result.solution.u[end]) === T
             # every method a step reaches is compiled by a run of an integrator of the same types
             integrate(GeometricIntegrator(problem, method))
-            later_step_allocations(GeometricIntegrator(problem, method))
+            best = later_step_allocations(GeometricIntegrator(problem, method))
+            for _ in 2:5
+                best .= min.(
+                    best, later_step_allocations(GeometricIntegrator(problem, method)))
+            end
+            best
         end
-        base = minimum(steps(fb_network(problem)))
+        base = steps(fb_network(problem))
         if Base.JLOptions().check_bounds != 1
-            @test abs(minimum(steps(fb_network(problem; nfeatures = 16))) - base) ≤ 64
-            @test abs(minimum(steps(fb_network(problem; ncells = 64))) - base) ≤ 64
+            @test maximum(abs, steps(fb_network(problem; nfeatures = 16)) .- base) ≤ 64
+            @test maximum(abs, steps(fb_network(problem; ncells = 64)) .- base) ≤ 64
         end
     end
 end
