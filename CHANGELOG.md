@@ -1878,6 +1878,23 @@ keeping.
 
 ### Changed
 
+- **Eliminated runtime allocations in `zoom_field`, `zoom_inverse`, and `zoom_map`, and reduced
+  allocations in `vftt_step!` and `_zoom_perp`.**
+  - `_build_vftt_stepper` preallocates a persistent `GeometricSolvers.NonlinearSolver`, AD
+    configs, dual scratch buffers, and `RunningError` dual scratch buffers for `running_bound`.
+    `vftt_step!` evaluates the round-off bound, step solve, and final residual/momentum (`p_{n+1}`)
+    via buffered `_VFTTBottomAction` and `_VFTTTopAction` gradients instead of unbuffered
+    `2n`-variable `VFTTAction` passes, reducing per-step allocations from ~9.4 MB (zoom 2D) and
+    ~160 KB (VFTT 2D) to ~288–944 B for the returned `q_next`/`p_next` vectors and solver
+    wrappers.
+  - `zoom_map`, `zoom_inverse`, and `zoom_field` use a stack-allocated `_ZoomGeometry` instead of
+    rebuilding `vftt_model` quadrature tables, and `_zoom_value` evaluates the 1D and 2D sine
+    series without temporary basis vectors (0 B allocated).
+  - `_zoom_perp` reuses a `_ZoomPerpWorkspace` across `vftt_run` and evaluates `a_curv` via
+    separable 1D nested `ForwardDiff.Dual` inverse-warp corrections and `_tensor_apply!` instead
+    of nested `ForwardDiff.jacobian` calls over every grid node, reducing allocations (~1.49 MB to
+    ~689 KB in 2D `Float64`; ~808 KB to ~354 KB in 2D `Float32`) while `normal_manifold_residual`
+    still allocates.
 - **Five texts name the domain of the property that they state, and no result changes.**
   - The docstring of `PoincareGeneratingVlasov` says that `order = 4` is of fourth order in a
     prescribed field that is constant in time, and that both values of `order` are of second order
@@ -1886,7 +1903,7 @@ keeping.
     control that moves the particles by the field at the start of the slab and is of first order.
     This closes the known issue K222.
   - *The B-spline family* says for `LinearTransport` that the full time rule does not conserve the
-    L² norm and at degree 1 in time is stable only for `c τ κ ≤ √3`, with `c` the transport
+    L² norm and at degree 1 in time is stable only for `|c| τ κ ≤ √3`, with `c` the transport
     speed, `τ` the width of a time cell and `κ` the largest modulus of an eigenvalue of the space
     derivative, and on which time slabs the default rule conserves the norm without such a bound.
     The bound of the full rule on the wave equation names `τ` too, in place of the time step. This
@@ -2650,6 +2667,20 @@ keeping.
 
 ### Bug Fixes
 
+- **`benchmark_run` in `scripts/benchmark.jl` returns a record for a multisymplectic Runge–Kutta run
+  whose `K` has full rank.** Under such a `K`, the dynamical state `a` and the grid state `z` of a
+  trace can have the same length, and `multisymplectic_residual` refuses a plain vector that can be
+  either, as for `GaussLegendreMRK(1, 1)`. The script passed its two tangents as plain vectors, so
+  `benchmark_run` threw an `ArgumentError` after the integration and the run's data were lost. It
+  now passes them as `(; a = …)` or `(; z = …)`, after the field of the trace whose length they
+  take. The tangents hold the same numbers, so the residuals of all other runs are unchanged. The
+  registered families hold no such run, so no row of the benchmark matrix changes.
+
+- **`noether_charge` returns the charge for `BigFloat` traces of a `MultisymplecticPDEProblem` on
+  Windows.** There, `frexp` returns the exponent of a `BigFloat` as an `Int32`, and a helper of the
+  split sum takes an `Int`, so the call threw a `MethodError`. The product of two factors now
+  returns its exponent as an `Int` on every platform. No value on another platform changes.
+
 - **`energy_error` returns the absolute deviation where the first energy is round-off, and the known
   issue K223 is closed.** The canonical energy of `LinearTransport` with `ψ ≡ 0` is zero. On a
   moving mesh its first value was round-off and not exactly zero, so the function divided round-off
@@ -2669,10 +2700,10 @@ keeping.
   `mass_projection_error` and `l2_projection_error` hold the error of the initial projection. The
   keys `mass_rel_drift_exact` and `l2_rel_drift_exact` hold the drifts of the exact solution at the
   same times, physical nodes and weights. The case `transport-per-bspline-smoke` also drops `n = 4`
-  and takes the default time rule, which closes the half of K225 on the driver. Its drifts are 6.9e-16 for the mass and 8.4e-16 for the L² norm, where
-  the archive held 6.45e-5 and 2.18e-3. `transport_drift_diagnostics` in
-  `scripts/physics_diagnostics.jl` computes the values, and the self-check covers it. K224 is
-  removed from `KNOWN_ISSUES.md`.
+  and takes the default time rule, which closes the half of K225 on the driver. Its drifts are
+  6.9e-16 for the mass and 8.4e-16 for the L² norm, where the archive held 6.45e-5 and 2.18e-3.
+  `transport_drift_diagnostics` in `scripts/physics_diagnostics.jl` computes the values, and the
+  self-check covers it. K224 is removed from `KNOWN_ISSUES.md`.
 
 - **The two-dimensional V-FTT cases of the benchmark driver record their field error, and the known
   issues K221, K228 and K229 are closed.**

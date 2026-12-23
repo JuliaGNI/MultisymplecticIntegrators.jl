@@ -135,14 +135,18 @@ function recorded(series, kept::Integer)
     return collect(series[1:min(kept, length(series))])
 end
 
+# The tangents carry the name of the trace field whose length they take: under a full-rank `K` the
+# fields `a` and `z` can have the same length, and `multisymplectic_residual` refuses a plain vector.
 function _benchmark_ms_residual(problem::MultisymplecticPDEProblem{T},
         method::SpaceTimeMethod, traces) where {T}
     length(traces) ≥ 2 || return NaN
     first_trace = traces[1]
-    L = if first_trace isa NamedTuple
-        hasproperty(first_trace, :a) ? length(first_trace.a) : length(first_trace.z)
+    L, named = if !(first_trace isa NamedTuple)
+        length(first_trace), identity
+    elseif hasproperty(first_trace, :a)
+        length(first_trace.a), δ -> (; a = δ)
     else
-        length(first_trace)
+        length(first_trace.z), δ -> (; z = δ)
     end
     δ1 = T[sin(2 * T(π) * k / L) for k in 1:L]
     δ2 = T[cos(2 * T(π) * k / L) for k in 1:L]
@@ -151,7 +155,7 @@ function _benchmark_ms_residual(problem::MultisymplecticPDEProblem{T},
     n1 > zero(T) && (δ1 ./= n1)
     n2 > zero(T) && (δ2 ./= n2)
     mat = try
-        multisymplectic_residual(problem, method, traces, δ1, δ2)
+        multisymplectic_residual(problem, method, traces, named(δ1), named(δ2))
     catch err
         is_solver_failure = err isa SingularException ||
                             (err isa ArgumentError &&

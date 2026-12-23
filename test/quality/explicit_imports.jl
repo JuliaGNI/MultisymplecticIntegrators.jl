@@ -14,7 +14,6 @@ const NON_PUBLIC_IMPORTS = (
     :JacobianConfig,            # ForwardDiff
     :Partials,                  # ForwardDiff
     :Tag,                       # ForwardDiff
-    :gradient,                  # ForwardDiff
     :gradient!,                 # ForwardDiff
     :hessian!,                  # ForwardDiff
     :jacobian,                  # ForwardDiff
