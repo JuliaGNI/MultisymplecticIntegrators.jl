@@ -13,7 +13,7 @@ import GeometricSolvers
 import DiffRules: diffrule, diffrules
 import Base: mightalias
 import ForwardDiff: Chunk, Dual, GradientConfig, HessianConfig, JacobianConfig, Tag,
-                    gradient, gradient!, hessian!, jacobian, jacobian!,
+                    gradient!, hessian!, jacobian, jacobian!,
                     partials as dual_partials,
                     value, ≺
 using ADTypes: AutoForwardDiff, AutoSparse, KnownJacobianSparsityDetector

@@ -109,7 +109,18 @@ function _zoom_modes(d::Int, n::Int)
     return M
 end
 
-function vftt_model(problem::SeparableLagrangianPDEProblem{d, T},
+# Lightweight stack-allocated geometry of a `ZoomComposedAnsatz` box for point queries
+# (`zoom_map`, `zoom_inverse`, `zoom_field`) that need no quadrature node or basis tables.
+struct _ZoomGeometry{d, T}
+    lower::NTuple{d, T}
+    upper::NTuple{d, T}
+    lengths::NTuple{d, T}
+    M::Int
+    width::T
+    zoom_max::T
+end
+
+function _zoom_geometry(problem::SeparableLagrangianPDEProblem{d, T},
         ansatz::ZoomComposedAnsatz) where {d, T}
     x_boundary(problem) isa Dirichlet || throw(ArgumentError(
         "ZoomComposedAnsatz takes a Dirichlet() box, got $(x_boundary(problem))"))
@@ -117,10 +128,18 @@ function vftt_model(problem::SeparableLagrangianPDEProblem{d, T},
         "ZoomComposedAnsatz takes a box of one or two dimensions, got $d"))
     sides = xspan(problem)
     M = _zoom_modes(d, length(ansatz.q₀))
-    nq = ansatz.nq
     lower = map(first, sides)
     upper = map(last, sides)
     lengths = map(s -> s[2] - s[1], sides)
+    return _ZoomGeometry{d, T}(lower, upper, lengths, M,
+        convert(T, ansatz.width), convert(T, ansatz.zoom_max))
+end
+
+function vftt_model(problem::SeparableLagrangianPDEProblem{d, T},
+        ansatz::ZoomComposedAnsatz) where {d, T}
+    geom = _zoom_geometry(problem, ansatz)
+    lower, upper, lengths, M = geom.lower, geom.upper, geom.lengths, geom.M
+    nq = ansatz.nq
     ξ = map((a, L) -> [a + (2i - 1) * L / (2nq) for i in 1:nq], lower, lengths)
     # sin(m π (ξ_i - a) / L) with (ξ_i - a) / L = (2i - 1) / (2nq), exactly
     θ(i, m) = T(m * (2i - 1)) / (2nq)
@@ -131,7 +150,7 @@ function vftt_model(problem::SeparableLagrangianPDEProblem{d, T},
         L -> [-sqrt(2 / L) * (m * T(π) / L)^2 * sinpi(θ(i, m)) for i in 1:nq, m in 1:M],
         lengths)
     return ZoomModel{d, T}(lower, upper, lengths, M, nq, problem.c, problem.m, problem.β,
-        problem.trap, convert(T, ansatz.width), convert(T, ansatz.zoom_max),
+        problem.trap, geom.width, geom.zoom_max,
         convert(T, ansatz.inertia), ξ, Φ, dΦ, ddΦ)
 end
 
@@ -152,7 +171,8 @@ end
 # The warp of axis `μ` at the reference coordinate `ξ` for the centre `c` and the zoom parameter
 # `β`, and along the velocity `(ċ, β̇)`: the position `x`, the Jacobian `J = ∂x/∂ξ`, its derivative
 # `J_ξ = ∂J/∂ξ` and the velocity `ẋ`.
-@inline function _zoom_warp(model::ZoomModel, μ::Int, ξ, c, β, ċ, β̇)
+@inline function _zoom_warp(
+        model::Union{ZoomModel, _ZoomGeometry}, μ::Int, ξ, c, β, ċ, β̇)
     a = model.lower[μ]
     b = model.upper[μ]
     σ = model.width
@@ -208,11 +228,6 @@ function _zoom_axis!(x::Vector{S}, J::Vector{S}, v::Vector{S},
     end
     return nothing
 end
-
-# The values of the coefficient array `C` on the node grid, with the matrix `A[μ]` of axis `μ`
-# applied along that axis.
-_tensor_apply(A::NTuple{1, AbstractMatrix}, C::AbstractVector) = A[1] * C
-_tensor_apply(A::NTuple{2, AbstractMatrix}, C::AbstractMatrix) = A[1] * C * transpose(A[2])
 
 # In-place tensor-product evaluation of `C` on the node grid into `out`, using `tmp` (`nq × M`)
 # for `d = 2`. Generic in `S` (floats, nested `ForwardDiff.Dual`s, and `RunningError`s).
@@ -285,15 +300,6 @@ end
 # The coefficient array of the state `q`, an `M × ⋯ × M` view of its entries after the warp.
 function _zoom_coefficients(model::ZoomModel{d}, q) where {d}
     return reshape(view(q, (2d + 1):length(q)), ntuple(_ -> model.M, Val(d)))
-end
-
-# The field `U` and its derivatives `∂U/∂ξ_ν` at the nodes, for the coefficients `C`.
-function _zoom_grid(model::ZoomModel{d}, C) where {d}
-    U = _tensor_apply(model.Φ, C)
-    Uξ = ntuple(
-        ν -> _tensor_apply(ntuple(μ -> μ == ν ? model.dΦ[μ] : model.Φ[μ], Val(d)), C),
-        Val(d))
-    return U, Uξ
 end
 
 # The kinetic energy `½ ∫ u_t² + ½ inertia Σ_{j ≤ 2d} q̇_j²` and the potential energy
@@ -609,15 +615,17 @@ The position `x(ξ)` and the Jacobian `J = ∂x/∂ξ` of the warp of axis `μ` 
 """
 function zoom_map(problem::SeparableLagrangianPDEProblem, ansatz::ZoomComposedAnsatz,
         q::AbstractVector, μ::Integer, ξ::Real)
-    model = vftt_model(problem, ansatz)
-    x, J, _, _ = _zoom_warp(model, Int(μ), ξ, q[2μ - 1], q[2μ], false, false)
+    geom = _zoom_geometry(problem, ansatz)
+    x, J, _, _ = _zoom_warp(geom, Int(μ), ξ, q[2μ - 1], q[2μ], false, false)
     return x, J
 end
 
 # The reference coordinate `ξ` of the point `x` of axis `μ`, by bisection of the increasing warp
 # on `[a, b]`; the bisection stops where the midpoint equals an end or the bracket is at most
 # `4 eps(T) max(|a|, |b|)`.
-function _zoom_inverse(model::ZoomModel{d, T}, μ::Int, c::T, β::T, x::T) where {d, T}
+function _zoom_inverse(
+        model::Union{ZoomModel{d, T}, _ZoomGeometry{d, T}}, μ::Int, c::T, β::T,
+        x::T) where {d, T}
     a = model.lower[μ]
     b = model.upper[μ]
     a ≤ x ≤ b ||
@@ -650,27 +658,46 @@ outside the side, and for a warp entry `q[2μ - 1]` or `q[2μ]` that is not fini
 function zoom_inverse(problem::SeparableLagrangianPDEProblem{d, T},
         ansatz::ZoomComposedAnsatz, q::AbstractVector{<:AbstractFloat}, μ::Integer,
         x::Real) where {d, T}
-    model = vftt_model(problem, ansatz)
-    return _zoom_inverse(model, Int(μ), T(q[2μ - 1]), T(q[2μ]), T(x))
+    geom = _zoom_geometry(problem, ansatz)
+    return _zoom_inverse(geom, Int(μ), T(q[2μ - 1]), T(q[2μ]), T(x))
 end
 
-# The field `U(ξ) = Σ C Π_μ √(2/L_μ) sin(m_μ π (ξ_μ - a_μ) / L_μ)` of the state `p` at the
-# reference point `ξ`.
-function _zoom_value(model::ZoomModel{d, T}, p, ξ::NTuple{d}) where {d, T}
-    φ = ntuple(
-        μ -> [sqrt(2 / model.lengths[μ]) *
-              sinpi(m * (ξ[μ] - model.lower[μ]) / model.lengths[μ]) for m in 1:(model.M)],
-        Val(d))
-    C = _zoom_coefficients(model, p)
-    u = zero(promote_type(T, eltype(p), map(eltype, φ)...))
-    for K in CartesianIndices(C)
-        term = zero(u) + C[K]
-        for μ in 1:d
-            term *= φ[μ][K[μ]]
-        end
-        u += term
+# The field `U(ξ) = Σ C Π_μ √(2/L_μ) sin(m_μ π (ξ_μ - a_μ) / L_μ)` of the state `q` at the
+# reference point `ξ`, evaluated in the element type `T` without heap allocations.
+function _zoom_value(
+        model::Union{ZoomModel{1, T}, _ZoomGeometry{1, T}}, q, ξ::NTuple{1, T}) where {T}
+    M = model.M
+    a1 = model.lower[1]
+    L1 = model.lengths[1]
+    s1 = sqrt(2 / L1)
+    u1 = (ξ[1] - a1) / L1
+    acc = zero(T)
+    @inbounds for m in 1:M
+        acc += T(q[2 + m]) * (s1 * sinpi(m * u1))
     end
-    return u
+    return acc
+end
+
+function _zoom_value(
+        model::Union{ZoomModel{2, T}, _ZoomGeometry{2, T}}, q, ξ::NTuple{2, T}) where {T}
+    M = model.M
+    a1, a2 = model.lower
+    L1, L2 = model.lengths
+    s1 = sqrt(2 / L1)
+    s2 = sqrt(2 / L2)
+    u1 = (ξ[1] - a1) / L1
+    u2 = (ξ[2] - a2) / L2
+    acc = zero(T)
+    @inbounds for m2 in 1:M
+        φ2 = s2 * sinpi(m2 * u2)
+        base = 4 + (m2 - 1) * M
+        inner = zero(T)
+        for m1 in 1:M
+            inner += T(q[base + m1]) * (s1 * sinpi(m1 * u1))
+        end
+        acc += inner * φ2
+    end
+    return acc
 end
 
 """
@@ -685,58 +712,126 @@ field no differentiable function of `q`: `q` takes float entries only, converted
 function zoom_field(problem::SeparableLagrangianPDEProblem{d, T},
         ansatz::ZoomComposedAnsatz, q::AbstractVector{<:AbstractFloat},
         x::NTuple{d, Real}) where {d, T}
-    model = vftt_model(problem, ansatz)
-    p = Vector{T}(q)
-    ξ = ntuple(μ -> _zoom_inverse(model, μ, p[2μ - 1], p[2μ], T(x[μ])), Val(d))
-    return _zoom_value(model, p, ξ)
+    geom = _zoom_geometry(problem, ansatz)
+    Base.require_one_based_indexing(q)
+    expected = 2d + geom.M^d
+    length(q) == expected || throw(DimensionMismatch(
+        "zoom_field: q has length $(length(q)), expected $expected"))
+    ξ = ntuple(μ -> _zoom_inverse(geom, μ, T(q[2μ - 1]), T(q[2μ]), T(x[μ])), Val(d))
+    return _zoom_value(geom, q, ξ)
 end
 
-# The field at the fixed physical point `x` for the state `p`, whose reference point `ξ₀` is that
-# of `x` for the primal state: two Newton corrections `ξ ← ξ - (x(ξ) - x) / J(ξ)` from `ξ₀` carry
-# the implicit derivatives of the inverse warp to second order in the partials of `p`.
-function _zoom_value_at(model::ZoomModel{d}, p, ξ₀::NTuple{d}, x::NTuple{d}) where {d}
-    ξ = ntuple(Val(d)) do μ
-        c, β = p[2μ - 1], p[2μ]
-        x₁, J₁, _, _ = _zoom_warp(model, μ, ξ₀[μ], c, β, false, false)
-        ξ₁ = ξ₀[μ] - (x₁ - x[μ]) / J₁
-        x₂, J₂, _, _ = _zoom_warp(model, μ, ξ₁, c, β, false, false)
-        ξ₁ - (x₂ - x[μ]) / J₂
-    end
-    return _zoom_value(model, p, ξ)
+# Tags for the nested 1-variable second derivative `d²/ds² u(x_i; q + s q̇)|_{s=0}` in `_zoom_perp`.
+struct _ZoomCurvTag1 end
+struct _ZoomCurvTag2 end
+≺(::Type{Tag{_ZoomCurvTag1, T}}, ::Type{Tag{_ZoomCurvTag2, T}}) where {T} = true
+≺(::Type{Tag{_ZoomCurvTag2, T}}, ::Type{Tag{_ZoomCurvTag1, T}}) where {T} = false
+
+# Reusable workspace for `_zoom_perp`, eliminating per-step grid, tangent, and nested-Dual
+# allocations across `vftt_run`.
+struct _ZoomPerpWorkspace{d, T, D2}
+    U::Array{T, d}
+    Uξ::NTuple{d, Array{T, d}}
+    Uξξ::NTuple{d, Array{T, d}}
+    tmp::Matrix{T}
+    axis::NTuple{d, Vector{NTuple{5, T}}}
+    a_pde::Vector{T}
+    a_curv::Vector{T}
+    weights::Vector{T}
+    J_u::Matrix{T}
+    Φ_dd::NTuple{d, Matrix{D2}}
+    C_dd::Array{D2, d}
+    U_dd::Array{D2, d}
+    tmp_dd::Matrix{D2}
+end
+
+function _ZoomPerpWorkspace(model::ZoomModel{d, T}) where {d, T}
+    nq = model.nq
+    M = model.M
+    n = 2d + M^d
+    dims = ntuple(_ -> nq, Val(d))
+    N = nq^d
+    D1 = Dual{Tag{_ZoomCurvTag1, T}, T, 1}
+    D2 = Dual{Tag{_ZoomCurvTag2, T}, D1, 1}
+    return _ZoomPerpWorkspace{d, T, D2}(
+        Array{T, d}(undef, dims),
+        ntuple(_ -> Array{T, d}(undef, dims), Val(d)),
+        ntuple(_ -> Array{T, d}(undef, dims), Val(d)),
+        Matrix{T}(undef, d == 2 ? nq : 0, d == 2 ? M : 0),
+        ntuple(_ -> Vector{NTuple{5, T}}(undef, nq), Val(d)),
+        Vector{T}(undef, N),
+        Vector{T}(undef, N),
+        Vector{T}(undef, N),
+        Matrix{T}(undef, N, n),
+        ntuple(_ -> Matrix{D2}(undef, nq, M), Val(d)),
+        Array{D2, d}(undef, ntuple(_ -> M, Val(d))),
+        Array{D2, d}(undef, dims),
+        Matrix{D2}(undef, d == 2 ? nq : 0, d == 2 ? M : 0))
 end
 
 # The normal-manifold residual of the state `(q, q̇)` at the physical nodes `x_i = x(ξ_i)`, with
 # the weights `w Π_μ J_μ`: `a_pde = c² Δu - (m² + trap) u - β u³`, the Laplacian pulled back as
 # `∂²u/∂x_μ² = (∂²U/∂ξ_μ² - (J_ξ / J) ∂U/∂ξ_μ) / J²`; `a_curv = d²/ds² u(x_i; q + s q̇)` at
-# `s = 0`, through the implicit derivatives of the inverse warp; and the tangent map
-# `J_u = ∂u(x_i)/∂q`, whose warp columns are `-(∂U/∂ξ_μ / J_μ) ∂x_μ/∂q_j`. `NaN` for a state that
-# is not finite, or whose terms are not, which a step that does not succeed can leave.
+# `s = 0`, through the separable 1D implicit derivatives of the inverse warp in nested Dual
+# arithmetic; and the tangent map `J_u = ∂u(x_i)/∂q`, whose warp columns are
+# `-(∂U/∂ξ_μ / J_μ) ∂x_μ/∂q_j`. `NaN` for a state that is not finite, or whose terms are not,
+# which a step that does not succeed can leave.
 function _zoom_perp(model::ZoomModel{d, T}, q::AbstractVector{T},
-        q̇::AbstractVector{T}) where {d, T}
-    n = length(q)
+        q̇::AbstractVector{T}, ws::_ZoomPerpWorkspace{d, T, D2}) where {d, T, D2}
+    Base.require_one_based_indexing(q, q̇)
+    nq = model.nq
+    M = model.M
+    expected = 2d + M^d
+    length(q) == expected || throw(DimensionMismatch(
+        "_zoom_perp: q has length $(length(q)), expected $expected"))
+    length(q̇) == expected || throw(DimensionMismatch(
+        "_zoom_perp: q̇ has length $(length(q̇)), expected $expected"))
+    dims = ntuple(_ -> nq, Val(d))
+    mode_dims = ntuple(_ -> M, Val(d))
+    N = nq^d
+    (size(ws.U) == dims &&
+     all(a -> size(a) == dims, ws.Uξ) &&
+     all(a -> size(a) == dims, ws.Uξξ) &&
+     (d == 1 || size(ws.tmp) == (nq, M)) &&
+     all(a -> length(a) == nq, ws.axis) &&
+     length(ws.a_pde) == N &&
+     length(ws.a_curv) == N &&
+     length(ws.weights) == N &&
+     size(ws.J_u) == (N, expected) &&
+     all(a -> size(a) == (nq, M), ws.Φ_dd) &&
+     size(ws.C_dd) == mode_dims &&
+     size(ws.U_dd) == dims &&
+     (d == 1 || size(ws.tmp_dd) == (nq, M))) || throw(DimensionMismatch(
+        "_zoom_perp: workspace sizes do not match $dims / ($nq, $M)"))
     C = _zoom_coefficients(model, q)
-    U, Uξ = _zoom_grid(model, C)
-    Uξξ = ntuple(
-        ν -> _tensor_apply(ntuple(μ -> μ == ν ? model.ddΦ[μ] : model.Φ[μ], Val(d)),
-            C), Val(d))
+    Cq̇ = _zoom_coefficients(model, q̇)
+    U, Uξ, Uξξ, tmp = ws.U, ws.Uξ, ws.Uξξ, ws.tmp
+    _tensor_apply!(U, tmp, model.Φ, C)
+    for ν in 1:d
+        Aν = ntuple(μ -> μ == ν ? model.dΦ[μ] : model.Φ[μ], Val(d))
+        _tensor_apply!(Uξ[ν], tmp, Aν, C)
+        Aν_dd = ntuple(μ -> μ == ν ? model.ddΦ[μ] : model.Φ[μ], Val(d))
+        _tensor_apply!(Uξξ[ν], tmp, Aν_dd, C)
+    end
     # per axis and node: x, J, J_ξ, and ∂x/∂c and ∂x/∂β as the velocities of unit warp rates
-    axis = ntuple(Val(d)) do μ
+    axis = ws.axis
+    for μ in 1:d
         c, β = q[2μ - 1], q[2μ]
-        map(model.ξ[μ]) do ξ
+        ξs = model.ξ[μ]
+        ax = axis[μ]
+        @inbounds for i in 1:(model.nq)
+            ξ = ξs[i]
             x, J, J_ξ, x_c = _zoom_warp(model, μ, ξ, c, β, one(T), zero(T))
             x_β = last(_zoom_warp(model, μ, ξ, c, β, zero(T), one(T)))
-            (x, J, J_ξ, x_c, x_β)
+            ax[i] = (x, J, J_ξ, x_c, x_β)
         end
     end
     centre = map((a, b) -> (a + b) / 2, model.lower, model.upper)
     w = prod(model.lengths) / model.nq^d
     grid = CartesianIndices(U)
-    N = length(grid)
-    a_pde = Vector{T}(undef, N)
-    weights = Vector{T}(undef, N)
-    J_u = zeros(T, N, n)
+    a_pde, a_curv, weights, J_u = ws.a_pde, ws.a_curv, ws.weights, ws.J_u
     modes = CartesianIndices(C)
-    for (k, I) in enumerate(grid)
+    @inbounds for (k, I) in enumerate(grid)
         laplacian = zero(T)
         measure = one(T)
         trap = model.m^2
@@ -760,23 +855,56 @@ function _zoom_perp(model::ZoomModel{d, T}, q::AbstractVector{T},
             J_u[k, 2d + j] = φ
         end
     end
-    points = map(I -> ntuple(μ -> axis[μ][I[μ]][1], Val(d)), vec(grid))
-    references = map(I -> ntuple(μ -> model.ξ[μ][I[μ]], Val(d)), vec(grid))
-    # the field at the nodes along `q + s q̇`, and its second derivative in `s` at `s = 0` as the
-    # Jacobian of its Jacobian, one partial at each level
-    field(s) = (p = q .+ s[1] .* q̇;
-        map((ξ₀, x) -> _zoom_value_at(model, p, ξ₀, x), references, points))
-    rate(s) = vec(jacobian(field, s, JacobianConfig(field, s, Chunk{1}())))
-    s₀ = [zero(T)]
-    a_curv = vec(jacobian(rate, s₀, JacobianConfig(rate, s₀, Chunk{1}())))
+    # separable 1D inverse-warp two-step Newton correction in nested Dual arithmetic along
+    # `q + s q̇` at `s = 0`: `dual_partials(dual_partials(U_dd[k], 1), 1) == d²/ds² u(x_k; q + s q̇)|_{s=0}`
+    T1 = Tag{_ZoomCurvTag1, T}
+    T2 = Tag{_ZoomCurvTag2, T}
+    s_dd = Dual{T2}(Dual{T1}(zero(T), one(T)), Dual{T1}(one(T), zero(T)))
+    for μ in 1:d
+        c_dd = q[2μ - 1] + s_dd * q̇[2μ - 1]
+        β_dd = q[2μ] + s_dd * q̇[2μ]
+        a_μ = model.lower[μ]
+        L_μ = model.lengths[μ]
+        scale_μ = sqrt(2 / L_μ)
+        ξs = model.ξ[μ]
+        ax = axis[μ]
+        Φμ = ws.Φ_dd[μ]
+        @inbounds for i in 1:(model.nq)
+            ξ₀ = ξs[i]
+            x_i = ax[i][1]
+            x₁, J₁, _, _ = _zoom_warp(model, μ, ξ₀, c_dd, β_dd, false, false)
+            ξ₁ = ξ₀ - (x₁ - x_i) / J₁
+            x₂, J₂, _, _ = _zoom_warp(model, μ, ξ₁, c_dd, β_dd, false, false)
+            ξ₂ = ξ₁ - (x₂ - x_i) / J₂
+            u_ξ = (ξ₂ - a_μ) / L_μ
+            for m in 1:M
+                Φμ[i, m] = scale_μ * sinpi(m * u_ξ)
+            end
+        end
+    end
+    C_dd = ws.C_dd
+    @inbounds for I in eachindex(C_dd)
+        C_dd[I] = C[I] + s_dd * Cq̇[I]
+    end
+    _tensor_apply!(ws.U_dd, ws.tmp_dd, ws.Φ_dd, C_dd)
+    @inbounds for k in eachindex(a_curv)
+        a_curv[k] = dual_partials(dual_partials(ws.U_dd[k], 1), 1)
+    end
     (all(isfinite, a_pde) && all(isfinite, a_curv) && all(isfinite, J_u) &&
      all(w -> isfinite(w) && w > zero(T), weights)) || return T(NaN)
     return normal_manifold_residual(a_pde, a_curv, J_u, weights).residual
 end
 
+function _zoom_perp(model::ZoomModel{d, T}, q::AbstractVector{T},
+        q̇::AbstractVector{T}) where {d, T}
+    return _zoom_perp(model, q, q̇, _ZoomPerpWorkspace(model))
+end
+
 _perp_trace(::ZoomModel{d, T}, N::Int) where {d, T} = Vector{T}(undef, N + 1)
-function _perp_record!(R_perp::Vector, k::Int, model::ZoomModel, q, q̇)
-    R_perp[k] = _zoom_perp(model, q, q̇)
+_perp_workspace(model::ZoomModel) = _ZoomPerpWorkspace(model)
+function _perp_record!(R_perp::Vector, k::Int, model::ZoomModel, q, q̇,
+        ws::_ZoomPerpWorkspace)
+    R_perp[k] = _zoom_perp(model, q, q̇, ws)
     return nothing
 end
 
