@@ -54,6 +54,11 @@ function solution_fields(problem::M.LagrangianPDEProblem, result)
     return (t = t, x = x, u = u, heading = "")
 end
 
+function solution_fields(problem::M.MultisymplecticPDEProblem, result)
+    t, x, u = M.solution_data(problem, result)
+    return (t = t, x = x, u = u, heading = "")
+end
+
 function solution_fields(data::AbstractDict)
     t = collect(data["t"])
     x = collect(data["x"])
@@ -82,6 +87,12 @@ end
 
 function Diagnostics.plot_solution(problem::M.LagrangianPDEProblem, result; path = nothing,
         title = nothing, figsize = nothing)
+    return draw_solution(solution_fields(problem, result); path = path, title = title,
+        figsize = figsize)
+end
+
+function Diagnostics.plot_solution(problem::M.MultisymplecticPDEProblem, result;
+        path = nothing, title = nothing, figsize = nothing)
     return draw_solution(solution_fields(problem, result); path = path, title = title,
         figsize = figsize)
 end
@@ -166,7 +177,17 @@ end
 
 function Diagnostics.animate_solution(problem::M.LagrangianPDEProblem, result; path,
         framerate = 15, title = nothing, figsize = nothing)
-    fields = solution_fields(problem, result)
+    return draw_animation(solution_fields(problem, result); path = path,
+        framerate = framerate, title = title, figsize = figsize)
+end
+
+function Diagnostics.animate_solution(problem::M.MultisymplecticPDEProblem, result; path,
+        framerate = 15, title = nothing, figsize = nothing)
+    return draw_animation(solution_fields(problem, result); path = path,
+        framerate = framerate, title = title, figsize = figsize)
+end
+
+function draw_animation(fields; path, framerate = 15, title = nothing, figsize = nothing)
     heading = title === nothing ? "" : title
     figure = with_theme(PLOT_THEME) do
         u = fields.u[1]

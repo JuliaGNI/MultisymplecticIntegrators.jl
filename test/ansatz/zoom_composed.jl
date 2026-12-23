@@ -13,6 +13,14 @@ using Test
 include("../helpers/allocations.jl")
 include("../helpers/testsetup.jl")
 
+struct ZeroBasedZoomVec{T} <: AbstractVector{T}
+    data::Vector{T}
+end
+Base.axes(v::ZeroBasedZoomVec) = (0:(length(v.data) - 1),)
+Base.size(v::ZeroBasedZoomVec) = (length(v.data),)
+Base.getindex(v::ZeroBasedZoomVec, i::Int) = v.data[i + 1]
+Base.setindex!(v::ZeroBasedZoomVec, x, i::Int) = (v.data[i + 1] = x)
+
 # The warp of one axis, written from its definition: `x(ξ) = a + L (g(ξ) - g(a)) / (g(b) - g(a))`,
 # `g(ξ) = ξ - γ σ tanh((ξ - c) / σ)`, `γ = zoom_max / (1 + exp(-β))`.
 function test_warp(ξ, (a, b), c, β, σ, zoom_max)
@@ -1114,10 +1122,91 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
                 @test_throws r"^ArgumentError: _zoom_energies: scratch element type Float32 would narrow Float64" MultisymplecticIntegrators._zoom_energies(
                     model, q, q̇, narrow)
             end
+            x_pt = d == 1 ? (T(2.5),) : (T(2.5), T(3.1))
+            @test_throws r"^DimensionMismatch: zoom_field: q has length " zoom_field(
+                problem, ansatz, q[1:(end - 1)], x_pt)
+            ws = MultisymplecticIntegrators._ZoomPerpWorkspace(model)
+            @test MultisymplecticIntegrators._zoom_perp(model, q, q̇, ws) ===
+                  MultisymplecticIntegrators._zoom_perp(model, q, q̇)
+            offset_err = r"^ArgumentError: offset arrays are not supported"
+            @test_throws offset_err MultisymplecticIntegrators._zoom_perp(
+                model, ZeroBasedZoomVec(copy(q)), q̇, ws)
+            @test_throws offset_err MultisymplecticIntegrators._zoom_perp(
+                model, q, ZeroBasedZoomVec(copy(q̇)), ws)
+            @test_throws r"^DimensionMismatch: _zoom_perp: q has length " MultisymplecticIntegrators._zoom_perp(
+                model, q[1:(end - 1)], q̇, ws)
+            @test_throws r"^DimensionMismatch: _zoom_perp: q̇ has length " MultisymplecticIntegrators._zoom_perp(
+                model, q, q̇[1:(end - 1)], ws)
+            D2 = eltype(ws.C_dd)
+            N = model.nq^d
+            bad_mode_dims = ntuple(_ -> model.M - 1, Val(d))
+            bad_workspaces = [
+                MultisymplecticIntegrators._ZoomPerpWorkspace{d, T, D2}(
+                    Array{T, d}(undef, bad_dims), ws.Uξ, ws.Uξξ, ws.tmp, ws.axis,
+                    ws.a_pde, ws.a_curv, ws.weights, ws.J_u, ws.Φ_dd, ws.C_dd, ws.U_dd,
+                    ws.tmp_dd),
+                MultisymplecticIntegrators._ZoomPerpWorkspace{d, T, D2}(
+                    ws.U, ntuple(_ -> Array{T, d}(undef, bad_dims), Val(d)), ws.Uξξ,
+                    ws.tmp, ws.axis, ws.a_pde, ws.a_curv, ws.weights, ws.J_u, ws.Φ_dd,
+                    ws.C_dd, ws.U_dd, ws.tmp_dd),
+                MultisymplecticIntegrators._ZoomPerpWorkspace{d, T, D2}(
+                    ws.U, ws.Uξ, ntuple(_ -> Array{T, d}(undef, bad_dims), Val(d)),
+                    ws.tmp, ws.axis, ws.a_pde, ws.a_curv, ws.weights, ws.J_u, ws.Φ_dd,
+                    ws.C_dd, ws.U_dd, ws.tmp_dd),
+                MultisymplecticIntegrators._ZoomPerpWorkspace{d, T, D2}(
+                    ws.U, ws.Uξ, ws.Uξξ, ws.tmp,
+                    ntuple(_ -> Vector{NTuple{5, T}}(undef, model.nq - 1), Val(d)),
+                    ws.a_pde, ws.a_curv, ws.weights, ws.J_u, ws.Φ_dd, ws.C_dd, ws.U_dd,
+                    ws.tmp_dd),
+                MultisymplecticIntegrators._ZoomPerpWorkspace{d, T, D2}(
+                    ws.U, ws.Uξ, ws.Uξξ, ws.tmp, ws.axis, Vector{T}(undef, N - 1),
+                    ws.a_curv, ws.weights, ws.J_u, ws.Φ_dd, ws.C_dd, ws.U_dd, ws.tmp_dd),
+                MultisymplecticIntegrators._ZoomPerpWorkspace{d, T, D2}(
+                    ws.U, ws.Uξ, ws.Uξξ, ws.tmp, ws.axis, ws.a_pde,
+                    Vector{T}(undef, N - 1), ws.weights, ws.J_u, ws.Φ_dd, ws.C_dd,
+                    ws.U_dd, ws.tmp_dd),
+                MultisymplecticIntegrators._ZoomPerpWorkspace{d, T, D2}(
+                    ws.U, ws.Uξ, ws.Uξξ, ws.tmp, ws.axis, ws.a_pde, ws.a_curv,
+                    Vector{T}(undef, N - 1), ws.J_u, ws.Φ_dd, ws.C_dd, ws.U_dd, ws.tmp_dd),
+                MultisymplecticIntegrators._ZoomPerpWorkspace{d, T, D2}(
+                    ws.U, ws.Uξ, ws.Uξξ, ws.tmp, ws.axis, ws.a_pde, ws.a_curv,
+                    ws.weights, Matrix{T}(undef, N, length(q) - 1), ws.Φ_dd, ws.C_dd,
+                    ws.U_dd, ws.tmp_dd),
+                MultisymplecticIntegrators._ZoomPerpWorkspace{d, T, D2}(
+                    ws.U, ws.Uξ, ws.Uξξ, ws.tmp, ws.axis, ws.a_pde, ws.a_curv,
+                    ws.weights, ws.J_u,
+                    ntuple(_ -> Matrix{D2}(undef, model.nq - 1, model.M), Val(d)),
+                    ws.C_dd, ws.U_dd, ws.tmp_dd),
+                MultisymplecticIntegrators._ZoomPerpWorkspace{d, T, D2}(
+                    ws.U, ws.Uξ, ws.Uξξ, ws.tmp, ws.axis, ws.a_pde, ws.a_curv,
+                    ws.weights, ws.J_u, ws.Φ_dd, Array{D2, d}(undef, bad_mode_dims),
+                    ws.U_dd, ws.tmp_dd),
+                MultisymplecticIntegrators._ZoomPerpWorkspace{d, T, D2}(
+                    ws.U, ws.Uξ, ws.Uξξ, ws.tmp, ws.axis, ws.a_pde, ws.a_curv,
+                    ws.weights, ws.J_u, ws.Φ_dd, ws.C_dd, Array{D2, d}(undef, bad_dims),
+                    ws.tmp_dd)
+            ]
+            if d == 2
+                push!(bad_workspaces,
+                    MultisymplecticIntegrators._ZoomPerpWorkspace{d, T, D2}(
+                        ws.U, ws.Uξ, ws.Uξξ, Matrix{T}(undef, 1, 1), ws.axis, ws.a_pde,
+                        ws.a_curv, ws.weights, ws.J_u, ws.Φ_dd, ws.C_dd, ws.U_dd,
+                        ws.tmp_dd),
+                    MultisymplecticIntegrators._ZoomPerpWorkspace{d, T, D2}(
+                        ws.U, ws.Uξ, ws.Uξξ, ws.tmp, ws.axis, ws.a_pde, ws.a_curv,
+                        ws.weights, ws.J_u, ws.Φ_dd, ws.C_dd, ws.U_dd,
+                        Matrix{D2}(undef, 1, 1)))
+            end
+            for bad_ws in bad_workspaces
+                @test_throws r"^DimensionMismatch: _zoom_perp: workspace sizes do not match " MultisymplecticIntegrators._zoom_perp(
+                    model, q, q̇, bad_ws)
+            end
         end
 
         # skipped where a run forces `--check-bounds=yes`
         if Base.JLOptions().check_bounds != 1
+            @test min_allocated(collect, Float64[1.0, 2.0, 3.0, 4.0]) > 0
+
             @testset "warm size-scaling allocations, d = $d, T = $T" for d in (1, 2),
                 T in (Float64, Float32)
 
@@ -1138,6 +1227,43 @@ runs_2d = Dict(T => integrate(problem_2d(T), ansatz_2d(T)) for T in (Float64, Fl
                 end
                 @test abs(b_large - b_small) <= 64
                 @test b_large <= 64
+
+                # Point queries build no quadrature tables and allocate zero bytes.
+                ansatz = ZoomComposedAnsatz(q, q̇; nq = 16, width = T(0.9),
+                    inertia = T(2e-3))
+                x_pt = d == 1 ? (T(2.5),) : (T(2.5), T(3.1))
+                @test typeof(zoom_field(problem, ansatz, q, x_pt)) === T
+                @test min_allocated(zoom_field, problem, ansatz, q, x_pt) <= 64
+                @test min_allocated(zoom_inverse, problem, ansatz, q, 1, x_pt[1]) <= 64
+                @test min_allocated(zoom_map, problem, ansatz, q, 1, x_pt[1]) <= 64
+                if T === Float32
+                    q64 = Float64.(q)
+                    @test typeof(zoom_field(problem, ansatz, q64, x_pt)) === Float32
+                    @test min_allocated(zoom_field, problem, ansatz, q64, x_pt) <= 64
+                end
+
+                # _zoom_perp reuses its workspace buffers, saving grid/tangent/Dual allocations.
+                model_perp = MultisymplecticIntegrators.vftt_model(problem, ansatz)
+                ws_perp = MultisymplecticIntegrators._ZoomPerpWorkspace(model_perp)
+                b_perp_ws = min_allocated(
+                    MultisymplecticIntegrators._zoom_perp, model_perp, q, q̇, ws_perp)
+                b_perp_fresh = min_allocated(
+                    MultisymplecticIntegrators._zoom_perp, model_perp, q, q̇)
+                @test b_perp_ws < b_perp_fresh
+
+                # vftt_step! reuses buffered bottom/top action gradients and RunningError scratch.
+                s_small, s_large = map((12, 24)) do nq
+                    ans = ZoomComposedAnsatz(q, q̇; nq = nq, width = T(0.9),
+                        inertia = T(2e-3))
+                    mod = MultisymplecticIntegrators.vftt_model(problem, ans)
+                    h = timestep(problem)
+                    stp = MultisymplecticIntegrators.vftt_stepper(mod, h, length(q))
+                    p0 = MultisymplecticIntegrators._vftt_mass_matrix(mod, q) * q̇
+                    g0 = q .+ h .* q̇
+                    min_allocated(MultisymplecticIntegrators.vftt_step!, stp, q, p0, g0)
+                end
+                @test abs(s_large - s_small) <= 64
+                @test s_large < (T === Float64 ? 4_096 : 2_048)
             end
         end
     end

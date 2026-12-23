@@ -4,6 +4,7 @@ using Test
 
 # Each name in an ignore tuple carries its owner in a comment.
 const NON_PUBLIC_IMPORTS = (
+    :mightalias,                # Base
     :diffrule,                  # DiffRules
     :diffrules,                 # DiffRules
     :Chunk,                     # ForwardDiff
@@ -13,7 +14,6 @@ const NON_PUBLIC_IMPORTS = (
     :JacobianConfig,            # ForwardDiff
     :Partials,                  # ForwardDiff
     :Tag,                       # ForwardDiff
-    :gradient,                  # ForwardDiff
     :gradient!,                 # ForwardDiff
     :hessian!,                  # ForwardDiff
     :jacobian,                  # ForwardDiff

@@ -127,8 +127,9 @@ momentum_coeffs, phi_coeffs, dof_base, dof_fibre, dof_total)`:
 - `electric_energy`: electrostatic field energy `½ ∫ (∂ₓϕ)² dx` at each step.
 - `free_energy`: discrete Fowler–Kruskal–Oberman free energy at each step.
 - `gauss_residual`: maximum over the spatial modes of the discrete Poisson residual
-  `|λ_m ϕ̂_m + ⟨1, p̂_m⟩|` at each step; on the constant mode, where `ϕ̂_m = 0`, it is the net
-  charge `|⟨1, p̂_m⟩|`.
+  `|λ_m ϕ̂_m + ⟨1, p̂_m⟩|` at each step. On the non-constant modes the `ϕ̂_m` of each step is the
+  solution of this linear system, so there the residual measures the field solve and not the
+  evolution; on the constant mode, where `ϕ̂_m = 0`, it is the net charge `|⟨1, p̂_m⟩|`.
 - `pi_coeffs`, `momentum_coeffs`: final modal fibre coefficients `(Π̂, p̂)` of size
   `(dof_base, dof_fibre)`.
 - `phi_coeffs`: final periodic B-spline coefficients of the base potential `ϕ` of length

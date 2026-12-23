@@ -1,3 +1,4 @@
+using ForwardDiff
 using GeometricBase: GeometricBase, ntime
 using LinearAlgebra: Diagonal, I, det, eigvals, norm, opnorm, qr, svd, svdvals
 using MultisymplecticIntegrators
@@ -42,6 +43,30 @@ end
 
 function MultisymplecticIntegrators.derivatives(density::QuadraticDensity, u, v, w, params)
     (u = zero(u), v = density.k * v, w = zero(w))
+end
+
+# The density `½kuv²`, whose derivative in `v` is ForwardDiff's: an evaluation inside another
+# ForwardDiff pass multiplies the inner dual `v` by the outer dual `u`.
+struct AutodiffDensity{T}
+    k::T
+end
+
+(density::AutodiffDensity)(u, v, w, params) = density.k * u * v^2 / 2
+
+function MultisymplecticIntegrators.derivatives(density::AutodiffDensity, u, v, w, params)
+    (u = density.k * v^2 / 2,
+        v = ForwardDiff.derivative(s -> density(u, s, w, params), v), w = zero(w))
+end
+
+# A density whose custom `energy_density` method returns a plain scalar independent of the fields,
+# so `ForwardDiff.partials` returns an empty `Partials{0}` tuple.
+struct ConstantEnergyDensity{T}
+    c::T
+end
+
+function MultisymplecticIntegrators.energy_density(
+        density::ConstantEnergyDensity, u, v, w, params)
+    return density.c
 end
 
 # Zero-based AbstractVector fixture to verify `solution_data` rejects non-1-based states.
@@ -413,6 +438,283 @@ GeometricBase.ntime(s::FakeDiagSolution) = s.nt
         @test length(err) == 2
         @test err[1] == 0.0f0
         @test err[2] > 16 * eps(Float32)
+    end
+
+    @testset "the round-off scale of the first energy" for T in (Float64, Float32)
+        # `S = Σ_r |w_r| Σ_{f, d} |∂E/∂f_d|(r) max |f|`, against the derivatives of each energy
+        # density taken by hand. The profiles differ in size from field to field and from component
+        # to component, so a largest value taken from another field, or from one component alone,
+        # is another number.
+        unit = (zero(T), one(T))
+        a = TensorBSplineAnsatz(degree = 2, ncells = (1, 20), xspan = unit, n = 3)
+        x, ω = collect(space_quadrature_nodes(a)), space_quadrature_weights(a)
+        largest(f) = maximum(abs, f)
+        profile(s, k) = s .* cospi.(k .* x)
+        function scale(density, params, trace, D, nodes = x)
+            return MultisymplecticIntegrators.energy_roundoff_scale(
+                density, params, ω, trace, Val(D), nodes)
+        end
+        u, v, w = profile(T(3), 1), profile(T(1) / 2, 2), profile(T(7), 3)
+
+        # `E = ½v² + ½c²w²`
+        wave = Wave.problem(T = T)
+        c² = wave.params.c^2
+        S = scale(wave.density, wave.params, (; u, v, w), 1)
+        @test S isa T
+        @test S ≈ sum(ω .* (abs.(v) .* largest(v) .+ c² .* abs.(w) .* largest(w)))
+        # weights of either sign count by their size
+        @test MultisymplecticIntegrators.energy_roundoff_scale(
+            wave.density, wave.params, -ω, (; u, v, w), Val(1)) ≈ S
+
+        # `E = ½v² + ½w² + ½V(x)u²`, whose potential is read at the node and not at the stored `x`
+        layer = LinearLayer.problem(T = T)
+        p = layer.params
+        V = p.ω^2 .+ p.a^2 .* (p.z2 .+ p.a .* x)
+        S = scale(layer.density, p, (; u, v, w), 1)
+        @test S ≈ sum(ω .* (abs.(V .* u) .* largest(u) .+ abs.(v) .* largest(v) .+
+                   abs.(w) .* largest(w)))
+        @test !isapprox(scale(layer.density, p, (; u, v, w), 1, nothing), S; rtol = 1e-2)
+
+        # `E = -c ψ w₁` of the coupled density: `ψ` counts with the largest value of `(u, ψ)`
+        ψ, w₂ = profile(T(1) / 8, 4), profile(T(1) / 4, 5)
+        transport = LinearTransport.problem(T = T)
+        c = transport.params.c
+        S = scale(transport.density, transport.params,
+            (u = vcat(u, ψ), v = vcat(v, v), w = vcat(w, w₂)), 2)
+        @test S isa T
+        @test S ≈ c * sum(ω .* (abs.(w) .* largest(u) .+ abs.(ψ) .* largest(w)))
+
+        # a `LagrangianDensity` of two components is read per component, at the largest value of both
+        vector = VectorWave.problem(T = T)
+        c² = vector.params.c^2
+        S = scale(vector.density, vector.params,
+            (u = vcat(u, ψ), v = vcat(v, 4 .* v), w = vcat(w, w₂)), 2)
+        @test S ≈ sum(ω .* (5 .* abs.(v) .* largest(4 .* v) .+
+                   c² .* (abs.(w) .+ abs.(w₂)) .* largest(w)))
+    end
+
+    @testset "the decided inputs of the energy deviation" for T in (Float64, Float32)
+        unit = (zero(T), one(T))
+        a = TensorBSplineAnsatz(degree = 2, ncells = (2, 20), xspan = unit, n = 3)
+        x, ω = collect(space_quadrature_nodes(a)), space_quadrature_weights(a)
+        wave, _, run = five_step_wave(T)
+        transport = LinearTransport.problem(T = T, xspan = unit)
+        c = transport.params.c
+        # a pulse of amplitude 1 and an adjoint field of amplitude `A` in phase with its slope
+        σ = T(1) / 10
+        slope(s) = -(x .- s) ./ σ^2 .* exp.(-(x .- s) .^ 2 ./ (2 * σ^2))
+        function transport_trace(s, A)
+            w₁ = slope(s)
+            ψ = A .* sinpi.(2 .* (x .- s))
+            w₂ = 2 * T(π) * A .* cospi.(2 .* (x .- s))
+            return (u = vcat(exp.(-(x .- s) .^ 2 ./ (2 * σ^2)), ψ),
+                v = vcat(-c .* w₁, -c .* w₂),
+                w = vcat(w₁, w₂))
+        end
+        wave_energy(t) = sum(ω .* (t.v .^ 2 .+ wave.params.c^2 .* t.w .^ 2)) / 2
+        nq = length(x)
+        transport_energy(t) = -c * sum(ω .* t.u[(nq + 1):end] .* t.w[1:nq])
+        transported = [
+            transport_trace(T(1) / 2, T(3) / 10), transport_trace(T(2) / 5, T(1) / 5)]
+        cases = (
+            (wave, run.traces, wave_energy), (transport, transported, transport_energy))
+        for (problem, traces, energy) in cases
+            deviation(ts) = energy_error(problem, a, ts)
+            # an ordinary run has the relative deviation
+            E₁, E₂ = energy(traces[1]), energy(traces[2])
+            tol = 64 * eps(T)
+            @test deviation(traces) isa Vector{T}
+            @test deviation(traces[1:2]) ≈ [zero(T), abs((E₂ - E₁) / E₁)] atol = tol
+            # a first trace that is zero everywhere: the absolute deviation
+            zero_trace = map(zero, traces[1])
+            from_zero = deviation([zero_trace, traces[2]])
+            @test from_zero isa Vector{T}
+            @test from_zero ≈ [zero(T), abs(E₂)] rtol = tol
+            # the scale is that of the first trace, whatever the size of a later one
+            tiny = map(f -> sqrt(eps(T)) / 10 .* f, traces[1])
+            e₁ = energy(tiny)
+            @test deviation([tiny, traces[2]])[2] ≈ abs((E₂ - e₁) / e₁) rtol = tol
+            # one stored trace
+            @test deviation(traces[1:1]) == [zero(T)]
+            @test deviation(traces[1:1]) isa Vector{T}
+            # a value that is not finite: not finite wherever the relative rule, which takes no
+            # scale, gives such a value
+            energies = zeros(T, 2)
+            present(ts) = MultisymplecticIntegrators.relative_deviation(
+                MultisymplecticIntegrators.step_energies!(energies, problem.density,
+                problem.params, ω, ts, Val(problem.D), x))
+            seen = 0
+            for bad in (T(NaN), T(Inf), -T(Inf)), field in (:u, :v, :w),
+                place in (1, 2),
+                i in (nq ÷ 3, length(traces[1].u) - nq ÷ 3)
+                broken = [map(copy, traces[1]), map(copy, traces[2])]
+                getproperty(broken[place], field)[i] = bad
+                d = deviation(broken)
+                @test d isa Vector{T}
+                @test all(isfinite.(d) .≤ isfinite.(present(broken)))
+                seen += count(!isfinite, d)
+            end
+            @test seen > 0
+        end
+
+        # an adjoint field of amplitude 1e-3 is a genuine energy
+        small = [transport_trace(T(1) / 2, T(1e-3)), transport_trace(T(2) / 5, T(2e-3))]
+        E₁, E₂ = transport_energy.(small)
+        d = energy_error(transport, a, small)
+        @test d isa Vector{T}
+        @test d[2] ≈ abs((E₂ - E₁) / E₁) rtol = 256 * eps(T)
+        @test !isapprox(d[2], abs(E₂ - E₁); rtol = 1e-1)
+        # an adjoint field at round-off of the pulse is none
+        faint = [transport_trace(T(1) / 2, eps(T)), transport_trace(T(2) / 5, 2 * eps(T))]
+        E₁, E₂ = transport_energy.(faint)
+        @test !iszero(E₁)
+        @test energy_error(transport, a, faint)[2] ≈ abs(E₂ - E₁) rtol = 256 * eps(T)
+
+        # The deviation does not depend on the size of the fields: it is a difference of energies
+        # over the first one, so its round-off is a multiple of `eps(T)` and not of itself.
+        reference = energy_error(wave, a, run.traces)
+        for factor in (T(1e8), T(1e-8))
+            scaled = [map(f -> factor .* f, trace) for trace in run.traces]
+            d = energy_error(wave, a, scaled)
+            @test d isa Vector{T}
+            @test maximum(abs, d .- reference) ≤ 64 * eps(T)
+            d = energy_error(transport, a, [map(f -> factor .* f, t) for t in transported])
+            @test d isa Vector{T}
+            @test d ≈ energy_error(transport, a, transported) atol = 64 * eps(T)
+        end
+    end
+
+    @testset "the bound of the round-off scale" for T in (Float64, Float32)
+        # `64 eps(T) S` separates the two rules, and lies on the side of the absolute one.
+        deviation = MultisymplecticIntegrators.relative_deviation
+        scale = T(8)
+        bound = 64 * eps(T) * scale
+        @test deviation([bound, 3 * bound], scale) == [zero(T), 2 * bound]
+        @test deviation([-bound, 3 * bound], scale) == [zero(T), 4 * bound]
+        @test deviation([2 * bound, 3 * bound], scale) == [zero(T), T(1) / 2]
+        @test deviation([-2 * bound, 3 * bound], scale) == [zero(T), T(5) / 2]
+        # a caller that passes no scale has the absolute deviation at the entry zero alone
+        @test deviation([eps(T), 3 * eps(T)]) == [zero(T), T(2)]
+        @test deviation([zero(T), bound]) == [zero(T), bound]
+        # a scale that is not a number leaves the relative rule
+        @test deviation([bound, 3 * bound], T(NaN)) == [zero(T), T(2)]
+    end
+
+    @testset "a density whose derivatives are ForwardDiff's" for T in (Float64, Float32)
+        # The gradient of the energy density nests outside the density's own duals: with
+        # `L = ½kuv²` the energy density is `½kuv²`, and constant fields on the unit span have
+        # `S = ½kv² u + kuv v = 3kuv²/2`. The fields are `u = 3/2` and `k = 2`.
+        density = AutodiffDensity(T(2))
+        problem = LagrangianPDEProblem(density; D = 1,
+            ics_function = (x, p) -> (u = zeros(T, length(x), 1),
+                v = zeros(T, length(x), 1), w = zeros(T, length(x), 1)),
+            bcs_function = (t, p) -> nothing,
+            timespan = (zero(T), one(T)), timestep = T(0.1),
+            xspan = (zero(T), one(T)), xstep = T(0.1))
+        a = TensorBSplineAnsatz(degree = 2, ncells = (1, 20), xspan = (zero(T), one(T)), n = 3)
+        ω = space_quadrature_weights(a)
+        trace(v) = (u = fill(T(3) / 2, length(ω)), v = fill(T(v), length(ω)),
+            w = zeros(T, length(ω)))
+        @test energy_error(problem, a, [trace(1), trace(2)]) ≈ T[0, 3]
+        @test MultisymplecticIntegrators.energy_roundoff_scale(
+            density, nothing, ω, trace(3), Val(1)) ≈ T(81) / 2
+    end
+
+    @testset "a custom energy_density returning a plain scalar" for T in (Float64, Float32)
+        a = TensorBSplineAnsatz(degree = 2, ncells = (1, 20), xspan = (zero(T), one(T)), n = 3)
+        ω = space_quadrature_weights(a)
+        nq = length(ω)
+        trace1 = (u = fill(one(T), nq), v = fill(T(2), nq), w = fill(T(3), nq))
+        trace2 = (u = fill(one(T), 2 * nq), v = fill(T(2), 2 * nq), w = fill(T(3), 2 * nq))
+        for c in (zero(T), T(3))
+            density = ConstantEnergyDensity(c)
+            problem = LagrangianPDEProblem(density; D = 1,
+                ics_function = (x, p) -> (u = zeros(T, length(x), 1),
+                    v = zeros(T, length(x), 1), w = zeros(T, length(x), 1)),
+                bcs_function = (t, p) -> nothing,
+                timespan = (zero(T), one(T)), timestep = T(0.1),
+                xspan = (zero(T), one(T)), xstep = T(0.1))
+            scale1 = @inferred MultisymplecticIntegrators.energy_roundoff_scale(
+                density, nothing, ω, trace1, Val(1))
+            scale2 = @inferred MultisymplecticIntegrators.energy_roundoff_scale(
+                density, nothing, ω, trace2, Val(2))
+            @test scale1 === zero(T)
+            @test scale2 === zero(T)
+            @test energy_error(problem, a, [trace1, trace1]) == zeros(T, 2)
+        end
+    end
+
+    @testset "the round-off scale does not overflow before quadrature weights and threshold" for T in (
+        Float64, Float32)
+        # Wave with `c = 1`, `u = 0`, `v = w = big`: each partial product `|∂E/∂f| max|f| = big^2`
+        # stays below `floatmax(T)`, while their unweighted sum `2 * big^2` overflows `T`.
+        # On `(0, 1/4)`, both the energy and the weighted scale `S = 2 * big^2 / 4` are finite; on
+        # `(0, 1)`, `S = 2 * big^2` overflows `T` while `E` and `64 eps(T) S` remain finite.
+        big_val = T === Float64 ? 1e154 : 1.5f19
+        @test isfinite(big_val^2)
+        @test isinf(big_val^2 + big_val^2)
+
+        params = merge(Wave.default_parameters(), (c = one(T),))
+        for span_end in (T(1) / 4, one(T))
+            xspan = (zero(T), span_end)
+            problem = Wave.problem(T = T, params = params, xspan = xspan,
+                xstep = span_end / 5)
+            a = TensorBSplineAnsatz(degree = 2, ncells = (1, 5), xspan = xspan, n = 3)
+            ω = space_quadrature_weights(a)
+            nq = length(ω)
+            t1 = (u = zeros(T, nq), v = fill(big_val, nq), w = fill(big_val, nq))
+            t2 = (u = zeros(T, nq), v = fill(big_val / 2, nq), w = fill(big_val / 2, nq))
+
+            E1 = MultisymplecticIntegrators.step_energy(
+                problem.density, problem.params, ω, t1, 1, Val(1))
+            @test isfinite(E1)
+            S = @inferred MultisymplecticIntegrators.energy_roundoff_scale(
+                problem.density, problem.params, ω, t1, Val(1))
+            if span_end == T(1) / 4
+                @test isfinite(S)
+                @test isapprox(S, (big_val^2) / 2; rtol = 64 * eps(T))
+            end
+
+            err = energy_error(problem, a, [t1, t2])
+            @test err isa Vector{T}
+            @test isapprox(err, T[0, 0.75]; rtol = 64 * eps(T))
+        end
+
+        # Multi-component `LagrangianDensity` (`D = 2`) applies the weight and threshold per term
+        # before summing across components.
+        vparams = merge(VectorWave.default_parameters(), (c = one(T),))
+        vproblem = VectorWave.problem(T = T, params = vparams,
+            xspan = (zero(T), T(1) / 4), xstep = T(1) / 20)
+        va = TensorBSplineAnsatz(degree = 2, ncells = (1, 5),
+            xspan = (zero(T), T(1) / 4), n = 3)
+        vnq = length(space_quadrature_weights(va))
+        vt1 = (u = zeros(T, 2 * vnq), v = fill(big_val, 2 * vnq), w = zeros(T, 2 * vnq))
+        vt2 = (u = zeros(T, 2 * vnq), v = fill(big_val / 2, 2 * vnq), w = zeros(T, 2 * vnq))
+        verr = energy_error(vproblem, va, [vt1, vt2])
+        @test verr isa Vector{T}
+        @test isapprox(verr, T[0, 0.75]; rtol = 64 * eps(T))
+
+        # Genuinely round-off-sized energy at large field amplitude still takes the absolute branch.
+        tproblem = LinearTransport.problem(T = T, xspan = (zero(T), one(T)))
+        ta = TensorBSplineAnsatz(degree = 2, ncells = (1, 5),
+            xspan = (zero(T), one(T)), n = 3)
+        tω = space_quadrature_weights(ta)
+        tnq = length(tω)
+        large = T === Float64 ? 1e150 : 1.0f18
+        faint1 = (u = vcat(fill(large, tnq), fill(eps(T) * large, tnq)),
+            v = zeros(T, 2 * tnq),
+            w = vcat(fill(large, tnq), zeros(T, tnq)))
+        faint2 = (u = vcat(fill(large, tnq), fill(2 * eps(T) * large, tnq)),
+            v = zeros(T, 2 * tnq),
+            w = vcat(fill(large, tnq), zeros(T, tnq)))
+        E1_t = MultisymplecticIntegrators.step_energy(
+            tproblem.density, tproblem.params, tω, faint1, 1, Val(2))
+        E2_t = MultisymplecticIntegrators.step_energy(
+            tproblem.density, tproblem.params, tω, faint2, 2, Val(2))
+        @test isfinite(E1_t) && !iszero(E1_t)
+        terr = energy_error(tproblem, ta, [faint1, faint2])
+        @test terr isa Vector{T}
+        @test isapprox(terr[2], abs(E2_t - E1_t); rtol = 256 * eps(T))
     end
 
     @testset "the error of a run against the exact solution" begin

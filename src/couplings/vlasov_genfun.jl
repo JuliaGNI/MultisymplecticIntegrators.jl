@@ -75,6 +75,10 @@ order 2 and `(x_{n+1} - x_n, v_{n+1} - v_n)` for order 4, which stops when the u
 2 × 2 Newton matrix at the converged midpoint, `1 + h² φ''(x̄)/4` for order 2. `order` is `2` or
 `4`, an integer that is not a `Bool`.
 
+`order` is the order of the particle step in a prescribed field that is constant in time:
+`order = 4` is of fourth order there. Both values of `order` are of second order in `h` in a
+self-consistent run, because one field, solved at the particles' midpoints, drives the whole slab.
+
 In `d > 1` dimensions only `order = 2` runs. Its Newton iteration solves the midpoint displacement
 `δ = x̄ - x_n` of `δ - (h/2) v_n - (h²/4) E(x_n + δ) = 0` with the matrix `I + (h²/4) ∇²φ`, under
 the same stop on `δ`, and sets `x_{n+1} = x_n + 2δ` and `v_{n+1} = v_n + h E(x̄)`; `min_caustic` is
@@ -154,7 +158,8 @@ function integrate(::LowVlasovProblem, ansatz::GeneratingFunctionVlasovAnsatz; k
 end
 
 function integrate(::LowVlasovProblem,
-        method::SpaceTimeGalerkin{<:GeneratingFunctionVlasovAnsatz, <:SlabCoupling})
+        method::SpaceTimeGalerkin{<:GeneratingFunctionVlasovAnsatz, <:SlabCoupling};
+        kwargs...)
     throw(ArgumentError("$(nameof(typeof(coupling(method)))) cannot pair with a " *
                         "GeneratingFunctionVlasovAnsatz; use ComposedFlowMapVlasov(), " *
                         "PoincareGeneratingVlasov() or Type2GeneratingVlasov()"))
@@ -744,7 +749,7 @@ end
 
 """
     integrate(problem::LowVlasovProblem,
-        method::SpaceTimeGalerkin{<:GeneratingFunctionVlasovAnsatz, C})
+        method::SpaceTimeGalerkin{<:GeneratingFunctionVlasovAnsatz, C}; on_failure = :warn)
 
 Integrate `problem` with a [`GeneratingFunctionVlasovAnsatz`](@ref) and a coupling `C`, one of
 [`ComposedFlowMapVlasov`](@ref), [`PoincareGeneratingVlasov`](@ref) and
@@ -768,7 +773,13 @@ Returns a named tuple:
   that moves the particles is refused.
 - `max_iterations`: the largest Newton count of a field solve.
 - `converged`: `true` when every field solve reports convergence and every particle solve meets
-  its stop. An unconverged solve sets it to `false`, and the run goes on.
+  its stop.
+
+A step with an unconverged field or particle solve warns once with `on_failure = :warn`, the
+default, and the run goes on; with `on_failure = :error` it throws an `ErrorException`. Both name
+the step, its entry of `gauss_residual`, the iteration count and the status of its field solve, and
+the number of particle solves that miss their stop. Any other value of `on_failure` throws an
+`ArgumentError` before the first step.
 
 The element type `T` of the problem must be `Float32` or `Float64`; another, such as `BigFloat`, is
 refused with an `ArgumentError` before sampling. A timespan shorter than one step, a `tol` that is
@@ -777,19 +788,22 @@ particle that is not finite in `T`, and a step whose state (positions, velocitie
 or energies) is not finite are refused with an `ArgumentError`. The run works on copies of the sampled particles.
 """
 function integrate(problem::LowVlasovProblem,
-        method::SpaceTimeGalerkin{<:GeneratingFunctionVlasovAnsatz, <:_GenFunCoupling})
-    return _integrate_genfun(problem, ansatz(method), coupling(method))
+        method::SpaceTimeGalerkin{<:GeneratingFunctionVlasovAnsatz, <:_GenFunCoupling};
+        on_failure = :warn)
+    return _integrate_genfun(problem, ansatz(method), coupling(method); on_failure)
 end
 
 """
     integrate(problem::Union{LowVlasov2DProblem, LowVlasov3DProblem},
-        method::SpaceTimeGalerkin{<:GeneratingFunctionVlasovAnsatz, C})
+        method::SpaceTimeGalerkin{<:GeneratingFunctionVlasovAnsatz, C}; on_failure = :warn)
 
 Integrate a 2D2V or 3D3V `problem` with a [`GeneratingFunctionVlasovAnsatz`](@ref) and a coupling
 `C`, [`ComposedFlowMapVlasov`](@ref) or [`PoincareGeneratingVlasov`](@ref) with `order = 2`, as
 the 1D1V method does on the `d`-dimensional Fourier field of the ansatz's modes. The result has
 the fields of the 1D1V result, with `positions` and `velocities` as `d × N` matrices and
-`momentum` a `d × (nsteps + 1)` matrix whose column `n` is `Σ w v` at `times[n]`.
+`momentum` a `d × (nsteps + 1)` matrix whose column `n` is `Σ w v` at `times[n]`. A step that does
+not converge warns with `on_failure = :warn`, the default, and throws an `ErrorException` with
+`on_failure = :error`, as in the 1D1V method.
 
 Besides the refusals of the 1D1V method, an `ArgumentError` refuses, before sampling, a 2D problem
 with `B0 != 0`, `PoincareGeneratingVlasov(order = 4)`, an ansatz with `nmodes`, and modes whose
@@ -799,19 +813,21 @@ problems.
 """
 function integrate(problem::_LowVlasovMultiD,
         method::SpaceTimeGalerkin{<:GeneratingFunctionVlasovAnsatz,
-            <:Union{ComposedFlowMapVlasov, PoincareGeneratingVlasov}})
-    return _integrate_genfun(problem, ansatz(method), coupling(method))
+            <:Union{ComposedFlowMapVlasov, PoincareGeneratingVlasov}};
+        on_failure = :warn)
+    return _integrate_genfun(problem, ansatz(method), coupling(method); on_failure)
 end
 
 # `particle_iterations` caps the Newton steps of each implicit particle solve; a test lowers it to
 # reach the unconverged branch. `field_solve` is the solve of the slab coefficients, called as
 # `GeometricSolvers.solve` is; a test passes a wrapper of it to read the options of each solve and
-# to set the iteration count of its status.
+# to set the field that it returns, or the iteration count or the code of its status.
 function _integrate_genfun(
         problem::Union{LowVlasovProblem{T}, _LowVlasovMultiD{T}},
         a::GeneratingFunctionVlasovAnsatz,
         c::_GenFunCoupling, particle_iterations::Int = _PARTICLE_ITERATIONS,
-        field_solve::F = GeometricSolvers.solve) where {T, F}
+        field_solve::F = GeometricSolvers.solve; on_failure = :warn) where {T, F}
+    check_on_failure(on_failure)
     (T === Float32 || T === Float64) || throw(ArgumentError(
         "the element type T = $T of the problem must be Float32 or Float64"))
     t0, t1 = timespan(problem)
@@ -870,10 +886,10 @@ function _integrate_genfun(
             θ, status = field_solve(residual, zero(guess), newton, nothing; options)
         end
         max_it_used = max(max_it_used, Int(status.iterations))
-        all_converged &= status.code === GeometricSolvers.SUCCESS
         copyto!(view(coefficients, :, step), θ)
 
         fill!(pm, zero(T))
+        missed_stops = 0
         for p in eachindex(w)
             x = _particle(X, p, field)
             x1, v1, dm, caustic, particle_converged = _particle_step(
@@ -883,7 +899,7 @@ function _integrate_genfun(
                 "Jacobian, 1 + (h²/2) φ''(x) = $caustic; lower the timestep"))
             _accumulate_modes!(pm, field, x, w[p], dm)
             min_caustic = min(min_caustic, caustic)
-            all_converged &= particle_converged
+            missed_stops += !particle_converged
             _store_particle!(X, V, p, x1, v1, field)
         end
         _modes_to_coefficients!(pm, field)
@@ -897,6 +913,11 @@ function _integrate_genfun(
         (all(isfinite, X) && all(isfinite, V) && all(isfinite, θ) && isfinite(ep) &&
          isfinite(ek)) || throw(ArgumentError(
             "step $step of timestep $h leaves a non-finite state; lower the timestep"))
+        step_conv = status.code === GeometricSolvers.SUCCESS && iszero(missed_stops)
+        all_converged &= step_conv
+        step_conv || report_unconverged(on_failure, step,
+            "field residual $g after $(status.iterations) iterations with status " *
+            "$(status.code); $missed_stops of $(length(w)) particle solves miss their stop.")
         times[step + 1] = t0 + convert(T, step) * h
         electric_energy[step + 1] = ep
         kinetic_energy[step + 1] = ek

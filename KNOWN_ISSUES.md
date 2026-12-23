@@ -572,18 +572,19 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: found late
 - found: 2026-12-14
 
-### K147 · `NestedSymbolicAnsatz` `residual!` still allocates per quadrature node inside upstream chain and symbolic-kernel evaluations.
+### K147 · `NestedSymbolicAnsatz` `residual!` still allocates in proportion to the quadrature node count inside upstream chain and symbolic-kernel evaluations.
 
 - location: `src/core/method_of_lines.jl` `@inline function _node_state(::Val{D}, a::ForwardDiffNestedAnsatz,`
 - evidence: chunked `ForwardDiff` differentiation, cached `SpatialEmbeddings`, and tuple-based
   `_node_state` eliminate all package-side per-node allocations (`MovingAtomAnsatz` `residual!`
-  allocates 0 B at both 96 and 384 nodes). The remaining per-node allocations on
+  allocates 0 B at both 96 and 384 nodes). The remaining node-proportional allocations on
   `NestedSymbolicAnsatz` come from out-of-place `AbstractNeuralNetworks.Chain` layer evaluations
-  (`a.chain(x_buf, ps)`) and `SymbolicNeuralNetworks` `build_flat_function` kernels
-  (`a.kernels.value`, `slope`, `gradient`), which allocate fresh output arrays on each node call.
-  Warm `residual!` on the 2-parameter kink (`--check-bounds=auto`, Julia 1.13.5): 49 760 B at 96
-  nodes and 197 216 B at 384 nodes (512 B/node) for `:forwarddiff`, and 80 096 B at 96 nodes and
-  319 712 B at 384 nodes (832 B/node) for `:symbolic`.
+  (`a.chain(x_buf, ps)`) per node on `:forwarddiff` and out-of-place batched
+  `SymbolicNeuralNetworks.build_nn_function` kernels (`a.kernels.value.fn`, `slope.fn`,
+  `gradient.fn`) per chunk on `:symbolic`, which allocate fresh output matrices on each call.
+  Warm `residual!` on the 2-parameter kink (`--check-bounds=auto`, Julia 1.13.5, `Float64`):
+  49 760 B at 96 nodes and 197 216 B at 384 nodes (512 B/node) for `:forwarddiff`, and 10 880 B
+  at 96 nodes and 41 600 B at 384 nodes (~107 B/node) for `:symbolic`.
 - kind: upstream
 - found: 2026-12-14
 
@@ -611,10 +612,11 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - location: `src/core/roundoff.jl` `const PIECEWISE_RULES = (:mod, :rem, :mod2pi, :rem2pi, :ldexp)`
 - evidence: the step's round-off bound evaluates the step equation in `RunningError` arithmetic,
   which has no method for the piecewise functions `mod`, `rem`, `mod2pi`, `rem2pi` and `ldexp`,
-  the rounding functions and the functions of other modules; ForwardDiff differentiates each of
-  them. `NestedSymbolicChain(Affine(1, 1), DictionaryLayer(1, (mod2pi,)))`, `Free()`,
-  `ncells = 16`, `nq = 4`, on `SineGordon.problem(timespan = (0, 0.1), timestep = 0.05)` from
-  `θ = [1, 1]` (Julia 1.13.5): in `Float64` and in `Float32` the first step throws
+  the rounding functions and the functions of other modules except `erf`; ForwardDiff
+  differentiates each of them. `NestedSymbolicChain(Affine(1, 1), DictionaryLayer(1, (mod2pi,)))`,
+  `Free()`, `ncells = 16`, `nq = 4`, on
+  `SineGordon.problem(timespan = (0, 0.1), timestep = 0.05)` from `θ = [1, 1]`
+  (Julia 1.13.5): in `Float64` and in `Float32` the first step throws
   `MethodError: no method matching rem2pi(::RunningError{T}, ::RoundingMode{:Down})`, and with
   `f_abstol = 16 eps(T)`, which turns the bound off, both runs converge. Before #125 the method
   had no bound and ran this chain. `test/ansatz/nested_symbolic.jl` runs it at the named
@@ -1095,165 +1097,126 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
 - kind: defect
 - found: 2026-12-21, the critic (pre-existing)
 
-### K221 · The two long-time V-FTT cases of the benchmark driver use 20 nodes per axis, which do not resolve their Gaussians, and record no field error.
+### K216 · `step_residual_and_bound` evaluates the round-off bound `β₀` at the initial guess rather than at the converged solution, underestimating the round-off floor when the iterate grows sharply on step 1.
 
-- location: `scripts/nonvlasov_benchmark.jl` `notes = "Variational midpoint on 10-DOF VFTT manifold"`
-- evidence: the factors have the standard deviation 0.036. On the initial state the energy is 0.4258 with
-  `nq = 20` and 0.4724 with `nq = 48` and with 256. Over the run to `t = 0.9` the maximum relative energy
-  deviation of `integrate` (`maximum(energy_error(...))`) is 2.68e-2 with 20 nodes and 5.61e-3 with 48 (detrended
-  `osc_amplitude`: 2.53e-2 and 3.77e-3). The relative L² error against
-  `yoshida4_periodic_2d` is 4.28 and 3.73; the zero field has 1. `longtime-vftt-rk4-control` has the same
-  `nq = 20`, so the comparison of the midpoint rule with RK4 is between two under-resolved runs (Julia 1.13.5, `ed07d659`).
-  `nq = 48`, as in `sep-2d-vftt-smoke`, and the oracle error in both rows close it.
+- location: `src/core/slab_integrator.jl` `function step_residual_and_bound`
+- evidence: across slab integrators, `LagrangianPDEProblem` `BoxScheme`, and
+  `MultisymplecticPDEProblem` `BoxScheme`/`EulerBoxScheme`, `integrate_step!` computes `β₀` from
+  `roundoff_bound` at the initial guess `x₀` and tests convergence against
+  `f_abstol + f_reltol * r₀ + β₀`. When the step solution is much larger than `x₀` — for example
+  on even-`N` periodic `MultisymplecticPDEProblem` initial data with a nonzero Nyquist mode
+  (`SineGordon` at `N = 4` or `PeriodicVectorWave` at `N = 2` under `BoxScheme()`), where the
+  exact Preissmann `k Δx = π` Jordan block grows momentum by `4 |P_nyq(u⁰)| / Δt` on step 1 —
+  `β₀` stays near the initial-state scale while the true residual round-off at `x_end` scales with
+  `β_end ≫ β₀`. On `SineGordon` at `N = 4` (`Float64`, `dt = 0.05`) step 1 solves to
+  `4.3e-13 ≈ β_end` while `β₀` is smaller, and in `Float32` the DogLeg/line-search solver stops
+  with `LINESEARCH_FAILED` at residual `1.39e-4` on step 1; subsequent steps start from the larger
+  level and converge. Re-evaluating `roundoff_bound` at the converged iterate when `rf > β₀`
+  would close the `:warn` convergence verdict repo-wide; closing `on_failure = :error` on
+  `LINESEARCH_FAILED` (where `GeometricIntegratorsBase` throws before `record_step!` runs) also
+  requires updating the nonlinear solve's tolerance or status path.
 - kind: defect
-- found: 2026-12-21, audit
+- found: 2026-12-21, the critic (pre-existing repo-wide convention)
 
-### K222 · `PoincareGeneratingVlasov(order = 4)` is of second order in a self-consistent run, and its docstring does not say so.
+### K218 · `convert(ST, fi)` in first-order multisymplectic box residuals narrows wide-precision forcing callback values into the problem's element type `T`.
 
-- location: `src/couplings/vlasov_genfun.jl` `The Poincaré generating-function slab coupling of a`
-- evidence: one field, taken at the slab midpoint and constant over the slab, drives the step. On
-  `NonlinearVlasovPoisson.landau_damping(; k = 0.5, alpha = 0.25, vmax = 6, timespan = (0, 2))` with
-  `GeneratingFunctionVlasovAnsatz(; sampler = HaltonSampler(npairs = 1500, sigma = 1.6), nmodes = 6)`,
-  the final `electric_energy` differences across `h = 0.2, 0.1, 0.05, 0.025` are 1.58e-3, 3.99e-4, 9.99e-5
-  (orders 1.99 and 2.00); `order = 2` gives 1.35e-3, 3.41e-4, 8.54e-5 (Julia 1.13.5). The testset
-  `test/problems/vlasov_genfun_1d1v.jl` `@testset "Order on a fixed potential" begin` measures order 4 for
-  a prescribed field only. As a control, `:gauss4` of `LowVariationalCoupling` gives 4.03 with splines of
-  degree 5. A sentence in the docstring and a self-consistent order test close it; order 4 needs a
-  field that varies over the slab, such as the two stages of `:gauss4`.
-- kind: docs
-- found: 2026-12-21, audit
+- location: `src/problems/multisymplectic_problem.jl` `function _check_ms_forcing`,
+  `src/integrators/multisymplectic_box.jl` `b[off + i] -= convert(ST, fi)`
+- evidence: a forcing callback returning `Float64` entries on a `Float32`
+  `MultisymplecticPDEProblem` is accepted by `_check_ms_forcing` and narrowed via
+  `convert(ST, fi)` in `residual!`, matching `box_residual!` in `src/baselines/box_scheme.jl`.
+- kind: found late
+- found: 2026-12-21, the critic (matches problem layer and `BoxScheme` baseline)
 
-### K223 · `energy_error` of a transport density with `ψ ≡ 0` divides round-off by round-off.
+### K234 · `_validated_mrk_sol_time` reads `first(sol.t)` without checking the shape or indexing of `sol.t`.
 
-- location: `src/diagnostics.jl` `return iszero(reference) ? abs.(energies .- reference) :`
-- evidence: the canonical energy `-c ψ u_x` is zero for `ψ ≡ 0`. On a moving mesh its first value is
-  round-off and not exactly zero, so the function returns the relative form. Runs of `WarpedSplineAnsatz` and
-  `CoMovingSplineAnsatz` with a mass drift below 2e-15 return maxima between 0.24 and 6.9. The exception is
-  `TangentAdjoint()` with `eps_alpha = 1e-2`, with 7.1e-15, where the mesh energy `½ ε_α ṡ²` of the moving
-  shift sets the reference. Static runs return 0. The driver archives the value as `energy_max_rel`. A
-  comparison of the reference with the round-off scale of its terms closes it.
+- location: `src/integrators/multisymplectic_rk.jl` `function _validated_mrk_sol_time(`
+- evidence: `_validated_mrk_sol_time` validates `tv = first(sol.t)` for `Bool`, `Dual`, real
+  scalar type, and finiteness in `T`, matching `AtomicSolution`'s scalar/1-element `t`. A synthetic
+  `sol` carrying an empty vector `sol.t = Float64[]` throws `BoundsError`, while a multi-element or
+  offset `sol.t` silently uses its first entry. Checking container length and 1-based indexing
+  before calling `first(sol.t)` would tighten synthetic-input validation.
+- kind: found late
+- found: 2026-12-22, the critic (limit of the decided `_validated_mrk_sol_time` form)
+
+### K235 · Forced multisymplectic `residual!` methods do not validate `sol.t` before computing `t0 = first(sol.t) - dt_T`.
+
+- location: `src/integrators/multisymplectic_rk.jl` `function _gauss_mrk_residual!(`
+- evidence: `_gauss_mrk_residual!` and `_lobatto_mrk_residual!` (in
+  `src/integrators/multisymplectic_rk.jl` `function _lobatto_mrk_residual!(`) reject `sol === nothing`
+  on forced problems but do not run `_validated_mrk_sol_time` on `sol.t`, matching the
+  pre-existing convention in `src/integrators/multisymplectic_box.jl`. A synthetic forced
+  `residual!` call with `sol = (t = true,)` or `sol = (t = NaN,)` passes the computed `t0` into the
+  forcing callback rather than throwing an anchored `ArgumentError`.
+- kind: found late
+- found: 2026-12-22, the critic (matches pre-existing `multisymplectic_box.jl` convention)
+
+### K237 · Global power-of-two tangent rescaling in `multisymplectic_residual` flushes intra-vector components separated by more than the representable range of `T`.
+
+- location: `src/integrators/multisymplectic_box.jl` `function _ms_scale_pair(`
+- evidence: `_ms_scale_vec` and `_ms_scale_pair` shift each tangent vector by one power of two
+  chosen from `maximum(abs, ...)`. When one tangent vector carries entries separated by more than
+  `1 / floatmin(T)` — for example `d1_bottom = [1e-308, 1e308, 0, 0]`,
+  `d1_top = [2e-308, 1e308, 0, 0]`, `d2_bottom = d2_top = [0, 0, 1e308, 0]` on an `L = 0`,
+  `K = [0 -1; 1 0]` `BoxScheme()` problem with `N = 2` and `dt = 0.1` (`Float64`) — scaling `d1`
+  by `2^(-1023)` underflows the `1e-308` component to `0.0`, so 8-arg `multisymplectic_residual`
+  returns `[0.0, 0.0]` instead of the exact `[-20.0, 0.0]` (Julia 1.13.5). Global power-of-two
+  scaling handles uniform opposing tangent scales (`1e307` vs `1e-307`) in native precision `T`;
+  preserving intra-vector dynamic ranges wider than `1 / floatmin(T)` across coupled cells would
+  require extended-exponent arithmetic.
+- kind: found late
+- found: 2026-12-22, CodeRabbit review on #168
+
+### K238 · `GaussLegendreMRK` grid reconstruction on `xgrid(problem)` is limited below `2r` for `L ≠ 0` and `r ≥ 3`.
+
+- location: `src/integrators/multisymplectic_rk.jl` `# Symmetric 2R-point Lagrange weights at interface`
+- evidence: for `L = 0` (`r_L == 0`), direct stage-node initialization gives exact `2r` spatial
+  order on `xgrid(problem)` (`GaussLegendreMRK(3, 3)` reaches order `5.997` on the `L = 0`
+  harmonic problem). For `L ≠ 0` (`Wave`, `timespan = (0, 0.4)`, `timestep = 0.005`,
+  `N ∈ (4, 8, 16)`), `GaussLegendreMRK(3, 3)` achieves spatial order `3.97` on `u` (errors
+  `1.38e-5`, `8.80e-7`, `5.57e-8`) and `GaussLegendreMRK(4, 4)` achieves `5.76` on `u` and `4.53`
+  on `p` (Julia 1.13.5). Even starting from the exact physical Bloch eigenmode (zero optical
+  mode), symmetric `2r`-point stage reconstruction `w_sym` on `r = 3` internal Gauss stages yields
+  order `3.96` (`2.50e-4`, `1.38e-5`, `7.80e-7`) because internal Gauss stages have stage order
+  `r` (`O(Δx^{r+1})`), which does not cancel under symmetric interpolation for odd `r ≥ 3`, while
+  cell-interface values `b_j` of the exact Bloch mode reach order `5.99` (`4.76e-7`, `5.14e-9`,
+  `6.66e-11`). Reaching `2r` on `xgrid(problem)` for `L ≠ 0`, `r ≥ 3` requires a
+  dispersion-matched (Bloch) initialization and a non-singular cell-interface reconstruction.
 - kind: defect
-- found: 2026-12-21, audit
+- found: 2026-12-22, CodeRabbit review on #168
 
-### K224 · The mass and L² drifts that the benchmark driver archives for transport include the projection error of the initial data and the error of the output grid, which can hide the drift of the run.
+### K239 · `LobattoIIIAIIIBMRK` shared-node gradient averaging breaks cell-local discrete multisymplectic conservation when `S(z)` couples `V_L` and `V_L^⊥`.
 
-- location: `scripts/physics_diagnostics.jl` `mass_rel_drift = maximum(abs, mass .- mass[1])`
-- evidence: `mass[1]` is that of the exact initial data on the output grid. The smoke case
-  `transport-per-bspline-smoke` gives 6.45e-5 for the mass and 2.18e-3 for the L² norm, and nearly the same for
-  `T = 5`. With the traces of the slabs and the rule of the method the same run gives 2.6e-15 and 8.2e-5. The
-  stored traces and `space_quadrature_weights`, with the projection error in a column of its own, close it.
+- location: `src/integrators/multisymplectic_rk.jl` `b[base + row] = lhs - grad_w_acc[row, i, q] * inv_cnt`
+- evidence: at shared spatial cell interfaces (`m ∈ {1, r}`), `_lobatto_mrk_residual!` averages
+  `W_Lᵀ (∇S + f)` across the two adjacent cells, whose reconstructed `V_L` (`π`) stages differ.
+  On the canonical 1D `Wave` `(K, L)` with `S(u, p, π) = (p² - π²)/2 + 0.4 u π`, `N = 3`,
+  `dt = 0.05`, `LobattoIIIAIIIBMRK(2, 2)`, and tangents `e1`, `e3`, `multisymplectic_residual`
+  returns `[-0.589802028, 0.2752409464, 0.3145610816]` while the global sum `sum(R)` is
+  `-7.8e-16` (Julia 1.13.5); removing the `0.4 u π` coupling gives `maximum(abs, R) ~ 1e-15`.
+  Separating cell-side interface gradients (or eliminating `V_L` coupling via distinct cell-face
+  equations) would restore cell-local conservation for non-separable Hamiltonians.
 - kind: defect
-- found: 2026-12-21, audit
+- found: 2026-12-22, CodeRabbit review on #168
 
-### K225 · With `n_t = p + 1` time nodes, `TensorBSplineAnsatz` does not conserve the L² norm on `LinearTransport` and at `p = 1` is unstable at large steps; the documentation states a bound for the wave equation only.
+### K240 · Two tests of the equivariance under a rotation exceed their round-off limits in one CI job on Julia 1.14.0-rc1.
 
-- location: `docs/src/bspline.md` `recovers the Newmark scheme with`
-- evidence: for degree 1 in time the full rule gives the two-step relation
-  `sin φ = -θ (2 + cos φ)/3`, `θ = h c κ`, with `φ` the phase of one step and `iκ` an eigenvalue of the
-  space derivative on the spline space. It has a real `φ` only for `|θ| ≤ √3`. Degree `(1, 3)`, 24
-  periodic cells, `c = 1`, `T = 2`: the largest `θ` is 1.08 at `h = 0.02`, where the L² drift is 1.8e-2, and
-  2.70 at `h = 0.05`, where the field error is 9e10. The default rule gives an L² drift of 1.5e-15 and
-  8.4e-16. Degree `(3, 3)` with `n = 4` stays bounded at `h = 0.1`, with an L² drift of 2.8e-2. The case
-  `transport-per-bspline-smoke` of the benchmark driver sets `n = 4`; without it its L² drift falls
-  from 8.2e-5 to 8.4e-16. A sentence on transport in `docs/src/bspline.md`, and the default rule in the
-  case, close it.
-- kind: docs
-- found: 2026-12-21, audit
+- location: `test/integrators/multisymplectic_rk.jl` `# Orthogonal rotation equivariance (balanced CFL`
+- evidence: both tests compare the final `Float64` solution of a rotated wave problem with the
+  rotated solution of the original one, for `GaussLegendreMRK(2, 2)` and for `BoxScheme()` (in
+  `test/integrators/multisymplectic_box.jl` `# Orthogonal equivariance z' = Q z for BoxScheme`).
+  The Linux job on Julia 1.14.0-rc1 of CI run 51288741039, on `0c191281`, gives:
 
-### K226 · The V-FTT, zoom, KvH, Low and generating-function runs go on after an unconverged step with no warning, and their `converged` is one `Bool` that does not name the step.
+  ```
+  multisymplectic_rk.jl:1120   Evaluated: 2.9907187837352467e-12 ≤ 1.9587500508723704e-13
+  multisymplectic_box.jl:731   Evaluated: 1.6486811915683575e-14 ≤ 1.4210854715202004e-14
+  ```
 
-- location: `src/ansatz/variational_ftt.jl` `converged &= success`
-- evidence: `integrate` of a `VariationalFTTAnsatz` with 6 ranks on the data of `sep-2d-vftt-smoke` ends with a
-  field error of 1.6e9 and prints nothing. The slab integrator warns by default and names the step. The
-  docstrings document the `Bool`. The V-FTT and zoom results also hold the `residual` and the `bound` of each
-  step, from which a caller can find the step. The `RationalChebyshevKvHAnsatz` loop in
-  `src/ansatz/rational_chebyshev_kvh.jl` `converged &= step_converged(res, zero(T), bound, options)` holds
-  each step's `residual` but omits per-step `bound`. The generating-function result holds the `gauss_residual` of
-  each step, but no record of the particle solves. The Low result holds only the largest iteration count.
-  One warning with the first unconverged step, or the `on_failure` option of the slab integrator, closes
-  it. The KvH, Low and generating-function loops are read, not run to failure.
-- kind: defect
-- found: 2026-12-21, audit
-
-### K227 · The Gauss residual of `LowVariationalCoupling`, and that of the fibred coupling on its non-constant modes, measure the field solve and not the evolution.
-
-- location: `src/couplings/low_variational.jl` `r = abs(kphi_buf[i] - rhs_buf[i])`
-- evidence: the residual is that of the linear system that has just given `φ`. It is 6.9e-16 for random particle
-  positions, and 4.7e-14 in `src/couplings/fibred_schur.jl`
-  `max_g = max(max_g, abs(lam[m] * phi_m + dot(one_r, pm)))` for a random momentum of zero net charge,
-  with no time step taken. On the constant mode of the fibred coupling, where `ϕ̂_m = 0`, the residual is the net
-  charge of the momentum, which the solve does not set. Tests assert the residual on runs. For
-  `VlasovMaxwellSplitting` the residual is a test of the run, because the field evolves by the current.
-  A sentence in the docstrings, and a check of the discrete continuity equation, close it.
-- kind: docs
-- found: 2026-12-21, audit
-
-### K228 · The V-FTT cases of the benchmark driver in 2, 4 and 6 dimensions, `sep-…d-vftt-w1`, record no field error.
-
-- location: `scripts/nonvlasov_benchmark.jl` `"sep-$(d_dim)d-vftt-w1", "Separable`
-- evidence: `_run_vftt_case` gets no oracle there. For `d = 2` the relative L² error against
-  `yoshida4_periodic_2d` is 0.191, and the best approximation of the reference by two atoms has 0.173. A 2D oracle in
-  the case, and the text "no reference" for 4 and 6 dimensions, close it.
-- kind: missing test
-- found: 2026-12-21, audit
-
-### K229 · The case "Separable 2D φ⁴ Collision" has no collision, and the best fit found of its two atoms to the solution has a relative L² error of 0.71.
-
-- location: `scripts/nonvlasov_benchmark.jl`
-  `label = "Separable 2D φ⁴ Collision · VariationalFTT", tag = :smoke,`
-- evidence: the humps are 0.51 apart and a signal moves by `c T = 0.15`. The initial speed of the centres is
-  0.72, above `c = 0.5`. The field error of the run is 1.73 at `t = 0.3`, and the best approximation of the
-  reference by two atoms has 0.71, by four 0.54, by six 0.45 (multi-start fits, so upper bounds). The run
-  leaves its best approximation: 0.044 against 0.042 at `t = 0.03`, 0.78 against 0.53 at `t = 0.15`. The term `φ⁴`
-  changes the reference by 1.7e-3. The error stays between 1.726 and 1.731 for `h` from 0.015 to 0.00375, for
-  48 and 96 nodes and for an inertia from 0 to 1e-4. Wide atoms with speeds below `c` and a time that reaches
-  the encounter, or another name, close it.
-- kind: defect
-- found: 2026-12-21, audit
-
-### K230 · The documentation of the normal residual of `ZoomComposedAnsatz` does not say that it cannot compare two ansätze.
-
-- location: `src/ansatz/zoom_composed.jl`
-  `return normal_manifold_residual(a_pde, a_curv, J_u, weights).residual`
-- evidence: each run evaluates the residual at its own state, so the residual does not see the projection error of the
-  initial data. In 1D the zoom basis (`sep-1d-zoom-w2`) has the residual 9.9e-2 and the error 0.085 at the end;
-  the static sine basis with 12 modes (`sep-1d-static-sine-m12-w2`) has 7.3e-3 and 0.281, with an initial
-  projection error of 0.258. Sine modes are eigenfunctions of the Laplacian, so their residual is small also for
-  few modes. Within the static family the order agrees with the errors. A sentence in the docstring, and the
-  initial projection error beside the residual, close it.
-- kind: docs
-- found: 2026-12-21, audit
-
-### K231 · The documentation of `eps_alpha` of `WarpedSplineAnsatz` does not say that under `CoefficientRestriction` a positive value can hold the shift fixed on `LinearTransport`.
-
-- location: `src/ansatz/warped_spline.jl` `is the mesh inertia, converted to the element type`
-- evidence: `LinearTransport`, `CoefficientRestriction()`, exact shift 0.5. The shift is 0.00000 for
-  `eps_alpha = 1e-2` and `1e-4`, and 0.49995 for `1e-12` and `0`, where the truncated SVD chooses it. An
-  adjoint `ψ₀ = 0.3 sin 2πx` does not free it: the shift is 0.00017 for `1e-2`, and 0.50000 for `0`. So the
-  inertia and not `ψ ≡ 0` holds the mesh. With `TangentAdjoint()`, whose gauge replaces the warp row, the shift is
-  0.50000 for `1e-2` too. The docstring gives the inertia term of the action and says that `energy_error` adds the
-  mesh energy; it does not say that the momentum map and the symplectic form are also those of the
-  regularised action. One paragraph closes it.
-- kind: docs
-- found: 2026-12-21, audit
-
-### K232 · The Weibel test of `VlasovMaxwellSplitting` asserts growth of the magnetic energy and no rate.
-
-- location: `test/problems/vlasov_maxwell_1d2v.jl`
-  `@test maximum(r.Bz_energy) / r.Bz_energy[1] > 50`
-- evidence: a separate run with `beta0 = 1e-6`, `timespan = (0, 40)`, `timestep = 0.05`, `nmodes = 2`, `nx = 64`
-  and `nv = 256` has the growth rate 0.22687 between `t = 20` and `t = 35`. The linear dispersion relation, expanded
-  for a small thermal spread, gives 0.22821, a difference of 0.6 %. An assertion on the rate closes it.
-- kind: missing test
-- found: 2026-12-21, audit
-
-### K233 · No test compares the frequency of `BoxScheme` with its dispersion relation.
-
-- location: `test/baselines/box_scheme.jl` `@testset "observed order 2 in h and Δx" begin`
-- evidence: the test measures the orders in `h` and in `Δx` against an exact solution, and no frequency. In a separate
-  run the frequencies of standing modes agree with
-  `(2/h) tan(ω h/2) = c (2/Δx) tan(k Δx/2)` to 1e-14 for `c·h/Δx = 0.25, 0.5, 1, 2, 2.5`. At `c·h/Δx = 1` the
-  scheme has the exact frequency `c k`; at 0.5, with `c = 0.5`, `k = 4π`, `h = Δx = 0.1`, it is 11 % too high.
-  A test with standing modes at two ratios closes it.
-- kind: missing test
-- found: 2026-12-21, audit
+  The same job passes on `main` at `4edbf3bf` (run 51274402382) and on the head `29748ca6` of #180
+  (run 51285703608). Its log names the CPU `znver3` where it fails and `znver5` on `main`. On an
+  Apple M4 with Julia 1.13.5 the differences are `4.22e-14` and `1.15e-14`, and the solutions
+  behind them are bit for bit the same on `4edbf3bf` and on `0c191281`. The box limit,
+  which is `64 * eps(Float64)` for this solution, thus leaves a factor of 1.24 there. The cause of
+  the larger differences in the failing job is not known.
+- kind: not verified
+- found: 2026-12-23, CI run 51288741039

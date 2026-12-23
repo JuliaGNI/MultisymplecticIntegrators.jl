@@ -21,7 +21,8 @@ makedocs(;
             "The B-spline family" => "bspline.md",
             "The spatial ELM ansatz" => "spatial_elm.md",
             "The fixed-boundary network" => "fixed_boundary.md",
-            "The box scheme" => "box_scheme.md"
+            "The box scheme" => "box_scheme.md",
+            "The first-order multisymplectic form" => "multisymplectic_form.md"
         ],
         "The initial guess" => "guess.md",
         "Verification" => "verification.md",
@@ -37,6 +38,8 @@ makedocs(;
         "The method of lines" => "method_of_lines.md",
         "The moving-atom ansatz" => "moving_atoms.md",
         "Couplings and initial guesses" => "couplings.md",
+        "Multisymplectic integrators" => "multisymplectic_integrators.md",
+        "Multisymplectic Runge–Kutta integrators" => "multisymplectic_rk.md",
         "Example problems and figures" => "problems.md",
         "Diagnostics" => "diagnostics.md"
     ]

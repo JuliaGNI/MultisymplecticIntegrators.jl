@@ -13,10 +13,10 @@
 
 using MultisymplecticIntegrators
 using Printf
-using LinearAlgebra: BLAS
-using GeometricBase: ntime, timesteps
+using LinearAlgebra: BLAS, SingularException
+using GeometricBase: datatype, ntime, timesteps
 using GeometricIntegratorsBase: GeometricIntegrator, solutionstep, cache, current, reset!,
-                                integrate!
+                                integrate!, nlsolution
 using GeometricSolutions: GeometricSolution
 
 # The keys of the "benchmark" kind, as the table of scripts/README.md lists them.
@@ -50,8 +50,8 @@ const HISTORICAL = (
     row_cost(method, problem) -> Int
 
 The number of scalar unknowns one solve of `method` on `problem` handles, which is the matrix's
-measure of a run's cost: a slab method's free coefficients, and the box scheme's unknowns of one
-step.
+measure of a run's cost: a slab method's free coefficients, the box scheme's unknowns of one step,
+and a first-order multisymplectic method's nonlinear-system unknowns.
 
 It is a count and not a time, so it does not move with the machine, and it is the one work measure
 every method of the package exposes through one interface.
@@ -61,6 +61,15 @@ function row_cost(method::SpaceTimeGalerkin, problem::LagrangianPDEProblem)
 end
 
 row_cost(method::BoxScheme, problem::LagrangianPDEProblem) = box_grid(problem).unknowns
+
+function row_cost(method::SpaceTimeMethod, problem::MultisymplecticPDEProblem)
+    return length(nlsolution(GeometricIntegrator(problem, method)))
+end
+
+_copy_benchmark_trace(::LagrangianPDEProblem, trace) = deepcopy(trace)
+function _copy_benchmark_trace(::MultisymplecticPDEProblem, trace)
+    return MultisymplecticIntegrators.copy_trace(trace)
+end
 
 """
     drive_steps(problem, method) -> NamedTuple
@@ -80,8 +89,8 @@ The construction of the integrator is outside this function's `try`: a row whose
 does not support is a failure of the row before a step runs, and the caller records it with
 `failed_at_step = 0`.
 """
-function drive_steps(problem::LagrangianPDEProblem, method::SpaceTimeMethod;
-        solver_keywords = (;))
+function drive_steps(problem::Union{LagrangianPDEProblem, MultisymplecticPDEProblem},
+        method::SpaceTimeMethod; solver_keywords = (;))
     steps = ntime(problem)
     integrator = GeometricIntegrator(problem, method; solver_keywords...)
     c = cache(integrator)
@@ -90,6 +99,7 @@ function drive_steps(problem::LagrangianPDEProblem, method::SpaceTimeMethod;
     sample = top_trace(c)
     traces = sizehint!(Vector{typeof(sample)}(), steps)
     solstep = solutionstep(integrator, solution[0])
+    cost = problem isa MultisymplecticPDEProblem ? length(nlsolution(integrator)) : 0
     wall = Float64[]
     for n in 1:steps
         reset!(solstep, timesteps(solution)[n])
@@ -99,23 +109,23 @@ function drive_steps(problem::LagrangianPDEProblem, method::SpaceTimeMethod;
         catch raised
             return (; solution, traces, stats = solve_stats(c), wall, status = :failed,
                 exception = string(nameof(typeof(raised))), message = failure_message(raised),
-                failed_at_step = n)
+                failed_at_step = n, cost)
         end
         if MultisymplecticIntegrators.ends_run(status)
             return (; solution, traces, stats = solve_stats(c), wall, status = :failed,
                 exception = "SolverStatus",
                 message = "GeometricSolvers returned $(status.code) after " *
                           "$(status.iterations) iterations, with residual norm $(status.fnorm)",
-                failed_at_step = n)
+                failed_at_step = n, cost)
         end
         elapsed = (time_ns() - started) / 1.0e9
         n == 1 || push!(wall, elapsed)
         copy!(solution, current(solstep), n)
-        push!(traces, deepcopy(top_trace(c)))
+        push!(traces, _copy_benchmark_trace(problem, top_trace(c)))
     end
     return (;
         solution, traces, stats = solve_stats(c), wall, status = :ok, exception = nothing,
-        message = nothing, failed_at_step = 0)
+        message = nothing, failed_at_step = 0, cost)
 end
 
 # One recorded series, cut to the steps that were stored: the cache's vectors are the run's own, and
@@ -123,6 +133,65 @@ end
 function recorded(series, kept::Integer)
     series === nothing && return nothing
     return collect(series[1:min(kept, length(series))])
+end
+
+# The tangents carry the name of the trace field whose length they take: under a full-rank `K` the
+# fields `a` and `z` can have the same length, and `multisymplectic_residual` refuses a plain vector.
+function _benchmark_ms_residual(problem::MultisymplecticPDEProblem{T},
+        method::SpaceTimeMethod, traces) where {T}
+    length(traces) ≥ 2 || return NaN
+    first_trace = traces[1]
+    L, named = if !(first_trace isa NamedTuple)
+        length(first_trace), identity
+    elseif hasproperty(first_trace, :a)
+        length(first_trace.a), δ -> (; a = δ)
+    else
+        length(first_trace.z), δ -> (; z = δ)
+    end
+    δ1 = T[sin(2 * T(π) * k / L) for k in 1:L]
+    δ2 = T[cos(2 * T(π) * k / L) for k in 1:L]
+    n1 = sqrt(sum(abs2, δ1))
+    n2 = sqrt(sum(abs2, δ2))
+    n1 > zero(T) && (δ1 ./= n1)
+    n2 > zero(T) && (δ2 ./= n2)
+    mat = try
+        multisymplectic_residual(problem, method, traces, named(δ1), named(δ2))
+    catch err
+        is_solver_failure = err isa SingularException ||
+                            (err isa ArgumentError &&
+                             (startswith(err.msg,
+            "multisymplectic_residual: base nonlinear step failed with status ") ||
+                              startswith(err.msg,
+            "multisymplectic_residual: base nonlinear step failed to converge ")))
+        is_solver_failure || rethrow()
+        return NaN
+    end
+    return Float64(maximum(abs, mat))
+end
+
+function _ms_traces_finite(traces)
+    return all(traces) do tr
+        if tr isa NamedTuple
+            all(isfinite, tr.z) || return false
+            hasproperty(tr, :a) && !all(isfinite, tr.a) && return false
+            if hasproperty(tr, :t)
+                t_ok = tr.t isa Number ? isfinite(tr.t) : all(isfinite, tr.t)
+                t_ok || return false
+            end
+            return true
+        end
+        return all(isfinite, tr)
+    end
+end
+
+function _ms_solution_finite(solution, kept::Int)
+    solution === nothing && return false
+    steps = min(ntime(solution), kept)
+    for step in 0:steps
+        isfinite(solution.t[step]) || return false
+        all(isfinite, solution.z[step]) || return false
+    end
+    return true
 end
 
 """
@@ -133,13 +202,14 @@ Integrate one row of the matrix and return its record: the `"benchmark"` archive
 
 The solve's stats, the error against the problem's exact solution, the energy drift and the charge
 are recorded per stored step, and the run's cost and the time of every step after the first with
-them. A run that throws is archived rather than dropped: its `"status"` is `:failed`, `"exception"`
-names the exception's type, `"message"` holds the first line of its text, `"failed_at_step"` the
-number of the step that threw — `0` for the construction of the integrator — and the stats of the
-steps before it. A step whose solve returns `NONFINITE` or `SINGULAR` is archived the same way, with
-`"exception" = "SolverStatus"` and the status in `"message"`. A run that completes with a step
-that did not converge leaves `"status" = :unconverged`, which is a result too: the matrix compares
-methods that fail, and it never runs under `on_failure = :error`.
+them. Rows on a `MultisymplecticPDEProblem` also record `"momentum_drift"` per stored step and
+`"multisymplectic_residual"`. A run that throws is archived rather than dropped: its `"status"` is
+`:failed`, `"exception"` names the exception's type, `"message"` holds the first line of its text,
+`"failed_at_step"` the number of the step that threw — `0` for the construction of the integrator —
+and the stats of the steps before it. A step whose solve returns `NONFINITE` or `SINGULAR` is
+archived the same way, with `"exception" = "SolverStatus"` and the status in `"message"`. A run
+that completes with a step that did not converge leaves `"status" = :unconverged`, which is a
+result too: the matrix compares methods that fail, and it never runs under `on_failure = :error`.
 
 A problem without an exact solution is measured against the finest run of the same method instead,
 which [`attach_references!`](@ref) records once the selection's archives exist; this function then
@@ -149,7 +219,8 @@ A row may name its solver's keywords in a `solver` field — `(max_iterations = 
 a family that compares a solver's settings needs — and they reach the integrator's constructor as
 they are. A row that names none is solved at the method's own defaults.
 """
-function benchmark_run(problem::LagrangianPDEProblem, method::SpaceTimeMethod, entry)
+function benchmark_run(problem::Union{LagrangianPDEProblem, MultisymplecticPDEProblem},
+        method::SpaceTimeMethod, entry)
     load = collect(Sys.loadavg())
     pid = getpid()
     keywords = get(entry, :solver, (;))
@@ -158,12 +229,18 @@ function benchmark_run(problem::LagrangianPDEProblem, method::SpaceTimeMethod, e
     catch raised
         (; solution = nothing, traces = Any[], stats = nothing, wall = Float64[],
             status = :failed, exception = string(nameof(typeof(raised))),
-            message = failure_message(raised), failed_at_step = 0)
+            message = failure_message(raised), failed_at_step = 0, cost = 0)
     end
     kept = length(run.traces)
     # A row whose integrator is not built has no cost: the count is read only once a step exists,
     # because a method the problem does not support can throw in the count as well.
-    rounds = kept == 0 ? 0 : row_cost(method, problem)
+    rounds = if kept == 0
+        0
+    elseif problem isa MultisymplecticPDEProblem
+        run.cost
+    else
+        row_cost(method, problem)
+    end
     iterations = something(
         recorded(run.stats === nothing ? nothing : run.stats.iterations, kept),
         Int[])
@@ -184,11 +261,30 @@ function benchmark_run(problem::LagrangianPDEProblem, method::SpaceTimeMethod, e
     # without an exact solution is measured against a finer run, which `attach_references!` fills in
     # once the selection's archives exist, and a run that stored no step records no value either way.
     exact = problem.solutions !== nothing
-    errors = exact && run.solution !== nothing ? solution_error(problem, measured) : nothing
-    drift = kept == 0 ? Float64[] : energy_error(problem, method, run.traces)
-    charge = kept == 0 ? nothing : noether_charge(problem, method, run.traces)
-    t, x, u = run.solution === nothing ? (Float64[], Float64[], [Float64[]]) :
-              solution_data(problem, measured)
+    if problem isa MultisymplecticPDEProblem
+        T = datatype(problem)
+        finite_traces = kept > 0 && _ms_traces_finite(run.traces)
+        finite_solution = _ms_solution_finite(run.solution, kept)
+        errors = exact && finite_solution ? solution_error(problem, measured) : nothing
+        drift = kept == 0 ? T[] :
+                (finite_traces ? energy_error(problem, method, run.traces) :
+                 fill(T(NaN), kept))
+        mom_drift = kept == 0 ? T[] :
+                    (finite_traces ? momentum_error(problem, method, run.traces) :
+                     fill(T(NaN), kept))
+        ms_res = finite_traces ? _benchmark_ms_residual(problem, method, run.traces) : NaN
+        charge = kept == 0 ? nothing :
+                 (finite_traces ? noether_charge(problem, method, run.traces) : nothing)
+        t, x, u = finite_solution ? solution_data(problem, measured) :
+                  (Float64[], Float64[], [Float64[]])
+    else
+        errors = exact && run.solution !== nothing ? solution_error(problem, measured) :
+                 nothing
+        drift = kept == 0 ? Float64[] : energy_error(problem, method, run.traces)
+        charge = kept == 0 ? nothing : noether_charge(problem, method, run.traces)
+        t, x, u = run.solution === nothing ? (Float64[], Float64[], [Float64[]]) :
+                  solution_data(problem, measured)
+    end
     data = row_identity(entry)
     merge!(data,
         Dict{String, Any}(
@@ -204,7 +300,12 @@ function benchmark_run(problem::LagrangianPDEProblem, method::SpaceTimeMethod, e
             "residuals" => residuals,
             "initial_residuals" => initial_residuals,
             "iterations" => iterations,
-            "error" => errors === nothing ? fill(NaN, kept) : errors,
+            "error" =>
+                errors === nothing ?
+                fill(
+                    problem isa MultisymplecticPDEProblem ? datatype(problem)(NaN) :
+                    NaN,
+                    kept) : errors,
             "error_kind" => exact ? "exact" : "reference",
             "reference_stem" => nothing,
             "energy_drift" => drift,
@@ -218,6 +319,10 @@ function benchmark_run(problem::LagrangianPDEProblem, method::SpaceTimeMethod, e
             "blas_threads" => BLAS.get_num_threads(),
             "julia" => VERSION,
             "check_bounds" => Base.JLOptions().check_bounds))
+    if problem isa MultisymplecticPDEProblem
+        data["momentum_drift"] = mom_drift
+        data["multisymplectic_residual"] = ms_res
+    end
     return data
 end
 
@@ -241,6 +346,7 @@ function reference_error(coarse, fine)
     xf = fine["x"]
     steps = coarse["steps"]
     iszero(steps) && return Float64[]
+    (isempty(coarse["t"]) || isempty(xc)) && return fill(NaN, steps)
     shared = map(xc) do node
         k = shared_index(xf, node)
         k > 0 ||
@@ -420,8 +526,9 @@ times differ are never compared on one panel or in one table. The rounding makes
 resolutions reach by different numbers of steps compare equal.
 """
 function final_time(run)
-    iszero(get(run, "steps", 0)) && return nothing
-    return round(Float64(last(run["t"])); sigdigits = 12)
+    (iszero(get(run, "steps", 0)) || isempty(get(run, "t", Float64[]))) && return nothing
+    t_last = Float64(last(run["t"]))
+    return isfinite(t_last) ? round(t_last; sigdigits = 12) : nothing
 end
 
 # The final time of a historical record: its stored steps times the time step its problem names.

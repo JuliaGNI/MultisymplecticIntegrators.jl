@@ -4,7 +4,7 @@ using GeometricIntegratorsBase: GeometricIntegrator, cache, method, nlsolution, 
                                 solutionstep, solver
 using GeometricSolutions: GeometricSolution
 import GeometricSolvers as GS
-using LinearAlgebra: cond
+using LinearAlgebra: cond, dot
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: RunningError, box_grid, xgrid
 using Random: Xoshiro
@@ -134,6 +134,39 @@ end
                 @test 1.9 ≤ order ≤ 2.1
             end
         end
+    end
+
+    @testset "frequency and dispersion relation, $T, c h/Δx = $ratio" for T in (
+            Float64, Float32),
+        (dx, ratio) in ((0.1, 0.5), (0.02, 2.5))
+        # The standing wave sin(k x) cos(c k t) of mode 4 at c = 1/2. On the grid it is an
+        # eigenvector of the scheme, so its amplitude a_n is a pure oscillation with
+        # a_{n+1} + a_{n-1} = 2 cos(ω h) a_n.
+        h = 0.1
+        c, k = T(1) / 2, 4 * T(π)
+        exact = (u = field_exact((t, x, p) -> sin(k * x) * cos(c * k * t), 1),
+            v = field_exact((t, x, p) -> -c * k * sin(k * x) * sin(c * k * t), 1),
+            w = field_exact((t, x, p) -> k * cos(k * x) * cos(c * k * t), 1))
+        problem = LagrangianPDEProblem(Wave.density(; params = (c = c,)); D = 1,
+            ics_function = (x, p) -> field_initial_data(exact, x, p, 1, zero(T)),
+            bcs_function = (t, p) -> field_side_data(exact, t, p, 1, (zero(T), one(T))),
+            solutions = exact, timespan = (zero(T), T(4)), timestep = T(h),
+            xspan = (zero(T), one(T)), xstep = T(dx), params = (c = c,))
+        result = integrate(problem, BoxScheme())
+        @test all(result.stats.converged)
+        mode = sin.(4π .* Float64.(xgrid(problem)))
+        a = [dot(Float64.(vec(u)), mode) for u in result.solution.u]
+        neighbours, centre = a[3:end] .+ a[1:(end - 2)], a[2:(end - 1)]
+        cosine = dot(neighbours, centre) / (2 * dot(centre, centre))
+        @test abs(cosine) < 1
+        ω = acos(clamp(cosine, -1, 1)) / h
+        # (2/h) tan(ω h/2) = c (2/Δx) tan(k Δx/2)
+        relation = 2 / h * atan(ratio * tan(4π * dx / 2))
+        # An error of the cosine enters ω divided by h sin(ω h), a factor below 18 here, so the
+        # bound allows the cosine at least 22 eps(T) for the round-off of the steps.
+        @test abs(ω - relation) ≤ 400 * eps(T)
+        # The frequency c k of the equation is not that of the scheme at either ratio.
+        @test abs(ω - 2π) > 1.0e-2
     end
 
     @testset "the discrete multisymplectic conservation law per box, $T" for T in (Float32, Float64)

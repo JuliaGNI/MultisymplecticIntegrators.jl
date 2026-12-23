@@ -52,6 +52,15 @@ struct NestedSymbolicAnsatz{C <: Chain, B, M <: Tuple, S, K}
     kernels::K
 end
 
+# Callable wrapper preserving flat-vector `f(input, θ)` invocation over a `build_nn_function`
+# kernel without compiling the symbolic expression twice. Internal callers read `.fn` directly
+# with pre-unflattened parameters and batched node matrices.
+struct _FlatKernel{F, L}
+    fn::F
+    layout::L
+end
+(k::_FlatKernel)(input, θ) = k.fn(input, unflatten(k.layout, θ))
+
 """
     ChainKernels
 
@@ -72,14 +81,16 @@ end
     chain_kernels(chain)
 
 The [`ChainKernels`](@ref) of the chain, built from `SymbolicNeuralNetwork(chain)` by
-`build_flat_function`. A chain that SymbolicNeuralNetworks cannot trace throws its own error here.
+`build_nn_function`. A chain that SymbolicNeuralNetworks cannot trace throws its own error here.
 """
 function chain_kernels(chain::Chain)
     snn = SymbolicNeuralNetwork(chain)
     out = chain(snn.input, params(snn))
-    return ChainKernels(build_flat_function(out, snn),
-        build_flat_function(derivative(Jacobian(snn)), snn),
-        build_flat_function(flat_parameter_gradient(out, snn), snn))
+    _, layout = flatten(params(NeuralNetwork(chain, Float64)))
+    return ChainKernels(
+        _FlatKernel(build_nn_function(out, snn), layout),
+        _FlatKernel(build_nn_function(derivative(Jacobian(snn)), snn), layout),
+        _FlatKernel(build_nn_function(flat_parameter_gradient(out, snn), snn), layout))
 end
 
 # The ansatz of each selection of the derivatives: no kernels for ForwardDiff's, and the chain's

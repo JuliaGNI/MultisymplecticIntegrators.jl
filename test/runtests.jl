@@ -42,11 +42,15 @@ const TESTS = [
     "slow" => [
         "Benchmark matrix" => "integration/benchmark.jl",
         "Benchmark matrix: failures" => "integration/benchmark_failures.jl",
+        "Unconverged steps" => "integration/unconverged_steps.jl",
         "Generating-function Vlasov 1D1V" => "problems/vlasov_genfun_1d1v.jl",
         "Generating-function Vlasov 2D2V" => "problems/vlasov_genfun_2d2v.jl",
         "Generating-function Vlasov 3D3V" => "problems/vlasov_genfun_3d3v.jl",
         "Low Vlasov 3D3V" => "problems/low_vlasov_3d3v.jl",
-        "Sparse Jacobian and sum-factorized slab" => "core/slab_sparse_and_sumfact.jl"
+        "Sparse Jacobian and sum-factorized slab" => "core/slab_sparse_and_sumfact.jl",
+        "Multisymplectic box schemes" => "integrators/multisymplectic_box.jl",
+        "Multisymplectic RK schemes" => "integrators/multisymplectic_rk.jl",
+        "Multisymplectic comparison" => "integration/multisymplectic_comparison.jl"
     ],
     "ansatz" => [
         "Tensor B-spline ansatz" => "ansatz/tensor_bspline.jl",

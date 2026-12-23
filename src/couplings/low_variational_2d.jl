@@ -12,7 +12,8 @@ function integrate(::LowVlasov2DProblem, ansatz::LowFlowMap2DAnsatz; kwargs...)
 end
 
 function integrate(::LowVlasov2DProblem,
-        method::SpaceTimeGalerkin{<:LowFlowMap2DAnsatz, <:SlabCoupling})
+        method::SpaceTimeGalerkin{<:LowFlowMap2DAnsatz, <:SlabCoupling};
+        kwargs...)
     throw(ArgumentError("$(nameof(typeof(coupling(method)))) cannot pair with a " *
                         "LowFlowMap2DAnsatz; use LowVariationalCoupling()"))
 end
@@ -1022,7 +1023,8 @@ end
 
 """
     integrate(problem::LowVlasov2DProblem,
-              method::SpaceTimeGalerkin{<:LowFlowMap2DAnsatz, <:LowVariationalCoupling})
+              method::SpaceTimeGalerkin{<:LowFlowMap2DAnsatz, <:LowVariationalCoupling};
+              on_failure = :warn)
 
 Integrate a 2D2V (`t + x + y + vₓ + v_y`) [`LowVlasov2DProblem`](@ref) with a
 [`LowFlowMap2DAnsatz`](@ref) and [`LowVariationalCoupling`](@ref) using the exact 2D periodic
@@ -1041,23 +1043,31 @@ phi_coeffs, max_iterations, converged)`:
 - `momentum_x`, `momentum_y`: total characteristic momenta `∑ w_p Vx_p` and `∑ w_p Vy_p` at each
   recorded step.
 - `gauss_residual`: maximum discrete Gauss law residual `‖K_x Φ M_y + M_x Φ K_y - (b_1 - ρ)‖_∞`
-  at each recorded step.
+  at each recorded step. The `Φ` of each step is the solution of this linear system, so the
+  residual measures the field solve and not the evolution.
 - `positions_x`, `positions_y`, `velocities_x`, `velocities_y`, `weights`: final characteristic
   positions (wrapped into `xspan`), velocities, and non-negative normalised Liouville weights.
 - `phi_coeffs`: final tensor B-spline coefficient matrix `Φ` of the zero-mean doubly periodic
   base potential `ϕ`.
 - `max_iterations`: maximum fixed-point iteration count reached across all steps.
 - `converged`: `true` if every step satisfied the fixed-point tolerance within `max_iterations`.
+
+A step that does not converge warns with `on_failure = :warn`, the default, and the run goes on;
+with `on_failure = :error` it throws an `ErrorException`. Both name the step and its iteration
+count. Any other value of `on_failure` throws an `ArgumentError` before the first step.
 """
 function integrate(problem::LowVlasov2DProblem,
-        method::SpaceTimeGalerkin{<:LowFlowMap2DAnsatz, <:LowVariationalCoupling})
+        method::SpaceTimeGalerkin{<:LowFlowMap2DAnsatz, <:LowVariationalCoupling};
+        on_failure = :warn)
     a = ansatz(method)
     _check_low_2d_compatibility(problem, a)
-    return _integrate_low_2d(problem, a, coupling(method))
+    return _integrate_low_2d(problem, a, coupling(method); on_failure)
 end
 
 function _integrate_low_2d(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DAnsatz{T},
-        c::LowVariationalCoupling{TT, M}) where {T <: AbstractFloat, TT, M}
+        c::LowVariationalCoupling{TT, M};
+        on_failure = :warn) where {T <: AbstractFloat, TT, M}
+    check_on_failure(on_failure)
     t0, t1 = timespan(problem)
     h = timestep(problem)
     nsteps = ntimesteps(t0, t1, h)
@@ -1071,7 +1081,8 @@ function _integrate_low_2d(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DAnsatz
 
     poisson = _build_low2d_poisson(a)
     return _integrate_low_2d_run!(
-        problem, a, poisson, t0, h, nsteps, tol, max_iters, scheme, diag_ev, Val(M))
+        problem, a, poisson, t0, h, nsteps, tol, max_iters, scheme, diag_ev, Val(M),
+        on_failure)
 end
 
 @inline function _low2d_record_diag!(
@@ -1094,7 +1105,8 @@ end
 
 function _integrate_low_2d_run!(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DAnsatz{T},
         poisson::PO, t0::T, h::T, nsteps::Int, tol::T, max_iters::Int,
-        scheme::Symbol, diag_ev::Int, ::Val{M}) where {T <: AbstractFloat, PO, M}
+        scheme::Symbol, diag_ev::Int, ::Val{M},
+        on_failure::Symbol) where {T <: AbstractFloat, PO, M}
     xbasis = a.xbasis
     ybasis = a.ybasis
     nx = nbasis(xbasis)
@@ -1159,6 +1171,8 @@ function _integrate_low_2d_run!(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DA
                     xa, Lx, ya, Ly, h, tol, max_iters, B0, record_step, need_final_phi)
                 max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
+                step_conv || report_unconverged(
+                    on_failure, step, "stopped after $iters iterations.")
                 if record_step
                     rec_idx = _low2d_record_diag!(times, electric_energy, kinetic_energy,
                         total_energy, momentum_x, momentum_y, gauss_residual, rec_idx,
@@ -1200,6 +1214,8 @@ function _integrate_low_2d_run!(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DA
                     iters, step_conv, record_step, need_final_phi)
                 max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
+                step_conv || report_unconverged(
+                    on_failure, step, "stopped after $iters iterations.")
                 if record_step
                     rec_idx = _low2d_record_diag!(times, electric_energy, kinetic_energy,
                         total_energy, momentum_x, momentum_y, gauss_residual, rec_idx,
@@ -1231,6 +1247,8 @@ function _integrate_low_2d_run!(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DA
                     xa, xb, Lx, ya, yb, Ly, h, tol, max_iters, B0, record_step)
                 max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
+                step_conv || report_unconverged(
+                    on_failure, step, "stopped after $iters iterations.")
                 if record_step
                     rec_idx = _low2d_record_diag!(times, electric_energy, kinetic_energy,
                         total_energy, momentum_x, momentum_y, gauss_residual, rec_idx,
@@ -1278,6 +1296,8 @@ function _integrate_low_2d_run!(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DA
                     iters, step_conv, record_step)
                 max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
+                step_conv || report_unconverged(
+                    on_failure, step, "stopped after $iters iterations.")
                 if record_step
                     rec_idx = _low2d_record_diag!(times, electric_energy, kinetic_energy,
                         total_energy, momentum_x, momentum_y, gauss_residual, rec_idx,
@@ -1307,6 +1327,8 @@ function _integrate_low_2d_run!(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DA
                     record_step, need_final_phi)
                 max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
+                step_conv || report_unconverged(
+                    on_failure, step, "stopped after $iters iterations.")
                 if record_step
                     rec_idx = _low2d_record_diag!(times, electric_energy, kinetic_energy,
                         total_energy, momentum_x, momentum_y, gauss_residual, rec_idx,
@@ -1373,6 +1395,8 @@ function _integrate_low_2d_run!(problem::LowVlasov2DProblem{T}, a::LowFlowMap2DA
                     iters, step_conv, record_step, need_final_phi)
                 max_it_used = max(max_it_used, iters)
                 all_converged &= step_conv
+                step_conv || report_unconverged(
+                    on_failure, step, "stopped after $iters iterations.")
                 if record_step
                     rec_idx = _low2d_record_diag!(times, electric_energy, kinetic_energy,
                         total_energy, momentum_x, momentum_y, gauss_residual, rec_idx,

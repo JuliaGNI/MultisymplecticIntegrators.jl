@@ -16,6 +16,22 @@ keeping.
 
 ### Breaking Changes
 
+- **A step that does not converge warns in the runs of `VariationalFTTAnsatz`, `ZoomComposedAnsatz`,
+  `RationalChebyshevKvHAnsatz`, `LowVariationalCoupling` and the generating-function couplings, and
+  throws with `on_failure = :error`.** These runs went on in silence, and their one `converged` did
+  not name the step. The eight `integrate` methods, of which the Low coupling has three and the
+  generating-function couplings have two, take the keyword `on_failure` of the slab integrator:
+  `:warn`, the default, gives one warning per step that does not converge, `:error` throws an
+  `ErrorException` with the same text at the first such step, and any other value throws an
+  `ArgumentError` before the first step. The text names the step and gives the residual and its
+  round-off bound (V-FTT and zoom), the residual (KvH), the iteration count (Low), or the field
+  residual, the iteration count and the status of the field solve and the number of particle solves
+  that miss their stop (generating functions). The rule by which a step converges, the results and
+  the type of `converged` are as before. The methods that refuse a coupling which a Low ansatz or
+  `GeneratingFunctionVlasovAnsatz` does not take accept the keyword too, and throw their
+  `ArgumentError` in place of a `MethodError`. `on_failure = missing` throws the `ArgumentError` in
+  the slab integrator as well, where it threw a `TypeError`. `KNOWN_ISSUES.md` loses K226.
+
 - **`TensorBSplineAnsatz` now defaults its interior time quadrature to `n_t = p` Gauss–Legendre
   nodes per time cell (`degree[1]`), making one-cell B-spline slabs unconditionally stable on the
   wave equation at degrees 1 and 2 across all three couplings, and closing K62.** Previously the
@@ -276,9 +292,9 @@ keeping.
     who names the default values gets the defaults, bound included (`roundoff_bounded`).
     The bound evaluates the step equation in `RunningError` arithmetic, which has no method for
     `mod`, `rem`, `mod2pi`, `rem2pi`, `ldexp`, the rounding functions or the functions of other
-    modules; at its default tolerances `MethodOfLines` throws a `MethodError` on a chain that calls
-    one of them, where it ran such a chain before, and a tolerance that the caller names turns the
-    bound off and restores the run (K151, and the `MethodOfLines` docstring).
+    modules except `erf`; at its default tolerances `MethodOfLines` throws a `MethodError` on a
+    chain that calls one of them, where it ran such a chain before, and a tolerance that the caller
+    names turns the bound off and restores the run (K151, and the `MethodOfLines` docstring).
   - `integrate_steps!`, `DirectLinearSolve` and the package's `initsolver` of a SimpleSolvers
     method are gone; `solver(integrator).options` replaces `config(solver(integrator))`. K63, K92
     and K93, which only a caller's SimpleSolvers `Newton` reached, are removed from
@@ -535,6 +551,129 @@ keeping.
   tabulated times. `transform_field!` is internal API.
 
 ### New Features
+
+- **The round-off arithmetic `RunningError` has a rule for `erf`, keeps its precision beside an
+  irrational constant, and has a plain value.** `erf` of SpecialFunctions threw a `MethodError`; it
+  now carries `|2 exp(-v²)/√π| bound(x) + 2 |erf(v)|`. The rounding term counts two roundings,
+  because the error of `erf` reaches 1.67 `u |erf(v)|` in `Float32`. No other function of
+  SpecialFunctions has a rule. `π * x` and the other sums, differences, products and quotients with
+  an irrational constant give a `RunningError{T}` for a `RunningError{T}`, where `Float16` and
+  `Float32` became `Float64`; so do the derivatives of `log2`, `exp2` and `y -> π * y` by
+  ForwardDiff, which became `Float64` too, and those of `erf`. `atan(x, π)` and `atan(π, x)`, and
+  the derivatives of `atan(x, π)`, `atan(π, x)`, `x^π`, `log(π, x)` and `log(x, π)`, still give
+  `Float64` for a `Float32`, as they do for a plain `Float32`. The internal function `plain_value`
+  returns the number that a `RunningError`, or a `Dual` of any depth, holds, without its bound
+  and its derivatives.
+
+- **The trace of a `CoMovingSplineAnsatz` run holds its physical points `x`.** The entries of
+  `traces` that `integrate` returns, and `top_trace`, are `(u, v, w, x)` in place of `(u, v, w)`,
+  with `x_r = ξ_r + s_top` wrapped into the period: the point where the values at the reference node
+  `ξ_r` lie. The shift `s_top` was not recorded, so a trace could not be compared with a solution in
+  physical space. `u`, `v`, `w` and `energy_error` are unchanged.
+
+- **First-order multisymplectic run diagnostics, Makie plotting support, registered comparison
+  study, and manual guide.** Extends `solution_data`, `solution_error` (`components = :field` or
+  `:all`), `energy_error`, `noether_charge`, and the newly exported `momentum_error` to
+  `MultisymplecticPDEProblem{T}` in native `Float64`, `Float32`, and `BigFloat` precision without
+  silent upcast, using central periodic finite differences over `xgrid(problem)` for energy and
+  momentum drift (`|H_n - H_1| / max(|H_1|, eps(T))`, `|P_n - P_1| / max(|P_1|, one(T))`) and
+  canonical `SO(2)` rotation symmetry detection for `noether_charge`, with strict 1-based indexing,
+  exact-length, periodicity, and finiteness guards. Extends `MultisymplecticIntegratorsPlots`
+  (`Diagnostics.plot_solution` and `Diagnostics.animate_solution`) to `MultisymplecticPDEProblem`
+  for `D = 1` and `D = 2` fields using `PLOT_THEME`. Registers `periodic_vector_wave` in
+  `scripts/experiments.jl`, extends `scripts/benchmark.jl` (`row_cost`, `drive_steps`,
+  `benchmark_run` archiving `"momentum_drift"` and `"multisymplectic_residual"`) to
+  `MultisymplecticPDEProblem`, and adds `scripts/multisymplectic_model.jl` registering
+  `:multisymplectic_matrix` (tagged `:multisymplectic`, comparing `BoxScheme`, `EulerBoxScheme`,
+  `GaussLegendreMRK(2, 2)`, `LobattoIIIAIIIBMRK(2, 2)`, `LobattoIIIAIIIBMRK(3, 3)`, periodic
+  `SpaceTimeGalerkin(TensorBSplineAnsatz)`, and baseline `LagrangianPDEProblem` `BoxScheme` across
+  `Wave`, `SineGordon`, and `PeriodicVectorWave` at `N = 16, 32`) and `:multisymplectic`
+  (`"solution"`, `"energy"`, and `"pareto"` figure archives renderable by `Diagnostics.figures`).
+  Adds the manual guide `docs/src/multisymplectic_form.md` under *The families*, documents
+  `multisymplectic_model.jl` in `scripts/README.md`, and verifies the full stack in
+  `test/integration/multisymplectic_comparison.jl` (registered in `"slow"`) and `test/plots.jl`
+  with zero changes to `Project.toml`.
+
+- **Arbitrary-order multisymplectic Runge–Kutta integrators (`GaussLegendreMRK` and
+  `LobattoIIIAIIIBMRK`), `RungeKutta` dependency, colored sparse Jacobians, round-off-bounded
+  convergence, and discrete 2-form `multisymplectic_residual`.** `Project.toml` adds sibling
+  package `RungeKutta` (`compat = "0.7"`) to source `TableauGauss` and `TableauLobattoIIIAIIIB`
+  exclusively with no local tableau copies.
+  `GaussLegendreMRK(; s = 2, r = s)` / `GaussLegendreMRK(s, r = s) <: SpaceTimeMethod`
+  (`1 ≤ s, r ≤ 16`) implements tensor-product Gauss–Legendre multisymplectic Runge–Kutta
+  integration (Reich 2000, doi:10.1006/jcph.1999.6372) on periodic `MultisymplecticPDEProblem` via
+  the non-singular `im(K)`/`im(L)` cell-face formulation (`GaussLegendreMRKCache`,
+  `N * (s * r * n + s * r_L)` unknowns per step; temporal order `2s` and spatial
+  dispersion/interface order `2r`, with dynamical `im(K)` components `u`, `p` converging on
+  `xgrid(problem)` at spatial order `2r` for `r ∈ {1, 2}` and for all `r` when `L = 0` via direct
+  stage-node initialization, and `O(Δx^{r+1})` / `O(Δx^{r+2})` for `L ≠ 0` at `r ≥ 3`, while
+  algebraic `im(K)^⊥` components `π` reconstructed by `s`-stage time extrapolation at `t^{n+1}`
+  are limited by `O(Δt^s)` and degree-`r` initialization `O(Δx^r)`; matches `BoxScheme()` to
+  machine round-off at `s = r = 1`, initializes `r ≥ 2` via direct node evaluation for `L = 0` and
+  continuous degree-`r` Lobatto–Lagrange interpolation for `L ≠ 0`, and reconstructs `sol.z` on
+  `grid[1:N]` via symmetric `2r`-point Lagrange interpolation in `im(K)` and `s`-stage time
+  extrapolation in `im(K)^⊥`).
+  `LobattoIIIAIIIBMRK(; s = 2, r = s, K_plus = nothing, L_plus = nothing)` /
+  `LobattoIIIAIIIBMRK(s, r = s)` / `LobattoIIIAIIIBMRK(s, r, K_plus, L_plus) <: SpaceTimeMethod`
+  implements partitioned Lobatto IIIA–IIIB multisymplectic Runge–Kutta integration
+  (`2 ≤ s, r ≤ 16`; interface `u` and `π` converge at order `2s - 2` in time and `2r - 2` in space,
+  while `p` at `r ≥ 3` converges at spatial order `2r - 3` due to spatial Lobatto IIIB stage order
+  `r - 2` exciting an `O(Δx^{2r-2})` optical mode with `ω_opt ~ O(1/Δx)`; cellwise discrete
+  multisymplectic 2-form conservation is exact for `V_L`/`V_L^⊥`-separable Hamiltonians
+  `W_Lᵀ ∇²S V_L = 0`, and global conservation holds for coupled Hamiltonians) using validated nilpotent
+  skew-symmetric splittings `K = K₊ - K₊ᵀ` (`K₊² = 0`),
+  `L = L₊ - L₊ᵀ` (`L₊² = 0`) satisfying the orthogonally invariant subspace condition `V_Lᵀ K = 0`
+  and shared interface spatial Lobatto nodes (`LobattoIIIAIIIBMRKCache`,
+  `s * M * (n + 2 * p_K) + N * s * p_L` unknowns per step, `M = N * (r - 1)` when `L ≠ 0`, `M = N`
+  when `L = 0`), with copy-protected caller splittings and automatic Darboux alignment for rotated
+  problems. Both families preserve `Float64`, `Float32`, and `BigFloat` without silent upcast,
+  validate stage counts (`1:16` / `2:16`), `:periodic` BCs, nonzero `K`, full-length/1-based
+  indexing in `residual!` and `update!`, `mightalias(b, x)` in `residual!`, finite real `sol.t`
+  validation before mutation in `update!`, finite inverse steps and rescaled `C_L` inversion, and
+  atomic runtime forcing (including rejecting `ForwardDiff.Dual`), register exact structural
+  `slab_sparsity_pattern` matrices for colored sparse Newton (`UMFPACKFactorization` in `Float64`,
+  `LUFactorization` in `Float32`/`BigFloat`), converge at the `RunningError` round-off bound
+  (`has_roundoff_bound`), carry step-end timestamps `t` on `top_trace` (restored by `reset!`), and
+  extend `multisymplectic_residual` (5-arg `traces`, 6-arg single-step, and 8-arg explicit forms)
+  in native precision `T` with validated step-time propagation, base-step convergence checking,
+  and power-of-two tangent rescaling. Verified in `test/integrators/multisymplectic_rk.jl`
+  (registered in `"slow"`), registered in `test/helpers/quality_cases.jl`
+  (`QUALITY_SPECIALIZED_CASES`), and documented on the dedicated page
+  `docs/src/multisymplectic_rk.md`.
+
+- **First-order multisymplectic box integrators (`BoxScheme` dispatch on periodic
+  `MultisymplecticPDEProblem` and `EulerBoxScheme`), colored sparse Jacobians, round-off-bounded
+  convergence, and discrete tangent-pair `multisymplectic_residual`.** `BoxScheme()` now dispatches
+  on periodic `MultisymplecticPDEProblem` via the non-singular `im(K)`/`im(L)` cell-face Preissmann
+  formulation (`MultisymplecticBoxCache`, `N * (n + r_L)` unknowns, order 2 in both `Δt` and `Δx`
+  with exact Preissmann dispersion across even and odd `N ≥ 2` and no periodic checkerboard
+  nullspace; on even `N ≥ 2` the alternating face sum enforces the exact `k Δx = π` Preissmann
+  pole `∑ (-1)^j Q_Lᵀ Z_j = 0`, see `KNOWN_ISSUES.md` K216), leaving the existing
+  `LagrangianPDEProblem` `BoxScheme` path unchanged.
+  `EulerBoxScheme(; K_plus = nothing, L_plus = nothing) <: SpaceTimeMethod` implements the 1-step
+  first-order Euler box scheme of Moore & Reich (2003, doi:10.1016/S0167-739X(02)00166-8)
+  (`EulerBoxCache`, `N * n` unknowns), constructing nilpotent skew-symmetric splittings
+  `K = K₊ - K₊ᵀ`, `L = L₊ - L₊ᵀ` (`K₊² = 0`, `L₊² = 0`) via `UpperTriangular` when canonical,
+  real Schur Darboux blocks in `Float32`/`Float64`, and column-normalized finite-step Householder
+  skew-tridiagonal bipartite splitting in generic `AbstractFloat` (`BigFloat`), and validating
+  concrete finite real caller-supplied splitting matrices on both keyword and positional
+  construction with copy protection. Both schemes support `Float64`, `Float32`, and `BigFloat`
+  without silent upcast, validated finite forcing at `(t^{n+1/2}, x_j)` (evaluated across all cells
+  before mutating the residual), and `:x`-dependent parameters, guard `mightalias(b, x)`
+  and finite inverse step sizes, refuse `:dirichlet` problems with `ArgumentError` naming
+  `:periodic` and zero `K` with `ArgumentError`, integrate via
+  `integrate(::MultisymplecticPDEProblem, ::SpaceTimeMethod)` and
+  `integrate(::GeometricIntegrator{<:SpaceTimeMethod, <:MultisymplecticPDEProblem})`, register
+  exact structural `slab_sparsity_pattern` matrices (`AutoSparse(AutoForwardDiff())` +
+  `GreedyColoringAlgorithm()`, upgrading `Float64` `LUFactorization()` to `UMFPACKFactorization()`),
+  and converge at the `RunningError` round-off bound (`has_roundoff_bound`). `src/diagnostics.jl`
+  extends `multisymplectic_residual` (6-argument single-step, 8-argument explicit, and 5-argument
+  `traces` forms) to `(::MultisymplecticPDEProblem, ::Union{BoxScheme, EulerBoxScheme}, ...)` in
+  native precision `T` with power-of-two tangent rescaling. Verified in
+  `test/integrators/multisymplectic_box.jl` (registered in `"slow"`),
+  `test/helpers/quality_cases.jl` (`QUALITY_SPECIALIZED_CASES`), and documented on the dedicated
+  page `docs/src/multisymplectic_integrators.md`. `KNOWN_ISSUES.md` records K216, K218, K234,
+  K235, and K237–K239.
 
 - **First-order multisymplectic PDE problem layer (`MultisymplecticEquation`,
   `MultisymplecticHamiltonian`, `MultisymplecticPDEProblem`), covariant Legendre-transform
@@ -1080,6 +1219,18 @@ keeping.
   schemes stop their fixed-point iteration on the change of the displacement from the step's start
   position, so the default `tol = 100 * eps(T)` is also met on an `xspan` far from the origin. On
   the 2D2V slab this stop includes the Lorentz solve, so it holds for `B0 ≠ 0` too.
+- **Converged reference traces of the two-stream and the bump-on-tail instability, beside that of
+  strong Landau damping.** `test/helpers/low_two_stream_reference.jl` and
+  `test/helpers/low_bump_on_tail_reference.jl` hold the field energy at `t = 0, 0.1, …, 40`, and
+  each stored trace, that of Landau damping included, holds the differences between three grids in
+  each of `dt`, `Nv` and `Nx`. `test/helpers/low_reference_cases.jl` defines the three cases. The
+  tests compare the 1D1V Low slab with both new traces, and the growth rate of a run of small
+  amplitude with the root of the dispersion relation. `scripts/low_vlasov_references.jl` replaces
+  `scripts/low_landau_reference.jl`: it takes a mode and a case, and writes no trace where the two
+  finer grids of a direction differ by 1e-2 or more. Its position-Verlet control changes the step
+  that a run calls; the control of the replaced script redefined a method that no run called, so
+  its table repeated the errors of the shipped slab. The script now throws where the two traces
+  are equal.
 - **1D1V Fourier-field particle integrators of a `LowVlasovProblem` with no phase-space grid
   (`GeneratingFunctionVlasovAnsatz`, `HaltonSampler`, `QuietStartSampler`, `sample_particles`,
   `ComposedFlowMapVlasov`, `PoincareGeneratingVlasov`, `Type2GeneratingVlasov`).** The ansatz puts
@@ -1099,11 +1250,12 @@ keeping.
   (`PoincareGeneratingVlasov(; order)`), or by the type-2 generating function. A solve that does
   not converge, whether it reaches `max_iterations` or GeometricSolvers ends it with `STALLED`
   when a Newton step falls below its relative step tolerance before the residual test holds, sets
-  the `converged` of the result to `false` and the run goes on, so check `converged`, and
-  `gauss_residual` where the residual matters. `integrate` returns the energy, momentum and Gauss-residual
-  histories, the coefficients of every step, the final particles, and the smallest caustic margin
-  of the particle steps, `det(I - (h/2) J H_G)` for the Poincaré couplings, as `min_caustic` and
-  `caustic_free`; a step across a caustic is reported, not refused, but `Type2GeneratingVlasov`
+  the `converged` of the result to `false`; the run warns and goes on, or throws with
+  `on_failure = :error`. Check `gauss_residual` where the residual matters. `integrate` returns
+  the energy, momentum and Gauss-residual histories, the coefficients of every step, the final
+  particles, and the smallest caustic margin of the particle steps, `det(I - (h/2) J H_G)` for the
+  Poincaré couplings, as `min_caustic` and `caustic_free`; a step across a caustic is reported, not
+  refused, but `Type2GeneratingVlasov`
   refuses a step whose Jacobian determinant `1 + (h²/2) φ''(xₙ)` is zero or not finite at the
   field that moves the particles, after the field solve, with an `ArgumentError`. Inside the field
   solve, a trial field at which a Type-2 step is singular or not finite gives a `NaN` residual, so
@@ -1160,7 +1312,7 @@ keeping.
   space-dependent densities and forced problems. The solution on `xgrid(problem)` is the physical
   field, but the trace of a step (the `traces` of `integrate`) is stored in the co-moving frame: its
   value at a node ξ of `space_quadrature_nodes` belongs to the physical point ξ + s_top (mod L),
-  where `s_top` is the shift at the top of the slab, and the run does not record it.
+  where `s_top` is the shift at the top of the slab. The trace holds these points in its entry `x`.
 - **Local discrete multisymplectic 2-form residual diagnostic (`multisymplectic_residual`).**
   Computes the per-box conservation-law residual `δₜω + δₓκ` for two tangent solutions of the
   linearised `BoxScheme` step (single-step, explicit top-tangent, and multi-step `traces`
@@ -1727,7 +1879,7 @@ keeping.
   The three files are committed.
 - **The manual has a page for each integrator family, with examples that run at each docs
   build.** The B-spline family under its three couplings, with the direct linear solve and the
-  stability bound `c·h/Δx ≤ 1` (K62), and the lifting on a Dirichlet B-spline ansatz shown and not
+  stability bound `c·τ/Δx ≤ 1` (K62), and the lifting on a Dirichlet B-spline ansatz shown and not
   run, because its slab Jacobian is singular to round-off (K77); the fixed-boundary family; and
   the box scheme. Each example integrates `Wave` for two steps, and a method that may fail shows
   its stats. Three more pages: *The initial guess* runs the default, every target and every fit
@@ -1741,14 +1893,74 @@ keeping.
 
 - **Standardised all test-suite allocation assertions on minimum-of-5 warm readings through
   `min_allocated` in `test/helpers/allocations.jl`.**
-  - Added `test/helpers/allocations.jl` defining `min_allocated(n::Int, f, args...; kw...)`
-    (default `n = 5`, after one warm-up call) and updated `bound_allocations` in
-    `test/helpers/step_allocations.jl` to use it while keeping `later_step_allocations` over steps
-    `2:end` (aggregated by `minimum` in `test/core/roundoff.jl` and
-    `test/couplings/fixed_boundary.jl`).
-  - Converted all single-reading, local `min`, and bare `@allocated` assertions across 27
-    allocation-testing files under `test/` to `min_allocated`, leaving zero bare `@allocated`
-    inside `@test` and keeping all `Base.JLOptions().check_bounds` guards intact.
+  - Updated `min_allocated(n::Int, f, args...; kw...)` in `test/helpers/allocations.jl` (default
+    `n = 5`, after one warm-up call) to reject `n < 1` with `ArgumentError` before warm-up, added
+    unit tests for `min_allocated` in `test/quality/allocations.jl`, and updated
+    `bound_allocations` in `test/helpers/step_allocations.jl` to use `min_allocated` while keeping
+    `later_step_allocations` over steps `2:end` (aggregated by `minimum` in `test/core/roundoff.jl`
+    and `test/couplings/fixed_boundary.jl`).
+  - Converted all single-reading, local `min`, and bare `@allocated` assertions across 31 test
+    files under `test/` (32 allocation-testing files in total, with
+    `test/integration/unconverged_steps.jl` already using `min_allocated`), leaving `@allocated`
+    only inside `test/helpers/allocations.jl` and `test/helpers/step_allocations.jl`, zero bare
+    `@allocated` inside `@test`, and all `Base.JLOptions().check_bounds` guards intact.
+- **Batched symbolic-kernel evaluation, hoisted unseeded `TangentBubbleMethod` node passes, and
+  cached `RunningError` spatial node embeddings for `NestedSymbolicAnsatz`.**
+  - `chain_kernels` wraps `SymbolicNeuralNetworks.build_nn_function` kernels in `_FlatKernel` so
+    `MethodOfLines` and `TangentBubbleMethod` unflatten parameters once per chunk and evaluate all
+    quadrature nodes in batched matrix calls instead of unflattening and allocating per node.
+  - `TangentBubbleMethod` precomputes the unseeded endpoint's node values (`θₙ₊₁` for `Val(1)` and
+    `Val(3)` across `residual!`, and `(θₙ, a)` for `Val(2)`) once before chunked gradient passes.
+  - `Cache{RunningError{T}}` precomputes `node_embeddings` in `RunningError{T}` arithmetic
+    (keeping `grid_embeddings` empty) so `roundoff_bound` reuses cached embeddings instead of
+    recomputing trigonometric embeddings on every chunk pass.
+- **Eliminated runtime allocations in `zoom_field`, `zoom_inverse`, and `zoom_map`, and reduced
+  allocations in `vftt_step!` and `_zoom_perp`.**
+  - `_build_vftt_stepper` preallocates a persistent `GeometricSolvers.NonlinearSolver`, AD
+    configs, dual scratch buffers, and `RunningError` dual scratch buffers for `running_bound`.
+    `vftt_step!` evaluates the round-off bound, step solve, and final residual/momentum (`p_{n+1}`)
+    via buffered `_VFTTBottomAction` and `_VFTTTopAction` gradients instead of unbuffered
+    `2n`-variable `VFTTAction` passes, reducing per-step allocations from ~9.4 MB (zoom 2D) and
+    ~160 KB (VFTT 2D) to ~288–944 B for the returned `q_next`/`p_next` vectors and solver
+    wrappers.
+  - `zoom_map`, `zoom_inverse`, and `zoom_field` use a stack-allocated `_ZoomGeometry` instead of
+    rebuilding `vftt_model` quadrature tables, and `_zoom_value` evaluates the 1D and 2D sine
+    series without temporary basis vectors (0 B allocated).
+  - `_zoom_perp` reuses a `_ZoomPerpWorkspace` across `vftt_run` and evaluates `a_curv` via
+    separable 1D nested `ForwardDiff.Dual` inverse-warp corrections and `_tensor_apply!` instead
+    of nested `ForwardDiff.jacobian` calls over every grid node, reducing allocations (~1.49 MB to
+    ~689 KB in 2D `Float64`; ~808 KB to ~354 KB in 2D `Float32`) while `normal_manifold_residual`
+    still allocates.
+- **Five texts name the domain of the property that they state, and no result changes.**
+  - The docstring of `PoincareGeneratingVlasov` says that `order = 4` is of fourth order in a
+    prescribed field that is constant in time, and that both values of `order` are of second order
+    in `h` in a self-consistent run, because one field drives the whole slab.
+    `test/problems/vlasov_genfun_1d1v.jl` measures that order in `Float64` and `Float32`, with a
+    control that moves the particles by the field at the start of the slab and is of first order.
+    This closes the known issue K222.
+  - *The B-spline family* says for `LinearTransport` that the full time rule does not conserve the
+    L² norm and at degree 1 in time is stable only for `|c| τ κ ≤ √3`, with `c` the transport
+    speed, `τ` the width of a time cell and `κ` the largest modulus of an eigenvalue of the space
+    derivative, and on which time slabs the default rule conserves the norm without such a bound.
+    The bound of the full rule on the wave equation names `τ` too, in place of the time step. This
+    closes the documentation half of K225, which is removed from `KNOWN_ISSUES.md`.
+  - The docstrings of `integrate` for `LowVariationalCoupling` in one, two and three dimensions and
+    for `FibredSchurCoupling` say that `gauss_residual` measures the field solve and not the
+    evolution, in the fibred coupling on the non-constant modes. This closes K227; no check of the
+    discrete continuity equation is added.
+  - The docstring of the `ZoomComposedAnsatz` run says that `R_perp` does not contain the projection
+    error of the initial data and does not compare two ansätze. This closes K230.
+  - The docstrings of `WarpedSplineAnsatz` and `TangentAdjoint` say that under
+    `CoefficientRestriction` a positive `eps_alpha` can hold the shift fixed on `LinearTransport`,
+    that the momenta and the symplectic form are then those of the regularised action, and that
+    under `TangentAdjoint` the field and the shift do not depend on `eps_alpha`, which enters the
+    recorded mesh energy only. This closes K231.
+- **Two methods are tested against their linear theory, in `Float64` and `Float32`.**
+  `test/problems/vlasov_maxwell_1d2v.jl` compares the growth rate of the magnetic field of a
+  `VlasovMaxwellSplitting` run with the root of the Weibel dispersion relation, to 2 %, and
+  `test/baselines/box_scheme.jl` compares the frequency of standing waves of `BoxScheme` at
+  `c·h/Δx = 0.5` and `2.5` with the scheme's own dispersion relation, to `400 eps(T)`. This closes
+  the known issues K232 and K233.
 
 - **Standardised `test/quality/explicit_imports.jl` to enable `all_explicit_imports_are_public`
   with owner-annotated `ignore` lists and to cover `MultisymplecticIntegratorsPlots`.**
@@ -2490,6 +2702,58 @@ keeping.
   that resolves with it.
 
 ### Bug Fixes
+
+- **`benchmark_run` in `scripts/benchmark.jl` returns a record for a multisymplectic Runge–Kutta run
+  whose `K` has full rank.** Under such a `K`, the dynamical state `a` and the grid state `z` of a
+  trace can have the same length, and `multisymplectic_residual` refuses a plain vector that can be
+  either, as for `GaussLegendreMRK(1, 1)`. The script passed its two tangents as plain vectors, so
+  `benchmark_run` threw an `ArgumentError` after the integration and the run's data were lost. It
+  now passes them as `(; a = …)` or `(; z = …)`, after the field of the trace whose length they
+  take. The tangents hold the same numbers, so the residuals of all other runs are unchanged. The
+  registered families hold no such run, so no row of the benchmark matrix changes.
+
+- **`noether_charge` returns the charge for `BigFloat` traces of a `MultisymplecticPDEProblem` on
+  Windows.** There, `frexp` returns the exponent of a `BigFloat` as an `Int32`, and a helper of the
+  split sum takes an `Int`, so the call threw a `MethodError`. The product of two factors now
+  returns its exponent as an `Int` on every platform. No value on another platform changes.
+
+- **`energy_error` returns the absolute deviation where the first energy is round-off, and the known
+  issue K223 is closed.** The canonical energy of `LinearTransport` with `ψ ≡ 0` is zero. On a
+  moving mesh its first value was round-off and not exactly zero, so the function divided round-off
+  by round-off: `WarpedSplineAnsatz` and `CoMovingSplineAnsatz` runs returned maxima between 0.24
+  and 14. The deviation is now absolute where the first energy is at most `64 eps(T)` times the
+  round-off scale of its own terms, which is the change of the energy sum under a perturbation of
+  each field by its largest value on the trace. The same runs return at most 8e-16 in `Float64` and
+  2.6e-7 in `Float32`. An energy above that limit keeps its relative deviation. The rule holds for
+  the runs whose traces lie on the nodes of a space rule; the box scheme, `MethodOfLines` and the
+  methods with an energy series of their own still take the absolute form for a first energy of
+  exactly zero only. K223 is removed from `KNOWN_ISSUES.md`.
+
+- **The benchmark driver takes the mass and L² drifts of `LinearTransport` from the traces of the
+  run, and the known issue K224 is closed.** `mass_rel_drift` and `l2_rel_drift` compared the output
+  grid with the exact initial data, so they held the projection error and the error of that grid.
+  They are now relative to the first trace, under the space rule of the method, and
+  `mass_projection_error` and `l2_projection_error` hold the error of the initial projection. The
+  keys `mass_rel_drift_exact` and `l2_rel_drift_exact` hold the drifts of the exact solution at the
+  same times, physical nodes and weights. The case `transport-per-bspline-smoke` also drops `n = 4`
+  and takes the default time rule, which closes the half of K225 on the driver. Its drifts are
+  6.9e-16 for the mass and 8.4e-16 for the L² norm, where the archive held 6.45e-5 and 2.18e-3.
+  `transport_drift_diagnostics` in `scripts/physics_diagnostics.jl` computes the values, and the
+  self-check covers it. K224 is removed from `KNOWN_ISSUES.md`.
+
+- **The two-dimensional V-FTT cases of the benchmark driver record their field error, and the known
+  issues K221, K228 and K229 are closed.**
+  - `longtime-vftt-variational` and `longtime-vftt-rk4-control` take 48 nodes per axis, from 20,
+    which did not resolve their Gaussians. Their relative L² errors against the spectral reference
+    at `t = 0.9` are 3.73 and 3.75, where the zero field has 1 (K221).
+  - `sep-2d-vftt-w1` and `sep-2d-vftt-overlap` record an error of 0.191 each. The cases in four and
+    six dimensions have no reference, and their `error_kind` is `no_reference` in place of `none`
+    (K228).
+  - `sep-2d-vftt-smoke` has the label "Separable 2D φ⁴ Two Atoms · VariationalFTT", because no
+    waves of its two atoms meet in the run. Its state, its stem and its error of 1.73 are unchanged
+    (K229).
+  - Each of these two-dimensional cases archives the reference's own error estimate as
+    `oracle_refinement_diff`, at most 1.3e-5. K221, K228 and K229 are removed from `KNOWN_ISSUES.md`.
 
 - **`Wave.density` preserves `Float32` element types when `m` or `β` is passed as `Float64`.**
   `Wave.density` converts `m` and `β` to `float(typeof(params.c))` before building the symbolic

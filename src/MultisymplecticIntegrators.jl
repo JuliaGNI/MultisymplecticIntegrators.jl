@@ -6,21 +6,23 @@ using GeometricIntegratorsBase
 using GeometricSolutions
 using LinearAlgebra: Diagonal, I, Symmetric, UpperTriangular, axpy!,
                      bunchkaufman, cholesky, dot, eigen, eigvals, ldiv!, lu,
-                     mul!, norm, qr, svd!, svdvals!
+                     mul!, norm, qr, schur, svd!, svdvals!
 using LinearAlgebra.LAPACK: gbtrf!, gbtrs!
 using SimpleSplines
 import GeometricSolvers
 import DiffRules: diffrule, diffrules
 import Base: mightalias
 import ForwardDiff: Chunk, Dual, GradientConfig, HessianConfig, JacobianConfig, Tag,
-                    gradient, gradient!, hessian!, jacobian, jacobian!,
+                    gradient!, hessian!, jacobian, jacobian!,
                     partials as dual_partials,
                     value, ≺
 using ADTypes: AutoForwardDiff, AutoSparse, KnownJacobianSparsityDetector
 using SparseArrays: SparseMatrixCSC, nonzeros, nzrange, rowvals, sparse
 using SparseMatrixColorings: GreedyColoringAlgorithm
 using Random: Xoshiro
+using RungeKutta: TableauGauss, TableauLobattoIIIAIIIB
 using SpecialFunctions: erfcinv
+import SpecialFunctions: erf
 using Symbolics
 
 import SimpleSplines: SplineQuadrature, SpectralOperator, TensorProductBasis,
@@ -35,7 +37,7 @@ import AbstractNeuralNetworks: MishActivation, RationalActivation, SiLUActivatio
                                SinActivation, SnakeActivation, SwishActivation
 import NeuralNetworkParameters: flatten, unflatten
 import SymbolicNeuralNetworks: SymbolicNeuralNetwork, Jacobian, derivative,
-                               build_flat_function, flat_parameter_gradient
+                               build_nn_function, flat_parameter_gradient
 import GeometricBase: datatype, timetype, arrtype, equtype, timespan, timestep, parameters,
                       periodicity, ntime, initialstate, integrate, update!, nodes
 import GeometricEquations: initial_conditions, GeometricProblem, GeometricEquation,
@@ -215,6 +217,14 @@ export integrate, top_trace, solve_stats
 include("baselines/box_scheme.jl")
 export BoxScheme, box_grid, box_quadrature_weights
 
+# first-order multisymplectic box integrators on `MultisymplecticPDEProblem`
+include("integrators/multisymplectic_box.jl")
+export EulerBoxScheme
+
+# arbitrary-order multisymplectic Runge–Kutta integrators on `MultisymplecticPDEProblem`
+include("integrators/multisymplectic_rk.jl")
+export GaussLegendreMRK, LobattoIIIAIIIBMRK
+
 # exact structural Jacobian sparsity patterns for sparse AD and sparse direct LU
 include("core/sparsity.jl")
 
@@ -235,7 +245,8 @@ export TangentBubbleMethod
 
 # the diagnostics
 include("diagnostics.jl")
-export energy_density, energy_error, solution_error, solution_data, noether_charge,
+export energy_density, energy_error, momentum_error, solution_error, solution_data,
+       noether_charge,
        benchmark_panels, multisymplectic_residual,
        multisymplectic_two_forms, multisymplectic_energy_density,
        multisymplectic_energy_flux, multisymplectic_momentum_density,

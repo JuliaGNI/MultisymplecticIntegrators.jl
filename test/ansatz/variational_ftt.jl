@@ -955,9 +955,10 @@ end
             @test all(==(T(43)), stepper.solver_u)
             @test all(==(T(44)), stepper.solver_p.q_n)
             @test all(==(T(45)), stepper.solver_p.p_n)
-            if Base.JLOptions().check_bounds != 1
+            if Base.JLOptions().check_bounds != 1 # skipped where a run forces --check-bounds=yes
+                @test min_allocated(collect, q0) > 0
                 @test min_allocated(vftt_step!, stepper, q0, p0, g0) <
-                      (T === Float64 ? 200_000 : 120_000)
+                      (T === Float64 ? 2_000 : 1_500)
             end
         end
     end
