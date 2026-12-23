@@ -113,8 +113,9 @@ not suffice: for a `G` that does not reach its limits, such as `atan`, and for a
 `Float64` above `w/L = 52` for `tanh` and `168` for `erf`. A solver can thus reject the iterate. A
 period that is not finite and positive throws an `ArgumentError`.
 
-For a very small positive width the sum is finite, but a derivative is `NaN` where an inverse power
-of `w` in it overflows: the first derivative in `w` in `Float64` is `NaN` below about `w = 1e-154`.
+For a very small positive width the sum is finite, but a derivative can be `NaN` where an inverse
+power of `w` in it overflows: the first derivative in `w` in `Float64` is `NaN` below about
+`w = 1e-154`.
 """
 function periodic_sum(G::F, x::Real, s::Real, w::Real, L::Real) where {F}
     plain = map(plain_value, (x, s, w, L))
