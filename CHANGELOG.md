@@ -2643,9 +2643,9 @@ keeping.
   registered families hold no such run, so no row of the benchmark matrix changes.
 
 - **`noether_charge` returns the charge for `BigFloat` traces of a `MultisymplecticPDEProblem` on
-  Windows.** The binary exponent of a `BigFloat` is an `Int32` there, and a helper of the split sum
-  takes an `Int`, so the call threw a `MethodError`. The product of two factors now returns its
-  exponent as an `Int` on every platform. No value on another platform changes.
+  Windows.** There, `frexp` returns the exponent of a `BigFloat` as an `Int32`, and a helper of the
+  split sum takes an `Int`, so the call threw a `MethodError`. The product of two factors now
+  returns its exponent as an `Int` on every platform. No value on another platform changes.
 
 - **`energy_error` returns the absolute deviation where the first energy is round-off, and the known
   issue K223 is closed.** The canonical energy of `LinearTransport` with `ψ ≡ 0` is zero. On a
