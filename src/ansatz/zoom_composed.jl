@@ -965,6 +965,8 @@ state and the difference velocity of each step — and `NaN` at a state that is 
 `‖(I - P)(a_pde - a_curv)‖`, as `normal_manifold_residual` returns it. `a_pde`
 is the field's acceleration that the PDE asks for, `a_curv` the second derivative of the field at
 the fixed nodes along the velocity, and `P` the projection on the tangent space of the ansatz.
+`R_perp` is evaluated at the run's own state, so it does not contain the projection error of the
+initial data and does not compare two ansätze; read it beside that error.
 Every field but `converged` is in the element type `T` of the problem.
 
 Throws an `ArgumentError` for a problem with `x_boundary = Periodic()` or more than two

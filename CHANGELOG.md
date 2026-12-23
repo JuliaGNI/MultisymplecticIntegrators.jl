@@ -536,6 +536,12 @@ keeping.
 
 ### New Features
 
+- **The trace of a `CoMovingSplineAnsatz` run holds its physical points `x`.** The entries of
+  `traces` that `integrate` returns, and `top_trace`, are `(u, v, w, x)` in place of `(u, v, w)`,
+  with `x_r = ξ_r + s_top` wrapped into the period: the point where the values at the reference node
+  `ξ_r` lie. The shift `s_top` was not recorded, so a trace could not be compared with a solution in
+  physical space. `u`, `v`, `w` and `energy_error` are unchanged.
+
 - **First-order multisymplectic run diagnostics, Makie plotting support, registered comparison
   study, and manual guide.** Extends `solution_data`, `solution_error` (`components = :field` or
   `:all`), `energy_error`, `noether_charge`, and the newly exported `momentum_error` to
@@ -1276,7 +1282,7 @@ keeping.
   space-dependent densities and forced problems. The solution on `xgrid(problem)` is the physical
   field, but the trace of a step (the `traces` of `integrate`) is stored in the co-moving frame: its
   value at a node ξ of `space_quadrature_nodes` belongs to the physical point ξ + s_top (mod L),
-  where `s_top` is the shift at the top of the slab, and the run does not record it.
+  where `s_top` is the shift at the top of the slab. The trace holds these points in its entry `x`.
 - **Local discrete multisymplectic 2-form residual diagnostic (`multisymplectic_residual`).**
   Computes the per-box conservation-law residual `δₜω + δₓκ` for two tangent solutions of the
   linearised `BoxScheme` step (single-step, explicit top-tangent, and multi-step `traces`
@@ -1843,7 +1849,7 @@ keeping.
   The three files are committed.
 - **The manual has a page for each integrator family, with examples that run at each docs
   build.** The B-spline family under its three couplings, with the direct linear solve and the
-  stability bound `c·h/Δx ≤ 1` (K62), and the lifting on a Dirichlet B-spline ansatz shown and not
+  stability bound `c·τ/Δx ≤ 1` (K62), and the lifting on a Dirichlet B-spline ansatz shown and not
   run, because its slab Jacobian is singular to round-off (K77); the fixed-boundary family; and
   the box scheme. Each example integrates `Wave` for two steps, and a method that may fail shows
   its stats. Three more pages: *The initial guess* runs the default, every target and every fit
@@ -1872,6 +1878,36 @@ keeping.
     of nested `ForwardDiff.jacobian` calls over every grid node, reducing allocations (~1.49 MB to
     ~689 KB in 2D `Float64`; ~808 KB to ~354 KB in 2D `Float32`) while `normal_manifold_residual`
     still allocates.
+- **Five texts name the domain of the property that they state, and no result changes.**
+  - The docstring of `PoincareGeneratingVlasov` says that `order = 4` is of fourth order in a
+    prescribed field that is constant in time, and that both values of `order` are of second order
+    in `h` in a self-consistent run, because one field drives the whole slab.
+    `test/problems/vlasov_genfun_1d1v.jl` measures that order in `Float64` and `Float32`, with a
+    control that moves the particles by the field at the start of the slab and is of first order.
+    This closes the known issue K222.
+  - *The B-spline family* says for `LinearTransport` that the full time rule does not conserve the
+    L² norm and at degree 1 in time is stable only for `|c| τ κ ≤ √3`, with `c` the transport
+    speed, `τ` the width of a time cell and `κ` the largest modulus of an eigenvalue of the space
+    derivative, and on which time slabs the default rule conserves the norm without such a bound.
+    The bound of the full rule on the wave equation names `τ` too, in place of the time step. This
+    closes the remaining documentation half of K225.
+  - The docstrings of `integrate` for `LowVariationalCoupling` in one, two and three dimensions and
+    for `FibredSchurCoupling` say that `gauss_residual` measures the field solve and not the
+    evolution, in the fibred coupling on the non-constant modes. This closes K227; no check of the
+    discrete continuity equation is added.
+  - The docstring of the `ZoomComposedAnsatz` run says that `R_perp` does not contain the projection
+    error of the initial data and does not compare two ansätze. This closes K230.
+  - The docstrings of `WarpedSplineAnsatz` and `TangentAdjoint` say that under
+    `CoefficientRestriction` a positive `eps_alpha` can hold the shift fixed on `LinearTransport`,
+    that the momenta and the symplectic form are then those of the regularised action, and that
+    under `TangentAdjoint` the field and the shift do not depend on `eps_alpha`, which enters the
+    recorded mesh energy only. This closes K231.
+- **Two methods are tested against their linear theory, in `Float64` and `Float32`.**
+  `test/problems/vlasov_maxwell_1d2v.jl` compares the growth rate of the magnetic field of a
+  `VlasovMaxwellSplitting` run with the root of the Weibel dispersion relation, to 2 %, and
+  `test/baselines/box_scheme.jl` compares the frequency of standing waves of `BoxScheme` at
+  `c·h/Δx = 0.5` and `2.5` with the scheme's own dispersion relation, to `400 eps(T)`. This closes
+  the known issues K232 and K233.
 
 - **Standardised `test/quality/explicit_imports.jl` to enable `all_explicit_imports_are_public`
   with owner-annotated `ignore` lists and to cover `MultisymplecticIntegratorsPlots`.**
@@ -2613,6 +2649,45 @@ keeping.
   that resolves with it.
 
 ### Bug Fixes
+
+- **`energy_error` returns the absolute deviation where the first energy is round-off, and the known
+  issue K223 is closed.** The canonical energy of `LinearTransport` with `ψ ≡ 0` is zero. On a
+  moving mesh its first value was round-off and not exactly zero, so the function divided round-off
+  by round-off: `WarpedSplineAnsatz` and `CoMovingSplineAnsatz` runs returned maxima between 0.24
+  and 14. The deviation is now absolute where the first energy is at most `64 eps(T)` times the
+  round-off scale of its own terms, which is the change of the energy sum under a perturbation of
+  each field by its largest value on the trace. The same runs return at most 8e-16 in `Float64` and
+  2.6e-7 in `Float32`. An energy above that limit keeps its relative deviation. The rule holds for
+  the runs whose traces lie on the nodes of a space rule; the box scheme, `MethodOfLines` and the
+  methods with an energy series of their own still take the absolute form for a first energy of
+  exactly zero only. K223 is removed from `KNOWN_ISSUES.md`.
+
+- **The benchmark driver takes the mass and L² drifts of `LinearTransport` from the traces of the
+  run, and the known issue K224 is closed.** `mass_rel_drift` and `l2_rel_drift` compared the output
+  grid with the exact initial data, so they held the projection error and the error of that grid.
+  They are now relative to the first trace, under the space rule of the method, and
+  `mass_projection_error` and `l2_projection_error` hold the error of the initial projection. The
+  keys `mass_rel_drift_exact` and `l2_rel_drift_exact` hold the drifts of the exact solution at the
+  same times, physical nodes and weights. The case `transport-per-bspline-smoke` also drops `n = 4`
+  and takes the default time rule, which closes the half of K225 on the driver; the half on the
+  documentation stays open. Its drifts are 6.9e-16 for the mass and 8.4e-16 for the L² norm, where
+  the archive held 6.45e-5 and 2.18e-3. `transport_drift_diagnostics` in
+  `scripts/physics_diagnostics.jl` computes the values, and the self-check covers it. K224 is
+  removed from `KNOWN_ISSUES.md`.
+
+- **The two-dimensional V-FTT cases of the benchmark driver record their field error, and the known
+  issues K221, K228 and K229 are closed.**
+  - `longtime-vftt-variational` and `longtime-vftt-rk4-control` take 48 nodes per axis, from 20,
+    which did not resolve their Gaussians. Their relative L² errors against the spectral reference
+    at `t = 0.9` are 3.73 and 3.75, where the zero field has 1 (K221).
+  - `sep-2d-vftt-w1` and `sep-2d-vftt-overlap` record an error of 0.191 each. The cases in four and
+    six dimensions have no reference, and their `error_kind` is `no_reference` in place of `none`
+    (K228).
+  - `sep-2d-vftt-smoke` has the label "Separable 2D φ⁴ Two Atoms · VariationalFTT", because no
+    waves of its two atoms meet in the run. Its state, its stem and its error of 1.73 are unchanged
+    (K229).
+  - Each of these two-dimensional cases archives the reference's own error estimate as
+    `oracle_refinement_diff`, at most 1.3e-5. K221, K228 and K229 are removed from `KNOWN_ISSUES.md`.
 
 - **`Wave.density` preserves `Float32` element types when `m` or `β` is passed as `Float64`.**
   `Wave.density` converts `m` and `β` to `float(typeof(params.c))` before building the symbolic

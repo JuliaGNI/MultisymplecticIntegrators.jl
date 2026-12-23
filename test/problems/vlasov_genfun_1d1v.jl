@@ -265,6 +265,42 @@ end
         @test det_defect(Type2GeneratingVlasov(), f, θ, 0.3).ratio ≤ 1
     end
 
+    @testset "Order in a self-consistent run, $T, order = $order" for T in (
+            Float64, Float32),
+        order in (2, 4)
+        # Two modes with a phase between them and a mean velocity: the data have no reflection
+        # symmetry.
+        f0(x, v, p) = (1 + oftype(x, 0.3) * cos(x / 2) +
+                       oftype(x, 0.1) * sin(x + oftype(x, 0.4))) *
+                      exp(-(v - oftype(v, 0.7))^2 / 2) / sqrt(2 * oftype(v, π))
+        ansatz = GeneratingFunctionVlasovAnsatz(;
+            nmodes = 3, sampler = HaltonSampler(npairs = 100))
+        coupling = PoincareGeneratingVlasov(; order)
+        # The control moves the particles by `P(X_n)`, the field at the start of the slab, and
+        # keeps the solver's status.
+        function frozen_solve(residual, guess, method, cache; options)
+            _, status = M.GeometricSolvers.solve(residual, guess, method, cache; options)
+            return copy(guess), status
+        end
+        # The positions are periodic, so two runs are compared by the wrapped distance.
+        wrapped(a, b) = maximum(abs, mod.(a .- b .+ T(L) / 2, T(L)) .- T(L) / 2)
+        distance(a, b) = max(
+            wrapped(a.positions, b.positions), maximum(abs, a.velocities .- b.velocities))
+        function observed_order(solve)
+            runs = map((0.2, 0.1, 0.05)) do h
+                problem = LowVlasovProblem(; initial_distribution = f0,
+                    timespan = (T(0), T(1.6)), timestep = T(h), xspan = (T(0), T(L)),
+                    vspan = (T(-5), T(6)))
+                M._integrate_genfun(
+                    problem, ansatz, coupling, M._PARTICLE_ITERATIONS, solve)
+            end
+            @test all(r -> r.converged, runs)
+            return log2(distance(runs[1], runs[2]) / distance(runs[2], runs[3]))
+        end
+        @test 1.85 < observed_order(M.GeometricSolvers.solve) < 2.15
+        @test 0.85 < observed_order(frozen_solve) < 1.15
+    end
+
     @testset "Hand-coded derivatives against ForwardDiff, $T" for T in (Float64, Float32)
         f = fixed_field(T)
         θ = fixed_θ(T)
