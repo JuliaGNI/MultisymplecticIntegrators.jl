@@ -6,8 +6,8 @@ CurrentModule = MultisymplecticIntegrators
 
 A scalar Hamiltonian conservation law `u_t = −∂ₓ δH/δu` on a period is the problem of this page, and
 a family of densities `u(x; θ)` with a fixed mass is its trial space. The mass `∫ u dx` is a Casimir
-of the bracket of the equation, so a density of fixed mass stays on one leaf of that bracket. The
-package holds the two parts, the problem and the family. It has no integrator for them.
+of the bracket of the equation, so a density of fixed mass stays on one leaf of that bracket. A
+[`LeafMethod`](@ref) integrates the problem on the family.
 
 ## The problem
 
@@ -67,7 +67,43 @@ MultisymplecticIntegrators.variation(atoms, θ, V, 0.25)          # ∂_V U
 [`density`](@ref) and [`variation`](@ref) are public and not exported, because other packages export
 these names. A family without a closed primitive has methods of both in place of `primitive`.
 
+## The method
+
+A [`LeafMethod`](@ref) takes the family, its initial parameters and the number of quadrature nodes
+on the period. The masses of the atoms add up to the [`mass`](@ref) of the data, and
+[`fit_parameters`](@ref) finds the initial parameters from a guess of them.
+
+```julia
+bump(x, s, w) = exp(-((x - s) / w)^2)
+problem = ScalarLawProblem(transport;
+    ics_function = (x, p) -> (; u = @.(bump(x, 0.4, 0.05) + bump(x, 0.55, 0.08) / 2)),
+    timespan = (0.0, 1.0), timestep = 0.1, xspan = (0.0, 1.0), xstep = 1 / 100,
+    params = (; c = 1.0))
+
+atoms = GaussianAtoms((0.6, 0.4) .* MultisymplecticIntegrators.mass(problem))
+θ⁰ = fit_parameters(atoms, problem, [0.38, 0.06, 0.5, 0.1])
+method = LeafMethod(atoms, θ⁰; nodes = 128)
+(; solution, traces, stats) = integrate(problem, method)
+
+traces[end].θ                               # the parameters at the end of the run
+energy_error(problem, method, traces)       # the deviation of H from its value after one step
+momentum_error(problem, method, traces)     # the deviation of J = ∫ u²/2 dx
+```
+
+The step is the symmetric projection of the midpoint rule for the degenerate Lagrangian
+`ϑ(θ) · θ̇ − H(θ)` of the family. It has order 2 and is symmetric. It is not symplectic: one step has
+a defect of `O(h⁵)` in the form. A linear drift of the energy is known on one problem, so a long run
+needs a look at [`energy_error`](@ref).
+
+The method checks the family and the data before the first step, and the state after each step. It
+refuses a run past the first shock, because the form does not select the entropy solution. Where a
+state fails a check, such as nodes that no longer resolve the density or a form that becomes
+singular, the run ends with the reason: with a warning and the return code `Unstable`, or with an
+error for `on_failure = :error`. The entry `form` of each trace is the smallest singular value of
+the scaled form, so a value near zero announces a singular equation.
+
 ```@autodocs
 Modules = [MultisymplecticIntegrators]
-Pages = ["src/problems/scalar_law.jl", "src/ansatz/leaf_ansatz.jl"]
+Pages = ["src/problems/scalar_law.jl", "src/ansatz/leaf_ansatz.jl", "src/core/leaf_method.jl",
+    "src/core/leaf_checks.jl"]
 ```

@@ -57,7 +57,7 @@ The construction of the integrator throws an `ArgumentError` where the run has n
 
   - the element type of the problem is not `Float32` or `Float64`, or the family or the density `h`
     of the Hamiltonian returns a wider one;
-  - the density of the family is not finite;
+  - the density of the family or one of its derivatives is not finite;
   - a shock forms before the end of the run, for an `h` that does not depend on `uₓ` and whose third
     derivative in `u` is not zero on all of the data;
   - a direction in the parameters does not change the density, a gauge direction;
@@ -363,7 +363,7 @@ end
 
 One Newton correction of the unknowns `x` of a step of a [`LeafMethod`](@ref), with the Jacobian at
 `x`. Where the Jacobian is not finite, `x` stays as it is; a singular one gives numbers that are
-not finite. The checks of [`update!`](@ref) end the run in both cases.
+not finite. [`update!`](@ref) then checks the state.
 """
 function correct_step!(x, sol, params, int::LeafIntegrator)
     b = similar(x)
