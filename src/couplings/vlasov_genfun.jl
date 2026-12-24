@@ -36,7 +36,7 @@ there. `max_iterations ≥ 1` caps the Newton steps of each field solve.
 """
     ComposedFlowMapVlasov(; tol = nothing, max_iterations::Integer = 40)
 
-The composed symplectic flow-map slab coupling of a [`GeneratingFunctionVlasovAnsatz`](@ref) on a
+The composed flow-map slab coupling of a [`GeneratingFunctionVlasovAnsatz`](@ref) on a
 [`LowVlasovProblem`](@ref), a [`LowVlasov2DProblem`](@ref) with `B0 == 0` or a
 [`LowVlasov3DProblem`](@ref): each particle moves by kick-drift-kick on the slab field,
 
@@ -44,6 +44,10 @@ The composed symplectic flow-map slab coupling of a [`GeneratingFunctionVlasovAn
 
 with the midpoint `X_m = x_n + (h/2) v'`. Each step is an exact composition of shears, so its
 `min_caustic` is `1`.
+
+The step of one particle at a fixed field `θ_n` is symplectic. The whole step, the map of all
+particles in which `θ_n` depends on all of them, is not symplectic: one step changes the form
+`Σ_p w_p dx_p ∧ dv_p` by a defect of third order in `h`.
 
 $(_GENFUN_FIELD_DOC)
 """
@@ -78,6 +82,13 @@ order 2 and `(x_{n+1} - x_n, v_{n+1} - v_n)` for order 4, which stops when the u
 `order` is the order of the particle step in a prescribed field that is constant in time:
 `order = 4` is of fourth order there. Both values of `order` are of second order in `h` in a
 self-consistent run, because one field, solved at the particles' midpoints, drives the whole slab.
+
+The step of one particle at a fixed field `θ_n` is symplectic for both values of `order`. The whole
+step is the map of all particles in which `θ_n` depends on all of them. For `order = 2` it is
+symplectic too, for the form `Σ_p w_p dx_p ∧ dv_p` and up to the residual of the field solve: at the
+solution of the field equation it is the implicit midpoint rule of the Hamiltonian of all
+particles. For `order = 4` the whole step is not symplectic: one step changes that form by a defect
+of third order in `h`.
 
 In `d > 1` dimensions only `order = 2` runs. Its Newton iteration solves the midpoint displacement
 `δ = x̄ - x_n` of `δ - (h/2) v_n - (h²/4) E(x_n + δ) = 0` with the matrix `I + (h²/4) ∇²φ`, under
@@ -115,6 +126,10 @@ there, not refused. A step where it is zero or not finite at the field that move
 refused with an `ArgumentError`. Inside the field solve, such a trial field gives a `NaN`
 residual, from which the line search backtracks; where the guess `P(X_n)` gives one, the solve
 starts again from the zero field, where every determinant is 1.
+
+The step of one particle at a fixed field `θ_n` is symplectic. The whole step, the map of all
+particles in which `θ_n` depends on all of them, is not symplectic: one step changes the form
+`Σ_p w_p dx_p ∧ dv_p` by a defect of third order in `h`.
 
 $(_GENFUN_FIELD_DOC)
 """
