@@ -1,6 +1,6 @@
 using ForwardDiff: ForwardDiff
 using JET
-using LinearAlgebra: I, det, norm
+using LinearAlgebra: Diagonal, I, det, norm
 using MultisymplecticIntegrators
 using Random: Xoshiro, randn
 using SpecialFunctions: erfc
@@ -263,6 +263,46 @@ end
         @test e4[3] < 1e-3 * e2[3]
         @test det_defect(PoincareGeneratingVlasov(order = 4), f, θ, 0.3).ratio ≤ 1
         @test det_defect(Type2GeneratingVlasov(), f, θ, 0.3).ratio ≤ 1
+    end
+
+    # One step of all particles, field solve included, as a map of `z = (X, V)`. Its defect is
+    # `‖JᵀωJ - ω‖ / ‖ω‖` for the form `ω = Σ_p w_p dx_p ∧ dv_p` and the Jacobian `J` by central
+    # differences of sixth order. With the spacing `δ = 2e-3` their truncation error, of order `δ⁶`,
+    # and their round-off, near `eps(Float64) L / δ ≈ 1e-12`, are far below the bound of
+    # `order = 2`. The other three choices are the control: their step of one particle is symplectic
+    # at a fixed field, but their whole step is not.
+    @testset "Symplecticity of the whole step" begin
+        n, h, δ = 8, 0.3, 2e-3
+        # Unequal weights and no reflection symmetry. Every position is at least 1.6 from the ends
+        # of the box and moves by less than 0.7, so no step wraps one.
+        weights = [1.1, 2.3, 0.9, 1.7, 1.4, 2.0, 0.7, 1.9]
+        weights .*= L / sum(weights)
+        z0 = [1.6, 2.9, 3.7, 5.2, 6.1, 7.8, 9.0, 10.7,
+            0.4, -1.2, 0.9, 1.6, -0.3, -0.8, 1.9, 0.2]
+        problem = LowVlasovProblem(; initial_distribution = (x, v, p) -> exp(-v^2 / 2),
+            timespan = (0.0, h), timestep = h, xspan = (0.0, L), vspan = (-9.0, 9.0))
+        function whole_step(c, z)
+            sampler = StoredSampler((;
+                positions = z[1:n], velocities = z[(n + 1):end], weights))
+            ansatz = GeneratingFunctionVlasovAnsatz(; sampler, nmodes = 2)
+            r = integrate(problem, SpaceTimeGalerkin(ansatz, c); on_failure = :error)
+            return [r.positions; r.velocities]
+        end
+        W = Diagonal(weights)
+        ω = [zero(W) W; -W zero(W)]
+        function whole_step_defect(c)
+            J = mapreduce(hcat, eachindex(z0)) do j
+                e = δ .* (eachindex(z0) .== j)
+                difference(k) = whole_step(c, z0 .+ k .* e) .- whole_step(c, z0 .- k .* e)
+                (45 .* difference(1) .- 9 .* difference(2) .+ difference(3)) ./ (60 * δ)
+            end
+            return norm(transpose(J) * ω * J - ω) / norm(ω)
+        end
+        @test whole_step_defect(PoincareGeneratingVlasov(order = 2, tol = 1e-14)) < 1e-10
+        for c in (ComposedFlowMapVlasov(tol = 1e-14), Type2GeneratingVlasov(tol = 1e-14),
+            PoincareGeneratingVlasov(order = 4, tol = 1e-14))
+            @test whole_step_defect(c) > 1e-3
+        end
     end
 
     @testset "Order in a self-consistent run, $T, order = $order" for T in (
