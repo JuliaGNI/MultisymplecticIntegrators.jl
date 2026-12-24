@@ -6,13 +6,13 @@
 # for `CoMovingSplineAnsatz` with `CoefficientRestriction` on `SineGordon.problem`; and
 # `QUALITY_SPECIALIZED_CASES` for specialized integrator families (`LowVariationalCoupling`
 # 1D/2D/3D, `FibredSchurCoupling`, `VlasovMaxwellSplitting`, `VariationalFTTAnsatz`,
-# `RationalChebyshevKvHAnsatz`, first-order `BoxScheme` / `EulerBoxScheme`, and
+# `RationalChebyshevKvHAnsatz`, first-order `BoxScheme` / `EulerBoxScheme` and
 # arbitrary-order `GaussLegendreMRK` / `LobattoIIIAIIIBMRK` on `MultisymplecticPDEProblem`, and
 # `LeafMethod` on `ScalarLawProblem`) at `T ∈ (Float64, Float32)`. The unforced problem is
-# `Wave.problem` for `D = 1` and `VectorWave.problem` for `D = 2`; the forced one is the manufactured problem of
-# `manufactured.jl`, whose forcing returns a real number at `D = 1` and one value per component at
-# `D = 2`, the two forms a forcing may take. Every method is built at a small size, because the
-# checks read types, not values.
+# `Wave.problem` for `D = 1` and `VectorWave.problem` for `D = 2`; the forced one is the
+# manufactured problem of `manufactured.jl`, whose forcing returns a real number at `D = 1` and one
+# value per component at `D = 2`, the two forms a forcing may take. Every method is built at a small
+# size, because the checks read types, not values.
 
 using AbstractNeuralNetworks: Linear, NestedSymbolicChain, PolynomialLayer
 using MultisymplecticIntegrators
