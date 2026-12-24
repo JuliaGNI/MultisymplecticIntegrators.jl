@@ -58,8 +58,9 @@ zero — has no relative scale, and its deviation is the absolute one. A first e
 round-off where its magnitude is at most `64 eps(T) S`. `S = Σ_r |w_r| Σ_{f, d} |∂E/∂f_d|(r) max |f|`
 is the round-off scale of the first trace, with the weights `w_r` of the energy sum, the energy
 density `E`, the fields `f` in `u, v, w` with their components `d`, and the maximum of `|f|` over all
-nodes and components. The series of a [`BoxScheme`](@ref), a [`MethodOfLines`](@ref) and a
-[`TangentBubbleMethod`](@ref) run is absolute only where the first energy is exactly zero.
+nodes and components. The series of a [`BoxScheme`](@ref), a [`MethodOfLines`](@ref), a
+[`TangentBubbleMethod`](@ref) and a [`LeafMethod`](@ref) run is absolute only where the first energy
+is exactly zero.
 
 A run that stored no trace raises an `ArgumentError`: the energy of a step is a function of its
 trace, and no other value of the run carries the velocity and the slope at the quadrature nodes. A
@@ -326,6 +327,32 @@ scale, and the deviation is the absolute one.
 """
 function energy_error(::SeparableLagrangianPDEProblem, ::ZoomComposedAnsatz, result)
     return relative_deviation(result.energy)
+end
+
+"""
+    energy_error(problem::ScalarLawProblem, method::LeafMethod, traces)
+
+The magnitude of the deviation of the energy `H(θ)` of a [`LeafMethod`](@ref) run from its value in
+the first trace, relative to that value, or absolute where it is zero: one value per trace. The
+first trace is the state after the first step and not the initial data. A run that stored no trace
+raises an `ArgumentError`.
+"""
+function energy_error(::ScalarLawProblem, ::LeafMethod, traces)
+    isempty(traces) && throw(ArgumentError("the run stored no trace, so it has no energy"))
+    return relative_deviation([trace.energy for trace in traces])
+end
+
+"""
+    momentum_error(problem::ScalarLawProblem, method::LeafMethod, traces)
+
+The deviation of the momentum `J(θ)`, half the integral of `u²`, of a [`LeafMethod`](@ref) run from
+its value in the first trace, as [`energy_error`](@ref) of the same arguments gives that of the
+energy. The equation conserves `J` where `h` does not depend on `x`.
+"""
+function momentum_error(::ScalarLawProblem, ::LeafMethod, traces)
+    isempty(traces) &&
+        throw(ArgumentError("the run stored no trace, so it has no momentum"))
+    return relative_deviation([trace.momentum for trace in traces])
 end
 
 """

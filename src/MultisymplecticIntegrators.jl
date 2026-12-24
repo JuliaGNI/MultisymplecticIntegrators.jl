@@ -6,7 +6,7 @@ using GeometricIntegratorsBase
 using GeometricSolutions
 using LinearAlgebra: Diagonal, I, Symmetric, UpperTriangular, axpy!,
                      bunchkaufman, cholesky, dot, eigen, eigvals, ldiv!, lu,
-                     mul!, norm, qr, schur, svd!, svdvals!
+                     mul!, norm, opnorm, qr, schur, svd!, svdvals, svdvals!
 using LinearAlgebra.LAPACK: gbtrf!, gbtrs!
 using SimpleSplines
 import ForwardDiff
@@ -24,6 +24,7 @@ using Random: Xoshiro
 using RungeKutta: TableauGauss, TableauLobattoIIIAIIIB
 using SpecialFunctions: erfcinv
 import SpecialFunctions: erf
+using StaticArrays: SMatrix, SVector
 using Symbolics
 
 import SimpleSplines: SplineQuadrature, SpectralOperator, TensorProductBasis,
@@ -247,6 +248,12 @@ public density, variation
 
 include("core/method_of_lines.jl")
 export MethodOfLines
+
+# the integrator of a scalar law on a leaf, and the checks of its start and of its steps
+include("core/leaf_method.jl")
+include("core/leaf_checks.jl")
+export LeafMethod
+public mass
 
 # the slab of a nested symbolic chain with a tangent-space Legendre bubble
 include("core/tangent_bubble.jl")

@@ -48,7 +48,7 @@ The density `u(x; θ) = ∂ₓU(x; θ)` of a family: by default the derivative o
 
 A family without a closed primitive has methods of both `density` and [`variation`](@ref). The two
 belong together: the derivative of `density` in `θ` along `V` equals the derivative of `variation`
-in `x`, `∂_V u = ∂ₓ ∂_V U`. The package does not check it.
+in `x`, `∂_V u = ∂ₓ ∂_V U`. A [`LeafMethod`](@ref) checks it at the initial parameters.
 
 A caller differentiates `density` with tags of ForwardDiff, such as those of
 `ForwardDiff.derivative`. The tags of the package's own method of lines are ordered after every
@@ -65,8 +65,8 @@ ForwardDiff.
 
 A family without a closed primitive has methods of both [`density`](@ref) and `variation`. The two
 belong together: the derivative of `density` in `θ` along `V` equals the derivative of `variation`
-in `x`, `∂_V u = ∂ₓ ∂_V U`. The package does not check it. A constant in `x` is free in
-`variation`.
+in `x`, `∂_V u = ∂ₓ ∂_V U`. A [`LeafMethod`](@ref) checks it at the initial parameters. A constant
+in `x` is free in `variation`.
 
 A caller differentiates `variation` with tags of ForwardDiff, as it does `density`. The default
 forms the vector `θ .+ ε .* V`, which allocates for a `Vector` and not for a static vector.

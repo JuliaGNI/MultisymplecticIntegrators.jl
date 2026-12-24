@@ -16,7 +16,8 @@ abstract type SpaceTimeAnsatz end
     SpaceTimeMethod
 
 Abstract type of a space-time method: an integrator that advances one slab per step, with an
-[`SpaceTimeAnsatz`](@ref) inside.
+[`SpaceTimeAnsatz`](@ref) inside, or with a [`LeafAnsatz`](@ref) in the case of a
+[`LeafMethod`](@ref).
 
 It is a `GeometricMethod`, so `GeometricIntegrator(problem, method)` accepts it, and
 [`integrate`](@ref) takes one.
@@ -97,10 +98,10 @@ Whether a step of `method` converges at the [`roundoff_bound`](@ref) of its resi
 solver's tolerances: a slab of a [`TensorBSplineAnsatz`](@ref), with its direct linear solve, a
 slab of a [`FixedBoundaryNetwork`](@ref) or of a [`SpatialELMAnsatz`](@ref), the
 [`BoxScheme`](@ref), [`EulerBoxScheme`](@ref), [`GaussLegendreMRK`](@ref),
-[`LobattoIIIAIIIBMRK`](@ref), a [`MethodOfLines`](@ref) and a [`TangentBubbleMethod`](@ref), whose
-steps end at a floor of the residual that scales with its terms. Every other method answers
-`false`. A step of such a method converges at the bound only at the default tolerances, by
-[`roundoff_bounded`](@ref).
+[`LobattoIIIAIIIBMRK`](@ref), a [`MethodOfLines`](@ref), a [`TangentBubbleMethod`](@ref) and a
+[`LeafMethod`](@ref), whose steps end at a floor of the residual that scales with its terms. Every
+other method answers `false`. A step of such a method converges at the bound only at the default
+tolerances, by [`roundoff_bounded`](@ref).
 """
 function has_roundoff_bound(method::SpaceTimeMethod)
     # the types are defined after this file, and are resolved at the call; each test names a type

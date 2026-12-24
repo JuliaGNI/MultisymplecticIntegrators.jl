@@ -37,6 +37,8 @@ const NON_PUBLIC_IMPORTS = (
 
 const NON_PUBLIC_QUALIFIED = (
     :LinearMethod,              # GeometricSolvers
+    :Unstable,                  # GeometricSolutions.ReturnCode
+    :gradient,                  # ForwardDiff
     :derivative                # ForwardDiff
 )
 
