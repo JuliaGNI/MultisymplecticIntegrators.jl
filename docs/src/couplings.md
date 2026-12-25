@@ -47,6 +47,17 @@ on a `LowVlasov2DProblem` with `B0 == 0` and on a `LowVlasov3DProblem`, with the
 as integer wavevector tuples and a `HaltonSampler` with `2^d` velocity reflections. The step holds
 no phase-space grid: besides the particles, its memory is that of the modes.
 
+Two maps have to be told apart. The step of one particle at a fixed field is symplectic for each of
+the four choices: `ComposedFlowMapVlasov`, `PoincareGeneratingVlasov` with `order = 2` or
+`order = 4`, and `Type2GeneratingVlasov`. The whole step is the map of all particles, in which the
+field depends on all of them; its form is `Σ_p w_p dx_p ∧ dv_p`, with the weights `w_p`. For
+`PoincareGeneratingVlasov` with `order = 2`, the exact solution of the coupled field and particle
+equations is the implicit midpoint rule, so the exact whole-step map is symplectic too. The
+computed step solves those equations iteratively; a small field residual at one state does not by
+itself bound the derivative-level symplectic defect. For `ComposedFlowMapVlasov`,
+`PoincareGeneratingVlasov` with `order = 4` and `Type2GeneratingVlasov` the whole step is not
+symplectic: one step changes that form by a defect of third order in the time step `h`.
+
 ```@autodocs
 Modules = [MultisymplecticIntegrators]
 Pages = ["src/couplings/coefficient_restriction.jl", "src/couplings/fibred_schur.jl",
