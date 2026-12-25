@@ -1255,3 +1255,15 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   than 2048 raises the number of characteristics.
 - kind: defect
 - found: 2026-12-25, a limit of the decided number of starting points
+
+### K244 · The shock test of a `LeafMethod` can miss a dependence of `h` on `x` that is narrower than 1/2048 of the period.
+
+- location: `src/core/leaf_checks.jl` `points = range(a, b; length = 2049)`
+- evidence: for `h = u³/6 + 0.6 u max(0, 1 − |x − c|/w)⁴` with `c = 614.5/2048` on the unit period
+  and the data `u = 1`, `MultisymplecticIntegrators.shock_time(problem, 1.0)` gives `6.5248e-4` at
+  `w = 1/1000`, and `Inf` at `w = 1/5000`, where no point of the test lies inside the bump. In both
+  cases a characteristic that starts before the bump turns back at it and meets those behind it: it
+  keeps `h_u = 1/2`, and `h_u` is at least `0.6` at `c`. A run past that shock is not refused. The
+  docstring of `shock_time` states the limit.
+- kind: defect
+- found: 2026-12-25, a limit of the decided test for an `h` without `x`

@@ -233,8 +233,10 @@ output grid has where these are more, with the slope of the data by differences 
 Each carries its derivative `X = ∂x/∂ξ` in the starting point `ξ`, and the shock is the first zero
 of `X`. `h` is taken at the point of the period, so a formula on `xspan` is enough.
 
-  - Where `h_ux` and `h_uux` are zero at every point of the data, the characteristics are straight,
-    and the time is `1/max(−h_uuu ∂ₓu₀)`.
+  - Where `h_ux(v, y)` is zero for every value `v` of the data at the starting points and every `y`
+    of 2049 uniform points over the period, `u` stays constant on each characteristic, and the time
+    is `1/max(−h_uuu ∂ₓu₀)`, or `Inf` where that maximum is not positive. A dependence of `h` on `x`
+    that is narrower than 1/2048 of the period can be missed.
   - Otherwise all characteristics take the same steps, each two half steps of the classical
     Runge–Kutta method. A step is halved until `X` differs from that of one whole step by at most
     `√eps(T) (1 + |X|)` and no characteristic moves by more than 1/16 of the period, at its speed at
@@ -244,7 +246,8 @@ of `X`. `h` is taken at the point of the period, so a formula on `xspan` is enou
 
 It throws an `ArgumentError` where the derivatives of `h` are not finite on the data, where a
 characteristic cannot be followed, because `h` or a derivative is not finite there or changes too
-fast, and where `limit` trial steps do not reach the shock or `t`.
+fast, and where `limit` trial steps do not reach the shock or `t`. A run that reaches the limit can
+take minutes before this refusal.
 
 The shock is sought on the starting points only, so the time is late for data that these points
 hardly resolve: for `u³/6` and a Gaussian pulse `exp(−(x/w)²)` by 1e-3 of the time at `w = 0.01` of
@@ -277,7 +280,9 @@ function shock_time(problem::ScalarLawProblem{T}, t::T; limit = 100_000) where {
     all(isfinite, steepening) && all(v -> all(isfinite, v), in_x) ||
         refuse("the derivatives of the density of the Hamiltonian are not finite on the " *
                "initial data")
-    if all(iszero, in_x)
+    # h_ux at the points of the data alone does not decide: a characteristic leaves its point there
+    points = range(a, b; length = 2049)
+    if all(v -> all(y -> iszero(hᵤₓ(v, y)), points), u)
         shock = inv(maximum(steepening))
         return 0 < shock <= t ? shock : T(Inf)
     end

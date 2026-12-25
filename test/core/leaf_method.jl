@@ -275,6 +275,21 @@ end
     # h_ux is zero on these data, and h_uux is not
     beside(u, uₓ, x, p) = (u - sine(x))^3 / 6 + u^2 / 2
     @test time_of(beside, sine, 2)≈0.377328 atol=1e-5
+    # On the points of these data h_ux and h_uux are zero, and beside them they are not. The
+    # characteristics leave the curve of the data; the values are by 4000 fixed steps with
+    # derivatives in closed form. The second law depends on x for u > 1.2 alone.
+    ramp(v) = max(v, zero(v))^4
+    above(u, uₓ, x, p) = u^3 / 6 + 40 * ramp(u - 6 // 5) * ramp(-sinpi(2x))
+    for (T, near, far) in ((Float64, 1e-6, 1e-5), (Float32, 1e-4, 1e-4))
+        for s in T.((1, 1e-8, 1e8))
+            quartic(u, uₓ, x, p) = u^3 / 6 + 5 * (u - s * sine(x))^4 / s
+            time = time_of(quartic, x -> s * sine(x), 0.31 / s; T)
+            @test s * time≈0.0845474545 atol=near
+        end
+        @test time_of(above, sine, 1; T)≈0.164954 atol=far
+    end
+    # h_ux is zero over the period for the one value of these data, and h_uux is not
+    @test time_of((u, uₓ, x, p) -> u^3 / 6 + (u - 1)^2 * sinpi(2x) / 4, one, 1e30) == Inf
     # the time scales with the inverse of the data
     for T in (Float64, Float32), s in (1e-8, 1e8)
 
