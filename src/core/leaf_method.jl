@@ -45,7 +45,8 @@ It is the symmetric projection of the midpoint rule for the degenerate Lagrangia
 
 The solver, its options and its round-off bound are those of a [`MethodOfLines`](@ref). After the
 solver stops, converged or not, the step makes one more Newton correction with a fresh Jacobian,
-which brings the momentum to round-off; `stats` describes the state before it.
+which brings the momentum to round-off; `stats` describes the state before it. A solve that meets a
+singular Jacobian or a number that is not finite ends the run without the correction.
 
 The trace of a step is `(; θ, energy, momentum, form)`: the parameters at the end of the step,
 `H(θ)`, `J(θ) = ½ Δ Σ_r u(x_r)²`, and the smallest singular value of the form in units that make it
