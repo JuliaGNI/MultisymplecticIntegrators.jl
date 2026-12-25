@@ -8,8 +8,8 @@ The abstract types, the weak form, the slab core with its integrator shell, and 
 baseline.
 
 The manual is split by source layer, so that no generated page grows without bound: this page holds
-`methods.jl`, `core/` but for `core/roundoff.jl`, `core/method_of_lines.jl` and
-`core/tangent_bubble.jl`, and `baselines/`;
+`methods.jl`, `core/` but for `core/roundoff.jl`, `core/method_of_lines.jl`,
+`core/tangent_bubble.jl`, `core/leaf_method.jl` and `core/leaf_checks.jl`, and `baselines/`;
 the page *The round-off bound* holds `core/roundoff.jl`; the page *The ansatz families* holds
 `ansatz/` except `ansatz/rational_chebyshev_kvh.jl`, which *The Koopman–van Hove wavefunction*
 holds, `ansatz/variational_ftt.jl`, which *The variational functional tensor train* holds,
@@ -19,8 +19,9 @@ holds, `ansatz/variational_ftt.jl`, which *The variational functional tensor tra
 `ansatz/warped_spline.jl` and `couplings/tangent_adjoint.jl`; *The method of lines* holds
 `ansatz/nested_symbolic.jl`, `core/method_of_lines.jl` and `core/tangent_bubble.jl`;
 *The moving-atom ansatz* holds `ansatz/moving_atoms.jl`; *Scalar laws and families on a leaf*
-holds `problems/scalar_law.jl` and `ansatz/leaf_ansatz.jl`; *Couplings and initial guesses*
-holds `couplings/` except `couplings/tangent_adjoint.jl`, and `initial_guess/`;
+holds `problems/scalar_law.jl`, `ansatz/leaf_ansatz.jl`, `core/leaf_method.jl` and
+`core/leaf_checks.jl`; *Couplings and initial guesses* holds
+`couplings/` except `couplings/tangent_adjoint.jl`, and `initial_guess/`;
 *Multisymplectic integrators* holds
 `integrators/multisymplectic_box.jl`; *Multisymplectic Runge–Kutta integrators* holds
 `integrators/multisymplectic_rk.jl`; *Example problems and figures* holds

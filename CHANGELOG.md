@@ -552,6 +552,23 @@ keeping.
 
 ### New Features
 
+- **`LeafMethod` integrates a `ScalarLawProblem` with a `LeafAnsatz`: the parameters of the family
+  are the unknowns of time.** `LeafMethod(ansatz, parameters; nodes)` takes the initial parameters
+  and the number of uniform quadrature nodes on the period, and `integrate(problem, method)` returns
+  `(; solution, traces, stats)` as it does for the other methods. A step solves the symmetric
+  projection of the midpoint rule for the degenerate Lagrangian `ϑ(θ) · θ̇ − H(θ)`. It has order 2, is
+  symmetric, and is not symplectic: a step has a defect of `O(h⁵)` in the form. A trace is `(; θ,
+  energy, momentum, form)`, and `energy_error` and `momentum_error` read it. The checks before the
+  first step refuse, with an `ArgumentError`, a run past the first shock or one whose shock time they
+  cannot find, a family with a gauge direction, with a mass that changes or with a pair `density`
+  and `variation` that contradict each other, too few nodes, a singular form, a mass other than that
+  of the data, and a run in another type than `Float32` or `Float64`. A step to a state that is not
+  finite, that the nodes do not resolve, that leaves the leaf, or whose form is singular or lies
+  across a singular form, ends the run: with a warning and `ReturnCode.Unstable` under
+  `on_failure = :warn`, and with an `ErrorException` under `:error`. `mass(problem)`, public and not
+  exported, is the mass of the data, and `fit_parameters(ansatz, problem, start)` has a method that
+  fits a `LeafAnsatz` to them. `LeafMethod` is a new export, and StaticArrays a new dependency.
+
 - **`ScalarLawProblem` holds a scalar Hamiltonian conservation law `u_t = −∂ₓ δH/δu` on a period,
   and `LeafAnsatz` is a family of densities of fixed mass.** The problem takes the density
   `h(u, uₓ, x, params)` of the Hamiltonian and the initial data on a periodic grid, in `Float32`,
@@ -562,9 +579,8 @@ keeping.
   exported, because Makie exports `density` and StatsBase exports `variation`.
   `periodic_sum(G, x, s, w, L)` is the primitive of an atom and all its images on a circle, for a
   `G` such as `erf` or `tanh`: it takes as many images as the width needs, follows the atom into
-  any period, and is `NaN` for a width that is not positive. No integrator of the package takes the
-  problem or a family yet. The new exports are `ScalarLawEquation`, `ScalarLawProblem`,
-  `LeafAnsatz`, `primitive` and `periodic_sum`.
+  any period, and is `NaN` for a width that is not positive. The new exports are
+  `ScalarLawEquation`, `ScalarLawProblem`, `LeafAnsatz`, `primitive` and `periodic_sum`.
 
 - **The round-off arithmetic `RunningError` has a rule for `erf`, keeps its precision beside an
   irrational constant, and has a plain value.** `erf` of SpecialFunctions threw a `MethodError`; it

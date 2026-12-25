@@ -6,13 +6,13 @@
 # for `CoMovingSplineAnsatz` with `CoefficientRestriction` on `SineGordon.problem`; and
 # `QUALITY_SPECIALIZED_CASES` for specialized integrator families (`LowVariationalCoupling`
 # 1D/2D/3D, `FibredSchurCoupling`, `VlasovMaxwellSplitting`, `VariationalFTTAnsatz`,
-# `RationalChebyshevKvHAnsatz`, first-order `BoxScheme` / `EulerBoxScheme`, and
-# arbitrary-order `GaussLegendreMRK` / `LobattoIIIAIIIBMRK` on `MultisymplecticPDEProblem`) at
-# `T ∈ (Float64, Float32)`. The unforced problem is `Wave.problem`
-# for `D = 1` and `VectorWave.problem` for `D = 2`; the forced one is the manufactured problem of
-# `manufactured.jl`, whose forcing returns a real number at `D = 1` and one value per component at
-# `D = 2`, the two forms a forcing may take. Every method is built at a small size, because the
-# checks read types, not values.
+# `RationalChebyshevKvHAnsatz`, first-order `BoxScheme` / `EulerBoxScheme` and
+# arbitrary-order `GaussLegendreMRK` / `LobattoIIIAIIIBMRK` on `MultisymplecticPDEProblem`, and
+# `LeafMethod` on `ScalarLawProblem`) at `T ∈ (Float64, Float32)`. The unforced problem is
+# `Wave.problem` for `D = 1` and `VectorWave.problem` for `D = 2`; the forced one is the
+# manufactured problem of `manufactured.jl`, whose forcing returns a real number at `D = 1` and one
+# value per component at `D = 2`, the two forms a forcing may take. Every method is built at a small
+# size, because the checks read types, not values.
 
 using AbstractNeuralNetworks: Linear, NestedSymbolicChain, PolynomialLayer
 using MultisymplecticIntegrators
@@ -26,6 +26,7 @@ using GeometricEquations: problem as gproblem
 using GeometricSolutions: GeometricSolution
 
 include("manufactured.jl")
+include("leaf_families.jl")
 
 const QUALITY_TYPES = (Float64, Float32)
 const QUALITY_COMPONENTS = (1, 2)
@@ -256,6 +257,19 @@ _quality_euler_box_calls(T) = _quality_ms_method_calls(EulerBoxScheme(), T)
 _quality_gauss_mrk_calls(T) = _quality_ms_method_calls(GaussLegendreMRK(), T)
 _quality_lobatto_mrk_calls(T) = _quality_ms_method_calls(LobattoIIIAIIIBMRK(), T)
 
+function _quality_leaf_calls(T)
+    problem, method = transport_problem(T; tend = 0.2), transport_method(T)
+    int = GeometricIntegrator(problem, method)
+    x = copy(nlsolution(cache(int)))
+    ss = solutionstep(int, GeometricSolution(problem)[0])
+    params = parameters(problem)
+    checks = (
+        MultisymplecticIntegrators.LeafSystem(problem, method), problem, method.parameters)
+    return (("residual!", residual!, (similar(x), x, nothing, params, int)),
+        ("integrate_step!", integrate_step!, (current(ss), history(ss), params, int)),
+        ("check_leaf_start", MultisymplecticIntegrators.check_leaf_start, checks))
+end
+
 # Specialized integrator families by name, each mapping `T` to a tuple of `(label, f, args)` calls.
 const QUALITY_SPECIALIZED_CASES = [
     "Low variational coupling 1D" => _quality_low1d_calls,
@@ -268,5 +282,6 @@ const QUALITY_SPECIALIZED_CASES = [
     "Multisymplectic box scheme" => _quality_ms_box_calls,
     "Euler box scheme" => _quality_euler_box_calls,
     "Gauss-Legendre MRK" => _quality_gauss_mrk_calls,
-    "Lobatto IIIA-IIIB MRK" => _quality_lobatto_mrk_calls
+    "Lobatto IIIA-IIIB MRK" => _quality_lobatto_mrk_calls,
+    "Leaf method" => _quality_leaf_calls
 ]

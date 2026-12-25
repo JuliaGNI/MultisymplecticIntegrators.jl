@@ -66,6 +66,8 @@ const TESTS = [
         "Nested symbolic ansatz: derivatives" => "ansatz/nested_symbolic_derivatives.jl",
         "Moving-atom ansatz" => "ansatz/moving_atoms.jl",
         "Leaf ansatz" => "ansatz/leaf_ansatz.jl",
+        "Leaf method" => "core/leaf_method.jl",
+        "Leaf method: runs" => "core/leaf_runs.jl",
         "Tangent bubble method" => "ansatz/tangent_bubble.jl"
     ],
     "couplings" => [
