@@ -3,10 +3,10 @@
 
 using GeometricBase: parameters
 using GeometricEquations: problem as problem_of
-using GeometricIntegratorsBase: residual!, method as method_of
+using GeometricIntegratorsBase: GeometricIntegrator, residual!, method as method_of
 using LinearAlgebra: norm
 using MultisymplecticIntegrators
-using MultisymplecticIntegrators: mass
+using MultisymplecticIntegrators: density, mass, variation
 using StaticArrays: SMatrix, SVector
 using Test
 
@@ -111,6 +111,13 @@ M.variation(::Broken, θ, V, x) = variation(Wave(1.0), θ, V, x) / zero(x)
 struct Cusp <: LeafAnsatz end
 M.density(::Cusp, θ, x) = density(Wave(1.0), θ, x) + sqrt(x)
 M.variation(::Cusp, θ, V, x) = variation(Wave(1.0), θ, V, x)
+# identically zero and rank-deficient at θ = (0, 0), regular beside it
+struct ZeroPinch <: LeafAnsatz end
+M.density(::ZeroPinch, θ, x) = (θ[1] - θ[2]) * sinpi(2x) + (θ[1] + θ[2])^2 * cospi(2x)
+function M.variation(::ZeroPinch, θ, V, x)
+    return (-(V[1] - V[2]) * cospi(2x) + 2 * (θ[1] + θ[2]) * (V[1] + V[2]) * sinpi(2x)) /
+           (2π)
+end
 
 @testset "The families that the method refuses" begin
     text = start_refusal(FreeMass(), [16.0, 12.0])
@@ -135,6 +142,11 @@ M.variation(::Cusp, θ, V, x) = variation(Wave(1.0), θ, V, x)
         @test occursin("The angle", text)
         @test !occursin("gauge direction", text)
     end
+    # isolated singularity at u ≡ 0 is singular, not a gauge direction
+    text = start_refusal(ZeroPinch(), [0.0, 0.0]; h = (u, uₓ, x, p) -> u^2 / 2, L = 1,
+        nodes = 64)
+    @test startswith(text, PREFIX * "at the start, the form is singular")
+    @test !occursin("gauge direction", text)
     # a regular state decides without a second one
     regular = M.LeafState{4, Float64, 16}(
         true, 0, 0, 0, 1, ones(SVector{4}), 1, 1, zeros(SMatrix{4, 4}))
@@ -149,9 +161,20 @@ M.variation(::Cusp, θ, V, x) = variation(Wave(1.0), θ, V, x)
     for a in (Broken(), Cusp(), Wave(Inf))
         @test occursin("not finite", build_refusal(wave, a, [0.5, 0.0]; nodes = 64))
     end
-    # the squares of these densities overflow
+    # the squares of these densities overflow (both when ∂u overflows and when u alone does)
     heavy = sech_atoms(; m = (1.92e200, 1.2e200))
     @test occursin("not finite", start_refusal(heavy, COLLISION; h = (u, uₓ, x, p) -> u))
+    @test startswith(
+        start_refusal(Wave(1e200), [0.5, 0.0]; h = (u, uₓ, x, p) -> u, L = 1, nodes = 64),
+        PREFIX * "at the initial parameters")
+    # non-finite Hamiltonian when h depends on uₓ (where shock_time returns Inf)
+    h_nan(u, uₓ, x, p) = (x > 0.25 ? u * NaN : u^2 / 2) - uₓ^2 / 2
+    text = start_refusal(Wave(1.0), [0.5, 0.0]; h = h_nan, L = 1, nodes = 64)
+    @test startswith(text, PREFIX * "at the initial parameters")
+    @test occursin("Hamiltonian or its gradient is not finite", text)
+    # refusal rethrows unexpected exception types
+    @test_throws ErrorException("not finite") refusal(
+        () -> error("not finite"), ArgumentError)
 
     text = build_refusal(p, sech_atoms(; m = (19.2, 12.1)), COLLISION)
     @test startswith(text, PREFIX * "the mass of the family is ")
@@ -176,7 +199,8 @@ end
     for c in (1.0, 0.0)
         int = start(Wave(c), [0.0, 0.0]; h = (u, uₓ, x, p) -> u^2 / 2, L = 1, nodes = 64)
         s = M.leaf_state(M.LeafSystem(problem_of(int), method_of(int)), SVector(0.0, 0.0))
-        @test s.finite && s.resolution < 1e-12
+        @test s.finite && s.resolution < 1e-12 && all(isfinite, s.rates)
+        c == 0.0 && @test iszero(s.rates)
         # with ℓ = L = 1, t₁ = (sin/√2, −cos/(2π√2)) and ω₁₂ = 1/(4π)
         @test s.form ≈ 1 / (4π) / ((1 + 1 / 4π^2) / 4) rtol=1e-12
     end

@@ -1,6 +1,7 @@
 # The runs of a scalar law on a leaf: the step against exact and independent solutions, the checks
 # that end a run, and the diagnostics.
 
+using GeometricIntegratorsBase: GeometricIntegrator
 using GeometricSolutions: ReturnCode
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: density
@@ -183,6 +184,22 @@ end
     int = GeometricIntegrator(leaf_law(h, a, PULSE, 1, 1, 0.1), transport_method())
     armed[] = true
     @test_throws DomainError integrate(int; on_failure = :warn)
+end
+
+@testset "Non-finite energy at the end of a step" begin
+    # h is finite on the solver's dual-valued calls and returns NaN on the plain Float64 call in
+    # `update!`, isolating the post-step finiteness guard on `leaf_energy`.
+    armed = Ref(false)
+    h(u, uₓ, x, p) = (armed[] && u isa Float64) ? NaN : u^2 / 2
+    a = gauss_atoms()
+    int = GeometricIntegrator(leaf_law(h, a, PULSE, 1, 0.2, 0.1), transport_method())
+    armed[] = true
+    r = @test_logs (:warn, r"the energy or the momentum is not finite") integrate(
+        int; on_failure = :warn)
+    @test r.solution.retcode == ReturnCode.Unstable
+    @test isempty(r.traces)
+    text = refusal(() -> integrate(int; on_failure = :error), ErrorException)
+    @test occursin("the energy or the momentum is not finite", text)
 end
 
 @testset "The diagnostics" begin

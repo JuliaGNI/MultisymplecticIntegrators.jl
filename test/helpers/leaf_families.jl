@@ -1,8 +1,7 @@
 # The families of densities, the problems and the methods of the tests of `LeafMethod`.
 
-using GeometricIntegratorsBase: GeometricIntegrator
 using MultisymplecticIntegrators
-using MultisymplecticIntegrators: density, variation
+using MultisymplecticIntegrators: density
 using SpecialFunctions: erf
 
 # K atoms θ = (s₁, w₁, s₂, w₂, …) with fixed masses on the period L; g is the primitive of their
@@ -51,12 +50,14 @@ transport_method(T = Float64) = LeafMethod(gauss_atoms(T), T.(PULSE); nodes = 12
 # The largest difference of the entries of two collections.
 largest(a, b) = maximum(abs, collect(a) .- collect(b))
 
-# The text of the exception of type `E` that `f` throws; anything else fails the test that reads it.
+# The text of the exception of type `E` that `f` throws; another exception is rethrown, and no
+# exception returns `"no exception"`.
 function refusal(f, ::Type{E}) where {E}
     try
         f()
         return "no exception"
     catch e
-        return e isa E ? sprint(showerror, e) : "another exception: $(sprint(showerror, e))"
+        e isa E || rethrow()
+        return sprint(showerror, e)
     end
 end

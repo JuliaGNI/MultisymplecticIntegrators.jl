@@ -58,7 +58,8 @@ The construction of the integrator throws an `ArgumentError` where the run has n
 
   - the element type of the problem is not `Float32` or `Float64`, or the family or the density `h`
     of the Hamiltonian returns a wider one;
-  - the density of the family or one of its derivatives is not finite;
+  - the density of the family or one of its derivatives, the momentum, or the Hamiltonian or its
+    gradient is not finite;
   - a shock forms up to the end of the run, for an `h` that does not depend on `uₓ` and whose third
     derivative in `u` is not zero on all of the data, or the time of the shock cannot be found (see
     [`shock_time`](@ref));
@@ -69,11 +70,11 @@ The construction of the integrator throws an `ArgumentError` where the run has n
   - the form is singular;
   - the mass of the family is not that of the data.
 
-After each step the run checks that the density is finite, that the nodes resolve it, that the
-family stays in the leaf, that the form is regular, and that no singular form lies between the
-last state and the new one. A step that fails a check does not enter the solution, and it ends the
-run as [`integrate`](@ref) describes. The bound of each check is `√eps(T)`, and that of the gauge
-direction `eps(T)^(3/4)`.
+After each step the run checks that the density, the energy and the momentum are finite, that the
+nodes resolve the density, that the family stays in the leaf, that the form is regular, and that no
+singular form lies between the last state and the new one. A step that fails a check does not enter
+the solution, and it ends the run as [`integrate`](@ref) describes. The bound of each check is
+`√eps(T)`, and that of the gauge direction `eps(T)^(3/4)`.
 
 # The arguments
 
@@ -405,8 +406,11 @@ function update!(sol, params, x::AbstractVector, int::LeafIntegrator{A, N}) wher
     n = c.steps + 1
     why = leaf_reason(s, m.nodes, c.ω)
     why === nothing || throw(RunStop("The run stops at timestep n=$n: at θ = $θ, $why"))
+    energy, momentum = leaf_energy(P, θ), leaf_momentum(P, θ)
+    isfinite(energy) && isfinite(momentum) || throw(RunStop(
+        "The run stops at timestep n=$n: at θ = $θ, the energy or the momentum is not finite."))
     c.previous, c.θ, c.ω, c.steps = c.θ, θ, s.ω, n
-    c.energy, c.momentum, c.form = leaf_energy(P, θ), leaf_momentum(P, θ), s.form
+    c.energy, c.momentum, c.form = energy, momentum, s.form
     sol.u .= density.(Ref(m.ansatz), Ref(θ), xgrid(p))
     return nothing
 end

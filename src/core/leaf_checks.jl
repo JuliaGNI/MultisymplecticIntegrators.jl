@@ -4,15 +4,15 @@
 What the checks of a [`LeafMethod`](@ref) read of the family at one `θ`, by [`leaf_state`](@ref).
 `N` is the number of parameters.
 
-  - `finite`: whether the density and its derivatives, and the sums over them, are finite on the
-    nodes and the midpoints. Where it is `false`, every other field is `NaN`.
+  - `finite`: whether the density, its derivatives, the momentum and the sums over them are finite
+    on the nodes and the midpoints. Where it is `false`, every other field is `NaN`.
   - `resolution`: the largest difference of the rule on the nodes and the rule on the midpoints,
     over the momentum and the derivatives of the mass, each relative to its scale.
   - `form_error`: the spectral norm of the difference of the scaled form of the two rules.
   - `leaf`: the largest derivative of the mass on the nodes, relative to its scale.
   - `rank`: the smallest singular value of the matrix of the unit tangent vectors. It is zero where
     a direction in the parameters does not change the density.
-  - `rates`: `‖∂_i u‖ / ‖u‖`, the inverse of the scale of each parameter.
+  - `rates`: `‖∂_i u‖ / ‖u‖`, the inverse of the scale of each parameter, or zero where `u` is zero.
   - `form`: the smallest singular value of the scaled form.
   - `angle`: the smallest singular value of the form in an orthonormal basis of the tangent
     vectors, which does not depend on the coordinates `θ`.
@@ -64,18 +64,22 @@ function leaf_state(P::LeafSystem{<:Any, <:Any, <:Any, T}, θ::SVector{N, T}) wh
     ℓ = ratio < L ? ratio : L                    # L for a constant and for a zero density
     t = w .* vcat(sqrt(ℓ / 2) .* ∂u, ∂U ./ sqrt(2ℓ))
     c = [scale(norm(view(t, :, i))) for i in 1:N]
+    u_norm = w * norm(u)
     function rule(r)
         p, q = ∂u[r, :], ∂U[r, :]
         W = transpose(p) * q .* (L / n)
         ω = (W .- transpose(W)) ./ 2
         defect = vec(sum(p; dims = 1)) .* (L / n) ./ (sqrt(L) .* scale.(norms))
-        return (; norm = norm(view(u, r)), defect, ω, scaled = ω ./ (c .* transpose(c)))
+        J = sum(v -> v^2 / 2, view(u, r)) * (L / n)
+        return (; norm = norm(view(u, r)), momentum = J, defect, ω,
+            scaled = ω ./ (c .* transpose(c)))
     end
     A, B = rule(1:2:2n), rule(2:2:2n)
     # a derivative that is not finite makes the form of its rule so
-    all(M -> all(isfinite, M), (u, uₓ, A.scaled, B.scaled)) ||
+    all(M -> all(isfinite, M), (u, uₓ, A.scaled, B.scaled)) &&
+    isfinite(A.momentum) && isfinite(B.momentum) ||
         return LeafState{N, T, N * N}()
-    # |J₁ − J₂| / max(J₁, J₂) from the norms, whose squares could overflow
+    # |J₁ − J₂| / max(J₁, J₂) from the norms, avoiding cancellation in squares
     low, high = minmax(A.norm, B.norm)
     momentum = high > 0 ? (high - low) / high * (1 + low / high) : zero(T)
     unit = t ./ transpose(c)
@@ -84,7 +88,7 @@ function leaf_state(P::LeafSystem{<:Any, <:Any, <:Any, T}, θ::SVector{N, T}) wh
     return LeafState{N, T, N * N}(true,
         max(momentum, maximum(abs, A.defect .- B.defect)), opnorm(A.scaled .- B.scaled),
         maximum(abs, A.defect), last(svdvals(unit)),
-        SVector{N, T}(ntuple(i -> norms[i] / (w * norm(u)), Val(N))),
+        SVector{N, T}(ntuple(i -> u_norm > 0 ? norms[i] / u_norm : zero(T), Val(N))),
         last(svdvals(A.scaled)), last(svdvals(K .- transpose(K))), SMatrix{N, N, T}(A.ω))
 end
 
@@ -188,6 +192,9 @@ function check_leaf_start(P::LeafSystem, problem::ScalarLawProblem{T}, θ::SVect
     abs(own - data) <= tol * data_integral(abs, problem) || refuse(
         "the mass of the family is $own and that of the initial data is $data. The mass is " *
         "constant in the run, so the family cannot approach the data.")
+    energy, force = leaf_energy(P, θ), leaf_force(P, θ)
+    isfinite(energy) && all(isfinite, force) && all(isfinite, s.ω \ force) ||
+        refuse("at the initial parameters $θ, the Hamiltonian or its gradient is not finite.")
     return s.ω
 end
 
@@ -209,12 +216,13 @@ end
 # Whether a combination of the tangent vectors vanishes at θ, whose state is `s`, and at a second
 # state near it. Two atoms that coincide have such a combination at θ alone. The second state moves
 # each parameter by up to 2 % of its scale, each by another amount; a parameter that changes nothing
-# at θ has the scale 1.
+# at θ, or at a zero density, has the scale 1.
 function is_gauge(P::LeafSystem, θ::SVector{N, T}, s::LeafState{N, T}) where {N, T}
     tol = sqrt(eps(T)) * sqrt(sqrt(eps(T)))
     s.rank < tol || return false
     shift = ntuple(Val(N)) do i
-        scale = s.rates[i] > 0 ? inv(s.rates[i]) : one(T)
+        r = s.rates[i]
+        scale = isfinite(r) && r > 0 && isfinite(inv(r)) ? inv(r) : one(T)
         T(i) / (50 * N) * scale
     end
     return leaf_state(P, θ + SVector{N, T}(shift)).rank < tol
@@ -282,7 +290,7 @@ function shock_time(problem::ScalarLawProblem{T}, t::T; limit = 100_000) where {
                "initial data")
     # h_ux at the points of the data alone does not decide: a characteristic leaves its point there
     points = range(a, b; length = 2049)
-    if all(v -> all(y -> iszero(hᵤₓ(v, y)), points), u)
+    if all(v -> all(y -> iszero(hᵤₓ(v, y)), points), unique(u))
         shock = inv(maximum(steepening))
         return 0 < shock <= t ? shock : T(Inf)
     end
