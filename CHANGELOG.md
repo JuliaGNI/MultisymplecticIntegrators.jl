@@ -1986,6 +1986,18 @@ keeping.
     that the momenta and the symplectic form are then those of the regularised action, and that
     under `TangentAdjoint` the field and the shift do not depend on `eps_alpha`, which enters the
     recorded mesh energy only. This closes K231.
+- **The texts on the generating-function Vlasov couplings say which map is symplectic, and no
+  result changes.** The docstrings of `ComposedFlowMapVlasov`, `PoincareGeneratingVlasov` and
+  `Type2GeneratingVlasov`, and their section of the documentation, tell the step of one particle at
+  a fixed field, which is symplectic for every choice, from the whole step, in which the field
+  depends on all particles. For `PoincareGeneratingVlasov` with `order = 2`, the exact solution of
+  the coupled field and particle equations is the implicit midpoint rule and is symplectic, whereas
+  the computed step solves them iteratively and a small field residual at one state does not by
+  itself bound the derivative-level symplectic defect; the whole step has a defect of third order
+  in `h` for the three other choices. `ComposedFlowMapVlasov` is no longer called "composed
+  symplectic", which read as a statement on the run. `test/problems/vlasov_genfun_1d1v.jl`
+  differentiates one step of all particles for the four choices at `h = 0.3`: the defect is below
+  `1e-10` for `order = 2` and above `1e-3` for the others.
 - **Two methods are tested against their linear theory, in `Float64` and `Float32`.**
   `test/problems/vlasov_maxwell_1d2v.jl` compares the growth rate of the magnetic field of a
   `VlasovMaxwellSplitting` run with the root of the Weibel dispersion relation, to 2 %, and
@@ -2731,6 +2743,10 @@ keeping.
   the package imports no internal name for it. GeometricSolutions 0.7.2 requires GeometricEquations
   0.21.8, so the `GeometricEquations` floor of `Project.toml` is `"0.21.8"`, the lowest version
   that resolves with it.
+- **The package allows GeometricSolutions 0.8**: the bound `"0.7.4"` of `Project.toml` and of
+  `scripts/Project.toml` becomes `"0.7.4, 0.8"`. The one breaking change of 0.8 is that `TimeSeries`
+  loses the type parameter `N`, its number of steps. No code of this package names a parameter of
+  `TimeSeries`, so nothing else changes.
 
 ### Bug Fixes
 
