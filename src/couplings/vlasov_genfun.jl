@@ -84,11 +84,12 @@ order 2 and `(x_{n+1} - x_n, v_{n+1} - v_n)` for order 4, which stops when the u
 self-consistent run, because one field, solved at the particles' midpoints, drives the whole slab.
 
 The step of one particle at a fixed field `θ_n` is symplectic for both values of `order`. The whole
-step is the map of all particles in which `θ_n` depends on all of them. For `order = 2` it is
-symplectic too, for the form `Σ_p w_p dx_p ∧ dv_p` and up to the residual of the field solve: at the
-solution of the field equation it is the implicit midpoint rule of the Hamiltonian of all
-particles. For `order = 4` the whole step is not symplectic: one step changes that form by a defect
-of third order in `h`.
+step is the map of all particles in which `θ_n` depends on all of them. For `order = 2`, the exact
+solution of the coupled field and particle equations is the implicit midpoint rule of the
+all-particle Hamiltonian. That exact whole-step map is symplectic for the form
+`Σ_p w_p dx_p ∧ dv_p`. The computed step solves those equations iteratively; a small field residual
+at one state does not by itself bound the derivative-level symplectic defect. For `order = 4` the
+whole step is not symplectic: one step changes that form by a defect of third order in `h`.
 
 In `d > 1` dimensions only `order = 2` runs. Its Newton iteration solves the midpoint displacement
 `δ = x̄ - x_n` of `δ - (h/2) v_n - (h²/4) E(x_n + δ) = 0` with the matrix `I + (h²/4) ∇²φ`, under

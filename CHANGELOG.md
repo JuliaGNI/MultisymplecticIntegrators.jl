@@ -1974,12 +1974,14 @@ keeping.
   result changes.** The docstrings of `ComposedFlowMapVlasov`, `PoincareGeneratingVlasov` and
   `Type2GeneratingVlasov`, and their section of the documentation, tell the step of one particle at
   a fixed field, which is symplectic for every choice, from the whole step, in which the field
-  depends on all particles. The whole step is symplectic for `PoincareGeneratingVlasov` with
-  `order = 2`, up to the residual of the field solve, and has a defect of third order in `h` for the
-  three other choices. `ComposedFlowMapVlasov` is no longer called "composed symplectic", which read
-  as a statement on the run. `test/problems/vlasov_genfun_1d1v.jl` differentiates one step of all
-  particles for the four choices at `h = 0.3`: the defect is below `1e-10` for `order = 2` and above
-  `1e-3` for the others.
+  depends on all particles. For `PoincareGeneratingVlasov` with `order = 2`, the exact solution of
+  the coupled field and particle equations is the implicit midpoint rule and is symplectic, whereas
+  the computed step solves them iteratively and a small field residual at one state does not by
+  itself bound the derivative-level symplectic defect; the whole step has a defect of third order
+  in `h` for the three other choices. `ComposedFlowMapVlasov` is no longer called "composed
+  symplectic", which read as a statement on the run. `test/problems/vlasov_genfun_1d1v.jl`
+  differentiates one step of all particles for the four choices at `h = 0.3`: the defect is below
+  `1e-10` for `order = 2` and above `1e-3` for the others.
 - **Two methods are tested against their linear theory, in `Float64` and `Float32`.**
   `test/problems/vlasov_maxwell_1d2v.jl` compares the growth rate of the magnetic field of a
   `VlasovMaxwellSplitting` run with the root of the Weibel dispersion relation, to 2 %, and
