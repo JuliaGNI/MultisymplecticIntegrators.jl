@@ -2715,6 +2715,10 @@ keeping.
   the package imports no internal name for it. GeometricSolutions 0.7.2 requires GeometricEquations
   0.21.8, so the `GeometricEquations` floor of `Project.toml` is `"0.21.8"`, the lowest version
   that resolves with it.
+- **The package allows GeometricSolutions 0.8**: the bound `"0.7.4"` of `Project.toml` and of
+  `scripts/Project.toml` becomes `"0.7.4, 0.8"`. The one breaking change of 0.8 is that `TimeSeries`
+  loses the type parameter `N`, its number of steps. No code of this package names a parameter of
+  `TimeSeries`, so nothing else changes.
 
 ### Bug Fixes
 
