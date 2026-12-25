@@ -1649,7 +1649,7 @@ function integrate_step!(sol, history, params,
     status = solve_bounded!(int, sol, params, β)
     ends_run(status) && return status
     status = step_status(status, x, solver(int).options,
-        () -> norm(jacobian((b, y) -> residual!(b, y, sol, params, int), similar(x), x)))
+        () -> norm(step_jacobian(x, sol, params, int)))
     push!(c.iterations, status.iterations)
     push!(c.residuals, status.fnorm)
     push!(c.initial_residuals, r₀)
@@ -1658,6 +1658,15 @@ function integrate_step!(sol, history, params,
     correct_step!(x, sol, params, int)
     update!(sol, params, x, int)
     return status
+end
+
+"""
+    step_jacobian(x, sol, params, int)
+
+The Jacobian at `x` of the [`residual!`](@ref) of a step, by ForwardDiff.
+"""
+function step_jacobian(x, sol, params, int)
+    return jacobian((b, y) -> residual!(b, y, sol, params, int), similar(x), x)
 end
 
 """

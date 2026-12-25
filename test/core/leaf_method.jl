@@ -38,7 +38,7 @@ const PREFIX = "ArgumentError: LeafMethod: "
         M.ForwardDiff.Dual(1.0, 1.0), 2.0])
         @test startswith(text(θ), PREFIX * "the parameters must be real numbers")
     end
-    for nodes in (1, 64.0, true)
+    for nodes in (1, 64.0, true, typemax(UInt64), big(2)^70)
         @test startswith(text([1.0, 1.0]; nodes), PREFIX * "nodes must be an integer")
     end
     @test make([1.0, 1.0]; nodes = 2).nodes == 2
@@ -83,6 +83,11 @@ function M.primitive(::Critical, θ, x)
     return 9.6 * periodic_sum(tanh, x, θ[1], θ[2], 32) +
            6 * periodic_sum(tanh, x, 24 + θ[3]^2, θ[4], 32)
 end
+# `Gauge` with 1e-9 of an atom at θ₃ of the width θ₄, which makes its two gauge directions weak
+struct Weak <: LeafAnsatz end
+function M.primitive(::Weak, θ, x)
+    return M.primitive(Gauge(), θ, x) + 1e-9 * periodic_sum(tanh, x, θ[3], θ[4], 32)
+end
 # the family `a` with its variation scaled by `f`
 struct Pair{A, T} <: LeafAnsatz
     a::A
@@ -117,9 +122,14 @@ M.variation(::Cusp, θ, V, x) = variation(Wave(1.0), θ, V, x)
     # two parameters that the family does not read
     @test occursin("(a gauge direction)", start_refusal(sech_atoms(), [COLLISION; 1.0;
                                                                        2.0]))
-    # a direction that vanishes at the start alone is no gauge direction
+    # The rank of `Weak` lies between the bound eps^(3/4) of a gauge direction and √eps.
+    weak = [16.0, 1.2, 0.0, 1.25]
+    p = leaf_law(kdv, Weak(), weak, 32, 1, 0.1)
+    s = M.leaf_state(M.LeafSystem(p, LeafMethod(Weak(), weak; nodes = 256)), SVector{4}(weak))
+    @test 1e-11 < s.rank < 1e-9
+    # a direction that vanishes at the start alone, or that is weak, is no gauge direction
     for (a, θ) in ((sech_atoms(; m = (12.0, 12.0)), [16.0, 1.5, 16.0, 1.5]),
-        (Critical(), [8.0, 1.25, 0.0, 2.0]))
+        (Critical(), [8.0, 1.25, 0.0, 2.0]), (Weak(), weak))
         text = start_refusal(a, θ)
         @test startswith(text, PREFIX * "at the start, the form is singular")
         @test occursin("The angle", text)
@@ -147,6 +157,8 @@ M.variation(::Cusp, θ, V, x) = variation(Wave(1.0), θ, V, x)
     @test startswith(text, PREFIX * "the mass of the family is ")
     numbers = [parse(Float64, m.match) for m in eachmatch(r"[0-9]+[.][0-9]+", text)]
     @test length(numbers) == 2 && all(numbers .≈ (31.3, 31.2))
+    # data of the mass zero, up to round-off: the bound is relative to ∫|u|
+    @test start(Wave(0.0), [0.5, 0.2]; L = 1, nodes = 64) isa GeometricIntegrator
 
     text = build_refusal(p, Pair(a, 1 + 1e-6), COLLISION)
     @test startswith(text, PREFIX * "`density` and `variation` contradict")
@@ -220,6 +232,17 @@ function shock(h, tend; T = Float64)
     return found === nothing ? NaN : parse(Float64, found[1])
 end
 burgers(u, uₓ, x, p) = u^3 / 6
+# a flux with x, for which neighbouring characteristics of 1 + ½ sin 2πx meet at 0.24464
+flux(u, uₓ, x, p) = (1 + sinpi(2x) / 4) * u^3 / 6
+sine(x) = 1 + sinpi(2x) / 2
+# the law `h` with the data `f` on the unit period
+function law_of(h, f, tend; T = Float64, step = tend / 100)
+    return ScalarLawProblem(h; ics_function = (x, p) -> (; u = T.(f.(x))),
+        xspan = (T(0), T(1)), xstep = T(1) / 100, timespan = (T(0), T(tend)), timestep = T(step))
+end
+function time_of(h, f, tend; T = Float64, kw...)
+    return M.shock_time(law_of(h, f, tend; T), T(tend); kw...)
+end
 
 @testset "The time in the refusal" begin
     @test shock(burgers, 1)≈1 / π atol=1e-10
@@ -229,11 +252,43 @@ burgers(u, uₓ, x, p) = u^3 / 6
     # 1/max(−∂ₓu²) by a scan of the closed derivative
     slope = maximum(x -> -2 * (1 + sinpi(2x) / 2) * π * cospi(2x), range(0, 1, 10^5 + 1))
     @test shock((u, uₓ, x, p) -> u^4 / 12, 1)≈1 / slope atol=1e-6
-    # neighbouring characteristics meet at 0.24464; with h_uu frozen at x = 0 the time is 0.318
-    flux(u, uₓ, x, p) = (1 + sinpi(2x) / 4) * u^3 / 6
+    # with h_uu frozen at x = 0 the time is 0.318
     @test shock(flux, 1)≈0.24464 atol=1e-4
+    # by 4000 fixed steps with derivatives in closed form, the value is 0.244636127
+    @test time_of(flux, sine, 1)≈0.244636127 atol=1e-8
+    # no step passes the end of a run that ends just before the shock
+    @test time_of(flux, sine, 0.244636127 * (1 - 1e-4)) == Inf
     # the steps follow the data and not the length of the run
     @test shock(flux, 200)≈0.24464 atol=1e-4
+    # h_uux is zero, and h_ux is not; the value by the same fixed steps is 0.300633793
+    force(u, uₓ, x, p) = u^3 / 6 + u * sinpi(2x) / 10
+    @test time_of(force, sine, 1)≈0.300633793 atol=1e-8
+    # a small wave on a mean flow crosses the period many times before the shock
+    small(u, uₓ, x, p) = (1 + 0.002 * sinpi(16x)) * u^3 / 6
+    @test time_of(small, x -> 1 + 0.01 * sinpi(2x), 10)≈9.20946 atol=1e-4
+    # in Float32 the difference of two step lengths alone accepts a step over a whole period
+    fast(u, uₓ, x, p) = 7.98f0 * u^2 / 2 + 0.02f0 * u^3 / 6 + u * sinpi(2x)
+    @test time_of(fast, one, 4; T = Float32) == Inf
+    # an h without x takes no step, for any length of the run
+    @test time_of(burgers, one, 1e30) == Inf
+    @test time_of(burgers, sine, 1e20)≈1 / π atol=1e-10
+    # h_ux is zero on these data, and h_uux is not
+    beside(u, uₓ, x, p) = (u - sine(x))^3 / 6 + u^2 / 2
+    @test time_of(beside, sine, 2)≈0.377328 atol=1e-5
+    # the time scales with the inverse of the data
+    for T in (Float64, Float32), s in (1e-8, 1e8)
+
+        @test s * time_of(flux, x -> s * sine(x), 1 / s; T)≈0.24464 atol=1e-4
+    end
+    # h by a formula on the period alone, whose bump at 0.4 a pulse reaches through the end
+    bump(u, uₓ, x, p) = u^2 / 2 + (1.5 * exp(-((x - 0.4) / 0.08)^2) + 0.02) * u^3 / 6
+    @test time_of(bump, x -> 1 + 0.2 * exp(-((x - 0.75) / 0.05)^2), 2)≈1.14140 atol=1e-4
+    # the run ends at its last step and not at the end of the time span
+    ends(tend, step) = build_refusal(
+        law_of(burgers, sine, tend; step), Wave(1.0), [0.5, 0.0]; nodes = 64)
+    @test ends(0.35, 0.3) == "no exception"
+    @test occursin("shock at t = 0.3183", ends(0.7, 0.33))
+    @test occursin("the run ends at 0.66. After", ends(0.7, 0.33))
     # the time counts from the start of the time span
     p = ScalarLawProblem(
         burgers; ics_function = (x, p) -> (; u = 1 .+ sinpi.(2 .* x) ./ 2),
@@ -243,6 +298,25 @@ burgers(u, uₓ, x, p) = u^3 / 6
     root(u, uₓ, x, p) = sqrt(x) * u^3 / 6
     text = start_refusal(Wave(1.0), [0.5, 0.0]; h = root, L = 1, nodes = 64)
     @test startswith(text, PREFIX * "the derivatives of the density of the Hamiltonian")
+    # h_uuu is infinite at u = 0, which the data reach
+    text = refusal(
+        () -> time_of((u, uₓ, x, p) -> u^2 * sqrt(u), x -> 1 + sinpi(2x), 1), ArgumentError)
+    @test startswith(text, PREFIX * "the derivatives of the density of the Hamiltonian")
+end
+
+@testset "The zero in a step of the characteristics" begin
+    # one step of length 1 of ẋ = 1, Ẋ = f(x), where the method is exact
+    function zero_of(f)
+        z = [SVector(0.0, 0.0, 1.0, 0.0)]
+        flow(q) = SVector(1.0, 0.0, f(q[1]), 0.0)
+        return M.characteristics_step!(similar(z), z, flow.(z), flow, 1.0, 1e-8)
+    end
+    # X = 1 − t/2 has no zero; X = 1 − 3t/2 has it in the second half, X = 1 − 3t in the first
+    @test zero_of(t -> -0.5)[2] == Inf
+    @test zero_of(t -> -1.5)[2] ≈ 2 / 3
+    @test zero_of(t -> -3.0)[2] ≈ 1 / 3
+    # X = 1 − 5t + 5t² is −1/4 at the middle and 1 at the end; the chord to the middle has it at 0.4
+    @test zero_of(t -> -5 + 10t)[2] ≈ 0.4
 end
 
 @testset "The laws without a shock" begin
@@ -250,20 +324,25 @@ end
     @test shock((u, uₓ, x, p) -> (1 + sinpi(2x) / 4) * u^2 / 2, 10) == Inf
     @test shock(kdv, 10) == Inf
     # ∂h/∂uₓ vanishes on constant data, and h depends on uₓ; without uₓ the data steepen
-    steepen(u, uₓ, x, p) = (1 + sinpi(2x) / 4) * u^3 / 6
-    time(h) = M.shock_time(leaf_law(h, Wave(1.0), [0.0, 0.0], 1, 10, 0.1), 10.0)
-    @test 0 < time(steepen) < 10
-    @test time((u, uₓ, x, p) -> steepen(u, uₓ, x, p) - uₓ^2 / 2) == Inf
+    @test 0 < time_of(flux, one, 10) < 10
+    @test time_of((u, uₓ, x, p) -> flux(u, uₓ, x, p) - uₓ^2 / 2, one, 10) == Inf
     # the third derivative in u is zero on the data u = 1, and not beside them
-    @test time((u, uₓ, x, p) -> (u - 1)^4 + u * sinpi(2x) / 4) == Inf
+    @test time_of((u, uₓ, x, p) -> (u - 1)^4 + u * sinpi(2x) / 4, one, 10) == Inf
+    # a steady solution, on which h_u is constant
+    steady(x) = inv(sqrt(1 + sinpi(2x) / 4))
+    @test time_of(flux, steady, 10) == Inf
+    text = refusal(() -> time_of(flux, steady, 10; limit = 100), ArgumentError)
+    @test startswith(text, PREFIX * "the time of the shock is unknown")
+    @test occursin(r"need more than 100 steps to pass t = [0-9.]+\. End the run earlier", text)
 end
 
 @testset "The characteristics" begin
-    # the characteristics leave x = 1.2, where the density of the Hamiltonian ends, before 0.25
-    h(u, uₓ, x, p) = (x > 1.2 ? oftype(x, NaN) : one(x)) * u^3 / 6
-    p = leaf_law(h, Wave(1.0), [0.5, 0.0], 1, 0.25, 0.01)
-    @test isnan(M.shock_time(p, 0.25))
-    @test occursin("shock at t = NaN", build_refusal(p, Wave(1.0), [0.5, 0.0]; nodes = 64))
+    # the characteristics reach u = 1.55, where the density of the Hamiltonian ends, at 0.06305
+    h(u, uₓ, x, p) = (u > 1.55 ? oftype(u, NaN) : one(u)) * flux(u, uₓ, x, p)
+    text = build_refusal(law_of(h, sine, 1), Wave(1.0), [0.5, 0.0]; nodes = 64)
+    @test startswith(text, PREFIX * "the time of the shock is unknown")
+    @test occursin("cannot be followed past t = 0.06305", text)
+    @test !occursin("shock at t", text)
     # an output grid of more than 2048 points is the grid of their starting points
     points = Ref(0)
     p = ScalarLawProblem(
@@ -271,12 +350,6 @@ end
         xspan = (0.0, 1.0), xstep = 1 / 3000, timespan = (0.0, 1.0), timestep = 0.1)
     @test M.shock_time(p, 1.0) == Inf
     @test points[] == 3000
-    # two short times take the same least number of steps
-    calls = Ref(0)
-    counted(u, uₓ, x, p) = (calls[] += 1; u^3 / 6)
-    p = leaf_law(counted, Wave(1.0), [0.5, 0.0], 1, 1, 0.1)
-    evaluations(t) = (calls[] = 0; M.shock_time(p, t); calls[])
-    @test evaluations(0.02) == evaluations(0.04) > 200 * 2048
 end
 
 @testset "The number of singular forms on a segment" begin

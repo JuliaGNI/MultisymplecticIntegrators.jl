@@ -58,8 +58,9 @@ The construction of the integrator throws an `ArgumentError` where the run has n
   - the element type of the problem is not `Float32` or `Float64`, or the family or the density `h`
     of the Hamiltonian returns a wider one;
   - the density of the family or one of its derivatives is not finite;
-  - a shock forms before the end of the run, for an `h` that does not depend on `uₓ` and whose third
-    derivative in `u` is not zero on all of the data;
+  - a shock forms up to the end of the run, for an `h` that does not depend on `uₓ` and whose third
+    derivative in `u` is not zero on all of the data, or the time of the shock cannot be found (see
+    [`shock_time`](@ref));
   - a direction in the parameters does not change the density, a gauge direction;
   - [`density`](@ref) and [`variation`](@ref) contradict each other;
   - the nodes do not resolve the density;
@@ -77,9 +78,9 @@ direction `eps(T)^(3/4)`.
 
 The constructor copies `parameters` as floats. It throws an `ArgumentError` for no parameter, for
 an odd number of them, for one that is a `Bool`, not real or not finite, and for `nodes` that is
-not an integer of at least 2. A family does not state its number of parameters: entries beyond
-those that it reads are gauge directions, which the integrator refuses, and with fewer the family's
-own `BoundsError` passes through.
+not an integer from 2 to `typemax(Int)`. A family does not state its number of parameters: entries
+beyond those that it reads are gauge directions, which the integrator refuses, and with fewer the
+family's own `BoundsError` passes through.
 """
 struct LeafMethod{A <: LeafAnsatz, N, T <: AbstractFloat} <: ParameterStepMethod
     ansatz::A
@@ -101,8 +102,9 @@ struct LeafMethod{A <: LeafAnsatz, N, T <: AbstractFloat} <: ParameterStepMethod
             "LeafMethod: the family has $N parameters, and the form of an odd number of " *
             "directions is singular: one direction has no conjugate partner, or one does not " *
             "change the density (a gauge direction). Remove or add one parameter."))
-        (nodes isa Integer && nodes >= 2) ||
-            throw(ArgumentError("LeafMethod: nodes must be an integer of at least 2, got $nodes"))
+        (nodes isa Integer && 2 <= nodes <= typemax(Int)) ||
+            throw(ArgumentError("LeafMethod: nodes must be an integer of at least 2 and at most " *
+                                "$(typemax(Int)), got $nodes"))
         return new{typeof(ansatz), N, T}(ansatz, θ, Int(nodes))
     end
 end
@@ -248,8 +250,9 @@ end
 
 The cache of a [`LeafMethod`](@ref): the initial parameters `θ0`, their velocity `θ̇0` and the form
 `ω0` there; the parameters `θ` of the last step, the parameters `previous` before them and the form
-`ω` at `θ`; the solver's vector `x`, which holds `[Λ; θ₁]`; the trace of the last step; the records
-of the steps' solves; and `roundoff_x` and `roundoff_b` for [`roundoff_bound`](@ref).
+`ω` at `θ`; the solver's vector `x`, which holds `[Λ; θ₁]`; the entries `energy`, `momentum` and
+`form` of the trace of the last step; the records of the steps' solves; and `roundoff_x` and
+`roundoff_b` for [`roundoff_bound`](@ref).
 
 The cache of the element type of the problem runs the checks before the first step, by
 [`check_leaf_start`](@ref). A cache of another element type, which the solver or the round-off bound
@@ -263,7 +266,6 @@ mutable struct LeafMethodCache{ST, N, NN} <: ParameterStepCache{ST}
     previous::SVector{N, ST}
     ω::SMatrix{N, N, ST, NN}
     x::Vector{ST}
-    trace_θ::SVector{N, ST}
     energy::ST
     momentum::ST
     form::ST
@@ -280,7 +282,7 @@ end
 function LeafMethodCache{ST}(θ::SVector{N}, θ̇, ω) where {ST, N}
     θ0, θ̇0, ω0 = SVector{N, ST}(θ), SVector{N, ST}(θ̇), SMatrix{N, N, ST, N * N}(ω)
     z = zero(ST)
-    return LeafMethodCache{ST, N, N * N}(θ0, θ̇0, ω0, θ0, θ0, ω0, zeros(ST, 2N), zero(θ0),
+    return LeafMethodCache{ST, N, N * N}(θ0, θ̇0, ω0, θ0, θ0, ω0, zeros(ST, 2N),
         z, z, z, Int[], ST[], ST[], ST[], Bool[], 0, ST[], ST[])
 end
 
@@ -305,13 +307,13 @@ end
     reset!(cache::LeafMethodCache)
 
 Return the cache to the start of a run: the initial parameters and the form there as the last
-step's, no step taken, no record of a solve, and a zero trace.
+step's, no step taken, no record of a solve, and zero for the energy, the momentum and the entry
+`form` of the trace.
 """
 function reset!(c::LeafMethodCache)
     c.steps = 0
     c.θ = c.previous = c.θ0
     c.ω = c.ω0
-    c.trace_θ = zero(c.trace_θ)
     c.energy = c.momentum = c.form = zero(c.energy)
     foreach(empty!, (c.iterations, c.residuals, c.initial_residuals, c.bounds, c.converged))
     return nothing
@@ -324,7 +326,7 @@ The trace `(; θ, energy, momentum, form)` of the last step of a [`LeafMethod`](
 the step.
 """
 function top_trace(c::LeafMethodCache)
-    return (; θ = c.trace_θ, energy = c.energy, momentum = c.momentum, form = c.form)
+    return (; θ = c.θ, energy = c.energy, momentum = c.momentum, form = c.form)
 end
 
 const LeafIntegrator{A, N} = GeometricIntegrator{<:LeafMethod{A, N}, <:ScalarLawProblem}
@@ -359,6 +361,20 @@ function initial_guess!(sol, history, params, int::LeafIntegrator{A, N}) where {
 end
 
 """
+    step_jacobian(x, sol, params, int)
+
+The Jacobian of the step of a [`LeafMethod`](@ref). The number of its unknowns is in the type of the
+method, so the number of partial derivatives of the dual numbers is a constant and the call is
+inferred. The dual numbers carry the tag of `residual!`, which is that of the solver's Jacobian.
+"""
+function step_jacobian(x, sol, params, int::LeafIntegrator{A, N}) where {A, N}
+    b = similar(x)
+    chunk = Chunk{cld(2N, cld(2N, 12))}()        # ForwardDiff's own choice for 2N unknowns
+    return jacobian((b, y) -> residual!(b, y, sol, params, int), b, x,
+        JacobianConfig(residual!, b, x, chunk), Val(false))
+end
+
+"""
     correct_step!(x, sol, params, int)
 
 One Newton correction of the unknowns `x` of a step of a [`LeafMethod`](@ref), with the Jacobian at
@@ -366,9 +382,9 @@ One Newton correction of the unknowns `x` of a step of a [`LeafMethod`](@ref), w
 not finite. [`update!`](@ref) then checks the state.
 """
 function correct_step!(x, sol, params, int::LeafIntegrator)
-    b = similar(x)
-    J = jacobian((b, y) -> residual!(b, y, sol, params, int), b, x)
+    J = step_jacobian(x, sol, params, int)
     all(isfinite, J) || return nothing
+    b = similar(x)
     residual!(b, x, sol, params, int)
     x .-= lu(J; check = false) \ b
     return nothing
@@ -389,8 +405,7 @@ function update!(sol, params, x::AbstractVector, int::LeafIntegrator{A, N}) wher
     why = leaf_reason(s, m.nodes, c.ω)
     why === nothing || throw(RunStop("The run stops at timestep n=$n: at θ = $θ, $why"))
     c.previous, c.θ, c.ω, c.steps = c.θ, θ, s.ω, n
-    c.trace_θ, c.energy, c.momentum, c.form = θ, leaf_energy(P, θ), leaf_momentum(P, θ),
-    s.form
+    c.energy, c.momentum, c.form = leaf_energy(P, θ), leaf_momentum(P, θ), s.form
     sol.u .= density.(Ref(m.ansatz), Ref(θ), xgrid(p))
     return nothing
 end

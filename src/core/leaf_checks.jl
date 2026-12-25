@@ -168,12 +168,13 @@ function check_leaf_start(P::LeafSystem, problem::ScalarLawProblem{T}, θ::SVect
     tol = sqrt(eps(T))
     s = leaf_state(P, θ)
     s.finite || refuse("at the initial parameters $θ, " * LEAF_NOT_FINITE)
-    first_time, last_time = timespan(problem)
-    shock = shock_time(problem, last_time - first_time)
+    # the run ends at its last step, which can lie before the end of the time span
+    first_time, duration = first(timespan(problem)), ntime(problem) * timestep(problem)
+    shock = shock_time(problem, duration)
     shock == T(Inf) ||
         refuse("the solution forms a shock at t = $(first_time + shock), and the " *
-               "run ends at $last_time. After the shock the solution is not smooth, and the form " *
-               "does not select the entropy solution. End the run before it.")
+               "run ends at $(first_time + duration). After the shock the solution is not " *
+               "smooth, and the form does not select the entropy solution. End the run before it.")
     is_gauge(P, θ, s) &&
         refuse("a direction in the parameters does not change the density (a " *
                "gauge direction), which the method does not support: remove one parameter.")
@@ -220,7 +221,7 @@ function is_gauge(P::LeafSystem, θ::SVector{N, T}, s::LeafState{N, T}) where {N
 end
 
 """
-    shock_time(problem::ScalarLawProblem{T}, t) -> T
+    shock_time(problem::ScalarLawProblem{T}, t; limit = 100_000) -> T
 
 The time from the start at which `u_t + ∂ₓ h_u(u, x) = 0` forms a shock, or `Inf` where that is
 after `t`. It is also `Inf` for an `h` that depends on `uₓ`, which has no characteristics, and for
@@ -229,53 +230,123 @@ transport, whose characteristics never meet.
 
 The characteristics `ẋ = h_uu`, `u̇ = −h_ux` start at 2048 uniform points, or at as many as the
 output grid has where these are more, with the slope of the data by differences of fourth order.
-Each carries its derivative in the starting point `ξ`, and the shock is the first zero of `∂x/∂ξ`.
-The classical Runge–Kutta method takes at least 200 steps, and 50 per unit of `t` times the
-largest `|h_uuu ∂ₓu₀| + |h_uux|`.
+Each carries its derivative `X = ∂x/∂ξ` in the starting point `ξ`, and the shock is the first zero
+of `X`. `h` is taken at the point of the period, so a formula on `xspan` is enough.
+
+  - Where `h_ux` and `h_uux` are zero at every point of the data, the characteristics are straight,
+    and the time is `1/max(−h_uuu ∂ₓu₀)`.
+  - Otherwise all characteristics take the same steps, each two half steps of the classical
+    Runge–Kutta method. A step is halved until `X` differs from that of one whole step by at most
+    `√eps(T) (1 + |X|)` and no characteristic moves by more than 1/16 of the period, at its speed at
+    the start of the step. It is doubled after a difference of at most `√eps(T)/64`. A step in which
+    `X` has a zero is halved until it is at most 1/1000 of the elapsed time, and linear
+    interpolation gives the zero.
+
+It throws an `ArgumentError` where the derivatives of `h` are not finite on the data, where a
+characteristic cannot be followed, because `h` or a derivative is not finite there or changes too
+fast, and where `limit` trial steps do not reach the shock or `t`.
+
+The shock is sought on the starting points only, so the time is late for data that these points
+hardly resolve: for `u³/6` and a Gaussian pulse `exp(−(x/w)²)` by 1e-3 of the time at `w = 0.01` of
+the period, and by 7e-3 at `w = 0.003`. In `Float32` an `h` with more than about 16 waves in the
+period is not sure to be resolved, because a step can pass a whole wave, and the slope of small
+waves on a mean value carries the round-off of the data: `1 + 5e-4 sin(2πx)` gives the time to about
+2 %.
 """
-function shock_time(problem::ScalarLawProblem{T}, t::T) where {T}
+function shock_time(problem::ScalarLawProblem{T}, t::T; limit = 100_000) where {T}
+    refuse(text) = throw(ArgumentError("LeafMethod: " * text))
     h, params = hamiltonian(problem), parameters(problem)
     D = ForwardDiff.derivative
     hᵤ(u, x) = D(v -> h(v, zero(v), x, params), u)
     hᵤᵤ(u, x) = D(v -> hᵤ(v, x), u)
+    hᵤₓ(u, x) = D(y -> hᵤ(u, y), x)
     n = max(2048, length(problem.ics))
     x, u = leaf_data(problem, n)
     a, b = xspan(problem)
+    L = b - a
     difference(k) = circshift(u, -k) .- circshift(u, k)
-    uₓ = (8 .* difference(1) .- difference(2)) .* (n / (12 * (b - a)))
+    uₓ = (8 .* difference(1) .- difference(2)) .* (n / (12 * L))
     # the slope 1 more tells an h that is flat in uₓ at the data from one that does not read it
     all(eachindex(x)) do i
         all(v -> iszero(D(s -> h(u[i], s, x[i], params), v)), (uₓ[i], uₓ[i] + 1))
     end || return T(Inf)
     hᵤᵤᵤ = [D(v -> hᵤᵤ(v, x[i]), u[i]) for i in eachindex(x)]
     all(iszero, hᵤᵤᵤ) && return T(Inf)
-    rate = maximum(i -> abs(hᵤᵤᵤ[i] * uₓ[i]) + abs(D(y -> hᵤᵤ(u[i], y), x[i])), eachindex(x))
-    isfinite(rate) ||
-        throw(ArgumentError("LeafMethod: the derivatives of the density of the " *
-                            "Hamiltonian are not finite on the initial data"))
-    steps = max(200, ceil(Int, 50 * rate * t))
-    τ = t / steps
-    velocity(q) = SVector(hᵤᵤ(q[2], q[1]), -D(y -> hᵤ(q[2], y), q[1]))
+    steepening = -hᵤᵤᵤ .* uₓ
+    in_x = [SVector(hᵤₓ(u[i], x[i]), D(y -> hᵤᵤ(u[i], y), x[i])) for i in eachindex(x)]
+    all(isfinite, steepening) && all(v -> all(isfinite, v), in_x) ||
+        refuse("the derivatives of the density of the Hamiltonian are not finite on the " *
+               "initial data")
+    if all(iszero, in_x)
+        shock = inv(maximum(steepening))
+        return 0 < shock <= t ? shock : T(Inf)
+    end
+    # the point of the period, with the derivative of y
+    inside(y) = (p = plain_value(y); y - p + min(a + mod(p - a, L), b))
+    velocity(q) = (y = inside(q[1]); SVector(hᵤᵤ(q[2], y), -hᵤₓ(q[2], y)))
     # a characteristic (x, u) with its derivative (∂x/∂ξ, ∂u/∂ξ)
     function flow(z)
         q, δ = SVector(z[1], z[2]), SVector(z[3], z[4])
         return vcat(velocity(q), D(ε -> velocity(q + ε * δ), zero(T)))
     end
+    first_time = first(timespan(problem))
+    unknown = "the time of the shock is unknown: the characteristics of the initial data "
+    tol = sqrt(eps(T))
     z = [SVector{4, T}(x[i], u[i], 1, uₓ[i]) for i in eachindex(x)]
-    for k in 1:steps
-        # the first zero of the step, as a fraction of it; a NaN stays and refuses the run
-        fraction = T(Inf)
-        for i in eachindex(z)
-            k₁ = flow(z[i])
-            k₂ = flow(z[i] + τ / 2 * k₁)
-            k₃ = flow(z[i] + τ / 2 * k₂)
-            k₄ = flow(z[i] + τ * k₃)
-            before = z[i][3]
-            z[i] += τ / 6 * (k₁ + 2k₂ + 2k₃ + k₄)
-            after = z[i][3]
-            after > 0 || (fraction = min(fraction, before / (before - after)))
+    next, slopes = similar(z), flow.(z)
+    s, τ = zero(T), t
+    for _ in 1:limit
+        τ = min(τ, t - s)
+        # a NaN fails both tests of the step
+        slow = maximum(v -> abs(v[1]), slopes) * τ <= L / 16
+        e, shock = slow ? characteristics_step!(next, z, slopes, flow, τ, tol) :
+                   (T(Inf), T(Inf))
+        if !(e <= tol) || (shock < T(Inf) && τ > (s + τ) / 1000)
+            τ /= 2
+            τ > 64 * eps(T) * (s + τ) ||
+                refuse("$(unknown)cannot be followed past t = $(first_time + s). The density of " *
+                       "the Hamiltonian or one of its derivatives is not finite at a point " *
+                       "that they reach, or changes too fast there.")
+        elseif shock < T(Inf)
+            return s + shock
+        else
+            s += τ
+            s >= t && return T(Inf)
+            z, next = next, z
+            slopes .= flow.(z)
+            e <= tol / 64 && (τ *= 2)
         end
-        fraction == T(Inf) || return (k - 1 + fraction) * τ
     end
-    return T(Inf)
+    refuse("$(unknown)need more than $limit steps to pass t = $(first_time + s). End the run " *
+           "earlier.")
+end
+
+# One classical Runge–Kutta step of length τ from z, where the slope is k₁.
+function runge_kutta(flow::F, z, k₁, τ) where {F}
+    k₂ = flow(z + τ / 2 * k₁)
+    k₃ = flow(z + τ / 2 * k₂)
+    k₄ = flow(z + τ * k₃)
+    return z + τ / 6 * (k₁ + 2k₂ + 2k₃ + k₄)
+end
+
+# Two half steps of the characteristics `z` with their `slopes`, written into `next`. It returns the
+# largest difference of ∂x/∂ξ from one whole step, relative to 1 + |∂x/∂ξ|, and the time from the
+# start of the step to the first zero of ∂x/∂ξ, or `Inf`. A difference that is not within `tol`, a
+# NaN included, ends the loop, because the caller then repeats the step.
+function characteristics_step!(next, z, slopes, flow::F, τ::T, tol) where {F, T}
+    e, shock = zero(T), T(Inf)
+    for i in eachindex(z)
+        middle = runge_kutta(flow, z[i], slopes[i], τ / 2)
+        next[i] = runge_kutta(flow, middle, flow(middle), τ / 2)
+        X₀, X₁, X₂ = z[i][3], middle[3], next[i][3]
+        whole = runge_kutta(flow, z[i], slopes[i], τ)[3]
+        e = max(e, abs(X₂ - whole) / (1 + abs(X₂)))
+        e <= tol || break
+        if X₁ <= 0
+            shock = min(shock, τ / 2 * X₀ / (X₀ - X₁))
+        elseif X₂ <= 0
+            shock = min(shock, τ / 2 + τ / 2 * X₁ / (X₁ - X₂))
+        end
+    end
+    return e, shock
 end

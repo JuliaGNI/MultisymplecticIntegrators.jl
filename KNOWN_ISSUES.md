@@ -1232,3 +1232,26 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   same union. In `Float32` and `Float64` both branches return one concrete type.
 - kind: defect
 - found: 2026-12-23
+
+### K242 · A `LeafMethod` gives no shock test to an `h` whose third `u`-derivative is zero on all of the initial data but not beside them.
+
+- location: `src/core/leaf_checks.jl` `all(iszero, hᵤᵤᵤ) && return T(Inf)`
+- evidence: for `h = (u − 1)⁴ + u sin(2πx)/4` on the unit period and the data `u = 1`,
+  `MultisymplecticIntegrators.shock_time(problem, 10.0)` gives `Inf`, and for the data
+  `1 + 1e-9 sin(2πx)` it gives `0.26842670969431`. The term in `x` moves `u` away from 1, where the
+  third derivative is not zero, so a run with the constant data passes the start and goes past the
+  shock. The docstring of `shock_time` states the rule.
+- kind: defect
+- found: 2026-12-25, a limit of the decided rule that a third derivative of zero on the data counts
+  as a linear transport
+
+### K243 · The shock time of a `LeafMethod` is late for narrow data, because it is sought on the starting points of the characteristics only.
+
+- location: `src/core/leaf_checks.jl` `n = max(2048, length(problem.ics))`
+- evidence: for `h = u³/6` and the data `1 + exp(−((x − 1/2)/w)²)` on the unit period, the exact
+  time is `w √(e/2)`. `MultisymplecticIntegrators.shock_time` with 2048 points gives it with the
+  relative error `3.2e-5` at `w = 0.05`, `1.1e-3` at `w = 0.01` and `7.1e-3` at `w = 0.003`. A run
+  that ends between the exact and the computed time is not refused. An output grid of more points
+  than 2048 raises the number of characteristics.
+- kind: defect
+- found: 2026-12-25, a limit of the decided number of starting points

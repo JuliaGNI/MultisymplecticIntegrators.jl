@@ -96,11 +96,12 @@ a defect of `O(h⁵)` in the form. A linear drift of the energy is known on one 
 needs a look at [`energy_error`](@ref).
 
 The method checks the family and the data before the first step, and the state after each step. It
-refuses a run past the first shock, because the form does not select the entropy solution. Where a
-state fails a check, such as nodes that no longer resolve the density or a form that becomes
-singular, the run ends with the reason: with a warning and the return code `Unstable`, or with an
-error for `on_failure = :error`. The entry `form` of each trace is the smallest singular value of
-the scaled form, so a value near zero announces a singular equation.
+refuses a run past the first shock, because the form does not select the entropy solution, and a run
+for which it cannot find the time of the shock (see [`shock_time`](@ref)). Where a state fails a
+check, such as nodes that no longer resolve the density or a form that becomes singular, the run
+ends with the reason: with a warning and the return code `Unstable`, or with an error for
+`on_failure = :error`. The entry `form` of each trace is the smallest singular value of the scaled
+form, so a value near zero announces a singular equation.
 
 ```@autodocs
 Modules = [MultisymplecticIntegrators]

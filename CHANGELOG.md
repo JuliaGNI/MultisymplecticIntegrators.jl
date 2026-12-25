@@ -559,15 +559,15 @@ keeping.
   projection of the midpoint rule for the degenerate Lagrangian `ϑ(θ) · θ̇ − H(θ)`. It has order 2, is
   symmetric, and is not symplectic: a step has a defect of `O(h⁵)` in the form. A trace is `(; θ,
   energy, momentum, form)`, and `energy_error` and `momentum_error` read it. The checks before the
-  first step refuse, with an `ArgumentError`, a run past the first shock, a family with a gauge
-  direction, with a mass that changes or with a pair `density` and `variation` that contradict each
-  other, too few nodes, a singular form, a mass other than that of the data, and a run in another
-  type than `Float32` or `Float64`. A step to a state that is not finite, that the nodes do not
-  resolve, that leaves the leaf, or whose form is singular or lies across a singular form, ends the
-  run: with a warning and `ReturnCode.Unstable` under `on_failure = :warn`, and with an
-  `ErrorException` under `:error`. `mass(problem)`, public and not exported, is the mass of the
-  data, and `fit_parameters(ansatz, problem, start)` has a method that fits a `LeafAnsatz` to them.
-  `LeafMethod` is a new export, and StaticArrays a new dependency.
+  first step refuse, with an `ArgumentError`, a run past the first shock or one whose shock time they
+  cannot find, a family with a gauge direction, with a mass that changes or with a pair `density`
+  and `variation` that contradict each other, too few nodes, a singular form, a mass other than that
+  of the data, and a run in another type than `Float32` or `Float64`. A step to a state that is not
+  finite, that the nodes do not resolve, that leaves the leaf, or whose form is singular or lies
+  across a singular form, ends the run: with a warning and `ReturnCode.Unstable` under
+  `on_failure = :warn`, and with an `ErrorException` under `:error`. `mass(problem)`, public and not
+  exported, is the mass of the data, and `fit_parameters(ansatz, problem, start)` has a method that
+  fits a `LeafAnsatz` to them. `LeafMethod` is a new export, and StaticArrays a new dependency.
 
 - **`ScalarLawProblem` holds a scalar Hamiltonian conservation law `u_t = −∂ₓ δH/δu` on a period,
   and `LeafAnsatz` is a family of densities of fixed mass.** The problem takes the density

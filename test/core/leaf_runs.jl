@@ -73,6 +73,22 @@ const REDUCED = [13.0321900135784, 1.81215592652046, 16.1222796185772, 1.7219059
     @test a.traces == b.traces
 end
 
+# the density −h runs the law backwards in time
+backwards(u, uₓ, x, p) = -kdv(u, uₓ, x, p)
+
+@testset "The symmetry of the step" begin
+    a, m = sech_atoms(), kdv_method(; θ = NEAR)
+    θ = Vector(run_law(kdv_problem(; tend = 1, θ = NEAR), m).traces[end].θ)
+    # the distance from the start after a run back to it
+    function back(step)
+        r = run_law(leaf_law(backwards, a, θ, 32, 1, step), LeafMethod(a, θ; nodes = 256))
+        return largest(r.traces[end].θ, NEAR)
+    end
+    @test back(0.1) < 1e-12
+    # the control: steps of another length do not retrace the run
+    @test back(0.2) > 1e-4
+end
+
 # Pairs of sech² atoms with free s₁, w₁, s₂, m₁, a fixed w₂ = 1.8 and the total mass 31.2. At the
 # widths and masses of the start the form is singular at the distance 1.1411.
 struct Cross{K} <: LeafAnsatz
@@ -87,8 +103,7 @@ MultisymplecticIntegrators.primitive(q::Cross{1}, θ, x) = one_pair(θ, 1, q.L, 
 function MultisymplecticIntegrators.primitive(q::Cross{2}, θ, x)
     return one_pair(θ, 1, q.L, x) + one_pair(θ, 5, q.L, x)
 end
-# the density −h runs the law backwards in time, and the atoms separate
-backwards(u, uₓ, x, p) = -kdv(u, uₓ, x, p)
+# Backwards in time the atoms separate.
 const CROSS = [9.0, 1.0, 10.05, 12.0]
 const TWICE = [CROSS; CROSS .+ [24, 0, 24, 0]]
 cross_problem(a, θ, n) = leaf_law(backwards, a, θ, a.L, 0.24, 0.002; n)
@@ -154,6 +169,8 @@ end
     @test length(r.traces) == 10
     @test count(!, r.stats.converged) > 0
     @test r.solution.retcode == ReturnCode.MaxIters
+    # the correction follows a solve that has not converged too
+    @test drift([t.momentum for t in r.traces]) < 1e-6
     text = refusal(() -> run_law(p, m; max_iterations = 1), ErrorException)
     @test occursin("n=1:", text)
 end
