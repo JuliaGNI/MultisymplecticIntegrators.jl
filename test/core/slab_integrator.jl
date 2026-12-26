@@ -30,6 +30,26 @@ struct Lifted <: SlabCoupling end
 
 M.free_rows(::Lifted, a::SpaceTimeAnsatz) = M.ntime_functions(a) - 1
 
+"""
+A coupling that restricts the bottom row as `CoefficientRestriction` does, and adds that row to the
+trace of a step.
+"""
+struct Traced <: SlabCoupling end
+
+M.free_rows(::Traced, a::SpaceTimeAnsatz) = M.ntime_functions(a) - 1
+
+function M.coupling_data(c::Traced, a::TensorBSplineAnsatz, p::LagrangianPDEProblem,
+        ::Type{ST}) where {ST}
+    return M.RestrictionData{ST}(c, M.nspace_functions(a), components(p))
+end
+
+function M.coupling_data_type(::Traced, ::TensorBSplineAnsatz, ::LagrangianPDEProblem,
+        ::Type{ST}) where {ST}
+    return M.RestrictionData{ST, Traced}
+end
+
+M.coupling_trace(d::M.RestrictionData{ST, Traced}) where {ST} = (bottom = d.bottom,)
+
 """An ansatz that declares no direct linear method, so that its slab holds no linear solver."""
 struct NoDirect <: SpaceTimeAnsatz end
 
@@ -280,6 +300,25 @@ end
         @test reshape(v, nq, D) == c.trace_v
         @test reshape(w, nq, D) == c.trace_w
         @test any(!iszero, c.trace_v)
+    end
+
+    @testset "S1f the coupling's entries of the trace, $T" for T in (Float64, Float32)
+        problem = wave_problem(T)
+        plain = integrate(problem, SpaceTimeGalerkin(wave_ansatz(T), CoefficientRestriction()))
+        @test keys(plain.traces[1]) == (:u, :v, :w)
+        @test M.coupling_trace(M.NoCouplingData(CoefficientRestriction())) === (;)
+        traced = integrate(problem, SpaceTimeGalerkin(wave_ansatz(T), Traced()))
+        @test keys(traced.traces[1]) == (:u, :v, :w, :bottom)
+        @test isconcretetype(eltype(traced.traces))
+        assert_no_upcast(traced.traces[1], T)
+        # the entry of a step is a copy, and u, v and w are those of the run without it, up to the
+        # round-off at which the two solves end: this coupling has no sparse Jacobian
+        rows = [t.bottom for t in traced.traces]
+        @test length(rows) == ntime(problem) && allunique(rows)
+        for (a, b) in zip(plain.traces, traced.traces), k in (:u, :v, :w)
+
+            @test isapprox(getfield(a, k), getfield(b, k); rtol = sqrt(eps(T)))
+        end
     end
 end
 

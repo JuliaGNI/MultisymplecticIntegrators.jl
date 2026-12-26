@@ -229,10 +229,10 @@ end
 Reject a method that the problem cannot support, before any step runs.
 
 The refusals are `ArgumentError`s: a target that reads the exact solution of a problem that has
-none, a fit that needs an ansatz linear in its coefficients on one that is not, a direct linear
-solve (`linear_solver = true`) on an ansatz whose step is not affine in its unknowns or a density
-that is not linear, and what the ansatz's [`check_ansatz`](@ref) and the coupling's
-[`check_coupling`](@ref) refuse.
+none, a fit that needs an ansatz linear in its coefficients on one that is not, a [`FitTo`](@ref) of
+any target on a [`CellAnsatz`](@ref), a direct linear solve (`linear_solver = true`) on an ansatz
+whose step is not affine in its unknowns or a density that is not linear, and what the ansatz's
+[`check_ansatz`](@ref) and the coupling's [`check_coupling`](@ref) refuse.
 
 The direct linear solve is offered to an ansatz whose step is affine in its unknowns: an ansatz
 linear in its coefficients, which `is_linear_in_coefficients` reports.
@@ -403,6 +403,15 @@ The bottom row of the coefficient array that the coupling fixes, of size `(Nx, D
 for a coupling whose free rows are all `Nt` rows.
 """
 bottom_datum(::NoCouplingData) = nothing
+
+"""
+    coupling_trace(data)
+
+What the coupling adds to the trace of a step, from its block `data`: a named tuple of arrays, which
+[`top_trace`](@ref) merges behind `u`, `v` and `w`, and which is copied at each step. The default
+adds nothing.
+"""
+coupling_trace(::CouplingData) = (;)
 
 """
     transform_field!(u, v, w, data, block, t̂, x, h, problem)
@@ -793,11 +802,13 @@ end
 """
     top_trace(cache::SpaceTimeGalerkinCache)
 
-The trace `(u, v, w)` at the top of the last slab, at the nodes of the space quadrature,
-component-major.
+The trace of the last slab: `u`, `v` and `w` at its top, at the nodes of the space quadrature,
+component-major, and behind them the entries that [`coupling_trace`](@ref) gives for the block of
+the coupling.
 """
 function top_trace(c::SpaceTimeGalerkinCache{ST}) where {ST}
-    return (u = vec(c.trace_u), v = vec(c.trace_v), w = vec(c.trace_w))
+    field = (u = vec(c.trace_u), v = vec(c.trace_v), w = vec(c.trace_w))
+    return merge(field, coupling_trace(c.coupling))
 end
 
 """
