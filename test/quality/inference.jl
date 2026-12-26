@@ -1,7 +1,7 @@
 # Inference of `residual!` and `cache(int, T)` for every method of `QUALITY_METHODS` at both
 # element types and both component counts (unforced and forced), for `CoMovingSplineAnsatz` on
-# `SineGordon.problem`, and for every specialized integrator family in
-# `QUALITY_SPECIALIZED_CASES` at both element types.
+# `SineGordon.problem`, for `CellAnsatz` on `SineGordon.periodic_problem` (unforced and forced), and
+# for every specialized integrator family in `QUALITY_SPECIALIZED_CASES` at both element types.
 
 using MultisymplecticIntegrators
 using GeometricIntegratorsBase: cache, residual!
@@ -28,6 +28,15 @@ comoving_checked = Ref(0)
         @test (@inferred residual!(args...)) === nothing
         @test (@inferred cache(int, T)) === cache(int, T)
         comoving_checked[] += 1
+    end
+end
+
+@testset "Inference: cell ansatz, face multipliers" begin
+    @testset "T = $T, forced = $forced" for T in QUALITY_TYPES, forced in QUALITY_FORCED
+
+        int, args = quality_cells_entry(T, forced)
+        @test (@inferred residual!(args...)) === nothing
+        @test (@inferred cache(int, T)) === cache(int, T)
     end
 end
 

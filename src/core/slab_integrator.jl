@@ -249,6 +249,8 @@ function check_method(problem::LagrangianPDEProblem, method::SpaceTimeGalerkin)
     end
     guess = initial_guess(method)
     if guess isa FitTo
+        a isa CellAnsatz && throw(ArgumentError(
+            "CellAnsatz starts a slab from Continuation() alone, got a FitTo"))
         if needs_exact_solution(guess.target) && problem.solutions === nothing
             throw(ArgumentError("FitTo(ExactSolution()) needs a problem with an exact solution; " *
                                 "this problem has solutions = nothing"))

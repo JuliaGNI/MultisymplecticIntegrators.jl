@@ -1,7 +1,8 @@
 """
     top_trace(cache)
 
-The top trace `(u, v, w)` of the last step, at the nodes of the space quadrature.
+The top trace `(u, v, w)` of the last step, at the nodes of the space quadrature. On a slab, the
+entries of the coupling's [`coupling_trace`](@ref) follow.
 
 A method whose cache keeps no trace returns `nothing`, which is the default. A method that keeps one
 extends this function, and the trace is stored beside the solution by [`integrate`](@ref).
@@ -50,10 +51,11 @@ Integrate `problem` with `method` and return the named tuple `(; solution, trace
 `solution` is the `GeometricSolution` on the output grid, and `traces` holds one entry per stored
 step: the top trace `(u, v, w)` of that step at the nodes of the space quadrature (or `(; z)` on a
 [`MultisymplecticPDEProblem`](@ref)), as the method's [`top_trace`](@ref) gives it, or `nothing`
-where the method keeps none. The trace of a [`LeafMethod`](@ref), which integrates a
-[`ScalarLawProblem`](@ref), is `(; θ, energy, momentum, form)`. The trace is needed at the
-quadrature nodes rather than the interior ones because the energy diagnostics integrate it there, at
-the accuracy of the Gauss rule.
+where the method keeps none. The trace of a [`CellAnsatz`](@ref) holds the multipliers of its
+[`FaceMultipliers`](@ref) behind `u`, `v` and `w`. The trace of a [`LeafMethod`](@ref), which
+integrates a [`ScalarLawProblem`](@ref), is `(; θ, energy, momentum, form)`. The trace is needed at
+the quadrature nodes rather than the interior ones because the energy diagnostics integrate it
+there, at the accuracy of the Gauss rule.
 
 `stats` is the named tuple `(; iterations, residuals, initial_residuals, bounds, converged)` of
 the nonlinear solves, with one entry per stored trace, as the method's [`solve_stats`](@ref)
@@ -115,8 +117,8 @@ as well as to the rule above:
 
 The default solver of every method but a fixed-boundary network is GeometricSolvers' `Newton`:
 with the LU of `GeometricSolvers.LUFactorization` as its linear solve for a tensor B-spline ansatz,
-the box scheme and a [`ParameterStepMethod`](@ref), and with the truncated SVD of
-`GeometricSolvers.SVDFactorization` for a co-moving spline and a warped spline ansatz, cut at
+a [`CellAnsatz`](@ref), the box scheme and a [`ParameterStepMethod`](@ref), and with the truncated
+SVD of `GeometricSolvers.SVDFactorization` for a co-moving spline and a warped spline ansatz, cut at
 `√eps(T)` (see [`newton_cut`](@ref)). It globalises the Newton step by the dogleg trust region of
 `GeometricSolvers.DogLeg`, and for a `ParameterStepMethod` by the line search of
 `GeometricSolvers.Backtracking`. A fixed-boundary network takes the `GeometricSolvers.Fallback`
@@ -129,9 +131,9 @@ raises its `f_abstol` by `β` (see [`solve_bounded!`](@ref)).
 Every method but a `ParameterStepMethod` solves at the
 [`default_options`](@ref) of a `SpaceTimeMethod`, `min_iterations = 1` and `f_abstol = 8 eps(T)`
 (the method defines no `solversize`), and at the other defaults of `GeometricSolvers.Options`: a
-slab of a tensor B-spline, a spatial ELM or a fixed-boundary network ansatz and the box
-scheme with `f_reltol = 0`, so that their steps converge at the round-off bound `β`, and every
-other method with `f_reltol = √eps(T)`. A fixed-boundary network caps each fallback method at 75
+slab of a tensor B-spline, a spatial ELM or a fixed-boundary network ansatz or of a
+[`CellAnsatz`](@ref), and the box scheme, with `f_reltol = 0`, so that their steps converge at the
+round-off bound `β`, and every other method with `f_reltol = √eps(T)`. A fixed-boundary network caps each fallback method at 75
 iterations (up to 225 iterations across the three methods).
 The bound belongs to these defaults: a caller who names an `f_abstol` or an `f_reltol` of another
 value than its default is solved and judged by the tolerances alone, with `β = 0`, and a tolerance

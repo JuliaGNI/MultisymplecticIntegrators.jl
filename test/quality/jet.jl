@@ -1,9 +1,10 @@
 # JET's optimisation analysis of the two entry points of the Newton solve, `residual!` and
 # `cache(int, T)`, for every method of `QUALITY_METHODS` at both element types and both component
-# counts (unforced and forced), for `CoMovingSplineAnsatz` on `SineGordon.problem`, and for
-# every specialized integrator family in `QUALITY_SPECIALIZED_CASES` at both element types. The
-# analysis of `cache` follows the cache dictionary's `getindex` into the construction of the cache,
-# so a runtime dispatch in a check that runs when the cache is built counts as a report.
+# counts (unforced and forced), for `CoMovingSplineAnsatz` on `SineGordon.problem`, for `CellAnsatz`
+# on `SineGordon.periodic_problem` (unforced and forced), and for every specialized integrator
+# family in `QUALITY_SPECIALIZED_CASES` at both element types. The analysis of `cache` follows the
+# cache dictionary's `getindex` into the construction of the cache, so a runtime dispatch in a check
+# that runs when the cache is built counts as a report.
 
 using JET
 using MultisymplecticIntegrators
@@ -65,6 +66,15 @@ else
             @test isempty(residual_reports(args))
             @test isempty(cache_reports(int, T))
             comoving_checked[] += 1
+        end
+    end
+
+    @testset "JET: cell ansatz, face multipliers" begin
+        @testset "T = $T, forced = $forced" for T in QUALITY_TYPES, forced in QUALITY_FORCED
+
+            int, args = quality_cells_entry(T, forced)
+            @test isempty(residual_reports(args))
+            @test isempty(cache_reports(int, T))
         end
     end
 

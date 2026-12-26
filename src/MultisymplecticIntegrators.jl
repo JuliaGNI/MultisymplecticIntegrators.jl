@@ -161,6 +161,14 @@ export WarpedSplineAnsatz
 include("couplings/tangent_adjoint.jl")
 export TangentAdjoint
 
+# the discontinuous space-time cells and the flux multipliers that couple them, after the types of
+# the ansätze and of the couplings that refuse every other partner
+include("ansatz/cell_ansatz.jl")
+export CellAnsatz, CharacteristicPair
+
+include("couplings/face_multipliers.jl")
+export FaceMultipliers
+
 # the 2+1D fibred space-time ansatz and base-potential Schur-complement coupling
 include("ansatz/fibred_spline.jl")
 export FibredSpaceTimeAnsatz, resonant_velocity_mesh
