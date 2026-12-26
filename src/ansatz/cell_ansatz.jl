@@ -245,20 +245,40 @@ end
 # At the points of the output grid.
 function CellEvaluation(b::CellBasis{T, W}, points::AbstractVector) where {T, W}
     a = b.ansatz
-    np, N, Δ, start = length(points), a.ncells, W(cell_width(a)), W(first(a.xspan))
-    # a point lies on a face within the round-off of its coordinate and of the width of a cell
-    tol = 8 * eps(T) * (maximum(abs, a.xspan) / Δ + N)
+    np, N = length(points), a.ncells
     cells, at = zeros(Int, 2, np), Vector{Tuple{W, W}}(undef, 2np)
-    for (i, x) in enumerate(points)
-        s = (W(x) - start) / Δ
-        face = round(Int, s)
-        if abs(s - face) ≤ tol
-            cells[:, i] .= mod1(face, N), mod1(face + 1, N)
-            at[2i - 1], at[2i] = (one(W), one(W)), (one(W), -one(W))
-        else
-            k = floor(Int, s) + 1
-            cells[:, i] .= k
-            at[2i - 1] = at[2i] = (one(W), 2 * (s - k + 1) - 1)
+    if points isa AbstractRange && np ≥ 2 &&
+       first(points) == a.xspan[1] && last(points) == a.xspan[2]
+        M = Int128(np - 1)
+        for i in 1:np
+            face, r = divrem(widemul(i - 1, N), M)
+            if r == 0
+                f = Int(face)
+                cells[:, i] .= mod1(f, N), mod1(f + 1, N)
+                at[2i - 1], at[2i] = (one(W), one(W)), (one(W), -one(W))
+            else
+                k = Int(face) + 1
+                cells[:, i] .= k
+                at[2i - 1] = at[2i] = (one(W), 2 * (W(r) / W(M)) - one(W))
+            end
+        end
+    else
+        left, right = W(a.xspan[1]), W(a.xspan[2])
+        Δ = (right - left) / N
+        faces = range(a.xspan[1], a.xspan[2]; length = N + 1)
+        for (i, x) in enumerate(points)
+            s = (W(x) - left) / Δ
+            face = clamp(round(Int, s), 0, N)
+            x_T, xf = T(x), faces[face + 1]
+            if x_T == xf
+                cells[:, i] .= mod1(face, N), mod1(face + 1, N)
+                at[2i - 1], at[2i] = (one(W), one(W)), (one(W), -one(W))
+            else
+                k = x_T < xf ? max(face, 1) : min(face + 1, N)
+                cells[:, i] .= k
+                ξ = clamp(2 * (s - k + 1) - 1, -one(W), one(W))
+                at[2i - 1] = at[2i] = (one(W), ξ)
+            end
         end
     end
     return CellEvaluation(b, points, cells, at)
@@ -413,8 +433,9 @@ end
 
 # The initial `u`, `v` and `w` are finite, and agree at the two ends. All three are compared in the
 # unit of `v`, with the largest of the data as the scale, so that a datum that is zero up to
-# round-off is no difference. The factors are `BigFloat`s, whose range holds every product, so that
-# the scale is neither infinite nor zero for data and speeds of any size.
+# round-off is no difference. The factors and the endpoint difference are `BigFloat`s, whose range
+# holds every product and difference without overflow, so that the scale and the comparison are
+# neither infinite nor zero for data and speeds of any size.
 function check_periodic_data(problem::LagrangianPDEProblem{T}, a::CellAnsatz, c) where {T}
     left, right = xspan(a)
     data = problem.ics_function([left; right; a.space_nodes], parameters(problem))
@@ -427,9 +448,10 @@ function check_periodic_data(problem::LagrangianPDEProblem{T}, a::CellAnsatz, c)
     scale = maximum(k -> factors[k] * maximum(abs, getfield(data, k)), keys(factors))
     for k in keys(factors)
         d = getfield(data, k)
-        factors[k] * abs(d[1] - d[2]) ≤ sqrt(eps(T)) * scale || throw(ArgumentError(
-            "CellAnsatz integrates periodic data; the initial $k is $(d[1]) at x = $left and " *
-            "$(d[2]) at x = $right"))
+        factors[k] * abs(big(d[1]) - big(d[2])) ≤ sqrt(eps(T)) * scale ||
+            throw(ArgumentError(
+                "CellAnsatz integrates periodic data; the initial $k is $(d[1]) at x = $left and " *
+                "$(d[2]) at x = $right"))
     end
     return nothing
 end

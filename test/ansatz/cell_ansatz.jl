@@ -208,6 +208,16 @@ end
         @test_throws r"periodic data; the initial u" ends(x -> s * x, x -> s)
         @test ends(x -> s * sinpi(2x), x -> 2π * s * cospi(2x)) isa GeometricIntegrator
     end
+    # opposite-sign finite endpoints whose subtraction overflows T, while the scaled difference fits
+    @testset "Extreme opposite-sign endpoints in $T" for (T, s, c_ok, c_bad) in (
+        (Float32, 3.0f38, 1.0f-5, 1.0f-1), (Float64, 1e308, 1e-10, 1e-4))
+        extreme(c) = build(
+            cell_problem(T, x -> x == 0 ? s : (x == 100 ? -s : zero(T)), x -> s, zero_;
+                c, xspan = (0, 100), h = one(T)),
+            cell_method(CELLS.P4, T, 4; xspan = (0, 100)))
+        @test extreme(c_ok) isa GeometricIntegrator
+        @test_throws r"periodic data; the initial u" extreme(c_bad)
+    end
 end
 
 @testset "Data that are not finite" begin
@@ -400,6 +410,36 @@ end
             @test largest_difference(g[(1 + i):4:21], inside) < 1e-9 * size
         end
     end
+    # distinguishable interior points stay out of the face branch far from the origin and on fine meshes
+    for span in ((200000.0f0, 200001.0f0), (2.0f6, 2.000001f6))
+        a0 = span[1]
+        problem = cell_problem(Float32, x -> sinpi(2 * (x - a0)), x -> 0,
+            x -> 2π * cospi(2 * (x - a0));
+            xspan = span, h = 0.03f0, tspan = (0, 0.09f0), points = 8)
+        method = cell_method(CELLS.P4, Float32, 4; xspan = span)
+        basis = M.CellBasis(ansatz(method), problem)
+        expected_cells = [4 1 1 2 2 3 3 4 4; 1 1 2 2 3 3 4 4 1]
+        e_range = M.CellEvaluation(basis, xgrid(problem))
+        e_vec = M.CellEvaluation(basis, collect(xgrid(problem)))
+        @test e_range.cells == expected_cells
+        @test e_vec.cells == expected_cells
+        @test e_vec.value == e_range.value
+        if a0 == 200000.0f0
+            (; solution, traces) = converged_run(problem, method)
+            cells = reshape(Float64.(traces[end].u), :, 4)
+            middle = [lagrange(z, cell, 0.5) for cell in eachcol(cells)]
+            @test maximum(abs, middle) > 0.5
+            @test largest_difference(Float64.(solution.u[end][2:2:end]), middle) < 1e-4
+        end
+    end
+    # near a face on a fine mesh, interior points stay on their own side of the face
+    fine_problem = cell_problem(Float32, x -> 0, x -> 0, x -> 0;
+        xspan = (0, 1), h = 0.0001f0, tspan = (0, 0.0001f0), points = 2000)
+    fine_basis = M.CellBasis(ansatz(cell_method(CELLS.P4, Float32, 2000)), fine_problem)
+    f1 = range(0.0f0, 1.0f0; length = 2001)[2]
+    e_fine = M.CellEvaluation(fine_basis, Float32[
+        prevfloat(f1), f1, nextfloat(f1), 0.000501f0, 0.00075f0])
+    @test e_fine.cells == [1 1 2 2 2; 1 2 2 2 2]
 end
 
 @testset "The nodes of the trace" begin

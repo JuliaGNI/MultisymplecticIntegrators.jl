@@ -21,16 +21,17 @@
 #   m = 2) on the top face, the second time multiplier and the first two space multipliers.
 # - `ratios` scans r = h/Δx = 0.0125, 0.025, …, 0.5 for β = 0. A cell grows at r if the spectral
 #   radius of the map of a slab exceeds 1 + 1e-5 at one of the phases 0.25°, 0.5°, …, 180° between
-#   two cells. The script fails where the largest r below the first growth is not that of
-#   `docs/src/cells.md`.
+#   two cells. The script fails where the largest r below the first growth differs from the
+#   expected `ratio` recorded in `CELLS` (which mirrors the largest growth-free scan ratios stated
+#   in `docs/src/cells.md`, not the tighter table limits 0.35 for P3 and 0.175 for P4f).
 # - `nodes` prints the relative L² error at t = 1 of the wave cos 2π(x − t) on 5 and 10 cells at
 #   r = 0.15, for the tanh pair on degree 4 with 5 and with 20 Gauss nodes.
 
 using LinearAlgebra
 using Printf
 
-# The degree, m, s, the profile σ of the pair with its derivative and its weight w, and the largest
-# ratio without growth of the manual's page.
+# The degree, m, s, the profile σ of the pair with its derivative and its weight w, and the
+# expected largest scan ratio without growth (matching the scan values in `docs/src/cells.md`).
 const CELLS = (
     P3 = (p = 3, m = 2, s = 2, pair = nothing, ratio = 0.4375),
     P4 = (p = 4, m = 3, s = 3, pair = nothing, ratio = 0.2625),
@@ -195,7 +196,7 @@ function scan_ratios()
                   first_growth == 1 ? 0.0 : rs[first_growth - 1]
         same = largest ≈ cell.ratio
         agree &= same
-        @printf("    %-4s %.4f, the manual has %.4f%s\n", name, largest, cell.ratio,
+        @printf("    %-4s %.4f, expected %.4f%s\n", name, largest, cell.ratio,
             same ? "" : "   DIFFERS")
     end
     return agree
