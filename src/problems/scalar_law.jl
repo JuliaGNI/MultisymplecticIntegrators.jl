@@ -35,8 +35,8 @@ taken to be periodic on `xspan`. This is not checked.
 
 `solutions` is `nothing` where the problem has no exact solution, and otherwise a named tuple whose
 entry `u(t, x, params)` returns the exact solution at the time `t` on the vector `x` of grid points,
-for [`solution_error`](@ref). The constructor does not call it, and it does not compare it with the
-initial data.
+for [`solution_error`](@ref). It must not change `x`, which is one vector for all steps. The
+constructor does not call it, and it does not compare it with the initial data.
 
 The element type `T` of the problem is that of `timespan`: `Float32`, `Float64`, `BigFloat` or
 another concrete float type, and not `Float16`. `timespan`, `timestep`, `xspan`, `xstep` and the

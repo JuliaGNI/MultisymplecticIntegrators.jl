@@ -1267,3 +1267,16 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   docstring of `shock_time` states the limit.
 - kind: defect
 - found: 2026-12-25, a limit of the decided test for an `h` without `x`
+
+### K245 · `solution_error` of a `LagrangianPDEProblem` gives wrong errors for an exact solution that writes into its points, and no text forbids that.
+
+- location: `src/diagnostics.jl`
+  `closed = problem.solutions.u(solution.t[n], nodes, problem.params)`
+- evidence: one vector `nodes` serves every step. For `wave(t, x) = 2 + sinpi(2(x - t))` on 8 points
+  of the unit period with four steps of `0.25`, and a record whose state is that function at each
+  step, `solutions = (; u = (t, x, p) -> wave.(t, x))` gives `[0.0, 0.0, 0.0, 0.0]`, and
+  `u = (t, x, p) -> (x .= wave.(t, x))` gives `[0.0, 1.6710093140364246, 2.0, 1.0]` (Julia 1.13.5).
+  The method for a `MultisymplecticPDEProblem` passes one vector in the same way; that was read and
+  not run. The docstring of `ScalarLawProblem` forbids a change of `x`.
+- kind: found late
+- found: 2026-12-26, the critic (pre-existing)
