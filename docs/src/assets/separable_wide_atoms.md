@@ -15,19 +15,24 @@
 | 4 | fixed atoms, `n = 2` | 16 | 0 | 0.9875 | 0.9546 | 0.9546 | 1.000 | 1.000 | 0.225 | yes | 8.9e-05 | 1.7e-04 | – | converged |
 | 4 | fixed atoms, `n = 3` | 81 | 0 | 0.7449 | 0.6457 | 0.6472 | 1.002 | 1.002 | 0.225 | yes | 1.2e-04 | 1.2e-04 | – | converged |
 
-The equation is `u_tt = c² Δu − m² u − β u³` on `[0, 1]^d` with `c = 0.3`, `m = 0.5` and `β = 0.5`, to
-`T = 0.225` with the step `h = 0.015`. The data are two atoms of the ansatz with the widths 0.35 and
-0.36, so the moving atoms start without an error, and the linear methods start from projections. An
-error is the relative `L²` error of `u` at one time against the reference, on its nodes. The
-reference has 48² and 24⁴ nodes and the step `h/4`; it differs from one with 4/3 of the nodes
-per axis and half of the step by at most 2.4e-08 (`d = 2`) and 3.8e-07 (`d = 4`).
+The equation is `u_tt = c² Δu − m² u − β u³` on the periodic box `[0, 1]^d` with `c = 0.3`,
+`m = 0.5` and `β = 0.5`, to `T = 0.225` with the step `h = 0.015`. The data are those of the cases
+`sep-2d-vftt-w1` and `sep-4d-vftt-w1` of `scripts/nonvlasov_benchmark.jl`: two atoms
+`a exp(−Σ_μ sin²(π (x_μ − s)) / w²)` of the ansatz. The first has the amplitude `a = 0.7`, and on each
+axis the width `w = 0.35` and the centre `s = 0.3`, which starts with the velocity 0.2; for the
+second they are 0.5, 0.36, 0.7 and -0.15. The amplitudes and the widths start at rest.
+
+The moving atoms start without an error, and the linear methods start from projections. An error
+is the relative `L²` error of `u` at one time against the reference, on its nodes. The reference has
+48² and 24⁴ nodes and the step `h/4`; it differs from one with 4/3 of the nodes per axis
+and half of the step by at most 2.4e-08 (`d = 2`) and 3.8e-07 (`d = 4`).
 
 - **numbers for u**: the stored numbers of the field. Each method stores as many again for the
   velocity or the momentum. The sizes of the linear methods are the two next to the number of the
   atoms, and in no case equal to it.
 - **best**: for a linear method the `L²` projection of the reference. For the atoms the smallest
-  error of nine fits at each time: from the start, the run, the best fit of the step before, and
-  six random states. It is an upper bound of the best error, so the factor is a lower bound.
+  error of 9 fits at each time: from the start, the run, the best fit of the step before, and
+  6 random states. It is an upper bound of the best error, so the factor is a lower bound.
 - **factor**: the error of the run over the best error at the same time; the largest is over all
   steps after the start.
 - **time error**: the relative difference at `T` from the run with `h/4`.
@@ -39,4 +44,4 @@ per axis and half of the step by at most 2.4e-08 (`d = 2`) and 3.8e-07 (`d = 4`)
 - The fixed atoms have their centres at multiples of `1/n`, close to the centres 0.3 and 0.7 of
   the data for `n = 3`, and the width `π √(2/3) / n`, which was not tuned.
 
-Run on commit `2b28330` with Julia 1.13.5.
+Run on commit `5df1e34` with Julia 1.13.5.
