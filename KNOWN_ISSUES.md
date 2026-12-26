@@ -1267,15 +1267,3 @@ Defects found in review and recorded, not fixed. Each entry names its kind and i
   docstring of `shock_time` states the limit.
 - kind: defect
 - found: 2026-12-25, a limit of the decided test for an `h` without `x`
-
-### K246 · A slab method throws a `MethodError` for initial data of another element type than the problem's.
-
-- location: `src/problems/lagrangian_problem.jl` `ics = ics_function(collect(grid), params)`
-- evidence: the constructor checks the size of the arrays of `ics_function` and not their element
-  type, and the solution takes the type of the arrays. A `Float64` problem on (0, 1) whose
-  `ics_function` returns `Float32` arrays is built, and `integrate` with a
-  `TensorBSplineAnsatz(; degree = 3, ncells = (1, 8), xspan = (0.0, 1.0), x_boundary = Periodic())`
-  throws `MethodError: no method matching top_values!(…)`. `Int` arrays in a `Float64` problem and
-  `Float64` arrays in a `Float32` problem give the same error, and so does a `CellAnsatz`.
-- kind: found late
-- found: 2026-12-26
