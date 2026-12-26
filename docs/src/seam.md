@@ -85,7 +85,9 @@ Within a step, every function of the coupling dispatches on its block:
 - [`coupling_guess!`](@ref): the guess of the coupling's own unknowns;
 - [`coupling_update!`](@ref): what the coupling reads out of the solved slab and hands on;
 - [`coupling_trace`](@ref): the coupling's entries of the trace of a step, behind `u`, `v` and `w`;
-  the default adds none, and [`FaceMultipliers`](@ref) adds its two arrays of multipliers;
+  the default adds none, and [`FaceMultipliers`](@ref) adds its two arrays of multipliers. The slabs
+  of a [`CoMovingSplineAnsatz`](@ref) and of a [`WarpedSplineAnsatz`](@ref), whose traces have
+  entries of their own, do not call it;
 - [`copy_coupling_data!`](@ref): the datum, from the cache of the problem's element type into the
   cache the solver works in.
 
@@ -94,9 +96,8 @@ Within a step, every function of the coupling dispatches on its block:
 The initial guess fills the solver's vector before each solve, through [`initial_guess!`](@ref):
 [`Continuation`](@ref) repeats the previous slab's top row for a tensor B-spline ansatz and
 continues the incoming field linearly in time for a [`CellAnsatz`](@ref), and [`FitTo`](@ref)
-evaluates a
-[`SlabTarget`](@ref) on the slab with [`evaluate!`](@ref) and fits the ansatz to it with a
-[`SlabFitMethod`](@ref) through `fit!`, whose contract [`Projection`](@ref) states. The coupling
+evaluates a [`SlabTarget`](@ref) on the slab with [`evaluate!`](@ref) and fits the ansatz to it with
+a [`SlabFitMethod`](@ref) through `fit!`, whose contract [`Projection`](@ref) states. The coupling
 then guesses its own unknowns.
 
 ## A step

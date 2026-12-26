@@ -33,9 +33,10 @@ end
 
 A field that is discontinuous across the cells of a slab. The space interval `xspan` is split into
 `ncells` cells of the width `Δx`. On each cell of each slab the field is a linear combination of the
-polynomials in the cell's time and space coordinates of total degree at most `degree`, and of the
-two functions of `features`, a [`CharacteristicPair`](@ref); with `features = nothing` it is a
-polynomial. The coupling [`FaceMultipliers`](@ref) ties the cells to each other.
+polynomials in the cell's time and space coordinates of total degree at most `degree`, an integer of
+at least 2, and of the two functions of `features`, a [`CharacteristicPair`](@ref); with
+`features = nothing` it is a polynomial. The coupling [`FaceMultipliers`](@ref) ties the cells to
+each other.
 
 The interval is periodic: `x_boundary = Periodic()` is the only value, and the side data of the
 problem are not read. The initial `u`, `v` and `w` must agree at the two ends.
@@ -373,6 +374,17 @@ function check_ansatz(problem::LagrangianPDEProblem{PT}, a::CellAnsatz{T}) where
     _, c² = check_cell_density(problem, a)
     check_periodic_data(problem, a, sqrt(c²))
     return nothing
+end
+
+"""
+    check_method(problem, method::SpaceTimeGalerkin{<:CellAnsatz, <:SlabCoupling, <:FitTo})
+
+The cells start each slab from `Continuation()`: a `FitTo` guess of any target is refused when the
+integrator is built.
+"""
+function check_method(::LagrangianPDEProblem,
+        ::SpaceTimeGalerkin{A, C, G}) where {A <: CellAnsatz, C <: SlabCoupling, G <: FitTo}
+    throw(ArgumentError("CellAnsatz starts a slab from Continuation() alone, got a FitTo"))
 end
 
 # `λ` and `c²` of the density, or the refusal of one that the cells do not integrate.

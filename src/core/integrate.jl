@@ -1,8 +1,8 @@
 """
     top_trace(cache)
 
-The top trace `(u, v, w)` of the last step, at the nodes of the space quadrature. On a slab, the
-entries of the coupling's [`coupling_trace`](@ref) follow.
+The top trace `(u, v, w)` of the last step, at the nodes of the space quadrature. On a slab whose
+ansatz has no method of its own, the entries of the coupling's [`coupling_trace`](@ref) follow.
 
 A method whose cache keeps no trace returns `nothing`, which is the default. A method that keeps one
 extends this function, and the trace is stored beside the solution by [`integrate`](@ref).
@@ -133,8 +133,8 @@ Every method but a `ParameterStepMethod` solves at the
 (the method defines no `solversize`), and at the other defaults of `GeometricSolvers.Options`: a
 slab of a tensor B-spline, a spatial ELM or a fixed-boundary network ansatz or of a
 [`CellAnsatz`](@ref), and the box scheme, with `f_reltol = 0`, so that their steps converge at the
-round-off bound `β`, and every other method with `f_reltol = √eps(T)`. A fixed-boundary network caps each fallback method at 75
-iterations (up to 225 iterations across the three methods).
+round-off bound `β`, and every other method with `f_reltol = √eps(T)`. A fixed-boundary network caps
+each fallback method at 75 iterations (up to 225 iterations across the three methods).
 The bound belongs to these defaults: a caller who names an `f_abstol` or an `f_reltol` of another
 value than its default is solved and judged by the tolerances alone, with `β = 0`, and a tolerance
 that the caller does not name keeps its default value (see [`roundoff_bounded`](@ref)). A
