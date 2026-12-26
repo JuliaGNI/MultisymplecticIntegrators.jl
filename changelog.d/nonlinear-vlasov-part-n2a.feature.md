@@ -8,4 +8,5 @@
   There is no warning when the step ratio `c h/Δx` is too large; the manual's page *The space-time
   cells* gives the largest ratios of six cells.
 - **A coupling adds entries of its own to the trace of a slab through `coupling_trace`.** The
-  default adds none, so the traces of the other couplings keep the entries `u`, `v` and `w`.
+  default adds none, so the traces of the other couplings keep their entries. The slabs of a
+  `CoMovingSplineAnsatz` and of a `WarpedSplineAnsatz` build their own traces and do not read it.

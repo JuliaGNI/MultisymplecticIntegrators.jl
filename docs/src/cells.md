@@ -52,7 +52,8 @@ The largest step ratio depends on the cell. The table gives it for six cells, wi
 The values come from scans of the step ratio with V = 0. The value 0.35 of the first cell and the
 value 0.175 of the last one are limits set below the largest ratios without growth in the scan,
 which are 0.4375 and 0.2. The other values are the largest ratios of a scan without growth.
-The scans do not suffice for a nonlinear `V`.
+`scripts/cell_references.jl` scans the ratios up to 0.5 in steps of 0.0125, with an implementation
+of the scheme that does not load the package. The scans do not suffice for a nonlinear `V`.
 
 There is no warning above these ratios. A solve can converge at every step while the solution grows,
 so `stats.converged` does not show the growth. Another cell, or another `σ` or `w`, needs a scan of
@@ -74,7 +75,8 @@ its own.
 features and `degree + 16` with them. A steeper `σ` or a larger `w` needs more Gauss nodes. The least
 number is `degree + 1`, and a cell with features can lose its order there: with
 `CharacteristicPair(tanh, 2)` on degree 4 and `n = 5`, the error of a travelling wave hardly
-decreases from 5 to 10 cells.
+decreases from 5 to 10 cells. `scripts/cell_references.jl` prints this error for `n = 5` and for the
+default `n = 20`.
 
 ```@autodocs
 Modules = [MultisymplecticIntegrators]

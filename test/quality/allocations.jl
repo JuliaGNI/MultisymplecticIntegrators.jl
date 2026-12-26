@@ -297,6 +297,18 @@ end
                 @test b_large <= ALLOC_DIFF_TOL
             end
 
+            @testset "CellAnsatz" begin
+                periodic_prob = SineGordon.periodic_problem(; T = T,
+                    timespan = (zero(T), T(0.02)), timestep = T(0.01), xstep = T(0.05))
+                cells(ncells) = SpaceTimeGalerkin(
+                    CellAnsatz(; degree = 3, ncells = ncells, xspan = (zero(T), one(T)),
+                        features = CharacteristicPair(tanh, 2)), FaceMultipliers(2, 2))
+                b_small = _residual_alloc(periodic_prob, cells(4), T)
+                b_large = _residual_alloc(periodic_prob, cells(16), T)
+                @test abs(b_large - b_small) <= ALLOC_DIFF_TOL
+                @test b_large <= ALLOC_DIFF_TOL
+            end
+
             @testset "SpatialELMAnsatz" begin
                 m_small = SpaceTimeGalerkin(
                     SpatialELMAnsatz(; xspan = (zero(T), one(T)),

@@ -213,8 +213,9 @@ end
 
 # Five slabs of u₀ = 2 sin 2πx + 1, v₀ = 3 cos 2πx on 7 cells of (0, 1) with 16 Gauss nodes, for
 # λ = c = 1 and V = 9 (1 − cos u), from an implementation that shares no code with the package. In
-# cell 3: the mean and the last of the m moments of u on the top face, the second time multiplier
-# and the first two space multipliers.
+# cell 3: the means of u and of P₂(ξ) u (of P₁(ξ) u for m = 2) on the top face, the second time
+# multiplier and the first two space multipliers. `scripts/cell_references.jl` prints these values,
+# to 1e-11, from an implementation of its own.
 const REFERENCE = (
     P3 = (1.9699043983169318, -0.1816734060013174, 1.159990483018047,
         10.25520796659323, 1.6304340577407879),
