@@ -20,7 +20,8 @@ function soliton_run(κ₁, κ₂, tend, h; nodes = 384)
     # the solution is on the line: the period is a window around the middle of the free solitons
     v(t, x) = (c = 22 + 2(κ₁^2 + κ₂^2) * t; u(t, x + L * round((c - x) / L)))
     p = exact_law(kdv, v, L, tend, h; data = x -> density(a, θ₀, x))
-    return a, v, p, run_law(p, LeafMethod(a, θ₀; nodes))
+    m = LeafMethod(a, θ₀; nodes)
+    return (; a, v, p, m, r = run_law(p, m))
 end
 function measured_shifts(κ₁, κ₂, tend, r)
     θ = r.traces[end].θ
@@ -47,7 +48,7 @@ end
 # The bound 1e-2 between the shifts of a run and of the independent flow only guards against a
 # regression: it is chosen above the measured differences, 1.6e-3 and 7.2e-3 for the two pairs.
 @testset "κ = (0.8, 0.5)" begin
-    a, v, p, r = soliton_run(0.8, 0.5, 26, 0.05)
+    (; a, v, p, m, r) = soliton_run(0.8, 0.5, 26, 0.05)
     # the evolution factor after k steps, and s₁ − s₂ of the run and of the best fit
     function gate(k)
         θ, t = r.traces[k].θ, 0.05k
@@ -70,8 +71,9 @@ end
     # both signs are those of the exact shifts reversed
     @test d[1] < 0 < d[2]
     @test largest(d, R.shifts(0.8, 0.5)) > 0.3
-    @test drift([t.momentum for t in r.traces]) < 1e-9
-    @test drift([t.energy for t in r.traces]) < 1e-3
+    changes = drifts(p, m, r)
+    @test changes.momentum < 1e-9
+    @test changes.energy < 1e-3
     # the atoms separate with the widths and the speeds of the free solitons
     θ, before = r.traces[end].θ, r.traces[end - 20].θ
     @test largest(θ[[2, 4]], (1.25, 2)) < 1e-3
@@ -79,14 +81,15 @@ end
 end
 
 @testset "κ = (0.8, 0.3)" begin
-    r = soliton_run(0.8, 0.3, 18, 0.05)[4]
+    (; p, m, r) = soliton_run(0.8, 0.3, 18, 0.05)
     d = measured_shifts(0.8, 0.3, 18, r)
     @test largest(d, R.reduced_shifts(0.8, 0.3)) < 1e-2
     # both signs are right, and the values are wrong
     @test d[1] > 0 > d[2]
     @test largest(d, R.shifts(0.8, 0.3)) > 0.3
-    @test drift([t.momentum for t in r.traces]) < 1e-9
-    @test drift([t.energy for t in r.traces]) < 1e-3
+    changes = drifts(p, m, r)
+    @test changes.momentum < 1e-9
+    @test changes.energy < 1e-3
     θ, before = r.traces[end].θ, r.traces[end - 20].θ
     @test largest(θ[[2, 4]], (1.25, 1 / 0.3)) < 1e-3
     @test largest(θ - before, (2.56, 0, 0.36, 0)) < 5e-3
@@ -103,7 +106,7 @@ end
     # the sign of the shift of the slow atom, −2.2 in the exact solution, changes there
     for (ρ, right) in ((0.45, true), (0.55, false))
         tend = 10 / (1 - ρ^2)
-        r = soliton_run(1.0, ρ, tend, tend / ceil(tend / 0.025); nodes = 512)[4]
+        r = soliton_run(1.0, ρ, tend, tend / ceil(tend / 0.025); nodes = 512).r
         d = measured_shifts(1.0, ρ, tend, r)
         @test (d[2] < 0) == right
         @test largest(d, R.reduced_shifts(1.0, ρ)) < 2e-2

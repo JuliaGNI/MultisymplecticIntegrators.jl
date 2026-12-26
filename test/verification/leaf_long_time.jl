@@ -5,7 +5,6 @@
 using ForwardDiff
 using LinearAlgebra: norm
 using MultisymplecticIntegrators
-using MultisymplecticIntegrators: density
 using StaticArrays
 using Test
 

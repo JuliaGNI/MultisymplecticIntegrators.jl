@@ -2,15 +2,14 @@
 # includes this one includes `leaf_families.jl` and `leaf_references.jl` first.
 
 # A law `h` on the period L with the exact solution u(t, x) and the data `data(x)`.
-function exact_law(
-        h, u, L, tend, step; T = Float64, n = 256, t₀ = 0, data = x -> u(T(t₀), x))
+function exact_law(h, u, L, tend, step; T = Float64, t₀ = 0, data = x -> u(T(t₀), x))
     return ScalarLawProblem(h; ics_function = (x, p) -> (; u = data.(x)),
-        solutions = (; u = (t, x, p) -> u.(t, x)), xspan = (T(0), T(L)), xstep = T(L) / n,
+        solutions = (; u = (t, x, p) -> u.(t, x)), xspan = (T(0), T(L)), xstep = T(L) / 256,
         timespan = (T(t₀), T(tend)), timestep = T(step))
 end
 
-# The norm in L² on the period L.
-norm₂(f, L; n = 1024) = sqrt(sum(r -> abs2(f(L * r / n)), 0:(n - 1)) * L / n)
+# The norm in L² on the period L, by the uniform rule with 1024 points.
+norm₂(f, L) = sqrt(sum(r -> abs2(f(L * r / 1024)), 0:1023) * L / 1024)
 # The distance in L² between the density of `a` at θ and u(t, ·).
 distance(a, θ, u, t, L) = norm₂(x -> density(a, θ, x) - u(t, x), L)
 
@@ -27,8 +26,16 @@ transport(u, uₓ, x, p) = u^2 / 2
 variable_speed(u, uₓ, x, p) = LeafReferences.speed(x) * u^2 / 2
 burgers(u, uₓ, x, p) = u^3 / 6
 
-run_law(p, m; kw...) = integrate(p, m; on_failure = :error, kw...)
-drift(v) = maximum(abs, v ./ first(v) .- 1)
+run_law(p, m) = integrate(p, m; on_failure = :error)
+# The largest relative changes of J and H over the run `r` of `m` on `p`, from their values at the
+# start. The first trace is the state after the first step.
+function drifts(p, m, r)
+    P, θ₀ = MultisymplecticIntegrators.LeafSystem(p, m), m.parameters
+    J₀ = MultisymplecticIntegrators.leaf_momentum(P, θ₀)
+    H₀ = MultisymplecticIntegrators.leaf_energy(P, θ₀)
+    return (; momentum = maximum(t -> abs(t.momentum / J₀ - 1), r.traces),
+        energy = maximum(t -> abs(t.energy / H₀ - 1), r.traces))
+end
 order(e) = log2(e[end - 1] / e[end])
 
 # Three Gaussian atoms near the pulse of `LeafReferences`, with its mass, and their fit to it.

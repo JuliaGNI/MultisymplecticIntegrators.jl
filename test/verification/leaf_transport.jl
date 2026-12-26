@@ -69,18 +69,19 @@ end
     a, θ₀ = pulse_atoms()
     f = R.Flow((θ, x) -> primitive(a, θ, x), (u, w, x) -> R.speed(x) * u^2 / 2, 1.0, 160)
     θ★, H₀ = R.reduced(f, SVector{6}(θ₀), 0.4, 200), R.hamiltonian(f, θ₀)
+    m = LeafMethod(a, θ₀; nodes = 128)
     runs = map((0.005, 0.0025)) do h
-        run_law(exact_law(variable_speed, R.varied, 1, 0.4, h), LeafMethod(a, θ₀; nodes = 128))
+        run_law(exact_law(variable_speed, R.varied, 1, 0.4, h), m)
     end
     @test 1.9 < order(map(r -> largest(r.traces[end].θ, θ★), runs)) < 2.1
     @test 1.9 < order(map(r -> maximum(t -> abs(t.energy / H₀ - 1), r.traces), runs)) < 2.1
     # J is no invariant, because the speed depends on x
-    @test drift([t.momentum for t in runs[2].traces]) > 1e-3
+    p = exact_law(variable_speed, R.varied, 1, 0.4, 0.0025)
+    @test drifts(p, m, runs[2]).momentum > 1e-3
     θ = runs[2].traces[end].θ
     run, best = distance(a, θ, R.varied, 0.4, 1), projection(a, R.varied, 1, 0.4, θ)[1]
     # 1.15 only guards against a regression: it is chosen above the measured factor 1.07
     @test 1 ≤ run / best < 1.15
-    p = exact_law(variable_speed, R.varied, 1, 0.4, 0.0025)
     @test solution_error(p, runs[2])[end] ≈
           maximum(x -> abs(density(a, θ, x) - R.varied(0.4, x)), xgrid(p))
 end

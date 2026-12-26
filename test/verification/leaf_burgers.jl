@@ -1,7 +1,7 @@
 # `LeafMethod` on the inviscid Burgers equation up to the shock, against the characteristics.
 
 using MultisymplecticIntegrators
-using MultisymplecticIntegrators: density, primitive
+using MultisymplecticIntegrators: primitive
 using GeometricIntegratorsBase: GeometricIntegrator
 using GeometricSolutions: ReturnCode
 using StaticArrays
@@ -40,7 +40,8 @@ end
 
 @testset "The evolution error up to 0.9 of the shock time" begin
     h = SHOCK / 80
-    r = run_law(warp_problem(72h, h), warp_method())
+    p, m = warp_problem(72h, h), warp_method()
+    r = run_law(p, m)
     for k in (20, 40, 56, 64, 72)
         θ = r.traces[k].θ
         best, _ = projection(Warp(), R.steepened, 1, k * h, θ)
@@ -49,8 +50,9 @@ end
         # 1.25 only guards against a regression: it is chosen above the measured 1.02 to 1.12
         @test 1 ≤ distance(Warp(), θ, R.steepened, k * h, 1) / best < 1.25
     end
-    @test drift([t.momentum for t in r.traces]) < 1e-12
-    @test drift([t.energy for t in r.traces]) < 1e-4
+    d = drifts(p, m, r)
+    @test d.momentum < 1e-12
+    @test d.energy < 1e-4
 end
 
 @testset "The order" begin
