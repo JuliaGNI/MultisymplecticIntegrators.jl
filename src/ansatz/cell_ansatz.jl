@@ -91,10 +91,12 @@ function CellAnsatz(; degree, ncells, xspan, x_boundary = Periodic(), features =
         vec(space_nodes), repeat(Δ .* weights, N))
 end
 
-# The integer argument `name`, or an `ArgumentError` where it is no integer of at least `least`.
+# The integer argument `name`, or an `ArgumentError` where it is no integer of at least `least`. The
+# upper limit keeps the sums and products of the counts inside `Int`.
 function _cell_count(value, least, name)
-    (value isa Integer && !(value isa Bool) && value ≥ least) || throw(ArgumentError(
-        "$name must be an integer of at least $least, got $value"))
+    (value isa Integer && !(value isa Bool) && least ≤ value ≤ typemax(Int32)) ||
+        throw(ArgumentError("$name must be an integer of at least $least and at most " *
+                            "$(typemax(Int32)), got $value"))
     return Int(value)
 end
 
@@ -223,6 +225,24 @@ end
 
 evaluation_points(e::CellEvaluation) = e.points
 
+# `at` holds the coordinates `(τ, ξ)` of each point in its two cells, one after the other.
+function CellEvaluation(
+        b::CellBasis{T}, points::AbstractVector, cells::Matrix{Int}, at) where {T}
+    tables = map(M -> reshape(permutedims(M), :, 2, length(points)), cell_values(b, at))
+    return CellEvaluation{T}(collect(T, points), cells, tables...)
+end
+
+# At the nodes of the space quadrature. The cell of a node and its coordinate there are known, so
+# that no node counts as a point on a face, however close to it the first node of a cell lies.
+function node_evaluation(b::CellBasis{T, W}) where {T, W}
+    a = b.ansatz
+    x = first(gauss_legendre(length(a.nodes), W))
+    cells = [k for side in 1:2, s in x, k in 1:(a.ncells)]
+    at = [(one(W), 2s - 1) for side in 1:2, s in x, k in 1:(a.ncells)]
+    return CellEvaluation(b, a.space_nodes, reshape(cells, 2, :), vec(at))
+end
+
+# At the points of the output grid.
 function CellEvaluation(b::CellBasis{T, W}, points::AbstractVector) where {T, W}
     a = b.ansatz
     np, N, Δ, start = length(points), a.ncells, W(cell_width(a)), W(first(a.xspan))
@@ -241,8 +261,7 @@ function CellEvaluation(b::CellBasis{T, W}, points::AbstractVector) where {T, W}
             at[2i - 1] = at[2i] = (one(W), 2 * (s - k + 1) - 1)
         end
     end
-    tables = map(M -> reshape(permutedims(M), :, 2, np), cell_values(b, at))
-    return CellEvaluation{T}(collect(T, points), cells, tables...)
+    return CellEvaluation(b, points, cells, at)
 end
 
 """
@@ -287,7 +306,7 @@ function ansatz_data(
     return CellSlab{ST, T}(coeffs, zero(coeffs), table(value), table(2 .* τ_slope),
         table((2 / Δ) .* ξ_slope), Δ .* a.weights .* transpose(a.weights), a.nodes,
         a.space_nodes, CellEvaluation(basis, xgrid(problem)),
-        CellEvaluation(basis, a.space_nodes), Δ, basis.λ * Δ / timestep(problem))
+        node_evaluation(basis), Δ, basis.λ * Δ / timestep(problem))
 end
 
 quadrature_points(s::CellSlab) = (s.time_nodes, s.space_nodes)
@@ -394,7 +413,8 @@ end
 
 # The initial `u`, `v` and `w` are finite, and agree at the two ends. All three are compared in the
 # unit of `v`, with the largest of the data as the scale, so that a datum that is zero up to
-# round-off is no difference.
+# round-off is no difference. The factors are `BigFloat`s, whose range holds every product, so that
+# the scale is neither infinite nor zero for data and speeds of any size.
 function check_periodic_data(problem::LagrangianPDEProblem{T}, a::CellAnsatz, c) where {T}
     left, right = xspan(a)
     data = problem.ics_function([left; right; a.space_nodes], parameters(problem))
@@ -402,7 +422,8 @@ function check_periodic_data(problem::LagrangianPDEProblem{T}, a::CellAnsatz, c)
         all(isfinite, getfield(data, k)) || throw(ArgumentError(
             "CellAnsatz takes finite initial data; the initial $k is not finite on the cells"))
     end
-    factors = (u = c / (right - left), v = one(T), w = c)
+    speed = big(c)
+    factors = (u = speed / (right - left), v = one(speed), w = speed)
     scale = maximum(k -> factors[k] * maximum(abs, getfield(data, k)), keys(factors))
     for k in keys(factors)
         d = getfield(data, k)

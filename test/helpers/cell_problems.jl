@@ -2,8 +2,8 @@
 # λ (u_tt − c² u_xx + β sin u) = f on a periodic interval, the six cells of the manual's page, and a
 # closed form that lies in the space of the cells.
 
+using Base.CoreLogging: NullLogger, with_logger
 using GeometricBase: ntime
-using Logging: NullLogger, with_logger
 using MultisymplecticIntegrators
 using MultisymplecticIntegrators: gauss_legendre, space_quadrature_nodes,
                                   space_quadrature_weights
@@ -17,24 +17,26 @@ const LINEAR_CELL_DENSITY = LagrangianDensity(
     (u, v, w, λ, c) -> λ * v, (u, v, w, λ, c) -> -λ * c^2 * w, (:λ, :c),
     (λ = 1.0, c = 1.0), true)
 
-# The initial data of `D` equal components and a forcing. The type of a problem holds the types of
-# its functions, and each new type compiles the slab again. The fields here are abstract, so that
-# every problem of these tests has one type per element type.
-struct CellData{T}
-    u::Any
-    v::Any
-    w::Any
+# The initial data of `D` equal components and a forcing, both in the element type `T`.
+struct CellData{T, U, V, W}
+    u::U
+    v::V
+    w::W
     D::Int
 end
+
+CellData{T}(u::U, v::V, w::W, D) where {T, U, V, W} = CellData{T, U, V, W}(u, v, w, D)
 
 function (d::CellData{T})(x, p) where {T}
     table(f) = repeat(T[f(y) for y in x], 1, d.D)::Matrix{T}
     return (u = table(d.u), v = table(d.v), w = table(d.w))
 end
 
-struct CellForcing{T}
-    f::Any
+struct CellForcing{T, F}
+    f::F
 end
+
+CellForcing{T}(f::F) where {T, F} = CellForcing{T, F}(f)
 
 (g::CellForcing{T})(t, x, p) where {T} = convert(T, g.f(t, x, p))::T
 

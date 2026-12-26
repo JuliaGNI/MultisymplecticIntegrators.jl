@@ -222,7 +222,7 @@ function coupling_term!(b::AbstractVector{ST}, x::AbstractVector{ST},
     top_row(k) = n * N + (k - 1) * m
     right_row(k) = (n + m) * N + (k - 1) * s
     for k in 1:N
-        before, after = mod1(k - 1, N), mod1(k + 1, N)
+        before = mod1(k - 1, N)
         for i in 1:n
             flux = zero(ST)
             for j in 1:m
@@ -235,6 +235,11 @@ function coupling_term!(b::AbstractVector{ST}, x::AbstractVector{ST},
             end
             b[(k - 1) * n + i] += flux
         end
+    end
+    # A loop of its own, because the loop above reads the multipliers of `x`, which may be `b`. A
+    # partial overlap of the two vectors gives a wrong residual.
+    for k in 1:N
+        after = mod1(k + 1, N)
         for j in 1:m
             jump = d.moments[j, k]
             for i in 1:n

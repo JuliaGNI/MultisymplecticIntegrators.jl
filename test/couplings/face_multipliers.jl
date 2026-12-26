@@ -1,9 +1,9 @@
+using Base.CoreLogging: NullLogger, with_logger
 using GeometricBase: parameters
 using GeometricIntegratorsBase: GeometricIntegrator, cache, integrate!, method, nlsolution,
                                 residual!
 using GeometricSolutions: GeometricSolution
 using InteractiveUtils: subtypes
-using Logging: Logging, NullLogger, with_logger
 using MultisymplecticIntegrators
 using SimpleSplines: Dirichlet
 using Test
@@ -36,7 +36,7 @@ build(problem, method) = GeometricIntegrator(problem, method)
 end
 
 @testset "The multiplier counts" begin
-    for (m, s) in ((0, 3), (3, 0), (-1, 1), (true, 3), (3, true), (3.0, 3))
+    for (m, s) in ((0, 3), (3, 0), (-1, 1), (true, 3), (3, true), (3.0, 3), (big(10)^30, 1))
         @test_throws r"^ArgumentError: [ms] must be an integer of at least 1" FaceMultipliers(
             m, s)
     end
@@ -199,29 +199,30 @@ end
     end
 end
 
-"""A logger that keeps the texts of the warnings."""
-struct WarningTexts <: Logging.AbstractLogger
-    texts::Vector{String}
-end
-Logging.min_enabled_level(::WarningTexts) = Logging.Warn
-Logging.shouldlog(::WarningTexts, args...) = true
-function Logging.handle_message(l::WarningTexts, level, message, args...; keywords...)
-    push!(l.texts, string(message))
-end
-
 @testset "An unconverged step" begin
     problem = sine_problem(; h = 0.02, tend = 0.1, β = 400)
     cells = cell_method(CELLS.P4f, Float64, 6)
-    log = WarningTexts(String[])
-    run = with_logger(() -> integrate(problem, cells; max_iterations = 1), log)
+    logger = TestLogger()
+    run = with_logger(() -> integrate(problem, cells; max_iterations = 1), logger)
+    texts = [string(log.message) for log in logger.logs]
     @test length(run.traces) == 5 && !any(run.stats.converged)
     # the run of GeometricIntegratorsBase adds warnings of its own
     for n in 1:5
-        @test count(contains("did not converge at timestep n=$n:"), log.texts) == 1
+        @test count(contains("did not converge at timestep n=$n:"), texts) == 1
     end
     @test_throws ErrorException with_logger(
         () -> integrate(problem, cells; max_iterations = 1, on_failure = :error),
         NullLogger())
+end
+
+@testset "The residual written over its argument" begin
+    int = build(sine_problem(; h = 0.02, tend = 0.02, β = 4),
+        cell_method(CELLS.P4f, Float64, 3))
+    x = sin.(eachindex(nlsolution(cache(int)))) ./ 10
+    b = zero(x)
+    residual!(b, x, nothing, parameters(M.problem(int)), int)
+    residual!(x, x, nothing, parameters(M.problem(int)), int)
+    @test relative_difference(x, b) < 8 * eps(Float64)
 end
 
 @testset "The sparsity pattern" begin

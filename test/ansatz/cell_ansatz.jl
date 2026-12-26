@@ -1,5 +1,5 @@
+using Base.CoreLogging: NullLogger, with_logger
 using GeometricIntegratorsBase: GeometricIntegrator
-using Logging: NullLogger, with_logger
 using MultisymplecticIntegrators
 using SimpleSplines: Dirichlet, Periodic
 using Test
@@ -41,6 +41,17 @@ build(problem, method) = GeometricIntegrator(problem, method)
     end
     for n in (4, 0, true, 12.0)
         @test_throws r"^ArgumentError: n must be an integer of at least 5" cells(; n)
+    end
+    # a count that is no `Int`, and the two sides of the limit of a count
+    for value in (typemax(UInt64), big(10)^30), name in (:degree, :ncells, :n)
+
+        @test_throws Regex("^ArgumentError: $name must be .* at most 2147483647, got") cells(;
+            name => value)
+    end
+    @test M._cell_count(2147483647, 1, "n") === 2147483647
+    for value in (2147483648, typemax(Int))
+        @test_throws r"^ArgumentError: n must be .* at most 2147483647, got" M._cell_count(
+            value, 1, "n")
     end
     for xspan in ((1.0, 0.0), (0.0, 0.0), (0.0, Inf), (NaN, 1.0), (-1e308, 1.7e308))
         @test_throws r"^ArgumentError: xspan must be a finite interval" cells(; xspan)
@@ -172,17 +183,30 @@ end
         @test cells(x -> 1, x -> eps(T) * x, zero_) isa GeometricIntegrator
         @test cells(x -> eps(T) * x, x -> 1, zero_) isa GeometricIntegrator
     end
-    # the text gives both values, and u is measured as u c/L: c = 2, L = 1
+    # the text gives both values
     @test_throws r"the initial u is 0\.1 at x = 0\.0 and 1\.1 at x = 1\.0" build(
         cell_problem(Float64, x -> x + 0.1, zero_, x -> 1; h = 0.1),
         cell_method(CELLS.P4, Float64, 4))
-    small(u, w; c) = build(
-        cell_problem(Float64, x -> u * x, x -> 1, x -> w * x; c, h = 0.01),
-        cell_method(CELLS.P4, Float64, 4))
+    # u is measured as u c/L and w as w c, against v = 1: each datum differs at the two ends by a
+    # third of the limit for c = 1
     limit = sqrt(eps(Float64))
-    for (u, w) in ((limit / 3, 0), (0, limit / 3))
-        @test small(u, w; c = 2) isa GeometricIntegrator
-        @test_throws r"periodic data" small(u, w; c = 4)
+    small(u, w; c, L) = build(
+        cell_problem(Float64, x -> u * x / L, x -> 1, x -> w * x / L; c, h = 0.01,
+            xspan = (0, L)),
+        cell_method(CELLS.P4, Float64, 4; xspan = (0, L)))
+    for L in (0.1, 1, 10), (u, w) in ((L * limit / 3, 0), (0, limit / 3))
+
+        @test small(u, w; c = 2, L) isa GeometricIntegrator
+        @test_throws r"periodic data" small(u, w; c = 4, L)
+    end
+    # the products of the data with c leave the range of the element type
+    @testset "$T, data times $s, c = $c" for (T, s, c) in (
+        (Float64, 1e300, 1e30), (Float64, 1e-300, 1e-30), (Float32, 1e36, 1e3),
+        (Float32, 1e-36, 1e-12))
+        ends(u, w) = build(cell_problem(T, u, zero_, w; c, h = 0.01 / c),
+            cell_method(CELLS.P4, T, 4))
+        @test_throws r"periodic data; the initial u" ends(x -> s * x, x -> s)
+        @test ends(x -> s * sinpi(2x), x -> 2π * s * cospi(2x)) isa GeometricIntegrator
     end
 end
 
@@ -376,6 +400,34 @@ end
             @test largest_difference(g[(1 + i):4:21], inside) < 1e-9 * size
         end
     end
+end
+
+@testset "The nodes of the trace" begin
+    # In `Float32` far from the origin, and on many cells, the first Gauss node of a cell is closer
+    # to the face than the tolerance of a grid point. The trace takes the value of its own cell.
+    @testset "$N cells of $span" for (span, N) in (((1000.3, 1001.7), 7), ((0, 1), 2000))
+        problem = cell_problem(Float32, x -> 0, x -> 0, x -> 0; xspan = span,
+            h = 0.15 * (span[2] - span[1]) / N)
+        a = ansatz(cell_method(CELLS.P4f, Float32, N; xspan = span))
+        e = M.trace_evaluation(M.ansatz_data(a, problem, Float32))
+        @test M.evaluation_points(e) == space_quadrature_nodes(a)
+        @test e.cells == repeat(repeat(1:N; inner = 20)'; outer = 2)
+        # the nodes have the same coordinates in every cell
+        for table in (e.value, e.time_slope, e.space_slope)
+            first_cell = repeat(table[:, 1:1, 1:20]; outer = (1, 2, N))
+            @test relative_difference(table, first_cell) < 8 * eps(Float32)
+        end
+    end
+    # w has jumps between the cells, which a mean of two cells would put into the trace
+    function slope(T, left)
+        k = 6π / 1.4
+        phase(x) = k * (Float64(x) - Float64(T(left)))
+        problem = cell_problem(T, x -> sin(phase(x)), x -> 0, x -> k * cos(phase(x));
+            xspan = (left, left + 1.4), h = 0.03, tspan = (0, 0.09))
+        method = cell_method(CELLS.P4f, T, 7; xspan = (left, left + 1.4))
+        return converged_run(problem, method).traces[end].w
+    end
+    @test relative_difference(slope(Float32, 1000.3), slope(Float64, 0.0)) < 5e-3
 end
 
 @testset "A forced run" begin
