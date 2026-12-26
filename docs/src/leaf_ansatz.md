@@ -119,9 +119,10 @@ solution_error(problem, integrate(problem, method))
 
 This error has two parts: the distance of the exact solution from the family, and the error of the
 evolution. For the first part, fit the family to the exact solution at the same time with
-[`fit_parameters`](@ref). `test/verification/leaf_transport.jl`, `leaf_burgers.jl` and `leaf_kdv.jl`
-compare the error of a run with that distance for transport, for Burgers before the shock and for
-Korteweg–de Vries before a collision.
+[`fit_parameters`](@ref), which minimises the distance in `L²`. In that norm,
+`test/verification/leaf_transport.jl`, `leaf_burgers.jl` and `leaf_kdv.jl` compare the error of a
+run with the distance for transport, for Burgers before the shock and for Korteweg–de Vries before a
+collision.
 
 ## A collision of two solitons
 
