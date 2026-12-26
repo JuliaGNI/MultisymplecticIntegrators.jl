@@ -1,8 +1,11 @@
 using LinearAlgebra
+using MultisymplecticIntegrators
+using SimpleSplines: PeriodicBSplineBasis, UniformMesh, evaluate
 using Test
 
-# `scripts/spectral_oracles.jl` is no part of the package, so it is tested through its file.
-include(joinpath(@__DIR__, "..", "..", "scripts", "spectral_oracles.jl"))
+# `scripts/separable_wide_atoms.jl` and the oracles that it includes are no part of the package, so
+# they are tested through their file.
+include(joinpath(@__DIR__, "..", "..", "scripts", "separable_wide_atoms.jl"))
 
 @testset "Separable wide atoms" begin
     @testset "The oracles against closed forms" begin
@@ -92,5 +95,203 @@ include(joinpath(@__DIR__, "..", "..", "scripts", "spectral_oracles.jl"))
         @test_throws kind yoshida4_periodic_nd(fill(1.0), fill(1.0), (), (0, 1), 0.5)
         @test_throws kind run(AbstractFloat[1.0 1.0; 1.0 1.0])
         @test_throws MethodError run(ones(Int, 4, 4))
+    end
+
+    @testset "The spaces: $T" for T in (Float32, Float64)
+        x = (0:23) ./ 24
+        for (space, n) in ((fourier_space(T, 2, 24, 4), 5), (spline_space(T, 2, 24, 4), 4),
+            (fixed_atom_space(T, 2, 24, 4), 4))
+            @test eltype(space.Q) === eltype(space.K) === T
+            @test space.Q' * space.Q ./ 24 ≈ I(n) atol = 100eps(T)
+            # a function of the space comes back from its nodal values
+            a = space.used .* T[sin(i + 2j) for i in 1:n, j in 1:n]
+            @test project(space, nodal(space, a)) ≈ a rtol = 100eps(T)
+        end
+        @test [unknowns(fourier_space(T, 2, 24, k)) for k in (0, 1, 2, 4, 5)] ==
+              [1, 5, 9, 13, 21]
+        # a product outside the ball, of two functions that the axes hold, has no part in the space
+        outside = T[cospi(4a) * cospi(4b) for a in x, b in x]
+        @test norm(project(fourier_space(T, 2, 24, 4), outside)) < 100eps(T)
+        @test [unknowns(fourier_space(T, 4, 24, k)) for k in (1, 2)] == [9, 33]
+        @test unknowns(spline_space(T, 4, 24, 3)) ==
+              unknowns(fixed_atom_space(T, 4, 24, 3)) == 81
+        # 5 modes need more than 20 nodes
+        @test fourier_space(T, 2, 22, 25) isa ProductSpace{T, 2}
+        @test_throws r"^ArgumentError: the cubic term of 5 modes needs more than 20 nodes$" fourier_space(
+            T, 2, 20, 25)
+
+        # The energy of the gradient of a product of two sines, (4π² + 16π²) / 4.
+        U = T[sinpi(2a) * sinpi(4b) for a in x, b in x]
+        for (space, tol) in ((fourier_space(T, 2, 24, 5), 100eps(T)),
+            (spline_space(T, 2, 24, 12), 3e-3), (fixed_atom_space(T, 2, 24, 12), 1e-2))
+            a = project(space, U)
+            @test dot(a, stiffness(space, a)) ≈ 5π^2 rtol = tol
+        end
+    end
+
+    @testset "The B-splines against SimpleSplines" begin
+        basis = PeriodicBSplineBasis(UniformMesh(5, 1.0), 3)
+        x = (0:39) ./ 40
+        values = [evaluate(basis, j, a) for a in x, j in 1:5]
+        Q = spline_space(Float64, 1, 40, 5).Q
+        # the same space: the projection onto `Q` leaves the values as they are
+        @test Q * (Q' * values) ./ 40 ≈ values rtol = 1e-13
+    end
+
+    @testset "The Störmer–Verlet run in closed form: $T" for T in (Float32, Float64)
+        # The mode cos 2πx₁ cos 2πx₂ without the cubic term: the rule turns it by the angle with
+        # sin(angle / 2) = ωh / 2 in each step.
+        x = (0:11) ./ 12
+        U = T[cospi(2a) * cospi(2b) for a in x, b in x]
+        ω = sqrt(0.3^2 * 8π^2 + 0.5^2)
+        angle = 2asin(ω * TIMESTEP / 2)
+        run = galerkin_run(
+            fourier_space(T, 2, 12, 2), wide_problem(T, 2; β = 0), U, zero(U))
+        @test length(run.fields) == length(run.energies) == 16
+        @test all(relative_error(run.fields[k + 1], cos(k * angle) .* U) < 200eps(T)
+        for k in 0:15)
+        @test eltype(run.energies) === T
+        # the energy of the mode at the start, ω² / 2 times the mean 1/4 of its square
+        @test run.energies[1] ≈ ω^2 / 8 rtol = 100eps(T)
+        @test run.converged
+        # a run whose cubic term overflows is not finite
+        lost = galerkin_run(
+            fourier_space(T, 2, 12, 2), wide_problem(T, 2), sqrt(floatmax(T)) .* U, zero(U))
+        @test !lost.converged
+    end
+
+    @testset "The linear methods converge to the reference" begin
+        reference = wide_reference(2)
+        solve(space, s) = galerkin_run(
+            space, wide_problem(Float64, 2; timestep = TIMESTEP / s),
+            reference.u[1], reference.v[1])
+        errors(run) = relative_error(last(run.fields), reference.u[end])
+        # the error in time of a space that resolves the solution, of order 2
+        runs = [solve(fourier_space(Float64, 2, 48, 121), s) for s in (1, 2)]
+        @test 3.8 < errors(runs[1]) / errors(runs[2]) < 4.2
+        @test 3.5 < drift(runs[1].energies) / drift(runs[2].energies) < 4.5
+        for build in (spline_space, fixed_atom_space)
+            # twice the cells per axis, with a time error below the error in space
+            coarse, fine = (errors(solve(build(Float64, 2, 48, n), 4)) for n in (6, 12))
+            @test fine < coarse / 4
+        end
+    end
+
+    @testset "The fits of the atoms" begin
+        x = (0:23) ./ 24
+        target, _ = wide_start(2)
+        U = atoms_field(target, x, Val(2))
+        ansatz = VariationalFTTAnsatz(target, zero(target))
+        @test U ≈ [MultisymplecticIntegrators.vftt_field(
+                   wide_problem(Float64, 2), ansatz, target, (a, b)) for a in x, b in x]
+        # the first start has one atom of amplitude zero, and its fit is a worse one
+        single = [1.0; fill(0.5, 4); 0.0; fill(0.5, 4)]
+        error, fit, errors = best_atoms(U, x, [single, target .+ 0.03])
+        @test error == errors[2] < 1e-6 < 0.1 < errors[1]
+        @test atoms_field(fit, x, Val(2)) ≈ U rtol = 1e-6
+    end
+
+    @testset "The two atoms in two dimensions" begin
+        reference = wide_reference(2)
+        @test reference_error(reference, 2) ≈ 2.4e-8 rtol = 0.1
+        r = atoms_row(2, reference)
+        @test r.converged
+        @test (r.numbers, r.solve) == (10, 10)
+        @test r.errors[1] == r.bests[1] == 0
+        @test r.errors[end] ≈ 0.1911 atol = 5e-4
+        @test r.bests[end] ≈ 0.1726 atol = 5e-4
+        @test r.factors ≈ r.errors[2:end] ./ r.bests[2:end]
+        @test 1 - 1e-3 < minimum(r.factors) && maximum(r.factors) < 1.2
+        @test r.time ≈ 5.1e-4 rtol = 0.1
+        # the bound of every sum of two products
+        σ = svdvals(reference.u[end])
+        @test norm(σ[3:end]) / norm(σ) ≤ r.bests[end]
+
+        # The physical energy at the start and at the last midpoint, from the nodal values of a state
+        # `q` with the velocity `q̇` and spectral derivatives. The rule of the ansatz with the 48 nodes
+        # of the grid gives the same integrals.
+        D, _ = periodic_fourier_diff_matrices(48, (0, 1))
+        function physical(q, q̇)
+            u = atoms_field(q, reference.x, Val(2))
+            v = (atoms_field(q .+ 1e-5 .* q̇, reference.x, Val(2)) .-
+                 atoms_field(q .- 1e-5 .* q̇, reference.x, Val(2))) ./ 2e-5
+            quadratic = sum(abs2, v) + 0.3^2 * (sum(abs2, D * u) + sum(abs2, u * D')) +
+                        0.5^2 * sum(abs2, u)
+            return (quadratic / 2 + 0.5 * sum(u .^ 4) / 4) / 48^2
+        end
+        fine = atoms_run(wide_problem(Float64, 2), 2, reference.x; nq = 48)
+        a, b = fine.q[:, end - 1], fine.q[:, end]
+        # the error of the difference for `v` is 1e-9
+        @test fine.energies[1] ≈ physical(wide_start(2)...) rtol = 1e-8
+        @test fine.energies[end] ≈ physical((a .+ b) ./ 2, (b .- a) ./ TIMESTEP) rtol = 1e-8
+        # the share of the inertia: two centres of each atom with the speeds 0.2 and 0.15
+        @test fine.modified[1] - fine.energies[1] ≈ 1e-4 * (2 * 0.2^2 + 2 * 0.15^2) / 2 rtol = 1e-6
+        run = atoms_run(wide_problem(Float64, 2), 2, reference.x)
+        @test r.energy ≈ drift(run.energies) && r.modified ≈ drift(run.modified)
+        @test r.modified < r.energy
+        light = atoms_run(wide_problem(Float64, 2), 2, reference.x; inertia = 0.0)
+        @test quoted_error(light, reference) ≈ 0.1913 atol = 1e-4
+        @test light.energies == light.modified
+        @test_throws r"^the run that the text of the table quotes did not converge$" quoted_error(
+            merge(light, (; converged = false)), reference)
+
+        line = table_line(2, r)
+        @test startswith(line,
+            "| 2 | two moving atoms | 10 | 10 | 0.0000 | 0.1726 | 0.1911 | 1.107 | 1.107 | 0.225 | yes |")
+        @test endswith(line, "| converged |\n")
+        @test count('|', line) == count('|', split(HEADER, '\n')[1])
+        rows = table_rows(2, reference)[2:end]
+        for linear in rows
+            @test count('|', table_line(2, linear)) == count('|', line)
+            @test occursin("| – | converged |", table_line(2, linear))
+            @test linear.errors[1] ≈ linear.bests[1] rtol = 1e-12
+            @test linear.solve == 0
+        end
+        @test [linear.numbers for linear in rows] == [9, 13, 9, 16, 9, 16]
+        @test [linear.bests[end] for linear in rows] ≈
+              [0.5787, 0.5516, 0.5371, 0.5387, 0.4630, 0.5555] atol = 5e-4
+        @test [linear.errors[end] for linear in rows] ≈
+              [0.5787, 0.5516, 0.5373, 0.5387, 0.4638, 0.5556] atol = 5e-4
+
+        high = merge(r, (; factors = [1.0, 3.5, 2.0]))
+        @test occursin("| 2.000 | 3.500 | 0.030 | no |", table_line(2, high))
+        limit = merge(r, (; factors = [3.0, 2.0]))
+        @test occursin("| 2.000 | 3.000 | 0.015 | yes |", table_line(2, limit))
+        failed = merge(r, (; converged = false))
+        @test occursin("| – | – | – | – |", table_line(2, failed))
+        @test endswith(table_line(2, failed), "| not converged |\n")
+        # one of the two runs of a row is enough to mark it
+        good, bad = (merge(run, (; converged)) for converged in (true, false))
+        status(a, b) = row("", 10, 10, r.bests, a, b, reference).converged
+        @test status(good, good) && !status(good, bad) && !status(bad, good)
+    end
+
+    @testset "The two atoms in four dimensions" begin
+        reference = wide_reference(4)
+        @test reference_error(reference, 4) < 1e-6
+        run = atoms_run(wide_problem(Float64, 4), 4, reference.x)
+        @test run.converged
+        @test relative_error(run.fields[end], reference.u[end]) ≈ 0.452 atol = 1e-3
+        best, = best_atoms(reference.u[end], reference.x,
+            [first(wide_start(4)), run.q[:, end]])
+        @test best ≈ 0.3818 atol = 1e-3
+        splines = linear_row("splines", spline_space(Float64, 4, 24, 3), 4, reference)
+        @test splines.bests[end] ≈ 0.7218 atol = 1e-3
+        @test all(0.999 .< splines.factors .< 1.01)
+    end
+
+    @testset "The arguments and the text of the script" begin
+        @test output_directory(["--out", "a"]) == "a"
+        @test endswith(output_directory(String[]), joinpath("docs", "src", "assets"))
+        refusal = r"^ArgumentError: the arguments are nothing or --out <dir>, got "
+        for args in (["--out"], ["a", "b"], ["--out", "a", "b"])
+            @test_throws refusal output_directory(args)
+        end
+        @test_throws refusal main(["--out"])
+        text = conditions(
+            Dict(2 => 1.5e-8, 4 => 2.5e-7), Dict(2 => 0.12, 4 => 0.34), "The stamp.")
+        @test occursin("at most 1.5e-08 (`d = 2`) and 2.5e-07 (`d = 4`)", text)
+        @test occursin("at `T` is 0.1200 (`d = 2`) and 0.3400 (`d = 4`)", text)
+        @test endswith(text, "\nThe stamp.\n")
     end
 end
