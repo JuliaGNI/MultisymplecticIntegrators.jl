@@ -63,7 +63,9 @@ Its block is a [`CouplingData`](@ref) that carries the coupling itself, built by
 [`coupling_data`](@ref), with its type from [`coupling_data_type`](@ref). A coupling that keeps
 nothing gets a [`NoCouplingData`](@ref); [`CoefficientRestriction`](@ref) keeps a
 [`RestrictionData`](@ref), its bottom row and its momentum load; the weak couplings keep a
-[`MultiplierData`](@ref), their multipliers and the tables of their trace basis.
+[`MultiplierData`](@ref), their multipliers and the tables of their trace basis; and
+[`FaceMultipliers`](@ref) keeps a [`FaceMultiplierData`](@ref), the multipliers of the faces of the
+cells and the moments that the next slab starts from.
 
 Before a block exists, the core asks the coupling itself:
 
@@ -82,13 +84,17 @@ Within a step, every function of the coupling dispatches on its block:
   coupling without a term declares its no-op;
 - [`coupling_guess!`](@ref): the guess of the coupling's own unknowns;
 - [`coupling_update!`](@ref): what the coupling reads out of the solved slab and hands on;
+- [`coupling_trace`](@ref): the coupling's entries of the trace of a step, behind `u`, `v` and `w`;
+  the default adds none, and [`FaceMultipliers`](@ref) adds its two arrays of multipliers;
 - [`copy_coupling_data!`](@ref): the datum, from the cache of the problem's element type into the
   cache the solver works in.
 
 ## The guess
 
 The initial guess fills the solver's vector before each solve, through [`initial_guess!`](@ref):
-[`Continuation`](@ref) repeats the previous slab's top row, and [`FitTo`](@ref) evaluates a
+[`Continuation`](@ref) repeats the previous slab's top row for a tensor B-spline ansatz and
+continues the incoming field linearly in time for a [`CellAnsatz`](@ref), and [`FitTo`](@ref)
+evaluates a
 [`SlabTarget`](@ref) on the slab with [`evaluate!`](@ref) and fits the ansatz to it with a
 [`SlabFitMethod`](@ref) through `fit!`, whose contract [`Projection`](@ref) states. The coupling
 then guesses its own unknowns.
