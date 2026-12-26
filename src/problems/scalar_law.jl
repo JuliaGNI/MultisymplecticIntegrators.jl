@@ -35,8 +35,8 @@ taken to be periodic on `xspan`. This is not checked.
 
 `solutions` is `nothing` where the problem has no exact solution, and otherwise a named tuple whose
 entry `u(t, x, params)` returns the exact solution at the time `t` on the vector `x` of grid points,
-for [`solution_error`](@ref). It must not change `x`, which is one vector for all steps. The
-constructor does not call it, and it does not compare it with the initial data.
+for [`solution_error`](@ref). The constructor does not call it, and it does not compare it with the
+initial data.
 
 The element type `T` of the problem is that of `timespan`: `Float32`, `Float64`, `BigFloat` or
 another concrete float type, and not `Float16`. `timespan`, `timestep`, `xspan`, `xstep` and the
@@ -159,6 +159,28 @@ function Base.show(io::IO, problem::ScalarLawProblem{T}) where {T}
     print(io, "xspan = $(problem.xspan), xstep = $(problem.xstep)")
 end
 
+function _scalar_law_step_error(::Type{T}, fn::AbstractString, label::AbstractString,
+        u::Vector{T}, raw) where {T <: AbstractFloat}
+    raw isa AbstractVector || throw(ArgumentError(
+        "$fn: $label must be an AbstractVector, got $(typeof(raw))"))
+    Base.require_one_based_indexing(raw)
+    R = _audit_raw_eltype(fn, raw)
+    length(raw) == length(u) || throw(DimensionMismatch(
+        "$fn: $label has length $(length(raw)), expected $(length(u))"))
+    R <: Dual && throw(ArgumentError("$fn: $label must not contain Dual entries"))
+    D = promote_type(T, float(R))
+    worst = zero(D)
+    for i in eachindex(u)
+        b = raw[i]
+        b isa Dual && throw(ArgumentError("$fn: $label must not contain Dual entries"))
+        isfinite(b) || throw(ArgumentError("$fn: $label contains non-finite values"))
+        worst = max(worst, abs(convert(D, u[i]) - convert(D, b)))
+    end
+    err = convert(T, worst)
+    isfinite(err) || throw(ArgumentError("$fn: error against $label overflows $T"))
+    return err
+end
+
 """
     solution_error(problem::ScalarLawProblem{T}, result) -> Union{Vector{T}, Nothing}
 
@@ -183,9 +205,9 @@ function solution_error(problem::ScalarLawProblem{T}, result) where {T}
         t = _check_ms_diag_time(T, name, result.solution.t[n], n)
         u = _extract_ms_diag_vector(
             T, name, "state at step $n", result.solution.u[n], length(x))
-        exact = _extract_ms_diag_vector(T, name, "exact solution at step $n",
-            problem.solutions.u(t, x, problem.params), length(x))
-        errors[n] = maximum(abs(a - b) for (a, b) in zip(u, exact))
+        errors[n] = _scalar_law_step_error(
+            T, name, "exact solution at step $n", u,
+            problem.solutions.u(t, copy(x), problem.params))
     end
     return errors
 end

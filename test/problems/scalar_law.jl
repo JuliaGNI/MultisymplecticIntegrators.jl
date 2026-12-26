@@ -283,6 +283,9 @@ end
         solution_error(exact((t, x, p) -> (push!(seen, (t, copy(x), p)); u.(t, x))), same)
         @test seen == [(T(n) / 4, collect(xgrid(problem)), (; c = T(1))) for n in 1:4]
         @test all(s -> s[1] isa T && s[2] isa Vector{T}, seen)
+        # mutating the grid argument in one step does not corrupt later steps
+        mutating = exact((t, x, p) -> (x .= u.(t, x)))
+        @test solution_error(mutating, same) == zeros(T, 4)
         for bad in (NaN, Inf, -Inf)
             late = exact((t, x, p) -> t < 0.7 ? u.(t, x) : fill(T(bad), 8))
             @test refuses(() -> solution_error(late, same), ArgumentError,
@@ -306,6 +309,47 @@ end
         fine = (; solution = GeometricSolution(law(nothing; n = 16)), traces = fill((;), 4))
         @test refuses(() -> solution_error(problem, fine), DimensionMismatch,
             r"^solution_error: state at step 1 has length 16, expected 8")
+    end
+
+    @testset "Mixed-precision exact solution" begin
+        make(f) = ScalarLawProblem(
+            wave_density; ics_function = (x, p) -> (; u = fill(16777216.0f0, length(x))),
+            solutions = (; u = f), timespan = (0.0f0, 1.0f0), timestep = 1.0f0,
+            xspan = (0.0f0, 1.0f0), xstep = 0.25f0, params = (; c = 1.0f0))
+        function single_step(problem, val)
+            solution = GeometricSolution(problem)
+            solution.u[1] .= val
+            return (; solution, traces = [(;)])
+        end
+        # Float32(16777217.0) == 16777216f0, so rounding before subtraction would give 0f0
+        p64 = make((t, x, p) -> fill(16777217.0, length(x)))
+        err64 = solution_error(p64, single_step(p64, 16777216.0f0))
+        @test err64 isa Vector{Float32}
+        @test err64 == Float32[1.0f0]
+        pint = make((t, x, p) -> fill(16777217, length(x)))
+        @test solution_error(pint, single_step(pint, 16777216.0f0)) == Float32[1.0f0]
+        psmall = make((t, x, p) -> fill(1.0 + 5e-8, length(x)))
+        @test solution_error(psmall, single_step(psmall, 1.0f0)) == Float32[5.0f-8]
+        # an error that overflows T is refused
+        pover = make((t, x, p) -> fill(1e300, length(x)))
+        @test refuses(() -> solution_error(pover, single_step(pover, 1.0f0)),
+            ArgumentError, r"^solution_error: error against exact solution at step 1 overflows Float32")
+        # Dual, Bool, Complex and offset vectors from solutions.u are refused
+        pdual = make((t, x, p) -> fill(ForwardDiff.Dual(1.0, 1.0), length(x)))
+        @test refuses(() -> solution_error(pdual, single_step(pdual, 1.0f0)),
+            ArgumentError, r"^solution_error: exact solution at step 1 must not contain Dual")
+        panydual = make((t, x, p) -> Any[1.0, ForwardDiff.Dual(1.0, 1.0), 1.0, 1.0])
+        @test refuses(() -> solution_error(panydual, single_step(panydual, 1.0f0)),
+            ArgumentError, r"^solution_error: exact solution at step 1 must not contain Dual")
+        pbool = make((t, x, p) -> fill(true, length(x)))
+        @test refuses(() -> solution_error(pbool, single_step(pbool, 1.0f0)),
+            ArgumentError, r"^solution_error: Bool entries are not supported")
+        pcomplex = make((t, x, p) -> fill(1.0 + 0.0im, length(x)))
+        @test refuses(() -> solution_error(pcomplex, single_step(pcomplex, 1.0f0)),
+            ArgumentError, r"^solution_error: expected real numeric entries")
+        poffset = make((t, x, p) -> ZeroBasedVector(fill(1.0, length(x))))
+        @test refuses(() -> solution_error(poffset, single_step(poffset, 1.0f0)),
+            ArgumentError, r"^offset arrays are not supported")
     end
 
     @testset "The keyword solutions" begin
