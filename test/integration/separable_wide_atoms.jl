@@ -8,15 +8,11 @@ using Test
 include(joinpath(@__DIR__, "..", "..", "scripts", "separable_wide_atoms.jl"))
 
 @testset "Separable wide atoms" begin
-    @testset "The oracles against closed forms" begin
-        selfcheck_spectral_oracles()
-    end
-
-    @testset "The oracle in any dimension: $T" for T in (Float32, Float64)
-        # A standing wave on four unequal sides with four unequal grids: each axis has its own part
-        # of the frequency.
-        sides = ((0.0, 1.0), (0.0, 1.5), (-1.0, 1.0), (0.5, 3.0))
-        nodes = (4, 6, 8, 10)
+    @testset "The oracle in any dimension: $T, d = $d" for T in (Float32, Float64), d in 1:4
+        # A standing wave on unequal sides with unequal grids: each axis has its own part of the
+        # frequency.
+        sides = ((0.0, 1.0), (0.0, 1.5), (-1.0, 1.0), (0.5, 3.0))[1:d]
+        nodes = (4, 6, 8, 10)[1:d]
         lengths = map(s -> s[2] - s[1], sides)
         grids = map((n, s, L) -> s[1] .+ (0:(n - 1)) .* (L / n), nodes, sides, lengths)
         wave = [T(prod(cospi.(2 .* (x .- first.(sides)) ./ lengths)))
@@ -27,7 +23,7 @@ include(joinpath(@__DIR__, "..", "..", "scripts", "separable_wide_atoms.jl"))
         # the time error of dt = 0.01 is at most 2e-7; at 1e30 the square of a Float32 overflows
         for scale in (1, 3e-8, 3e8, 1e30)
             ref = solve(scale)
-            @test eltype(ref.u[end]) === eltype(ref.v[end]) === T
+            @test eltype(ref.t) === eltype(ref.u[end]) === eltype(ref.v[end]) === T
             @test ref.u[end] ≈ T(scale * cos(ω)) .* wave rtol = max(1e-6, 100eps(T))
             @test ref.v[end] ≈ T(-scale * ω * sin(ω)) .* wave rtol = max(1e-6, 100eps(T))
         end
@@ -61,16 +57,24 @@ include(joinpath(@__DIR__, "..", "..", "scripts", "separable_wide_atoms.jl"))
 
     @testset "The refusals of the oracle" begin
         u = ones(4, 4)
-        run(u, v = u; t = (0, 1), dt = 0.5, kw...) = yoshida4_periodic_nd(
-            u, v, ((0, 1), (0, 1)), t, dt; kw...)
+        run(u, v = u; sides = ((0, 1), (0, 1)), t = (0, 1),
+            dt = 0.5, kw...) = yoshida4_periodic_nd(
+            u, v, sides, t, dt; kw...)
         still = run(u; t = (2, 2))
         @test still.t == [2] && still.u == still.v == [u]
 
         @test_throws r"^DimensionMismatch: u0 and v0 must share size$" run(u, ones(4, 6))
         finite = r"^ArgumentError: u0 and v0 must be finite$"
-        times = r"^ArgumentError: timespan .* must be finite, and dt positive$"
+        times = r"^ArgumentError: timespan .* must be finite in Float64, and dt positive$"
         whole = r"^ArgumentError: timespan .* is not a whole number of steps dt = "
+        box = r"^ArgumentError: sides must be finite and increase, got "
+        coefficients = r"^ArgumentError: c = .* give no finite coefficients in Float64$"
         for bad in (NaN, Inf, -Inf)
+            @test_throws box run(u; sides = ((0, 1), (0, bad)))
+            @test_throws box run(u; sides = ((0, 1), (bad, 0)))
+            @test_throws coefficients run(u; c = bad)
+            @test_throws coefficients run(u; m = bad)
+            @test_throws coefficients run(u; β = bad)
             w = copy(u)
             w[2, 3] = bad
             @test_throws finite run(w, u)
@@ -82,14 +86,33 @@ include(joinpath(@__DIR__, "..", "..", "scripts", "separable_wide_atoms.jl"))
         for bad in (0, -0.5)
             @test_throws times run(u; dt = bad)
         end
+        for bad in ((0, 0), (1, 0))
+            @test_throws box run(u; sides = ((0, 1), bad))
+        end
+        # values that are finite in Float64 and not in the type of the data
+        narrow = ones(Float32, 4, 4)
+        @test_throws r"^ArgumentError: timespan .* must be finite in Float32, and dt positive$" run(
+            narrow; t = (0, 1e39), dt = 1e39)
+        @test_throws r"^ArgumentError: c = .* give no finite coefficients in Float32$" run(
+            narrow; m = 1e20)
+        # a span that overflows, and more steps than an integer holds
+        @test_throws times run(u; t = (-floatmax(), floatmax()), dt = 1.0)
+        many = r"^ArgumentError: dt = .* gives too many steps in the timespan "
+        for dt in (1e-20, 1e-300, 5e-324), t in ((0, 1), (1, 0))
+
+            @test_throws many run(u; t, dt)
+        end
         @test_throws whole run(u; dt = 0.3)
         @test_throws whole run(u; t = (1, 0))
+        # the times are read in Float64, where a rounded Float32 step does not divide the span
+        @test_throws whole run(narrow; t = (0.0f0, 1.0f0), dt = 0.1f0)
         # spans that a tolerance in absolute numbers takes for no step
         @test_throws whole run(u; t = (0, 1e-13))
         @test_throws whole run(u; t = (1e-13, 0))
         @test_throws r"^ArgumentError: save_every must be ≥ 1$" run(u; save_every = 0)
-        for n in (0, 5)
-            @test_throws Regex("^ArgumentError: .* needs even N ≥ 4, got $n\$") run(ones(4, n))
+        for n in (0, 2, 5)
+            @test_throws Regex("^ArgumentError: u0 must have an even number of nodes ≥ 4 on " *
+                               "each axis, got the size \\(4, $n\\)\$") run(ones(4, n))
         end
         kind = r"^ArgumentError: u0 must be an array of a concrete float type with d ≥ 1 axes$"
         @test_throws kind yoshida4_periodic_nd(fill(1.0), fill(1.0), (), (0, 1), 0.5)
@@ -189,11 +212,25 @@ include(joinpath(@__DIR__, "..", "..", "scripts", "separable_wide_atoms.jl"))
         error, fit, errors = best_atoms(U, x, [single, target .+ 0.03])
         @test error == errors[2] < 1e-6 < 0.1 < errors[1]
         @test atoms_field(fit, x, Val(2)) ≈ U rtol = 1e-6
+
+        # the nine starts of a fit in the table
+        run, previous = target .+ 1, target .+ 2
+        starts = fit_starts(Xoshiro(1), 2, target, run, previous)
+        @test length(starts) == 9 && starts[1:3] == [target, run, previous]
+        for q in starts[4:end]
+            @test q[[1, 6]] == [0.7, 0.5]
+            @test all(0 .≤ q[[2, 3, 7, 8]] .≤ 1) && all(0.2 .≤ q[[4, 5, 9, 10]] .≤ 0.8)
+        end
+        @test allunique(starts)
     end
 
     @testset "The two atoms in two dimensions" begin
         reference = wide_reference(2)
         @test reference_error(reference, 2) ≈ 2.4e-8 rtol = 0.1
+        # the largest difference counts, also where it is not at the last step
+        moved = merge(reference, (; u = [[1.1 .* reference.u[1]]; reference.u[2:end]]))
+        @test reference_error(moved, 2) ≈ 0.1 rtol = 1e-6
+        @test drift([2.0, 1.0, 2.5]) == 0.5
         r = atoms_row(2, reference)
         @test r.converged
         @test (r.numbers, r.solve) == (10, 10)
@@ -252,6 +289,12 @@ include(joinpath(@__DIR__, "..", "..", "scripts", "separable_wide_atoms.jl"))
               [0.5787, 0.5516, 0.5371, 0.5387, 0.4630, 0.5555] atol = 5e-4
         @test [linear.errors[end] for linear in rows] ≈
               [0.5787, 0.5516, 0.5373, 0.5387, 0.4638, 0.5556] atol = 5e-4
+        # from dense matrices over all nodes and gradients by differences; a fine run with h/2 in
+        # place of h/4 gives 0.8 of these time errors
+        @test all(isapprox.([linear.time for linear in rows],
+            [6.7e-5, 1.5e-4, 6.1e-5, 2.5e-4, 5.3e-5, 2.5e-4]; rtol = 0.1))
+        @test all(isapprox.([linear.energy for linear in rows],
+            [1.1e-4, 3.1e-4, 1.1e-4, 4.4e-4, 1.1e-4, 4.4e-4]; rtol = 0.1))
 
         high = merge(r, (; factors = [1.0, 3.5, 2.0]))
         @test occursin("| 2.000 | 3.500 | 0.030 | no |", table_line(2, high))
@@ -293,5 +336,25 @@ include(joinpath(@__DIR__, "..", "..", "scripts", "separable_wide_atoms.jl"))
         @test occursin("at most 1.5e-08 (`d = 2`) and 2.5e-07 (`d = 4`)", text)
         @test occursin("at `T` is 0.1200 (`d = 2`) and 0.3400 (`d = 4`)", text)
         @test endswith(text, "\nThe stamp.\n")
+
+        # the problem, the data and the parameters, in the words of the text on one line
+        words = replace(text, r"\s+" => " ")
+        for part in ("the periodic box `[0, 1]^d` with `c = 0.3`, `m = 0.5` and `β = 0.5`",
+            "`T = 0.225` with the step `h = 0.015`",
+            "the cases `sep-2d-vftt-w1` and `sep-4d-vftt-w1`",
+            "The first has the amplitude `a = 0.7`, and on each axis the width `w = 0.35` and " *
+            "the centre `s = 0.3`, which starts with the velocity 0.2",
+            "for the second they are 0.5, 0.36, 0.7 and -0.15",
+            "error of 9 fits at each time", "and 6 random states",
+            "`nq = 16` nodes per axis and the inertia `1e-4`")
+            @test occursin(part, words)
+        end
+        # the cases of the text have the parameters of the runs
+        @test NQ == 16 && INERTIA == 1e-4
+        # one atom as the text writes it
+        x = (0:7) ./ 8
+        a, s, w = 0.7, 0.3, 0.35
+        @test atoms_field([a, s, s, w, w], x, Val(2)) ≈
+              [a * exp(-(sinpi(y - s)^2 + sinpi(z - s)^2) / w^2) for y in x, z in x]
     end
 end

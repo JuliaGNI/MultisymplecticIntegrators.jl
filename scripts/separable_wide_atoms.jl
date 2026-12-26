@@ -33,6 +33,9 @@ const TIMESTEP = 0.015
 const T_END = 0.225
 const NODES = Dict(2 => 48, 4 => 24)            # the nodes per axis of the reference
 const SUBSTEPS = 4                              # the steps of the reference in one TIMESTEP
+const NQ = 16                                   # the nodes per axis of the ansatz's integrals
+const INERTIA = 1e-4                            # the inertia of the centres and the widths
+const TRIALS = 6                                # the random starts of a fit
 
 function wide_problem(::Type{T}, d; timestep = TIMESTEP, β = 0.5) where {T}
     return SeparableLagrangianPDEProblem(; xspan = ntuple(_ -> (0, 1), d),
@@ -175,7 +178,8 @@ end
 # ---- the atoms ---------------------------------------------------------------
 
 # The smallest relative error against `U` that the fits from `starts` find, on all nodes of `x`, its
-# state, and the errors of all fits. A fit reads every second node of each axis.
+# state, and the errors of all fits. A fit reads every second node of each axis. The error of a fit
+# that is not finite is NaN, and it is then the result, so the table shows it.
 function best_atoms(U::Array{Float64, d}, x, starts) where {d}
     coarse = x[1:2:end]
     target = U[ntuple(_ -> 1:2:length(x), d)...]
@@ -206,7 +210,13 @@ function random_start(rng, d)
     return q
 end
 
-function atoms_run(problem, d, x; nq = 16, inertia = 1e-4)
+# The starts of the fits at one step: the data `q₀`, the state `q` of the run, the best fit of the
+# step before, and random states.
+function fit_starts(rng, d, q₀, q, previous)
+    return [[q₀, q, previous]; [random_start(rng, d) for _ in 1:TRIALS]]
+end
+
+function atoms_run(problem, d, x; nq = NQ, inertia = INERTIA)
     q, q̇ = wide_start(d)
     run = integrate(problem, VariationalFTTAnsatz(q, q̇; nq, inertia))
     # the physical energy: without the share of the inertia at the start and at each midpoint
@@ -262,7 +272,7 @@ function linear_row(name, space, d, reference)
     return row(name, unknowns(space), 0, bests, run, fine, reference)
 end
 
-function atoms_row(d, reference; trials = 6)
+function atoms_row(d, reference)
     run, fine = map((1, 4)) do s
         atoms_run(wide_problem(Float64, d; timestep = TIMESTEP / s), d, reference.x)
     end
@@ -271,7 +281,7 @@ function atoms_row(d, reference; trials = 6)
     # the start is in the ansatz, so its best error is zero
     bests, previous = zeros(length(reference.u)), q₀
     for k in 2:length(bests)
-        starts = [[q₀, run.q[:, k], previous]; [random_start(rng, d) for _ in 1:trials]]
+        starts = fit_starts(rng, d, q₀, run.q[:, k], previous)
         bests[k], previous, _ = best_atoms(reference.u[k], reference.x, starts)
     end
     return row("two moving atoms", length(q₀), length(q₀), bests, run, fine, reference;
@@ -298,7 +308,7 @@ const HEADER = """
 |--:|:--|--:|--:|--:|--:|--:|--:|--:|--:|:--|--:|--:|--:|:--|
 """
 
-# The factor of a run that is not finite or not converged is not printed.
+# The factor of a run that did not converge is not printed.
 function table_line(d, r)
     largest, k = findmax(r.factors)
     factors = r.converged ?
@@ -323,29 +333,37 @@ end
 function conditions(reference_errors, without_inertia, stamp)
     e2, e4 = (@sprintf("%.1e", reference_errors[d]) for d in (2, 4))
     i2, i4 = (@sprintf("%.4f", without_inertia[d]) for d in (2, 4))
+    p = wide_problem(Float64, 1)
+    # one axis stands for each: the atoms have the same centre, width and velocity on every axis
+    (a₁, s₁, w₁, a₂, s₂, w₂), (_, v₁, _, _, v₂, _) = wide_start(1)
     return """
-    The equation is `u_tt = c² Δu − m² u − β u³` on `[0, 1]^d` with `c = 0.3`, `m = 0.5` and `β = 0.5`, to
-    `T = $T_END` with the step `h = $TIMESTEP`. The data are two atoms of the ansatz with the widths 0.35 and
-    0.36, so the moving atoms start without an error, and the linear methods start from projections. An
-    error is the relative `L²` error of `u` at one time against the reference, on its nodes. The
-    reference has $(NODES[2])² and $(NODES[4])⁴ nodes and the step `h/$SUBSTEPS`; it differs from one with 4/3 of the nodes
-    per axis and half of the step by at most $e2 (`d = 2`) and $e4 (`d = 4`).
+    The equation is `u_tt = c² Δu − m² u − β u³` on the periodic box `[0, 1]^d` with `c = $(p.c)`,
+    `m = $(p.m)` and `β = $(p.β)`, to `T = $T_END` with the step `h = $TIMESTEP`. The data are those of the cases
+    `sep-2d-vftt-w1` and `sep-4d-vftt-w1` of `scripts/nonvlasov_benchmark.jl`: two atoms
+    `a exp(−Σ_μ sin²(π (x_μ − s)) / w²)` of the ansatz. The first has the amplitude `a = $a₁`, and on each
+    axis the width `w = $w₁` and the centre `s = $s₁`, which starts with the velocity $v₁; for the
+    second they are $a₂, $w₂, $s₂ and $v₂. The amplitudes and the widths start at rest.
+
+    The moving atoms start without an error, and the linear methods start from projections. An error
+    is the relative `L²` error of `u` at one time against the reference, on its nodes. The reference has
+    $(NODES[2])² and $(NODES[4])⁴ nodes and the step `h/$SUBSTEPS`; it differs from one with 4/3 of the nodes per axis
+    and half of the step by at most $e2 (`d = 2`) and $e4 (`d = 4`).
 
     - **numbers for u**: the stored numbers of the field. Each method stores as many again for the
       velocity or the momentum. The sizes of the linear methods are the two next to the number of the
       atoms, and in no case equal to it.
     - **best**: for a linear method the `L²` projection of the reference. For the atoms the smallest
-      error of nine fits at each time: from the start, the run, the best fit of the step before, and
-      six random states. It is an upper bound of the best error, so the factor is a lower bound.
+      error of $(3 + TRIALS) fits at each time: from the start, the run, the best fit of the step before, and
+      $TRIALS random states. It is an upper bound of the best error, so the factor is a lower bound.
     - **factor**: the error of the run over the best error at the same time; the largest is over all
       steps after the start.
     - **time error**: the relative difference at `T` from the run with `h/4`.
     - **energy**: the largest relative change of the physical energy, and of the energy with the
       inertia for the atoms. The atoms have it at the midpoints of the steps.
-    - The atoms use the implicit midpoint rule with `nq = 16` nodes per axis and the inertia `1e-4`;
+    - The atoms use the implicit midpoint rule with `nq = $NQ` nodes per axis and the inertia `1e-4`;
       the linear methods use the Störmer–Verlet rule. Both have order 2. Without the inertia the
       error of the run of the atoms at `T` is $i2 (`d = 2`) and $i4 (`d = 4`).
-    - The fixed atoms have their centres at multiples of `1/n`, close to the centres 0.3 and 0.7 of
+    - The fixed atoms have their centres at multiples of `1/n`, close to the centres $s₁ and $s₂ of
       the data for `n = 3`, and the width `π √(2/3) / n`, which was not tuned.
 
     $stamp

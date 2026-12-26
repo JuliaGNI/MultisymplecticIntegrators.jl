@@ -294,9 +294,13 @@ Fourth-order symmetric symplectic Yoshida-4 Fourier-spectral reference integrato
 dimension `d ≥ 1`. The arrays `u0` and `v0` hold the values on the grids
 `periodic_fourier_grid(size(u0, μ), sides[μ])`. One force costs `O(Π_μ N_μ · Σ_μ N_μ)`.
 
-Returns `(; t, x, u, v)`: `x` is the tuple of the `d` grids, and `u` and `v` hold one array per
-saved step, in the element type `T` of the data. The matrices and the weights are computed in
-`Float64`, so a `T` wider than `Float64` gives no smaller error.
+Returns `(; t, x, u, v)`: `t` holds the saved times, `x` is the tuple of the `d` grids, and `u` and
+`v` hold one array per saved step, all in the element type `T` of the data. The matrices and the
+weights are computed in `Float64`, so a `T` wider than `Float64` gives no smaller error.
+
+`timespan` and `dt` are read in `Float64`, and the span must be a whole number of steps to a
+relative `1e-10`. A `Float32` step such as `0.1f0` misses that bound, so give both in `Float64`, also
+for `Float32` data.
 """
 function yoshida4_periodic_nd(u0::Array{T, d}, v0::Array{T, d},
         sides::NTuple{d, Tuple{Real, Real}}, timespan::Tuple{Real, Real}, dt::Real;
@@ -305,14 +309,22 @@ function yoshida4_periodic_nd(u0::Array{T, d}, v0::Array{T, d},
     (isconcretetype(T) && d ≥ 1) ||
         throw(ArgumentError("u0 must be an array of a concrete float type with d ≥ 1 axes"))
     size(v0) == size(u0) || throw(DimensionMismatch("u0 and v0 must share size"))
+    all(N -> N ≥ 4 && iseven(N), size(u0)) ||
+        throw(ArgumentError("u0 must have an even number of nodes ≥ 4 on each axis, " *
+                            "got the size $(size(u0))"))
     all(isfinite, u0) && all(isfinite, v0) ||
         throw(ArgumentError("u0 and v0 must be finite"))
+    all(((a, b),) -> 0 < Float64(b) - Float64(a) < Inf, sides) ||
+        throw(ArgumentError("sides must be finite and increase, got $sides"))
     save_every ≥ 1 || throw(ArgumentError("save_every must be ≥ 1"))
     t0, t1 = Float64(timespan[1]), Float64(timespan[2])
     h = Float64(dt)
-    (isfinite(t1 - t0) && isfinite(h) && h > 0) ||
-        throw(ArgumentError("timespan $timespan and dt = $dt must be finite, and dt positive"))
+    # `T` holds the saved times too
+    (all(isfinite ∘ T, (t0, t1, t1 - t0, h)) && h > 0) ||
+        throw(ArgumentError("timespan $timespan and dt = $dt must be finite in $T, and dt positive"))
     steps = (t1 - t0) / h
+    abs(steps) < typemax(Int) ||
+        throw(ArgumentError("dt = $dt gives too many steps in the timespan $timespan"))
     nsteps = round(Int, steps)
     # relative to `steps`, so a reversed span and a span far shorter than `dt` fail too
     abs(steps - nsteps) ≤ 1e-10 * steps ||
@@ -324,6 +336,9 @@ function yoshida4_periodic_nd(u0::Array{T, d}, v0::Array{T, d},
     end
     m2 = T(m)^2
     βT = T(β)
+    (isfinite(m2) && isfinite(βT) && all(D2 -> all(isfinite, D2), c2D2)) ||
+        throw(ArgumentError("c = $c, m = $m and β = $β on the sides $sides give no finite " *
+                            "coefficients in $T"))
 
     # Each pass applies the matrix of one axis along the first axis and moves that axis to the
     # end, so `d` passes return to the original order.
@@ -339,7 +354,7 @@ function yoshida4_periodic_nd(u0::Array{T, d}, v0::Array{T, d},
     end
 
     u, v, a = copy(u0), copy(v0), force(u0)
-    ts, us, vs = [t0], [copy(u)], [copy(v)]
+    ts, us, vs = T[t0], [copy(u)], [copy(v)]
     for step in 1:nsteps
         for wj in _YOSHIDA4_WEIGHTS
             τ = T(wj * h)
