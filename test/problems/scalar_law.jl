@@ -1,5 +1,6 @@
 # The problem of a scalar Hamiltonian conservation law: its data and grid in three precisions, its
-# accessors, a solution made from it, and the refusals of its geometry, its data and its density.
+# accessors, a solution made from it, the error of a run against its exact solution, and the refusals
+# of its geometry, its data, its density and its exact solution.
 
 using ForwardDiff
 using GeometricBase
@@ -238,6 +239,90 @@ end
         @test ForwardDiff.derivative(x -> h(0.7, 0.2, x, (;)), 0.3) == 0
         h = hamiltonian(scalar_law(constant))
         @test ForwardDiff.derivative(u -> h(u, 0.2, 0.3, (;)), 0.7) == 0
+    end
+
+    @testset "The error against the exact solution, $T" for T in (Float32, Float64)
+        u(t, x) = 2 + sinpi(2(x - t))
+        function law(solutions; n = 8)
+            return ScalarLawProblem(
+                wave_density; ics_function = (x, p) -> (; u = u.(T(0), x)),
+                solutions, timespan = (T(0), T(1)), timestep = T(1) / 4, xspan = (
+                    T(0), T(1)),
+                xstep = T(1) / n, params = (; c = T(1)))
+        end
+        exact(f) = law((; u = f))
+        problem = exact((t, x, p) -> u.(t, x))
+        # a record of `steps` traces whose state at the time t is f(t, x)
+        function record(f; steps = 4)
+            solution = GeometricSolution(problem)
+            x = collect(xgrid(problem))
+            for n in 1:4
+                solution.u[n] .= f(solution.t[n], x)
+            end
+            return (; solution, traces = fill((;), steps))
+        end
+        same = record((t, x) -> u.(t, x))
+        # off by t/2 at the third point, above the solution and below it in turn
+        off(t, x) = u.(t, x) .+ (-1)^round(Int, 4t) .* (eachindex(x) .== 3) .* t ./ 2
+        @test solution_error(problem, record(off))≈T[1, 2, 3, 4] ./ 8 rtol=16eps(T)
+        @test length(solution_error(problem, record(off; steps = 2))) == 2
+        @test solution_error(problem, record(off; steps = 0)) == T[]
+        for steps in (0, 4)
+            @test solution_error(problem, record(off; steps)) isa Vector{T}
+        end
+        # a step without a trace is not read
+        broken = record((t, x) -> t < 0.6 ? off(t, x) : fill(T(NaN), 8); steps = 2)
+        @test solution_error(problem, broken)≈T[1, 2] ./ 8 rtol=16eps(T)
+        @test solution_error(law(nothing), same) === nothing
+        # a zero solution: the error is absolute
+        flat = exact((t, x, p) -> zero(x))
+        @test solution_error(flat, record((t, x) -> zero(x))) == zeros(T, 4)
+        @test solution_error(flat, record((t, x) -> fill(-t, 8))) == T[1, 2, 3, 4] ./ 4
+        # the exact solution gets the time, the points and the parameters of the problem
+        seen = []
+        solution_error(exact((t, x, p) -> (push!(seen, (t, copy(x), p)); u.(t, x))), same)
+        @test seen == [(T(n) / 4, collect(xgrid(problem)), (; c = T(1))) for n in 1:4]
+        @test all(s -> s[1] isa T && s[2] isa Vector{T}, seen)
+        for bad in (NaN, Inf, -Inf)
+            late = exact((t, x, p) -> t < 0.7 ? u.(t, x) : fill(T(bad), 8))
+            @test refuses(() -> solution_error(late, same), ArgumentError,
+                r"^solution_error: exact solution at step 3 contains non-finite")
+            @test refuses(() -> solution_error(problem, record((t, x) -> fill(T(bad), 8))),
+                ArgumentError, r"^solution_error: state at step 1 contains non-finite")
+        end
+        @test refuses(() -> solution_error(exact((t, x, p) -> ones(T, 9)), same),
+            DimensionMismatch, r"^solution_error: exact solution at step 1 has length 9, expected 8")
+        @test refuses(
+            () -> solution_error(exact((t, x, p) -> one(T)), same), ArgumentError,
+            r"^solution_error: exact solution at step 1 must be an AbstractVector")
+        # the time is finite, and the first trace has the index 1
+        lost = (; solution = (; t = fill(T(NaN), 4), same.solution.u), same.traces)
+        @test refuses(() -> solution_error(problem, lost), ArgumentError,
+            r"^solution_error: time at step 1 must be finite")
+        shifted = (; same.solution, traces = ZeroBasedVector(same.traces))
+        @test refuses(() -> solution_error(problem, shifted), ArgumentError,
+            r"^offset arrays are not supported")
+        # a run on another grid
+        fine = (; solution = GeometricSolution(law(nothing; n = 16)), traces = fill((;), 4))
+        @test refuses(() -> solution_error(problem, fine), DimensionMismatch,
+            r"^solution_error: state at step 1 has length 16, expected 8")
+    end
+
+    @testset "The keyword solutions" begin
+        with(solutions) = ScalarLawProblem(
+            wave_density; ics_function = wave_data, solutions,
+            timespan = (0.0, 1.0), timestep = 0.1, xspan = (0, 1), xstep = 0.1, params = (;
+                c = 2))
+        @test scalar_law().solutions === nothing
+        # the constructor keeps the value and does not call it
+        kept = (; u = (t, x, p) -> error("the constructor calls u"))
+        @test with(kept).solutions === kept
+        @test isconcretetype(fieldtype(typeof(with(kept)), :solutions))
+        # the last two have the entry u, which does not take (t, x, params)
+        for bad in (sin, (; v = sin), (sin,), 1, (; u = 1), (; u = sin))
+            @test refuses(() -> with(bad), ArgumentError,
+                r"^ScalarLawProblem: solutions must be nothing or a named tuple with the entry u")
+        end
     end
 
     @testset "The names" begin
