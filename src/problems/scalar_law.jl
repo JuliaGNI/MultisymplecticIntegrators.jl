@@ -159,25 +159,36 @@ function Base.show(io::IO, problem::ScalarLawProblem{T}) where {T}
     print(io, "xspan = $(problem.xspan), xstep = $(problem.xstep)")
 end
 
-function _scalar_law_step_error(::Type{T}, fn::AbstractString, label::AbstractString,
-        u::Vector{T}, raw) where {T <: AbstractFloat}
+function _validate_scalar_law_vector(
+        fn::AbstractString, kind::AbstractString, step::Int, raw, n::Int)
     raw isa AbstractVector || throw(ArgumentError(
-        "$fn: $label must be an AbstractVector, got $(typeof(raw))"))
+        "$fn: $kind at step $step must be an AbstractVector, got $(typeof(raw))"))
     Base.require_one_based_indexing(raw)
     R = _audit_raw_eltype(fn, raw)
-    length(raw) == length(u) || throw(DimensionMismatch(
-        "$fn: $label has length $(length(raw)), expected $(length(u))"))
-    R <: Dual && throw(ArgumentError("$fn: $label must not contain Dual entries"))
-    D = promote_type(T, float(R))
+    length(raw) == n || throw(DimensionMismatch(
+        "$fn: $kind at step $step has length $(length(raw)), expected $n"))
+    R <: Dual &&
+        throw(ArgumentError("$fn: $kind at step $step must not contain Dual entries"))
+    for i in 1:n
+        v = raw[i]
+        v isa Dual &&
+            throw(ArgumentError("$fn: $kind at step $step must not contain Dual entries"))
+        isfinite(v) ||
+            throw(ArgumentError("$fn: $kind at step $step contains non-finite values"))
+    end
+    return R
+end
+
+function _scalar_law_step_error(::Type{T}, ::Type{D}, fn::AbstractString,
+        step::Int, u::AbstractVector,
+        exact::AbstractVector) where {T <: AbstractFloat, D <: AbstractFloat}
     worst = zero(D)
-    for i in eachindex(u)
-        b = raw[i]
-        b isa Dual && throw(ArgumentError("$fn: $label must not contain Dual entries"))
-        isfinite(b) || throw(ArgumentError("$fn: $label contains non-finite values"))
-        worst = max(worst, abs(convert(D, u[i]) - convert(D, b)))
+    for i in eachindex(u, exact)
+        worst = max(worst, abs(convert(D, u[i]) - convert(D, exact[i])))
     end
     err = convert(T, worst)
-    isfinite(err) || throw(ArgumentError("$fn: error against $label overflows $T"))
+    isfinite(err) || throw(ArgumentError(
+        "$fn: error against exact solution at step $step overflows $T"))
     return err
 end
 
@@ -199,15 +210,17 @@ function solution_error(problem::ScalarLawProblem{T}, result) where {T}
     problem.solutions === nothing && return nothing
     name = "solution_error"
     x = collect(xgrid(problem))
+    npts = length(x)
     Base.require_one_based_indexing(result.traces)
     errors = Vector{T}(undef, length(result.traces))
     for n in eachindex(errors)
         t = _check_ms_diag_time(T, name, result.solution.t[n], n)
-        u = _extract_ms_diag_vector(
-            T, name, "state at step $n", result.solution.u[n], length(x))
-        errors[n] = _scalar_law_step_error(
-            T, name, "exact solution at step $n", u,
-            problem.solutions.u(t, copy(x), problem.params))
+        raw_u = result.solution.u[n]
+        Ru = _validate_scalar_law_vector(name, "state", n, raw_u, npts)
+        raw_exact = problem.solutions.u(t, copy(x), problem.params)
+        Re = _validate_scalar_law_vector(name, "exact solution", n, raw_exact, npts)
+        D = promote_type(T, float(Ru), float(Re))
+        errors[n] = _scalar_law_step_error(T, D, name, n, raw_u, raw_exact)
     end
     return errors
 end

@@ -311,7 +311,7 @@ end
             r"^solution_error: state at step 1 has length 16, expected 8")
     end
 
-    @testset "Mixed-precision exact solution" begin
+    @testset "Mixed-precision states and exact solutions" begin
         make(f) = ScalarLawProblem(
             wave_density; ics_function = (x, p) -> (; u = fill(16777216.0f0, length(x))),
             solutions = (; u = f), timespan = (0.0f0, 1.0f0), timestep = 1.0f0,
@@ -321,19 +321,40 @@ end
             solution.u[1] .= val
             return (; solution, traces = [(;)])
         end
+        custom_step(u) = (; solution = (; t = [1.0f0], u = [u]), traces = [(;)])
         # Float32(16777217.0) == 16777216f0, so rounding before subtraction would give 0f0
         p64 = make((t, x, p) -> fill(16777217.0, length(x)))
-        err64 = solution_error(p64, single_step(p64, 16777216.0f0))
+        err64 = @inferred solution_error(p64, single_step(p64, 16777216.0f0))
         @test err64 isa Vector{Float32}
         @test err64 == Float32[1.0f0]
         pint = make((t, x, p) -> fill(16777217, length(x)))
         @test solution_error(pint, single_step(pint, 16777216.0f0)) == Float32[1.0f0]
         psmall = make((t, x, p) -> fill(1.0 + 5e-8, length(x)))
         @test solution_error(psmall, single_step(psmall, 1.0f0)) == Float32[5.0f-8]
-        # an error that overflows T is refused
+        # higher-precision value on either side preserves sub-Float32-ULP differences near 1
+        δ = 2.0^-30
+        pexact64 = make((t, x, p) -> fill(1.0 + δ, length(x)))
+        pexact32 = make((t, x, p) -> fill(1.0f0, length(x)))
+        pexact64_one = make((t, x, p) -> fill(1.0, length(x)))
+        err_exact_hi = @inferred solution_error(pexact64, custom_step(fill(1.0f0, 4)))
+        err_state_hi32 = @inferred solution_error(pexact32, custom_step(fill(1.0 + δ, 4)))
+        err_state_hi64 = @inferred solution_error(
+            pexact64_one, custom_step(fill(1.0 + δ, 4)))
+        @test err_exact_hi == Float32[Float32(δ)]
+        @test err_state_hi32 == Float32[Float32(δ)]
+        @test err_state_hi64 == Float32[Float32(δ)]
+        p16m32 = make((t, x, p) -> fill(16777216.0f0, length(x)))
+        @test solution_error(p16m32, custom_step(fill(16777217.0, 4))) == Float32[1.0f0]
+        @test solution_error(p16m32, custom_step(fill(16777217, 4))) == Float32[1.0f0]
+        # an error that overflows T is refused, regardless of which side is large
         pover = make((t, x, p) -> fill(1e300, length(x)))
         @test refuses(() -> solution_error(pover, single_step(pover, 1.0f0)),
-            ArgumentError, r"^solution_error: error against exact solution at step 1 overflows Float32")
+            ArgumentError,
+            r"^solution_error: error against exact solution at step 1 overflows Float32")
+        @test refuses(() -> solution_error(pexact32, custom_step(fill(1e300, 4))),
+            ArgumentError,
+            r"^solution_error: error against exact solution at step 1 overflows Float32")
+        @test solution_error(pover, custom_step(fill(1e300, 4))) == Float32[0.0f0]
         # Dual, Bool, Complex and offset vectors from solutions.u are refused
         pdual = make((t, x, p) -> fill(ForwardDiff.Dual(1.0, 1.0), length(x)))
         @test refuses(() -> solution_error(pdual, single_step(pdual, 1.0f0)),
@@ -349,6 +370,23 @@ end
             ArgumentError, r"^solution_error: expected real numeric entries")
         poffset = make((t, x, p) -> ZeroBasedVector(fill(1.0, length(x))))
         @test refuses(() -> solution_error(poffset, single_step(poffset, 1.0f0)),
+            ArgumentError, r"^offset arrays are not supported")
+        # non-vector, Dual, Bool, Complex and offset custom state vectors are refused
+        @test refuses(() -> solution_error(pexact32, custom_step(1.0)),
+            ArgumentError, r"^solution_error: state at step 1 must be an AbstractVector")
+        @test refuses(
+            () -> solution_error(pexact32, custom_step(fill(ForwardDiff.Dual(1.0, 1.0), 4))),
+            ArgumentError, r"^solution_error: state at step 1 must not contain Dual")
+        @test refuses(
+            () -> solution_error(
+                pexact32, custom_step(Any[1.0, ForwardDiff.Dual(1.0, 1.0), 1.0, 1.0])),
+            ArgumentError, r"^solution_error: state at step 1 must not contain Dual")
+        @test refuses(() -> solution_error(pexact32, custom_step(fill(true, 4))),
+            ArgumentError, r"^solution_error: Bool entries are not supported")
+        @test refuses(() -> solution_error(pexact32, custom_step(fill(1.0 + 0.0im, 4))),
+            ArgumentError, r"^solution_error: expected real numeric entries")
+        @test refuses(
+            () -> solution_error(pexact32, custom_step(ZeroBasedVector(fill(1.0, 4)))),
             ArgumentError, r"^offset arrays are not supported")
     end
 
