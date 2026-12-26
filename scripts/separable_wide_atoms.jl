@@ -1,6 +1,6 @@
 # The errors in time of `VariationalFTTAnsatz` for the wide atoms in two and four dimensions, beside
-# the best approximation with the same number of atoms and beside three linear methods with about
-# the same number of stored numbers:
+# the best approximation with the same number of atoms and beside three linear methods, each at its
+# two sizes just below and just above the number of stored numbers of the atoms:
 #
 #   julia --startup-file=no --project=. scripts/separable_wide_atoms.jl [--out <dir>]
 #

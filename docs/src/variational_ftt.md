@@ -19,9 +19,9 @@ not the coefficients of a space-time slab.
 An error of a run has two parts: the distance of the solution from the fields that the ansatz can
 hold, and the distance that the evolution adds. The table gives the *best* error at the final time,
 which is the first part, and the error of the *run*, for two wide atoms in two and in four
-dimensions. Their ratio is the *factor*. Beside the ansatz are three methods with fixed functions
-and about the same number of stored numbers. `scripts/separable_wide_atoms.jl` writes the table and
-the conditions below it.
+dimensions. Their ratio is the *factor*. Beside the ansatz are three methods with fixed functions,
+each at its two sizes just below and just above the number of stored numbers of the ansatz.
+`scripts/separable_wide_atoms.jl` writes the table and the conditions below it.
 
 The table holds for these data, this short time and these sizes. The start lies in the ansatz of
 the moving atoms and in no space of the other methods. The table does not cover narrow atoms, data

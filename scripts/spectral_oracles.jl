@@ -10,9 +10,10 @@
 #
 # A reference has two error sources: the spatial truncation of its `N` modes and the
 # fourth-order time-step error of its Yoshida-4 step. The self-checks below measure both on
-# closed-form solutions. The benchmark driver measures the accuracy of each reference it
-# builds against a second reference with twice the modes and half the time step, and archives
-# that difference as `oracle_refinement_diff`.
+# closed-form solutions, except for `yoshida4_periodic_nd`, whose checks are in
+# `test/integration/separable_wide_atoms.jl`. The benchmark driver measures the accuracy of
+# each reference it builds against a second reference with twice the modes and half the time
+# step, and archives that difference as `oracle_refinement_diff`.
 
 using LinearAlgebra
 using Test
@@ -291,7 +292,7 @@ end
 Fourth-order symmetric symplectic Yoshida-4 Fourier-spectral reference integrator for
 `u_tt = c² Δu - m² u - β u³` on the periodic box `sides = ((a₁, b₁), …, (a_d, b_d))` of any
 dimension `d ≥ 1`. The arrays `u0` and `v0` hold the values on the grids
-`periodic_fourier_grid(size(u0, μ), sides[μ])`. One force costs `O(N^d Σ_μ N_μ)`.
+`periodic_fourier_grid(size(u0, μ), sides[μ])`. One force costs `O(Π_μ N_μ · Σ_μ N_μ)`.
 
 Returns `(; t, x, u, v)`: `x` is the tuple of the `d` grids, and `u` and `v` hold one array per
 saved step, in the element type `T` of the data. The matrices and the weights are computed in
