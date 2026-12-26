@@ -92,7 +92,7 @@ function CellAnsatz(; degree, ncells, xspan, x_boundary = Periodic(), features =
 end
 
 # The integer argument `name`, or an `ArgumentError` where it is no integer of at least `least`. The
-# upper limit keeps the sums and products of the counts inside `Int`.
+# upper limit keeps the sums of the counts inside `Int`.
 function _cell_count(value, least, name)
     (value isa Integer && !(value isa Bool) && least ≤ value ≤ typemax(Int32)) ||
         throw(ArgumentError("$name must be an integer of at least $least and at most " *
