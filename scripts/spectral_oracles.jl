@@ -329,8 +329,13 @@ function yoshida4_periodic_nd(u0::Array{T, d}, v0::Array{T, d},
     # relative to `steps`, so a reversed span and a span far shorter than `dt` fail too
     abs(steps - nsteps) ≤ 1e-10 * steps ||
         throw(ArgumentError("timespan $timespan is not a whole number of steps dt = $dt"))
+    substeps = map(wj -> T(wj * h), _YOSHIDA4_WEIGHTS)
+    (nsteps == 0 || all(τ -> isfinite(τ) && !iszero(τ / 2), substeps)) ||
+        throw(ArgumentError("dt = $dt gives unrepresentable Yoshida-4 substeps in $T"))
 
     x = ntuple(μ -> T.(first(periodic_fourier_grid(size(u0, μ), sides[μ]))), d)
+    all(g -> all(isfinite, g) && all(i -> g[i] < g[i + 1], 1:(length(g) - 1)), x) ||
+        throw(ArgumentError("sides $sides do not give finite, distinct grid nodes in $T"))
     c2D2 = ntuple(d) do μ
         T.(Float64(c)^2 .* last(periodic_fourier_diff_matrices(size(u0, μ), sides[μ])))
     end
@@ -348,7 +353,7 @@ function yoshida4_periodic_nd(u0::Array{T, d}, v0::Array{T, d},
         for μ in 1:d
             U1, A1 = reshape(U, size(u0, μ), :), reshape(A, size(u0, μ), :)
             A = permutedims(mul!(A1, c2D2[μ], U1, true, true))
-            U = permutedims(U1)
+            μ < d && (U = permutedims(U1))
         end
         return reshape(A, size(u0))
     end
@@ -356,8 +361,7 @@ function yoshida4_periodic_nd(u0::Array{T, d}, v0::Array{T, d},
     u, v, a = copy(u0), copy(v0), force(u0)
     ts, us, vs = T[t0], [copy(u)], [copy(v)]
     for step in 1:nsteps
-        for wj in _YOSHIDA4_WEIGHTS
-            τ = T(wj * h)
+        for τ in substeps
             @. v += τ / 2 * a
             @. u += τ * v
             a = force(u)
@@ -370,6 +374,15 @@ function yoshida4_periodic_nd(u0::Array{T, d}, v0::Array{T, d},
         end
     end
     return (; t = ts, x, u = us, v = vs)
+end
+
+function yoshida4_periodic_nd(
+        u0::Union{Array{Real, d}, Array{Number, d}, Array{Any, d}},
+        v0::Union{Array{Real, d}, Array{Number, d}, Array{Any, d}},
+        sides::NTuple{d, Tuple{Real, Real}}, timespan::Tuple{Real, Real}, dt::Real;
+        c::Real = 1, m::Real = 0, β::Real = 0,
+        save_every::Integer = 1) where {d}
+    throw(ArgumentError("u0 must be an array of a concrete float type with d ≥ 1 axes"))
 end
 
 """

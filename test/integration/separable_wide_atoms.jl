@@ -95,6 +95,17 @@ include(joinpath(@__DIR__, "..", "..", "scripts", "separable_wide_atoms.jl"))
             narrow; t = (0, 1e39), dt = 1e39)
         @test_throws r"^ArgumentError: c = .* give no finite coefficients in Float32$" run(
             narrow; m = 1e20)
+        # grids that overflow or collapse in the data type, even on a zero-length span
+        grid_f32 = r"^ArgumentError: sides .* do not give finite, distinct grid nodes in Float32$"
+        @test_throws grid_f32 run(narrow; sides = ((0, 1), (0, 1e40)), t = (0, 0))
+        @test_throws grid_f32 run(narrow; sides = ((0, 1), (1e10, 1e10 + 1.0)), t = (0, 0))
+        # Yoshida-4 substeps that overflow or underflow in the data type
+        substeps_f32 = r"^ArgumentError: dt = .* gives unrepresentable Yoshida-4 substeps in Float32$"
+        @test_throws substeps_f32 run(narrow; t = (0, 3e38), dt = 3e38, c = 0, m = 0, β = 0)
+        @test_throws substeps_f32 run(
+            narrow; t = (0, 1e-46), dt = 1e-46, c = 0, m = 0, β = 0)
+        @test_throws r"^ArgumentError: dt = .* gives unrepresentable Yoshida-4 substeps in Float64$" run(
+            u; t = (0, 1.5e308), dt = 1.5e308, c = 0, m = 0, β = 0)
         # a span that overflows, and more steps than an integer holds
         @test_throws times run(u; t = (-floatmax(), floatmax()), dt = 1.0)
         many = r"^ArgumentError: dt = .* gives too many steps in the timespan "
@@ -117,6 +128,9 @@ include(joinpath(@__DIR__, "..", "..", "scripts", "separable_wide_atoms.jl"))
         kind = r"^ArgumentError: u0 must be an array of a concrete float type with d ≥ 1 axes$"
         @test_throws kind yoshida4_periodic_nd(fill(1.0), fill(1.0), (), (0, 1), 0.5)
         @test_throws kind run(AbstractFloat[1.0 1.0; 1.0 1.0])
+        @test_throws kind run(Real[1.0 1.0; 1.0 1.0])
+        @test_throws kind run(Number[1.0 1.0; 1.0 1.0])
+        @test_throws kind run(Any[1.0 1.0; 1.0 1.0])
         @test_throws MethodError run(ones(Int, 4, 4))
     end
 
@@ -311,16 +325,36 @@ include(joinpath(@__DIR__, "..", "..", "scripts", "separable_wide_atoms.jl"))
 
     @testset "The two atoms in four dimensions" begin
         reference = wide_reference(4)
-        @test reference_error(reference, 4) < 1e-6
+        @test reference_error(reference, 4) ≈ 3.8e-7 rtol = 0.1
         run = atoms_run(wide_problem(Float64, 4), 4, reference.x)
-        @test run.converged
-        @test relative_error(run.fields[end], reference.u[end]) ≈ 0.452 atol = 1e-3
-        best, = best_atoms(reference.u[end], reference.x,
-            [first(wide_start(4)), run.q[:, end]])
-        @test best ≈ 0.3818 atol = 1e-3
-        splines = linear_row("splines", spline_space(Float64, 4, 24, 3), 4, reference)
-        @test splines.bests[end] ≈ 0.7218 atol = 1e-3
-        @test all(0.999 .< splines.factors .< 1.01)
+        fine = atoms_run(wide_problem(Float64, 4; timestep = TIMESTEP / 4), 4, reference.x)
+        @test run.converged && fine.converged
+        @test relative_error(run.fields[end], reference.u[end]) ≈ 0.4520 atol = 5e-4
+        @test relative_error(fine.fields[end], run.fields[end]) ≈ 1.4e-3 rtol = 0.1
+        @test drift(run.energies) ≈ 2.2e-2 rtol = 0.1
+        @test drift(run.modified) ≈ 1.1e-3 rtol = 0.1
+        light = atoms_run(wide_problem(Float64, 4), 4, reference.x; inertia = 0.0)
+        @test quoted_error(light, reference) ≈ 0.4624 atol = 1e-4
+        q₀ = first(wide_start(4))
+        starts = fit_starts(Xoshiro(20261226), 4, q₀, run.q[:, end], q₀)
+        @test length(starts) == 9
+        best, = best_atoms(reference.u[end], reference.x, starts)
+        @test best ≈ 0.3818 atol = 5e-4
+
+        rows = linear_rows(4, reference)
+        @test [r.numbers for r in rows] == [9, 33, 16, 81, 16, 81]
+        @test all(r -> r.solve == 0 && r.converged, rows)
+        @test [r.errors[1] for r in rows] ≈
+              [0.9870, 0.8944, 0.9866, 0.8013, 0.9875, 0.7449] atol = 5e-4
+        @test [r.bests[end] for r in rows] ≈
+              [0.9630, 0.8773, 0.9534, 0.7218, 0.9546, 0.6457] atol = 5e-4
+        @test [r.errors[end] for r in rows] ≈
+              [0.9630, 0.8773, 0.9534, 0.7220, 0.9546, 0.6472] atol = 5e-4
+        @test all(r -> all(0.999 .< r.factors .< 1.01), rows)
+        @test all(isapprox.([r.time for r in rows],
+            [4.4e-5, 8.8e-5, 8.8e-5, 1.4e-4, 8.9e-5, 1.2e-4]; rtol = 0.1))
+        @test all(isapprox.([r.energy for r in rows],
+            [8.2e-5, 1.5e-4, 1.7e-4, 1.2e-4, 1.7e-4, 1.2e-4]; rtol = 0.1))
     end
 
     @testset "The arguments and the text of the script" begin

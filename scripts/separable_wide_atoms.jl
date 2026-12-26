@@ -140,9 +140,9 @@ project(space, U) = space.used .* on_axes(space.Q' ./ size(space.Q, 1), U)
 function stiffness(space, a::Array{T, d}) where {T, d}
     A = zero(a)
     n = size(space.K, 1)
-    for _ in 1:d
+    for μ in 1:d
         A = reshape(permutedims(reshape(A, n, :) .+ space.K * reshape(a, n, :)), size(A))
-        a = reshape(permutedims(reshape(a, n, :)), size(a))
+        μ < d && (a = reshape(permutedims(reshape(a, n, :)), size(a)))
     end
     return space.used .* A
 end
@@ -292,7 +292,7 @@ end
 const SIZES = Dict(2 => (; fourier = (2, 4), lattice = (3, 4)),
     4 => (; fourier = (1, 2), lattice = (2, 3)))
 
-function table_rows(d, reference = wide_reference(d))
+function linear_rows(d, reference)
     N = length(reference.x)
     fourier = [linear_row("Fourier, `k·k ≤ $k`", fourier_space(Float64, d, N, k), d, reference)
                for k in SIZES[d].fourier]
@@ -300,7 +300,11 @@ function table_rows(d, reference = wide_reference(d))
                for n in SIZES[d].lattice]
     fixed = [linear_row("fixed atoms, `n = $n`", fixed_atom_space(Float64, d, N, n), d, reference)
              for n in SIZES[d].lattice]
-    return [atoms_row(d, reference); fourier; splines; fixed]
+    return [fourier; splines; fixed]
+end
+
+function table_rows(d, reference = wide_reference(d))
+    return [atoms_row(d, reference); linear_rows(d, reference)]
 end
 
 const HEADER = """
