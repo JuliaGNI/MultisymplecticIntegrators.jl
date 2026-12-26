@@ -4,8 +4,9 @@
 # symplectic reference solutions for nonlinear and non-exact 1+1D and 2+1D problems
 # (`VectorWave` β > 0, `PeriodicVectorWave.prototype_problem`, `SineGordon` breather and
 # collisions, `LinearLayer` periodic/turning-point, and 1+1D / 2+1D
-# `SeparableLagrangianPDEProblem`), computed by a dense spectral discretisation that shares
-# no code with the methods they are compared against.
+# `SeparableLagrangianPDEProblem`) and for the φ⁴ field on a periodic box of any dimension,
+# computed by a dense spectral discretisation that shares no code with the methods they are
+# compared against.
 #
 # A reference has two error sources: the spatial truncation of its `N` modes and the
 # fourth-order time-step error of its Yoshida-4 step. The self-checks below measure both on
@@ -282,6 +283,77 @@ function yoshida4_periodic_2d(u0::AbstractMatrix{<:Real}, v0::AbstractMatrix{<:R
         end
     end
     return (; t = ts, x, y, dx, dy, u = us, v = vs, ux = uxs, uy = uys)
+end
+
+"""
+    yoshida4_periodic_nd(u0, v0, sides, timespan, dt; c = 1, m = 0, β = 0, save_every = 1)
+
+Fourth-order symmetric symplectic Yoshida-4 Fourier-spectral reference integrator for
+`u_tt = c² Δu - m² u - β u³` on the periodic box `sides = ((a₁, b₁), …, (a_d, b_d))` of any
+dimension `d ≥ 1`. The arrays `u0` and `v0` hold the values on the grids
+`periodic_fourier_grid(size(u0, μ), sides[μ])`. One force costs `O(N^d Σ_μ N_μ)`.
+
+Returns `(; t, x, u, v)`: `x` is the tuple of the `d` grids, and `u` and `v` hold one array per
+saved step, in the element type `T` of the data. The matrices and the weights are computed in
+`Float64`, so a `T` wider than `Float64` gives no smaller error.
+"""
+function yoshida4_periodic_nd(u0::Array{T, d}, v0::Array{T, d},
+        sides::NTuple{d, Tuple{Real, Real}}, timespan::Tuple{Real, Real}, dt::Real;
+        c::Real = 1, m::Real = 0, β::Real = 0,
+        save_every::Integer = 1) where {T <: AbstractFloat, d}
+    (isconcretetype(T) && d ≥ 1) ||
+        throw(ArgumentError("u0 must be an array of a concrete float type with d ≥ 1 axes"))
+    size(v0) == size(u0) || throw(DimensionMismatch("u0 and v0 must share size"))
+    all(isfinite, u0) && all(isfinite, v0) ||
+        throw(ArgumentError("u0 and v0 must be finite"))
+    save_every ≥ 1 || throw(ArgumentError("save_every must be ≥ 1"))
+    t0, t1 = Float64(timespan[1]), Float64(timespan[2])
+    h = Float64(dt)
+    (isfinite(t1 - t0) && isfinite(h) && h > 0) ||
+        throw(ArgumentError("timespan $timespan and dt = $dt must be finite, and dt positive"))
+    steps = (t1 - t0) / h
+    nsteps = round(Int, steps)
+    # relative to `steps`, so a reversed span and a span far shorter than `dt` fail too
+    abs(steps - nsteps) ≤ 1e-10 * steps ||
+        throw(ArgumentError("timespan $timespan is not a whole number of steps dt = $dt"))
+
+    x = ntuple(μ -> T.(first(periodic_fourier_grid(size(u0, μ), sides[μ]))), d)
+    c2D2 = ntuple(d) do μ
+        T.(Float64(c)^2 .* last(periodic_fourier_diff_matrices(size(u0, μ), sides[μ])))
+    end
+    m2 = T(m)^2
+    βT = T(β)
+
+    # Each pass applies the matrix of one axis along the first axis and moves that axis to the
+    # end, so `d` passes return to the original order.
+    function force(state)
+        # `β * u` first: for β = 0 the cubic term is zero also where `u²` overflows
+        U, A = state, @. -m2 * state - βT * state * state * state
+        for μ in 1:d
+            U1, A1 = reshape(U, size(u0, μ), :), reshape(A, size(u0, μ), :)
+            A = permutedims(mul!(A1, c2D2[μ], U1, true, true))
+            U = permutedims(U1)
+        end
+        return reshape(A, size(u0))
+    end
+
+    u, v, a = copy(u0), copy(v0), force(u0)
+    ts, us, vs = [t0], [copy(u)], [copy(v)]
+    for step in 1:nsteps
+        for wj in _YOSHIDA4_WEIGHTS
+            τ = T(wj * h)
+            @. v += τ / 2 * a
+            @. u += τ * v
+            a = force(u)
+            @. v += τ / 2 * a
+        end
+        if step % save_every == 0 || step == nsteps
+            push!(ts, t0 + step * h)
+            push!(us, copy(u))
+            push!(vs, copy(v))
+        end
+    end
+    return (; t = ts, x, u = us, v = vs)
 end
 
 """
