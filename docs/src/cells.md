@@ -66,7 +66,7 @@ its own.
 - The interval is periodic, and `bcs_function` is not read.
 - The initial `u`, `v` and `w` must be finite, and must agree at the two ends of the interval up to
   a relative `√eps`. Data that are cut in the tail of a kink are refused: in `Float64` a pair of
-  kinks needs a tail of about 19 widths of a kink on each side, or the sum over its periodic images.
+  kinks needs a tail of about 20 widths of a kink on each side, or the sum over its periodic images.
 - The slab starts from [`Continuation`](@ref) alone; a [`FitTo`](@ref) is refused.
 
 ## The quadrature
