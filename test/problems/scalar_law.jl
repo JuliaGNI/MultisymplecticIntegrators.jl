@@ -293,6 +293,14 @@ end
             @test refuses(() -> solution_error(problem, record((t, x) -> fill(T(bad), 8))),
                 ArgumentError, r"^solution_error: state at step 1 contains non-finite")
         end
+        # both values are finite in T, and their difference is finite only for the smaller ones
+        lowest = exact((t, x, p) -> fill(-floatmax(T), length(x)))
+        @test refuses(
+            () -> solution_error(lowest, record((t, x) -> fill(floatmax(T), 8))), ArgumentError,
+            r"^solution_error: error against exact solution at step 1 overflows Float")
+        half = exact((t, x, p) -> fill(-floatmax(T) / 2, length(x)))
+        @test solution_error(half, record((t, x) -> fill(floatmax(T) / 2, 8))) ==
+              fill(floatmax(T), 4)
         @test refuses(() -> solution_error(exact((t, x, p) -> ones(T, 9)), same),
             DimensionMismatch, r"^solution_error: exact solution at step 1 has length 9, expected 8")
         @test refuses(
@@ -346,6 +354,19 @@ end
         p16m32 = make((t, x, p) -> fill(16777216.0f0, length(x)))
         @test solution_error(p16m32, custom_step(fill(16777217.0, 4))) == Float32[1.0f0]
         @test solution_error(p16m32, custom_step(fill(16777217, 4))) == Float32[1.0f0]
+        # a vector with an abstract element type is compared entry by entry, on either side
+        big32 = 16777216.0f0
+        for (E, v) in ((Any, 16777217), (Real, 16777217), (Union{Int, Float32}, 16777217),
+            (Any, 16777217 // 1), (Any, 16777217.0))
+            mixed = E[v, big32, big32, big32]
+            pmixed = make((t, x, p) -> mixed)
+            @test solution_error(pmixed, single_step(pmixed, big32)) == Float32[1.0f0]
+            @test solution_error(p16m32, custom_step(mixed)) == Float32[1.0f0]
+            @test solution_error(pmixed, custom_step(mixed)) == Float32[0.0f0]
+        end
+        # two values of a narrower type than T are compared in T: Float16 holds no 2047.5
+        p16 = make((t, x, p) -> fill(Float16(0.5), length(x)))
+        @test solution_error(p16, custom_step(fill(Float16(2048), 4))) == Float32[2047.5f0]
         # an error that overflows T is refused, regardless of which side is large
         pover = make((t, x, p) -> fill(1e300, length(x)))
         @test refuses(() -> solution_error(pover, single_step(pover, 1.0f0)),

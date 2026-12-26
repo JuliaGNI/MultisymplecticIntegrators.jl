@@ -2734,32 +2734,28 @@ end
 
 # ---- First-order multisymplectic run diagnostics -----------------------------
 
-function _extract_ms_diag_vector(::Type{T}, fn::AbstractString, label::AbstractString,
-        raw, ntotal::Int) where {T <: AbstractFloat}
+# Refuse a `raw` that is not a one-based vector of `ntotal` real numbers, each finite in the type `S`.
+# `S = Real` tests each entry in its own type.
+function _check_ms_diag_entries(::Type{S}, fn::AbstractString, label::AbstractString,
+        raw, ntotal::Int) where {S <: Real}
     raw isa AbstractVector || throw(ArgumentError(
         "$fn: $label must be an AbstractVector, got $(typeof(raw))"))
     Base.require_one_based_indexing(raw)
     _audit_raw_eltype(fn, raw)
     length(raw) == ntotal || throw(DimensionMismatch(
         "$fn: $label has length $(length(raw)), expected $ntotal"))
-    if raw isa Vector{T}
-        @inbounds for i in 1:ntotal
-            x = raw[i]
-            x isa Dual && throw(ArgumentError("$fn: $label must not contain Dual entries"))
-            isfinite(x) || throw(ArgumentError("$fn: $label contains non-finite values"))
-        end
-        return raw
-    end
-    out = Vector{T}(undef, ntotal)
-    for i in 1:ntotal
-        x = raw[i]
+    for x in raw
         x isa Dual && throw(ArgumentError("$fn: $label must not contain Dual entries"))
-        isfinite(x) || throw(ArgumentError("$fn: $label contains non-finite values"))
-        val = convert(T, x)
-        isfinite(val) || throw(ArgumentError("$fn: $label contains non-finite values"))
-        out[i] = val
+        isfinite(convert(S, x)) ||
+            throw(ArgumentError("$fn: $label contains non-finite values"))
     end
-    return out
+    return nothing
+end
+
+function _extract_ms_diag_vector(::Type{T}, fn::AbstractString, label::AbstractString,
+        raw, ntotal::Int) where {T <: AbstractFloat}
+    _check_ms_diag_entries(T, fn, label, raw, ntotal)
+    return convert(Vector{T}, raw)
 end
 
 function _extract_ms_trace_z(::Type{T}, fn::AbstractString, trace, step::Int,

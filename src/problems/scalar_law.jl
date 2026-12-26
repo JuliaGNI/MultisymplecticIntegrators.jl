@@ -159,37 +159,10 @@ function Base.show(io::IO, problem::ScalarLawProblem{T}) where {T}
     print(io, "xspan = $(problem.xspan), xstep = $(problem.xstep)")
 end
 
-function _validate_scalar_law_vector(
-        fn::AbstractString, kind::AbstractString, step::Int, raw, n::Int)
-    raw isa AbstractVector || throw(ArgumentError(
-        "$fn: $kind at step $step must be an AbstractVector, got $(typeof(raw))"))
-    Base.require_one_based_indexing(raw)
-    R = _audit_raw_eltype(fn, raw)
-    length(raw) == n || throw(DimensionMismatch(
-        "$fn: $kind at step $step has length $(length(raw)), expected $n"))
-    R <: Dual &&
-        throw(ArgumentError("$fn: $kind at step $step must not contain Dual entries"))
-    for i in 1:n
-        v = raw[i]
-        v isa Dual &&
-            throw(ArgumentError("$fn: $kind at step $step must not contain Dual entries"))
-        isfinite(v) ||
-            throw(ArgumentError("$fn: $kind at step $step contains non-finite values"))
-    end
-    return R
-end
-
-function _scalar_law_step_error(::Type{T}, ::Type{D}, fn::AbstractString,
-        step::Int, u::AbstractVector,
-        exact::AbstractVector) where {T <: AbstractFloat, D <: AbstractFloat}
-    worst = zero(D)
-    for i in eachindex(u, exact)
-        worst = max(worst, abs(convert(D, u[i]) - convert(D, exact[i])))
-    end
-    err = convert(T, worst)
-    isfinite(err) || throw(ArgumentError(
-        "$fn: error against exact solution at step $step overflows $T"))
-    return err
+# |a − b| in the widest of `T` and the float types of `a` and `b`.
+function _wide_distance(::Type{T}, a, b) where {T <: AbstractFloat}
+    D = promote_type(T, float(typeof(a)), float(typeof(b)))
+    return abs(convert(D, a) - convert(D, b))
 end
 
 """
@@ -205,22 +178,25 @@ the distance of the solution from the family of the method.
 
 It throws a `DimensionMismatch` where the state or the exact solution has another length than the
 grid of `problem`, and an `ArgumentError` where one of them is not a vector of finite real numbers.
+At each point the difference is taken in the widest of `T` and the float types of the two values, and
+only the error is rounded to `T`. An error that is not finite in `T` is an `ArgumentError`, also
+where both values are finite.
 """
 function solution_error(problem::ScalarLawProblem{T}, result) where {T}
     problem.solutions === nothing && return nothing
     name = "solution_error"
     x = collect(xgrid(problem))
-    npts = length(x)
     Base.require_one_based_indexing(result.traces)
     errors = Vector{T}(undef, length(result.traces))
     for n in eachindex(errors)
         t = _check_ms_diag_time(T, name, result.solution.t[n], n)
-        raw_u = result.solution.u[n]
-        Ru = _validate_scalar_law_vector(name, "state", n, raw_u, npts)
-        raw_exact = problem.solutions.u(t, copy(x), problem.params)
-        Re = _validate_scalar_law_vector(name, "exact solution", n, raw_exact, npts)
-        D = promote_type(T, float(Ru), float(Re))
-        errors[n] = _scalar_law_step_error(T, D, name, n, raw_u, raw_exact)
+        u = result.solution.u[n]
+        _check_ms_diag_entries(Real, name, "state at step $n", u, length(x))
+        exact = problem.solutions.u(t, copy(x), problem.params)
+        _check_ms_diag_entries(Real, name, "exact solution at step $n", exact, length(x))
+        errors[n] = maximum(((a, b),) -> _wide_distance(T, a, b), zip(u, exact))
+        isfinite(errors[n]) || throw(ArgumentError(
+            "$name: error against exact solution at step $n overflows $T"))
     end
     return errors
 end
