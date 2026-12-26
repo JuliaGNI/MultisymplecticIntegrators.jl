@@ -137,11 +137,11 @@ integration, and the runs of the method with `timestep = 0.05` differ from them 
 | 0.8, 0.3 | +1.082, −2.290 | +0.986, −2.628 |
 | 0.8, 0.5 | −0.042, +2.213 | +1.833, −2.933 |
 
-The first shift is that of the fast soliton. All runs start with the fast atom at `x = 12` and the
-slow one at `x = 32`, on the period 64. Those of the table have 384 nodes and end at `t = 18` for
-`κ₂ = 0.3` and at `t = 26` for `κ₂ = 0.5`, after the atoms have separated. The runs at the ratios
-0.45 and 0.55 below have `κ₁ = 1`, 512 nodes, a time step just below 0.025 and the end time
-`10/(1 − κ₂²)`.
+The first shift is that of the fast soliton. All runs of the method start with the fast atom at
+`x = 12` and the slow one at `x = 32`, on the period 64. Those for the two pairs of the table have
+384 nodes and end at `t = 18` for `κ₂ = 0.3` and at `t = 26` for `κ₂ = 0.5`, after the atoms have
+separated. The runs at the ratios 0.45 and 0.55 below have `κ₁ = 1`, 512 nodes, a time step just
+below 0.025 and the end time `10/(1 − κ₂²)`.
 
 The kind of the failure changes at the ratio κ₂/κ₁ = 1/2, where one atom with the mass and the `J`
 of both solitons also has their energy. In the runs below the ratio, at 0.375 and 0.45, both shifts
