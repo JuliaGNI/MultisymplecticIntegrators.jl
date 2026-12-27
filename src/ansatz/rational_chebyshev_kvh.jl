@@ -525,6 +525,8 @@ function kvh_gradient!(g::AbstractVector, basis::KvHBasis{T}, z::AbstractVector,
     R = promote_type(T, real(eltype(z)))
     promote_type(S, R) === S || throw(ArgumentError(
         "the KvH workspace element type $S would narrow $R"))
+    promote_type(real(eltype(g)), S) === real(eltype(g)) || throw(ArgumentError(
+        "the gradient buffer element type $(eltype(g)) would narrow $S"))
     _kvh_phase_matrix!(work.E, basis, convert(T, t))
     return kvh_gradient!(g, basis, z, work.E, work)
 end
@@ -553,6 +555,8 @@ function kvh_gradient!(g::AbstractVector, basis::KvHBasis{T}, z::AbstractVector,
     R = promote_type(T, real(eltype(z)), real(eltype(E)))
     promote_type(S, R) === S || throw(ArgumentError(
         "the KvH workspace element type $S would narrow $R"))
+    promote_type(real(eltype(g)), S) === real(eltype(g)) || throw(ArgumentError(
+        "the gradient buffer element type $(eltype(g)) would narrow $S"))
     _kvh_chi!(work.χ, basis, z)
     _kvh_density!(work, basis)
     _kvh_modes!(work, basis, E)
@@ -638,8 +642,14 @@ function _kvh_residual!(r::AbstractVector, z1::AbstractVector, p)
         "the residual buffer has length $(length(r)), not 2 Nx Nv = $(2n)"))
     size(E) == (Nx, Nv) || throw(DimensionMismatch(
         "the phase matrix has size $(size(E)), not ($Nx, $Nv)"))
+    mightalias(r, z1) && throw(ArgumentError(
+        "the residual buffer r must not alias the state z1"))
+    mightalias(r, zn) && throw(ArgumentError(
+        "the residual buffer r must not alias the state zn"))
     S = promote_type(
         eltype(basis.xs), real(eltype(zn)), real(eltype(z1)), real(eltype(E)))
+    promote_type(real(eltype(r)), S) === real(eltype(r)) || throw(ArgumentError(
+        "the residual buffer element type $(eltype(r)) would narrow $S"))
     work = _kvh_get_workspace(p, S)
     _check_kvh_workspace(work, basis)
     zm = work.zm

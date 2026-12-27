@@ -428,8 +428,8 @@ end
             @test timestep(prob_p) == T(0.25)
             @test parameters(prob_p) == params
 
-            # Periodic xgrid must have nc distinct nodes and no duplicate right endpoint
-            xg_p = xgrid(prob_p)
+            # Periodic xgrid must have nc distinct nodes, no duplicate right endpoint, and a concrete type
+            xg_p = @inferred xgrid(prob_p)
             @test length(xg_p) == 8
             @test first(xg_p) == zero(T)
             @test last(xg_p) < one(T)
@@ -469,7 +469,8 @@ end
                 params = params)
             @test spatial_bc(prob_d) === :dirichlet
             @test !is_periodic(prob_d)
-            xg_d = xgrid(prob_d)
+            xg_d = @inferred xgrid(prob_d)
+            @test typeof(xg_d) === typeof(xg_p)
             @test length(xg_d) == 9
             @test first(xg_d) == zero(T)
             @test last(xg_d) == one(T)

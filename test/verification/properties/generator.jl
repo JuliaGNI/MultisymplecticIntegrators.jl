@@ -208,3 +208,14 @@ end
         end
     end
 end
+
+@testset "uniform rounds one untyped RNG stream to Float32" begin
+    rng64 = Xoshiro(SEED)
+    rng32 = Xoshiro(SEED)
+    for _ in 1:20
+        u64 = uniform(rng64, Float64, -0.6, 0.4)
+        u32 = uniform(rng32, Float32, -0.6, 0.4)
+        @test u32 isa Float32
+        @test abs(u32 - Float32(u64)) ≤ 8 * eps(Float32)
+    end
+end

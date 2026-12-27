@@ -5,9 +5,10 @@ using MultisymplecticIntegrators
 using SimpleSplines: Dirichlet, Free
 
 # The manufactured problem of the verification files: the quartic wave density
-# `L = ½v² − ½c²w² − ¼βu⁴` on `x ∈ [0, 1]` with a forcing `f = u*_tt − c² u*_xx + β u*³` that makes
+# `L = ½v² − ½c²w² − ¼βu⁴` on `x ∈ xspan` (default `[0, 1]`, with normalised coordinate
+# `s = (x − x_a) / (x_b − x_a)`) with a forcing `f = u*_tt − c² u*_xx + β u*³` that makes
 #
-#     u*(t, x) = sin(πx) cos t + ½ sin(2πx) sin t
+#     u*(t, x) = sin(πs) cos t + ½ sin(2πs) sin t
 #
 # its exact solution. `u*` vanishes at both ends, so the couplings that take Dirichlet data in space
 # run on it. Component `d` of a problem with `D` components is `MANUFACTURED_SCALES[d] · u*`, on the
@@ -18,58 +19,78 @@ const MANUFACTURED_C = 0.5
 const MANUFACTURED_BETA = 1.0
 const MANUFACTURED_SCALES = (1.0, -0.7)
 
-# `2 * (π * x)` keeps the element type of `x`, where the literal `2π` is a `Float64`.
-manufactured_u(t, x) = sin(π * x) * cos(t) + sin(2 * (π * x)) * sin(t) / 2
-manufactured_v(t, x) = -sin(π * x) * sin(t) + sin(2 * (π * x)) * cos(t) / 2
-manufactured_w(t, x) = π * cos(π * x) * cos(t) + π * cos(2 * (π * x)) * sin(t)
+# `2 * (π * s)` keeps the element type of `x`, where the literal `2π` is a `Float64`.
+function manufactured_u(t, x, xspan = (0, 1))
+    xa, xb = xspan
+    s = (x - xa) / (xb - xa)
+    return sin(π * s) * cos(t) + sin(2 * (π * s)) * sin(t) / 2
+end
+function manufactured_v(t, x, xspan = (0, 1))
+    xa, xb = xspan
+    s = (x - xa) / (xb - xa)
+    return -sin(π * s) * sin(t) + sin(2 * (π * s)) * cos(t) / 2
+end
+function manufactured_w(t, x, xspan = (0, 1))
+    xa, xb = xspan
+    L = xb - xa
+    s = (x - xa) / L
+    return π * cos(π * s) * cos(t) / L + π * cos(2 * (π * s)) * sin(t) / L
+end
 
 """
-    manufactured_load(t, x, a)
+    manufactured_load(t, x, a, xspan = (0, 1))
 
 The forcing of the component `a · u*`: `a (u*_tt − c² u*_xx) + β (a u*)³`, with
-`u*_tt − c² u*_xx = (c²π² − 1) sin(πx) cos t + ½(4c²π² − 1) sin(2πx) sin t`. Its value is a
-`Float64` whatever the element type of `t` and `x`.
+`u*_tt − c² u*_xx = (k² − 1) sin(πs) cos t + ½(4k² − 1) sin(2πs) sin t`, `s = (x − x_a) / L`
+and `k = c π / L`. Its value is a `Float64` whatever the element type of `t` and `x`.
 """
-function manufactured_load(t, x, a)
+function manufactured_load(t, x, a, xspan = (0, 1))
     c, β = MANUFACTURED_C, MANUFACTURED_BETA
-    linear = (c^2 * π^2 - 1) * sin(π * x) * cos(t) +
-             (4c^2 * π^2 - 1) / 2 * sin(2 * (π * x)) * sin(t)
-    return a * linear + β * (a * manufactured_u(t, x))^3
+    xa, xb = xspan
+    L = xb - xa
+    s = (x - xa) / L
+    k = c * π / L
+    linear = (k^2 - 1) * sin(π * s) * cos(t) +
+             (4k^2 - 1) / 2 * sin(2 * (π * s)) * sin(t)
+    return a * linear + β * (a * manufactured_u(t, x, xspan))^3
 end
 
 """
-    manufactured_forcing(D)
+    manufactured_forcing(D, xspan = (0, 1))
 
-The forcing of the manufactured problem with `D` components: a number at `D = 1`, and a vector of
-one value per component otherwise.
+The forcing of the manufactured problem with `D` components on `xspan`: a number at `D = 1`, and a
+vector of one value per component otherwise.
 """
-function manufactured_forcing(D::Integer)
-    D == 1 && return (t, x, params) -> manufactured_load(t, x, MANUFACTURED_SCALES[1])
-    return (t, x, params) -> [manufactured_load(t, x, MANUFACTURED_SCALES[d]) for d in 1:D]
+function manufactured_forcing(D::Integer, xspan = (0, 1))
+    D == 1 &&
+        return (t, x, params) -> manufactured_load(t, x, MANUFACTURED_SCALES[1], xspan)
+    return (t, x, params) -> [manufactured_load(t, x, MANUFACTURED_SCALES[d], xspan)
+                              for d in 1:D]
 end
 
 """
-    manufactured_problem(; D = 1, timestep, nx, T = Float64, tend = 1, forcing)
+    manufactured_problem(; D = 1, timestep, nx, T = Float64, tstart = 0, tend = 1,
+        xspan = (0, 1), forcing)
 
-The manufactured problem on `[0, tend] × [0, 1]` with `nx` grid cells, in the element type `T`. The
-exact functions keep the element type of their arguments. `forcing` is the manufactured forcing by
-default; `nothing` gives the same problem unforced.
+The manufactured problem on `[tstart, tend] × xspan` with `nx` grid cells, in the element type `T`.
+The exact functions keep the element type of their arguments. `forcing` is the manufactured forcing
+by default; `nothing` gives the same problem unforced.
 """
 function manufactured_problem(; D::Integer = 1, timestep, nx::Integer, T = Float64,
-        tend = 1, forcing = manufactured_forcing(D))
+        tstart = 0, tend = 1, xspan = (0, 1), forcing = manufactured_forcing(D, xspan))
+    xsp = (T(xspan[1]), T(xspan[2]))
     exact(g) = field_exact(
-        (t, x, params) -> [oftype(x, MANUFACTURED_SCALES[d]) * g(t, x) for d in 1:D], D)
+        (t, x, params) -> [oftype(x, MANUFACTURED_SCALES[d]) * g(t, x, xsp) for d in 1:D], D)
     solutions = (u = exact(manufactured_u), v = exact(manufactured_v),
         w = exact(manufactured_w))
-    timespan = (zero(T), T(tend))
-    xspan = (zero(T), one(T))
+    timespan = (T(tstart), T(tend))
     density = Wave.density(; params = (c = T(MANUFACTURED_C),), β = MANUFACTURED_BETA)
     return LagrangianPDEProblem(density; D = D,
         ics_function = (x, params) -> field_initial_data(
             solutions, x, params, D, timespan[1]),
-        bcs_function = (t, params) -> field_side_data(solutions, t, params, D, xspan),
-        solutions = solutions, timespan = timespan, timestep = T(timestep), xspan = xspan,
-        xstep = one(T) / nx, forcing = forcing)
+        bcs_function = (t, params) -> field_side_data(solutions, t, params, D, xsp),
+        solutions = solutions, timespan = timespan, timestep = T(timestep), xspan = xsp,
+        xstep = (xsp[2] - xsp[1]) / nx, forcing = forcing)
 end
 
 """
@@ -145,11 +166,13 @@ const LONG_TIME = (h = 0.05, tend = 40.0, nx = 20, p = 2, box_xstep = 0.05)
 # One slab run of the manufactured problem to `tend`, one time cell per slab: the top trace at the
 # last step, the space rule's weights, the `L²` error of the trace against `u*`, and whether every
 # step converged.
-function slab_run(coupling, boundary, p, h, nx, D; T = Float64, tend = TEND,
-        forcing = manufactured_forcing(D))
+function slab_run(coupling, boundary, p, h, nx, D; T = Float64, tstart = 0, tend = TEND,
+        xspan = (0, 1), forcing = manufactured_forcing(D, xspan))
     problem = manufactured_problem(;
-        D = D, timestep = h, nx = nx, T = T, tend = tend, forcing = forcing)
-    ansatz = TensorBSplineAnsatz(degree = p, ncells = (1, nx), xspan = (zero(T), one(T)),
+        D = D, timestep = h, nx = nx, T = T, tstart = tstart, tend = tend,
+        xspan = xspan, forcing = forcing)
+    xsp = (T(xspan[1]), T(xspan[2]))
+    ansatz = TensorBSplineAnsatz(degree = p, ncells = (1, nx), xspan = xsp,
         x_boundary = boundary)
     int = GeometricIntegrator(problem, SpaceTimeGalerkin(ansatz, coupling))
     result = integrate(int)
@@ -164,13 +187,15 @@ end
 # One box run of the manufactured problem to `tend`: the level at the last step, the trapezoid
 # weights of the grid, the `L²` error of the level against `u*` at the grid nodes, and whether every
 # step converged.
-function box_run(h, nx, D; T = Float64, tend = TEND, forcing = manufactured_forcing(D))
+function box_run(h, nx, D; T = Float64, tstart = 0, tend = TEND, xspan = (0, 1),
+        forcing = manufactured_forcing(D, xspan))
     problem = manufactured_problem(;
-        D = D, timestep = h, nx = nx, T = T, tend = tend, forcing = forcing)
+        D = D, timestep = h, nx = nx, T = T, tstart = tstart, tend = tend,
+        xspan = xspan, forcing = forcing)
     int = GeometricIntegrator(problem, BoxScheme())
     result = integrate(int)
     grid = collect(xgrid(problem))
-    weights = fill(one(T) / nx, length(grid))
+    weights = fill((T(xspan[2]) - T(xspan[1])) / nx, length(grid))
     weights[1] /= 2
     weights[end] /= 2
     u = result.traces[end].u

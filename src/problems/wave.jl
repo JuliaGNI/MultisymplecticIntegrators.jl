@@ -82,8 +82,20 @@ function density(; params = default_parameters(), m = 0.0, β = 0.0)
         (:c,), p, iszero(βT))
 end
 
-function solution_u(t, x, params = default_parameters())
+@inline function _solution_type(t, x, params)
     T = float(promote_type(typeof(t), typeof(x)))
+    return promote_type(T, float(typeof(params.c)), float(typeof(params.l)),
+        float(typeof(params.A1)), float(typeof(params.A2)),
+        float(typeof(params.B1)), float(typeof(params.B2)))
+end
+
+function solution_u(t, x)
+    T = float(promote_type(typeof(t), typeof(x)))
+    return solution_u(t, x, convert_parameters(T, default_parameters()))
+end
+
+function solution_u(t, x, params)
+    T = _solution_type(t, x, params)
     p = convert_parameters(T, params)
     ω₁ = T(π) * p.c / p.l
     return (p.A1 * cos(ω₁ * t) + p.B1 * sin(ω₁ * t + T(π) / 6)) * sin(T(π) * x / p.l) +
@@ -91,8 +103,13 @@ function solution_u(t, x, params = default_parameters())
            sin(2 * T(π) * x / p.l)
 end
 
-function solution_v(t, x, params = default_parameters())
+function solution_v(t, x)
     T = float(promote_type(typeof(t), typeof(x)))
+    return solution_v(t, x, convert_parameters(T, default_parameters()))
+end
+
+function solution_v(t, x, params)
+    T = _solution_type(t, x, params)
     p = convert_parameters(T, params)
     ω₁ = T(π) * p.c / p.l
     return (-p.A1 * ω₁ * sin(ω₁ * t) + p.B1 * ω₁ * cos(ω₁ * t + T(π) / 6)) *
@@ -101,8 +118,13 @@ function solution_v(t, x, params = default_parameters())
            sin(2 * T(π) * x / p.l)
 end
 
-function solution_w(t, x, params = default_parameters())
+function solution_w(t, x)
     T = float(promote_type(typeof(t), typeof(x)))
+    return solution_w(t, x, convert_parameters(T, default_parameters()))
+end
+
+function solution_w(t, x, params)
+    T = _solution_type(t, x, params)
     p = convert_parameters(T, params)
     return (p.A1 * cos(T(π) * p.c * t / p.l) +
             p.B1 * sin(T(π) * p.c * t / p.l + T(π) / 6)) * T(π) / p.l *
@@ -176,15 +198,8 @@ function problem(; T::Type = Float64, D::Integer = 1, params = default_parameter
         params = params)
 end
 
-@inline function _periodic_solution_type(t, x, params)
-    T = float(promote_type(typeof(t), typeof(x)))
-    return promote_type(T, float(typeof(params.c)), float(typeof(params.l)),
-        float(typeof(params.A1)), float(typeof(params.A2)),
-        float(typeof(params.B1)), float(typeof(params.B2)))
-end
-
 function periodic_solution_u(t, x, params = default_parameters())
-    T = _periodic_solution_type(t, x, params)
+    T = _solution_type(t, x, params)
     p = convert_parameters(T, params)
     ω₁ = 2 * T(π) * p.c / p.l
     return (p.A1 * cos(ω₁ * t) + p.B1 * sin(ω₁ * t + T(π) / 6)) * sin(2 * T(π) * x / p.l) +
@@ -193,7 +208,7 @@ function periodic_solution_u(t, x, params = default_parameters())
 end
 
 function periodic_solution_v(t, x, params = default_parameters())
-    T = _periodic_solution_type(t, x, params)
+    T = _solution_type(t, x, params)
     p = convert_parameters(T, params)
     ω₁ = 2 * T(π) * p.c / p.l
     return (-p.A1 * ω₁ * sin(ω₁ * t) + p.B1 * ω₁ * cos(ω₁ * t + T(π) / 6)) *
@@ -203,7 +218,7 @@ function periodic_solution_v(t, x, params = default_parameters())
 end
 
 function periodic_solution_w(t, x, params = default_parameters())
-    T = _periodic_solution_type(t, x, params)
+    T = _solution_type(t, x, params)
     p = convert_parameters(T, params)
     ω₁ = 2 * T(π) * p.c / p.l
     k₁ = 2 * T(π) / p.l
@@ -458,7 +473,8 @@ end
 The vector density of `D` components with the mass `m` and the quartic coupling `β`.
 """
 function vector_density(; params = default_parameters(), D::Integer = 2, m = 0.0, β = 0.0)
-    VectorDensity(density(; params = params, m = m), Int(D), β)
+    T = float(typeof(params.c))
+    VectorDensity(density(; params = params, m = m), Int(D), convert(T, β))
 end
 
 """

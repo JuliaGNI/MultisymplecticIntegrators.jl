@@ -208,5 +208,26 @@ include("../helpers/testsetup.jl")
                 @test dv.u[2] ≈ -T(0.7)^2 * u_t[2] - βv * r² * u_t[2] rtol = 8 * eps(T)
             end
         end
+
+        # Wave.solution_u/v/w preserve Float64 params when t or x is Float32, while keeping
+        # 2-arg Float32 calls in Float32.
+        p64 = (c = 0.7, A1 = 0.8, A2 = 0.3, B1 = 0.5, B2 = 0.2, l = 1.7)
+        for fn in (Wave.solution_u, Wave.solution_v, Wave.solution_w)
+            v_mix = fn(0.37f0, 0.23f0, p64)
+            v_64 = fn(Float64(0.37f0), Float64(0.23f0), p64)
+            @test v_mix isa Float64
+            @test isapprox(v_mix, v_64; rtol = 8 * eps(Float64), atol = 8 * eps(Float64))
+            @test fn(0.37f0, 0.23f0) isa Float32
+        end
+
+        # VectorWave.vector_density converts β to float(typeof(params.c))
+        vd32 = VectorWave.vector_density(; params = (c = 0.5f0,), m = 0.7, β = 1.3, D = 2)
+        @test vd32.β === Float32(1.3)
+        lt32 = covariant_legendre_transform(vd32)
+        z32 = Float32[0.3, -0.5, 0.2, 0.4, -0.1, 0.6]
+        @test lt32.hamiltonian(z32, (c = 0.5f0,)) isa Float32
+        @test eltype(gradient_S(lt32.hamiltonian, z32, (c = 0.5f0,))) === Float32
+        vdi = VectorWave.vector_density(; params = (c = 1,), m = 0.7, β = 1.3, D = 2)
+        @test vdi.β === 1.3
     end
 end

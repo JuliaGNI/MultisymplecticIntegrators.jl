@@ -801,6 +801,25 @@ Base.setindex!(m::ZeroBasedKvHMat, x, i::Int, j::Int) = (m.data[i + 1, j + 1] = 
         fill!(work.χ, Complex{T}(3, 4))
         @test_throws offset_err M.kvh_gradient!(similar(z0), basis, z0, E, work_off)
         @test all(==(Complex{T}(3, 4)), work.χ)
+
+        # Overlapping views between residual output r and z1 or zn are refused without mutation.
+        buf = vcat(z1, zero(T))
+        buf_before = copy(buf)
+        r_ov = view(buf, 1:length(z1))
+        z1_ov = view(buf, 2:(length(z1) + 1))
+        @test_throws r"^ArgumentError: the residual buffer r must not alias the state z1$" M._kvh_residual!(
+            r_ov, z1_ov, p_full)
+        @test buf == buf_before
+        @test_throws r"^ArgumentError: the residual buffer r must not alias the state z1$" M._kvh_residual!(
+            z1_ov, z1_ov, p_full)
+        @test buf == buf_before
+        buf_n = vcat(z0, zero(T))
+        buf_n_before = copy(buf_n)
+        r_n_ov = view(buf_n, 1:length(z0))
+        zn_ov = view(buf_n, 2:(length(z0) + 1))
+        @test_throws r"^ArgumentError: the residual buffer r must not alias the state zn$" M._kvh_residual!(
+            r_n_ov, z1, (; basis, zn = zn_ov, E))
+        @test buf_n == buf_n_before
     end
 
     @testset "KvH precision non-narrowing and mixed-type residual" begin
@@ -840,6 +859,28 @@ Base.setindex!(m::ZeroBasedKvHMat, x, i::Int, j::Int) = (m.data[i + 1, j + 1] = 
 
         # Float64 basis with Float32 or Int state promotes to Float64 without narrowing or InexactError.
         z0_64 = M.kvh_initial_state(basis64, prob64)
+        work64 = M._KvHWorkspace{Float64}(4, 4)
+        g_narrow = fill(5.0f0, length(z0_64))
+        fill!(work64.E, ComplexF64(7, 9))
+        fill!(work64.χ, ComplexF64(3, 4))
+        @test_throws r"^ArgumentError: the gradient buffer element type Float32 would narrow Float64$" M.kvh_gradient!(
+            g_narrow, basis64, z0_64, 0.5, work64)
+        @test all(==(5.0f0), g_narrow) && all(==(ComplexF64(7, 9)), work64.E) &&
+              all(==(ComplexF64(3, 4)), work64.χ)
+        @test_throws r"^ArgumentError: the gradient buffer element type Float32 would narrow Float64$" M.kvh_gradient!(
+            g_narrow, basis64, z0_64, E64, work64)
+        @test all(==(5.0f0), g_narrow) && all(==(ComplexF64(3, 4)), work64.χ)
+        @test_throws r"^ArgumentError: the gradient buffer element type Float32 would narrow Float64$" M.kvh_gradient!(
+            g_narrow, basis64, z0_64, 0.5)
+        @test all(==(5.0f0), g_narrow)
+        @test_throws r"^ArgumentError: the gradient buffer element type Float32 would narrow Float64$" M.kvh_gradient!(
+            g_narrow, basis64, z0_64, E64)
+        @test all(==(5.0f0), g_narrow)
+        r_narrow = fill(5.0f0, length(z0_64))
+        @test_throws r"^ArgumentError: the residual buffer element type Float32 would narrow Float64$" M._kvh_residual!(
+            r_narrow, z0_64, (; basis = basis64, zn = z0_64, E = E64, work = work64))
+        @test all(==(5.0f0), r_narrow)
+
         zn_32 = Float32.(z0_64)
         z1_32 = Float32.(z0_64 .+ 0.02)
         r_mix = M._kvh_residual!(similar(z0_64), z1_32, (;

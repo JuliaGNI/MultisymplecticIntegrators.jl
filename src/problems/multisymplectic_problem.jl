@@ -432,8 +432,7 @@ function _ms_xgrid(fn::AbstractString, xsp::NTuple{2, T}, xh::T,
     if bc === :periodic
         nc ≥ 2 || throw(ArgumentError(
             "$fn: xstep $xh is too large for periodic xspan $xsp (need at least 2 cells, got $nc)"))
-        dx = width / nc
-        grid = range(xsp[1]; step = dx, length = nc)
+        grid = range(xsp[1], xsp[2]; length = nc + 1)[1:nc]
         (_grid_strictly_increasing(grid) && last(grid) < xsp[2]) || throw(ArgumentError(
             "$fn: periodic grid has zero width cells on xspan $xsp with xstep $xh"))
         return grid

@@ -453,6 +453,27 @@ end
                     zb_t, target, c, ansatz, problem, sol_state)
                 @test all(==(T(-7)), zb_t.data)
             end
+
+            # InitialCondition() and step-0 PreviousSlab() enforce 1-based indexing and size checks
+            c.steps = 0
+            for target in (InitialCondition(), PreviousSlab())
+                bad_t = fill(T(-7), qt_full + 1, qx, 1)
+                @test_throws r"^DimensionMismatch: sample has \d+ time rows" M.evaluate!(
+                    bad_t, target, c, ansatz, problem, nothing)
+                @test all(==(T(-7)), bad_t)
+                bad_x = fill(T(-7), qt_full, qx + 1, 1)
+                @test_throws r"^DimensionMismatch: sample has \d+ space columns" M.evaluate!(
+                    bad_x, target, c, ansatz, problem, nothing)
+                @test all(==(T(-7)), bad_x)
+                bad_d = fill(T(-7), qt_full, qx, 2)
+                @test_throws r"^DimensionMismatch: sample has \d+ components" M.evaluate!(
+                    bad_d, target, c, ansatz, problem, nothing)
+                @test all(==(T(-7)), bad_d)
+                zb_ic = ZeroBasedArray3(fill(T(-7), qt_full, qx, 1))
+                @test_throws r"^ArgumentError: offset arrays are not supported" M.evaluate!(
+                    zb_ic, target, c, ansatz, problem, nothing)
+                @test all(==(T(-7)), zb_ic.data)
+            end
         end
     end
 end

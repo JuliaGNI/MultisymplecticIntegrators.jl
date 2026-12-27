@@ -90,6 +90,12 @@ function LagrangianPDEProblem(density;
     T <: AbstractFloat || throw(ArgumentError("the element type must be a float, got $T"))
     T === Float16 && throw(ArgumentError("Float16 problems are not supported"))
     D ≥ 1 || throw(ArgumentError("D must be ≥ 1, got $D"))
+    _check_density_components(density, D)
+    if params isa NamedTuple && haskey(params, :x) && !(params.x isa AbstractFloat)
+        throw(ArgumentError(
+            "params.x must be an AbstractFloat placeholder for space-dependent densities, " *
+            "got $(typeof(params.x))"))
+    end
     tspan = _interval(T, timespan, :timespan)
     xsp = _interval(T, xspan, :xspan)
     h = convert(T, timestep)
@@ -154,6 +160,8 @@ end
 The parameters of a density: its own `params` field where it has one, and `nothing` otherwise.
 """
 density_params(density) = hasproperty(density, :params) ? density.params : nothing
+
+_check_density_components(density, D::Integer) = nothing
 
 function _interval(::Type{T}, span, name::Symbol) where {T}
     length(span) == 2 || throw(ArgumentError("$name must hold two values, got $span"))

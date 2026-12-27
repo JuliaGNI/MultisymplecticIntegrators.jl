@@ -46,7 +46,7 @@ end
 @testset "Scalar law" begin
     @testset "The data and the grid, $T" for T in (Float32, Float64, BigFloat)
         problem = scalar_law(; timespan = (T(0), T(1)), timestep = T(1) / 10)
-        grid = xgrid(problem)
+        grid = @inferred xgrid(problem)
         @test problem isa ScalarLawProblem{T}
         @test datatype(problem) === T
         @test timetype(problem) === T
