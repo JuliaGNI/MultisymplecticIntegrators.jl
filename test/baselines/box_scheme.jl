@@ -243,6 +243,43 @@ end
         end
     end
 
+    @testset "The points, the floor and the text" begin
+        M = MultisymplecticIntegrators
+        nothing_of_u(u, v, w, p...) = zero(u)
+        speed(c²) = LagrangianDensity(
+            (u, v, w, x) -> v^2 / 2 - c²(x) * w^2 / 2, nothing_of_u,
+            (u, v, w, x) -> v, (u, v, w, x) -> -c²(x) * w, (:x,), (x = 0.0,))
+        problem(density, params) = LagrangianPDEProblem(density; params,
+            ics_function = (x, p) -> (;
+                (k => zeros(length(x), 1) for k in (:u, :v, :w))...),
+            bcs_function = (t, p) -> nothing, timespan = (0.0, 0.1), timestep = 0.05,
+            xspan = (0.0, 1.0), xstep = 0.05)
+        at_x = (x = 0.0,)
+        # the box scheme probes the centres of its 20 boxes, where sin² 20πx is one
+        slow = problem(speed(x -> 1 + sinpi(2x) / 10), at_x)
+        @test_throws r"^ArgumentError: the box scheme integrates .* constant λc²" M.check_box_density(slow)
+        fast = problem(speed(x -> 1 + sinpi(20x)^2), at_x)
+        λ, c² = M.check_box_density(fast)
+        @test λ == 1 && c² ≈ 2
+        # points, name and tolerance of another caller
+        points = [0.01, 0.02]
+        @test_throws r"^ArgumentError: MyCells integrates .* constant λc²" M.check_box_density(
+            fast, points, "MyCells")
+        # the floor of 64 eps passes a flux of size 1e-20 that is not linear
+        cubic = problem(
+            LagrangianDensity((u, v, w) -> v^2 / 2 - 1e-20 * w^4 / 4, nothing_of_u,
+                (u, v, w) -> v, (u, v, w) -> -1e-20 * w^3, (), NamedTuple()), NamedTuple())
+        @test M.check_box_density(cubic) == (1.0, 1e-20)
+        @test_throws r"^ArgumentError: MyCells integrates .*∂L/∂w is −λc² w, linear" M.check_box_density(
+            cubic, points, "MyCells"; relative = true)
+        # λ and c², not λ and λc²
+        scaled = problem(
+            LagrangianDensity((u, v, w) -> 3 * v^2 / 2 - 12 * w^2 / 2, nothing_of_u,
+                (u, v, w) -> 3v, (u, v, w) -> -12w, (), NamedTuple()), NamedTuple())
+        @test M.check_box_density(scaled) == (3.0, 4.0)
+        @test M.check_box_density(scaled, points, "MyCells"; relative = true) == (3.0, 4.0)
+    end
+
     @testset "no silent upcast" begin
         # A `Float32` problem integrated for two steps: every array of the run is `Float32`, the
         # trace, the solution and the solve's record with it.

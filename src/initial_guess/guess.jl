@@ -7,6 +7,9 @@ For the tensor B-spline ansatz under a [`CoefficientRestriction`](@ref) that is 
 top coefficient row, repeated in every row: each row of the new slab starts where the previous slab
 ended. At the first slab there is nothing to carry, and the guess falls back to
 `FitTo(InitialCondition())` with the ansatz's default fit method.
+
+The cells of a [`CellAnsatz`](@ref) start every slab, the first one too, from the incoming field and
+its momentum, continued linearly in time, and take no [`FitTo`](@ref).
 """
 struct Continuation <: SlabInitialGuess end
 

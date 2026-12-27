@@ -12,7 +12,8 @@ Each slab starts its solve from a guess, the `initial_guess` keyword of
   `FitTo(InitialCondition())` with the ansatz's [`default_fit`](@ref), and a fixed-boundary
   network starts each component `d` of every slab at `q_n + h p_n / c_kin,d` when its kinetic
   coefficient `c_kin,d != 0`, or at `q_n` when `c_kin,d == 0`, with its bubble at zero and its
-  hidden parameters at their seeds.
+  hidden parameters at their seeds. The cells of a [`CellAnsatz`](@ref) start every slab, the first
+  one too, from the incoming field and its momentum, continued linearly in time.
 - [`FitTo`](@ref)`(target; method)`: fit the ansatz to a target on the slab with a fit method. An
   unnamed method resolves through `default_fit(ansatz)`.
 
@@ -43,8 +44,8 @@ quadrature.
 | [`ExactSolution`](@ref) | the problem's exact solution at the slab's physical time; refused at construction for a problem without one |
 | [`TargetFunction`](@ref) | a user function `f(t, x, params)` in physical time |
 
-A [`FixedBoundaryNetwork`](@ref) takes `Continuation()` alone: `integrate` refuses a `FitTo` of
-any target on it with an `ArgumentError`, before any step runs.
+A [`FixedBoundaryNetwork`](@ref) and a [`CellAnsatz`](@ref) take `Continuation()` alone: `integrate`
+refuses a `FitTo` of any target on them with an `ArgumentError`, before any step runs.
 
 ```@example guess
 guessed(FitTo(InitialCondition()))

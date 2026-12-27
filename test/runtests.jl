@@ -59,6 +59,7 @@ const TESTS = [
         "Warped spline ansatz" => "ansatz/warped_spline.jl",
         "Network ansatz" => "ansatz/network.jl",
         "Spatial ELM ansatz" => "ansatz/spatial_elm.jl",
+        "Cell ansatz" => "ansatz/cell_ansatz.jl",
         "Variational functional tensor train" => "ansatz/variational_ftt.jl",
         "Zoom-composed ansatz" => "ansatz/zoom_composed.jl",
         "Rational-Chebyshev KvH ansatz" => "ansatz/rational_chebyshev_kvh.jl",
@@ -72,6 +73,7 @@ const TESTS = [
     ],
     "couplings" => [
         "Weak multipliers" => "couplings/weak_multipliers.jl",
+        "Face multipliers" => "couplings/face_multipliers.jl",
         "Hard constraint lifting" => "couplings/hard_constraint_lifting.jl",
         "Fixed boundary: gradient" => "couplings/fixed_boundary_gradient.jl",
         "Fixed boundary: Jacobian" => "couplings/fixed_boundary_jacobian.jl",

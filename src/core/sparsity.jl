@@ -1,7 +1,7 @@
 # Exact structural Jacobian sparsity patterns `P::SparseMatrixCSC{Bool, Int}` for the
-# space-time Galerkin B-spline / co-moving spline families, the Preissmann box scheme
-# (`LagrangianPDEProblem` and `MultisymplecticPDEProblem`), `EulerBoxScheme`, `GaussLegendreMRK`,
-# and `LobattoIIIAIIIBMRK`.
+# space-time Galerkin B-spline / co-moving spline families, the discontinuous cells of a
+# `CellAnsatz`, the Preissmann box scheme (`LagrangianPDEProblem` and `MultisymplecticPDEProblem`),
+# `EulerBoxScheme`, `GaussLegendreMRK`, and `LobattoIIIAIIIBMRK`.
 # Dense ansätze (spatial ELM, fixed-boundary network) fall back to `nothing`
 # so `initsolver` leaves their dense forward-mode Jacobian unchanged.
 
@@ -275,6 +275,34 @@ function slab_sparsity_pattern(
         end
     end
     return sparse(rows, cols, trues(length(rows)), n, n, |)
+end
+
+# The functions of a cell with each other, and with the multipliers of its four faces in both
+# directions. The multiplier of the bottom face is the datum of the slab and no unknown.
+function slab_sparsity_pattern(
+        method::SpaceTimeGalerkin{<:CellAnsatz, FaceMultipliers}, ::CacheDict)
+    a, c = ansatz(method), coupling(method)
+    n, N, m, s = cell_functions(a), a.ncells, c.m, c.s
+    rows = Int[]
+    cols = Int[]
+    for k in 1:N
+        before = mod1(k - 1, N)
+        cell = ((k - 1) * n) .+ (1:n)
+        top = (n * N + (k - 1) * m) .+ (1:m)
+        right = ((n + m) * N + (k - 1) * s) .+ (1:s)
+        left = ((n + m) * N + (before - 1) * s) .+ (1:s)
+        for col in cell
+            append!(rows, cell)
+            append!(cols, fill(col, n))
+            for face in (top, right, left), row in face
+
+                append!(rows, (row, col))
+                append!(cols, (col, row))
+            end
+        end
+    end
+    nunk = (n + m + s) * N
+    return sparse(rows, cols, trues(length(rows)), nunk, nunk, |)
 end
 
 function _ms_box_sparsity_pattern(c::MultisymplecticBoxCache)

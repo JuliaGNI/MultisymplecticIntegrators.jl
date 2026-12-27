@@ -3,10 +3,11 @@
 # box scheme, the method of lines of a nested symbolic chain with the derivatives of ForwardDiff and
 # with those of SymbolicNeuralNetworks, and the tangent bubble method of the same chain — each
 # built at `T ∈ (Float64, Float32)` and `D ∈ (1, 2)`, unforced and forced; `quality_comoving_entry`
-# for `CoMovingSplineAnsatz` with `CoefficientRestriction` on `SineGordon.problem`; and
-# `QUALITY_SPECIALIZED_CASES` for specialized integrator families (`LowVariationalCoupling`
-# 1D/2D/3D, `FibredSchurCoupling`, `VlasovMaxwellSplitting`, `VariationalFTTAnsatz`,
-# `RationalChebyshevKvHAnsatz`, first-order `BoxScheme` / `EulerBoxScheme` and
+# for `CoMovingSplineAnsatz` with `CoefficientRestriction` on `SineGordon.problem`;
+# `quality_cells_entry` for `CellAnsatz` with `FaceMultipliers` on `SineGordon.periodic_problem`,
+# unforced and forced; and `QUALITY_SPECIALIZED_CASES` for specialized integrator families
+# (`LowVariationalCoupling` 1D/2D/3D, `FibredSchurCoupling`, `VlasovMaxwellSplitting`,
+# `VariationalFTTAnsatz`, `RationalChebyshevKvHAnsatz`, first-order `BoxScheme` / `EulerBoxScheme` and
 # arbitrary-order `GaussLegendreMRK` / `LobattoIIIAIIIBMRK` on `MultisymplecticPDEProblem`, and
 # `LeafMethod` on `ScalarLawProblem`) at `T ∈ (Float64, Float32)`. The unforced problem is
 # `Wave.problem` for `D = 1` and `VectorWave.problem` for `D = 2`; the forced one is the
@@ -129,6 +130,30 @@ function quality_comoving_entry(T)
     x = copy(nlsolution(cache(int)))
     b = similar(x)
     return int, (b, x, nothing, parameters(gproblem(int)), int)
+end
+
+"""
+    quality_cells_entry(T, forced)
+
+The integrator of a `CellAnsatz` with a `CharacteristicPair` and `FaceMultipliers` on
+`SineGordon.periodic_problem` in element type `T`, forced or not, and the arguments
+`(b, x, sol, params, int)` of its `residual!`, as [`quality_entry`](@ref) gives them.
+"""
+function quality_cells_entry(T, forced::Bool)
+    base = SineGordon.periodic_problem(; T = T, timespan = (zero(T), T(0.02)),
+        timestep = T(0.01), xstep = T(0.05))
+    problem = forced ?
+              LagrangianPDEProblem(base.density; ics_function = base.ics_function,
+        bcs_function = base.bcs_function, timespan = base.timespan,
+        timestep = base.timestep, xspan = base.xspan, xstep = base.xstep,
+        params = parameters(base), forcing = (t, x, p) -> sin(x) * cos(t)) : base
+    ansatz = CellAnsatz(; degree = 3, ncells = 4, xspan = (zero(T), one(T)),
+        features = CharacteristicPair(tanh, 2))
+    int = GeometricIntegrator(problem, SpaceTimeGalerkin(ansatz, FaceMultipliers(2, 2)))
+    sol = forced ? current(solutionstep(int, GeometricSolution(problem)[0])) : nothing
+    x = copy(nlsolution(cache(int)))
+    b = similar(x)
+    return int, (b, x, sol, parameters(gproblem(int)), int)
 end
 
 function _quality_low1d_calls(T)

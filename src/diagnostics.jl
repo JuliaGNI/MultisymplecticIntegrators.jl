@@ -73,7 +73,7 @@ function energy_error(problem::LagrangianPDEProblem, method::SpaceTimeGalerkin, 
 end
 
 function energy_error(problem::LagrangianPDEProblem,
-        ansatz::Union{TensorBSplineAnsatz, CoMovingSplineAnsatz},
+        ansatz::Union{TensorBSplineAnsatz, CoMovingSplineAnsatz, CellAnsatz},
         traces)
     return quadrature_energy_error(problem, space_quadrature_weights(ansatz), traces,
         space_quadrature_nodes(ansatz))

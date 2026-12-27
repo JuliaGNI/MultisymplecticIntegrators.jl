@@ -405,6 +405,16 @@ for a coupling whose free rows are all `Nt` rows.
 bottom_datum(::NoCouplingData) = nothing
 
 """
+    coupling_trace(data)
+
+What the coupling adds to the trace of a step, from its block `data`: a named tuple of arrays, which
+the [`top_trace`](@ref) of a slab merges behind `u`, `v` and `w`, and which is copied at each step.
+The default adds nothing. A slab of a [`CoMovingSplineAnsatz`](@ref) or of a
+[`WarpedSplineAnsatz`](@ref) has a `top_trace` of its own, which does not read this function.
+"""
+coupling_trace(::CouplingData) = (;)
+
+"""
     transform_field!(u, v, w, data, block, t̂, x, h, problem)
 
 The coupling's transform of the field, applied to the ansatz's field `u` and its derivatives
@@ -793,11 +803,13 @@ end
 """
     top_trace(cache::SpaceTimeGalerkinCache)
 
-The trace `(u, v, w)` at the top of the last slab, at the nodes of the space quadrature,
-component-major.
+The trace of the last slab: `u`, `v` and `w` at its top, at the nodes of the space quadrature,
+component-major, and behind them the entries that [`coupling_trace`](@ref) gives for the block of
+the coupling.
 """
 function top_trace(c::SpaceTimeGalerkinCache{ST}) where {ST}
-    return (u = vec(c.trace_u), v = vec(c.trace_v), w = vec(c.trace_w))
+    field = (u = vec(c.trace_u), v = vec(c.trace_v), w = vec(c.trace_w))
+    return merge(field, coupling_trace(c.coupling))
 end
 
 """
