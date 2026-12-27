@@ -1077,7 +1077,7 @@ end
         @test log2(errs_dx[2] / errs_dx[3]) ≥ 3.8
 
         # GaussLegendreMRK(3, 3): exact order 6 on L = 0 (direct stage-node init),
-        # order 4 on L != 0 Wave grid reconstruction (K238)
+        # order 4 on L != 0 Wave grid reconstruction (issue #238)
         errs_ode3 = Float64[]
         for N in (4, 8, 16)
             p_o3 = _mrk_ode_problem(Float64; timespan = (0.0, 0.2), timestep = 0.02,

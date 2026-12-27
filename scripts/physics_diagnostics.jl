@@ -828,7 +828,7 @@ Compute `d`-dimensional physics and manifold-conditioning diagnostics for a
 
 - Spatial momentum conservation `max_dP` across all `d` axes (zero `N^d` grid).
 - Physical PDE energy oscillation/drift vs. modified (inertia-included) energy.
-- Raw and diagonally equilibrated pullback mass-matrix conditioning (`K131`).
+- Raw and diagonally equilibrated pullback mass-matrix conditioning (issue #213).
 - For `d == 2`, exchange symmetry defect `max_exchange_defect` on a `24 × 24` evaluation
   grid.
 """
