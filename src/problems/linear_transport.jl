@@ -69,6 +69,11 @@ end
 # The partials are affine in the field, so the residual is linear in the coefficients.
 MultisymplecticIntegrators.is_linear_density(::TransportDensity) = true
 
+function MultisymplecticIntegrators._check_density_components(::TransportDensity, D::Integer)
+    D == 2 || throw(ArgumentError("TransportDensity requires D = 2, got $D"))
+    return nothing
+end
+
 """
     density(; params = default_parameters())
 

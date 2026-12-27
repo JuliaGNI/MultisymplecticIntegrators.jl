@@ -244,7 +244,7 @@ The chain's input at `x` on `span = (a, b)`, without its derivative in `x`: `(in
 function nested_input(::Dirichlet, ::NestedSymbolicAnsatz, x, span)
     a, b = span
     len = b - a
-    bubble = 4 * (x - a) * (b - x) / len^2
+    bubble = 4 * ((x - a) / len) * ((b - x) / len)
     ξ = 2 * (x - a) / len - 1
     return [ξ], bubble
 end
@@ -322,7 +322,7 @@ function nested_embedding(boundary::Dirichlet, ansatz::NestedSymbolicAnsatz, x, 
     input, bubble = nested_input(boundary, ansatz, x, span)
     a, b = span
     len = b - a
-    slope = 4 * (a + b - 2 * x) / len^2
+    slope = 4 * ((b - x) / len - (x - a) / len) / len
     return input, [2 / len + zero(x)], bubble, slope
 end
 
@@ -359,12 +359,12 @@ ansatz's quadrature in the least-squares sense, weighted by the rule's weights, 
 
 The fit is GeometricSolvers' `GaussNewton` with a truncated SVD and the `LevenbergMarquardt`
 globalisation: on the reduced problem of a `VariableProjection` over the chain's linear block, the
-parameters of a last `Linear`, `Affine` or `MaskedAffine` layer, where that block is not empty, and
-on all parameters otherwise. It throws a `DimensionMismatch` for a chain that does not fit the
-problem, as the cache of a [`MethodOfLines`](@ref) does, and for a `start` whose length is not the
-chain's number of parameters. It returns the solver's last iterate whatever the status of the
-solve, so a `start` that is not finite gives parameters that are not finite, which
-[`MethodOfLines`](@ref) refuses; the residual of the fit is the caller's check.
+parameters of a last `Linear`, `Affine` or `MaskedAffine` layer, where that block is a proper
+non-empty subset of the parameters, and on all parameters otherwise. It throws a `DimensionMismatch`
+for a chain that does not fit the problem, as the cache of a [`MethodOfLines`](@ref) does, and for
+a `start` whose length is not the chain's number of parameters. It returns the solver's last iterate
+whatever the status of the solve, so a `start` that is not finite gives parameters that are not
+finite, which [`MethodOfLines`](@ref) refuses; the residual of the fit is the caller's check.
 """
 function fit_parameters(ansatz::NestedSymbolicAnsatz, problem::LagrangianPDEProblem{T},
         start::AbstractVector) where {T}
@@ -396,7 +396,7 @@ function fit_parameters(ansatz::NestedSymbolicAnsatz, problem::LagrangianPDEProb
     θ0 = Vector{T}(start)
     method = GeometricSolvers.GaussNewton(; linsolve = GeometricSolvers.SVDFactorization(),
         globalization = GeometricSolvers.LevenbergMarquardt(T))
-    θ, _ = if isempty(partition.linear)
+    θ, _ = if isempty(partition.linear) || isempty(partition.nonlinear)
         GeometricSolvers.solve(problem_ls, θ0, method; options)
     else
         GeometricSolvers.solve(

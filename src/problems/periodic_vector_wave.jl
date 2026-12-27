@@ -96,7 +96,7 @@ end
 
 # The wave number of a periodic case is an integer, because only then is the wave `2π`-periodic.
 function check_wave_number(params)
-    isinteger(params.k) || throw(ArgumentError(
+    (!(params.k isa Bool) && isinteger(params.k)) || throw(ArgumentError(
         "PeriodicVectorWave needs an integer wave number k for its 2π-periodic data, " *
         "got $(params.k)"))
     return nothing

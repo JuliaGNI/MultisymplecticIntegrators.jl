@@ -161,6 +161,8 @@ function _per_axis(x, name::Symbol)
 end
 
 function _coordinate_type(xspan)
+    any(x -> x isa Bool, xspan) &&
+        throw(ArgumentError("xspan must not contain Bool bounds, got $xspan"))
     T = float(promote_type(map(typeof, xspan)...))
     T <: AbstractFloat ||
         throw(ArgumentError("xspan must hold floating-point values, its type is $T"))

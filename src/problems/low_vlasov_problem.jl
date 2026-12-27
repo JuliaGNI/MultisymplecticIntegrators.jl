@@ -27,6 +27,25 @@ struct LowVlasovProblem{T <: AbstractFloat, F0, PT}
     timestep::T
     xspan::NTuple{2, T}
     vspan::NTuple{2, T}
+
+    function LowVlasovProblem{T, F0, PT}(initial_distribution::F0, params::PT,
+            timespan, timestep, xspan, vspan) where {T <: AbstractFloat, F0, PT}
+        T === Float16 && throw(ArgumentError("Float16 problems are not supported"))
+        tspan = _interval(T, timespan, :timespan)
+        xsp = _interval(T, xspan, :xspan)
+        vsp = _interval(T, vspan, :vspan)
+        h = convert(T, timestep)
+        (isfinite(h) && h > zero(T)) ||
+            throw(ArgumentError("timestep must be finite and positive, got $h"))
+        return new{T, F0, PT}(initial_distribution, params, tspan, h, xsp, vsp)
+    end
+end
+
+function LowVlasovProblem(initial_distribution::F0, params::PT,
+        timespan::NTuple{2, T}, timestep::T, xspan::NTuple{2, T},
+        vspan::NTuple{2, T}) where {T <: AbstractFloat, F0, PT}
+    return LowVlasovProblem{T, F0, PT}(
+        initial_distribution, params, timespan, timestep, xspan, vspan)
 end
 
 function LowVlasovProblem(;
@@ -38,15 +57,8 @@ function LowVlasovProblem(;
         params = NamedTuple())
     T = eltype(timespan)
     T <: AbstractFloat || throw(ArgumentError("the element type must be a float, got $T"))
-    T === Float16 && throw(ArgumentError("Float16 problems are not supported"))
-    tspan = _interval(T, timespan, :timespan)
-    xsp = _interval(T, xspan, :xspan)
-    vsp = _interval(T, vspan, :vspan)
-    h = convert(T, timestep)
-    (isfinite(h) && h > zero(T)) ||
-        throw(ArgumentError("timestep must be finite and positive, got $h"))
     return LowVlasovProblem{T, typeof(initial_distribution), typeof(params)}(
-        initial_distribution, params, tspan, h, xsp, vsp)
+        initial_distribution, params, timespan, timestep, xspan, vspan)
 end
 
 datatype(::LowVlasovProblem{T}) where {T} = T
@@ -363,7 +375,10 @@ end
 Build a [`LowVlasov2DProblem`](@ref) for 2D2V oblique nonlinear Landau damping with wavevector
 `k = (kₓ, k_y)`, optional uniform out-of-plane magnetic field `B0`, and initial density
 `f₀(x, y, vₓ, v_y) = (1 + alpha * cos(kₓ * x + k_y * y)) * exp(-(vₓ² + v_y²)/2) / (2π)`.
-For `B0 == 0`, rotational invariance matches 1D1V Landau damping at wavenumber `‖k‖₂`.
+For `B0 == 0` and the unbounded Maxwellian, rotational invariance matches 1D1V Landau damping at
+wavenumber `‖k‖₂`. The velocity box `[-vmax, vmax]²` is not rotation-invariant: along `k / ‖k‖₂`
+it reaches `vmax (|kₓ| + |k_y|) / ‖k‖₂`, `7 vmax / 5` for the default wavevector, so at finite
+`vmax` the match is approximate and depends on the truncated Maxwellian tail.
 """
 function oblique_landau_2d(; T::Type{<:AbstractFloat} = Float64, k = (T(0.3), T(0.4)),
         alpha = T(0.5), vmax = T(5.5),

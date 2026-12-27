@@ -46,6 +46,24 @@ include("../helpers/low_bump_on_tail_reference.jl")
         @test_throws r"^ArgumentError: timestep must be finite and positive" LowVlasovProblem(;
             initial_distribution = f0_ok, timespan = (0.0, 1.0), timestep = 0.0,
             xspan = (0.0, 1.0), vspan = (-1.0, 1.0))
+        # Positional and parametric constructors enforce the same guards as the keyword form
+        prob_pos = LowVlasovProblem(
+            f0_ok, NamedTuple(), (0.0, 1.0), 0.1, (0.0, 1.0), (-1.0, 1.0))
+        @test prob_pos isa LowVlasovProblem{Float64}
+        @test_throws r"^ArgumentError: Float16 problems are not supported$" LowVlasovProblem(
+            f0_ok, NamedTuple(), (Float16(0), Float16(1)), Float16(0.1),
+            (Float16(0), Float16(1)), (Float16(-1), Float16(1)))
+        @test_throws r"^ArgumentError: timespan must increase" LowVlasovProblem(
+            f0_ok, NamedTuple(), (1.0, 0.0), 0.1, (0.0, 1.0), (-1.0, 1.0))
+        @test_throws r"^ArgumentError: xspan must increase" LowVlasovProblem(
+            f0_ok, NamedTuple(), (0.0, 1.0), 0.1, (1.0, 0.0), (-1.0, 1.0))
+        @test_throws r"^ArgumentError: vspan must increase" LowVlasovProblem(
+            f0_ok, NamedTuple(), (0.0, 1.0), 0.1, (0.0, 1.0), (0.0, 0.0))
+        @test_throws r"^ArgumentError: timestep must be finite and positive" LowVlasovProblem(
+            f0_ok, NamedTuple(), (0.0, 1.0), -0.1, (0.0, 1.0), (-1.0, 1.0))
+        @test_throws r"^ArgumentError: timestep must be finite and positive" LowVlasovProblem{
+            Float64, typeof(f0_ok), NamedTuple{(), Tuple{}}}(
+            f0_ok, NamedTuple(), (0.0, 1.0), NaN, (0.0, 1.0), (-1.0, 1.0))
         @test_throws r"^ArgumentError: wavenumber k must be finite and positive" NonlinearVlasovPoisson.landau_damping(;
             k = 0.0)
         @test_throws r"^ArgumentError: perturbation amplitude alpha must satisfy \|alpha\| < 1" NonlinearVlasovPoisson.landau_damping(;
@@ -1172,6 +1190,22 @@ include("../helpers/low_bump_on_tail_reference.jl")
             SpaceTimeGalerkin(ans,
                 LowVariationalCoupling(; tol = eps(T), max_iterations = 1, anderson = 4)))
         @test !res_cap.converged && res_cap.max_iterations == 1
+
+        # Multi-step max_iterations tracks the running maximum across steps (monotonic in nsteps
+        # even as the electric field damps and later steps take fewer iterations).
+        for sc in (:midpoint, :energy_conserving, :gauss4)
+            c_a = LowVariationalCoupling(; scheme = sc, max_iterations = 80, anderson = 4)
+            prev_max = 0
+            for nsteps in 1:4
+                prob_k = NonlinearVlasovPoisson.landau_damping(;
+                    T, k = T(0.5), alpha = T(0.5), vmax = T(6),
+                    timespan = (zero(T), T(nsteps) * T(0.8)), timestep = T(0.8))
+                res_k = integrate(prob_k, SpaceTimeGalerkin(ans, c_a))
+                @test res_k.converged
+                @test res_k.max_iterations ≥ prev_max
+                prev_max = res_k.max_iterations
+            end
+        end
     end
 
     @testset "diagnostics_every in 1D1V, $T" for T in (Float32, Float64)

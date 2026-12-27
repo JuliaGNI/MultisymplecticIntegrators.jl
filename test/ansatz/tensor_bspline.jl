@@ -787,5 +787,14 @@ end
             @test_throws r"^ArgumentError: nq is too large" M.AxisTabulation(
                 tb2, typemax(Int) ÷ sizeof(T))
         end
+
+        @testset "Bool xspan bounds are refused" begin
+            for bad_span in ((true, 2), (0, true), (false, true), (false, 1.0))
+                @test_throws r"^ArgumentError: xspan must not contain Bool bounds" M._coordinate_type(
+                    bad_span)
+                @test_throws r"^ArgumentError: xspan must not contain Bool bounds" TensorBSplineAnsatz(
+                    degree = 2, ncells = (1, 4), xspan = bad_span)
+            end
+        end
     end
 end

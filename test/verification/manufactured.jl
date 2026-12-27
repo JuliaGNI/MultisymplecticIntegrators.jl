@@ -132,4 +132,27 @@ end
             @test all(isfinite, b)
         end
     end
+
+    @testset "shifted xspan and nonzero tstart, D = $D" for D in (1, 2)
+        # Physical coordinates differ from [0, 1] and t0 ≠ 0, distinguishing physical forcing
+        # nodes from unit-interval nodes and verifying the slab start-time offset.
+        xspan_s = (-0.7, 1.8)
+        tstart_s = 0.6
+        tend_s = 1.6
+        ladder = JOINT_LADDER
+        for (name, coupling, boundary) in COUPLINGS
+            runs = [slab_run(coupling, boundary, 2, 1 / nx, nx, D;
+                        tstart = tstart_s, tend = tend_s, xspan = xspan_s)
+                    for nx in ladder]
+            check_ladder(runs, [run.error for run in runs], 3,
+                "manufactured shifted ladder, $name, p = 2, D = $D, nx = $ladder";
+                steps = collect(ladder))
+        end
+        runs_box = [box_run(1 / nx, nx, D;
+                        tstart = tstart_s, tend = tend_s, xspan = xspan_s)
+                    for nx in ladder]
+        check_ladder(runs_box, [run.error for run in runs_box], 2,
+            "manufactured shifted box ladder, D = $D, nx = $ladder";
+            steps = collect(ladder))
+    end
 end

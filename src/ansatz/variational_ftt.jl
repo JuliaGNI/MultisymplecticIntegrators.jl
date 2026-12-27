@@ -883,6 +883,9 @@ function vftt_step!(stepper, q_n::AbstractVector{T}, p_n::AbstractVector{T},
         "vftt_step!: p_n has length $(length(p_n)), expected $n"))
     length(guess) == n || throw(DimensionMismatch(
         "vftt_step!: guess has length $(length(guess)), expected $n"))
+    S = eltype(x)
+    promote_type(S, T) === S || throw(ArgumentError(
+        "vftt_step!: stepper element type $S would narrow $T"))
     copyto!(view(x, 1:n), q_n)
     copyto!(view(x, (n + 1):(2n)), guess)
     model = step_res.model
@@ -906,15 +909,15 @@ function vftt_step!(stepper, q_n::AbstractVector{T}, p_n::AbstractVector{T},
         model, h, u_sol, step_res.scratch1, step_res.q_mid1, step_res.q̇_mid1)
     gradient!(solver_p.r_buf, f_bot, solver_p.q_n, step_res.gcfg, Val(false))
     q_next = copy(u_sol)
-    p_next = Vector{T}(undef, n)
+    p_next = Vector{S}(undef, n)
     f_top = _VFTTTopAction(
         model, h, solver_p.q_n, step_res.scratch1, step_res.q_mid1, step_res.q̇_mid1)
     gradient!(p_next, f_top, u_sol, step_res.gcfg, Val(false))
-    residual = zero(T)
+    residual = zero(S)
     @inbounds for i in 1:n
-        residual = max(residual, abs(solver_p.r_buf[i] + p_n[i]))
+        residual = max(residual, abs(solver_p.r_buf[i] + solver_p.p_n[i]))
     end
-    return q_next, p_next, residual, step_converged(residual, zero(T), bound, options),
+    return q_next, p_next, residual, step_converged(residual, zero(S), bound, options),
     bound
 end
 

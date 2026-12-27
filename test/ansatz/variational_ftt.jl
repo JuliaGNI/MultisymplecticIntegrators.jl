@@ -955,6 +955,20 @@ end
             @test all(==(T(43)), stepper.solver_u)
             @test all(==(T(44)), stepper.solver_p.q_n)
             @test all(==(T(45)), stepper.solver_p.p_n)
+            if T === Float32
+                @test_throws r"^ArgumentError: vftt_step!: stepper element type Float32 would narrow Float64$" vftt_step!(
+                    stepper, Float64.(q0), Float64.(p0), Float64.(g0))
+                @test all(==(T(42)), stepper.x)
+                @test all(==(T(43)), stepper.solver_u)
+                @test all(==(T(44)), stepper.solver_p.q_n)
+                @test all(==(T(45)), stepper.solver_p.p_n)
+            else
+                # Widening Float32 inputs into a Float64 stepper preserves Float64 outputs
+                q_w, p_w, r_w, ok_w, b_w = @inferred vftt_step!(
+                    stepper, Float32.(q0), Float32.(p0), Float32.(g0))
+                @test q_w isa Vector{Float64} && p_w isa Vector{Float64}
+                @test r_w isa Float64 && b_w isa Float64 && ok_w
+            end
             if Base.JLOptions().check_bounds != 1 # skipped where a run forces --check-bounds=yes
                 @test min_allocated(collect, q0) > 0
                 @test min_allocated(vftt_step!, stepper, q0, p0, g0) <
