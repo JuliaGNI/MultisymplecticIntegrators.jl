@@ -28,7 +28,7 @@ struct LowVlasovProblem{T <: AbstractFloat, F0, PT}
     xspan::NTuple{2, T}
     vspan::NTuple{2, T}
 
-    function LowVlasovProblem{T, F0, PT}(initial_distribution::F0, params::PT,
+    function LowVlasovProblem{T, F0, PT}(initial_distribution, params,
             timespan, timestep, xspan, vspan) where {T <: AbstractFloat, F0, PT}
         T === Float16 && throw(ArgumentError("Float16 problems are not supported"))
         tspan = _interval(T, timespan, :timespan)

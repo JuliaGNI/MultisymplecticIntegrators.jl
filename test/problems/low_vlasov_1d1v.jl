@@ -64,6 +64,9 @@ include("../helpers/low_bump_on_tail_reference.jl")
         @test_throws r"^ArgumentError: timestep must be finite and positive" LowVlasovProblem{
             Float64, typeof(f0_ok), NamedTuple{(), Tuple{}}}(
             f0_ok, NamedTuple(), (0.0, 1.0), NaN, (0.0, 1.0), (-1.0, 1.0))
+        prob_conv = LowVlasovProblem{Float64, typeof(f0_ok), Float64}(
+            f0_ok, 1, (0.0, 1.0), 0.1, (0.0, 1.0), (-1.0, 1.0))
+        @test prob_conv.params === 1.0
         @test_throws r"^ArgumentError: wavenumber k must be finite and positive" NonlinearVlasovPoisson.landau_damping(;
             k = 0.0)
         @test_throws r"^ArgumentError: perturbation amplitude alpha must satisfy \|alpha\| < 1" NonlinearVlasovPoisson.landau_damping(;

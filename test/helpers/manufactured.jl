@@ -5,9 +5,10 @@ using MultisymplecticIntegrators
 using SimpleSplines: Dirichlet, Free
 
 # The manufactured problem of the verification files: the quartic wave density
-# `L = ½v² − ½c²w² − ¼βu⁴` on `x ∈ [0, 1]` with a forcing `f = u*_tt − c² u*_xx + β u*³` that makes
+# `L = ½v² − ½c²w² − ¼βu⁴` on `x ∈ xspan` (default `[0, 1]`, with normalised coordinate
+# `s = (x − x_a) / (x_b − x_a)`) with a forcing `f = u*_tt − c² u*_xx + β u*³` that makes
 #
-#     u*(t, x) = sin(πx) cos t + ½ sin(2πx) sin t
+#     u*(t, x) = sin(πs) cos t + ½ sin(2πs) sin t
 #
 # its exact solution. `u*` vanishes at both ends, so the couplings that take Dirichlet data in space
 # run on it. Component `d` of a problem with `D` components is `MANUFACTURED_SCALES[d] · u*`, on the
