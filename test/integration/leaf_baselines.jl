@@ -28,6 +28,11 @@ function smooth_law(h, u; T = 0.2, steps = (20, 5))
 end
 const LAWS = (smooth_law(B.transport, (t, x) -> smooth(x - t)),
     smooth_law(B.variable_speed, smooth_speed), smooth_law(B.burgers, smooth_burgers))
+# two solitons of other heights, over a short time
+const SOLITONS = let law = B.kdv_law(0.9, 0.6)
+    B.Law(; (k => getfield(law, k) for k in fieldnames(B.Law))..., T = 0.8, steps = (8, 2))
+end
+relative_error(f, law, t) = B.error_of(f, law, t) / B.norm₂(x -> law.u(t, x), law.L)
 final_error(law, r) = B.error_of(last(r.states), law, law.T)
 order(e) = log2(e[1] / e[2])
 # the cells of a line of a table
@@ -91,6 +96,13 @@ split_line(l) = split(strip(l, ['|', ' ', '\n']), " | ")
         @test B.drift(r.mass) < 1e-12
         # the interpolation does not
         @test B.drift(B.semi_lagrangian_run(8)(transport, 20; until = 0.2).J) > 1e-6
+        # the co-moving splines keep the mass of their own projection. The interpolant has another
+        # mass where the data have a harmonic of the number of cells
+        harmonics(x) = exp(sinpi(2x))
+        law = B.Law(; name = "harmonics", h = B.transport, u = (t, x) -> harmonics(x - t),
+            T = 0.2, steps = (8, 2), transport.ansatz, transport.θ₀, numbers = 4,
+            data = harmonics)
+        @test B.drift(B.moving_method(law, 4).run(law, 8; until = 0.2).mass) < 1e-12
         r = B.leaf_method(burgers).run(burgers, 20; until = 0.2)
         @test r.converged
         @test B.drift(r.J) < 1e-12
@@ -115,6 +127,25 @@ split_line(l) = split(strip(l, ['|', ' ', '\n']), " | ")
         end
         @test e[3] < 2e-2
         @test order(e[2:3]) > 2
+        # two steps of a very short run bring the scheme back to its start, so H, J and the error of
+        # the start in a row are those of the state after them. After one step J is another
+        for n in (4, 16)
+            r = B.box_run(n)(law, 2; until = 1e-6)
+            @test r.converged
+            @test r.H[3] ≈ r.H[1] rtol = 1e-4
+            @test r.J[3] ≈ r.J[1] rtol = 1e-4
+            @test abs(r.J[2] / r.J[1] - 1) > 1e-3
+            @test B.row(law, B.box_method(law, n), 2).start ≈
+                  relative_error(r.states[3], law, 0.0) rtol = 1e-4
+            # J is that of the values of u that the scheme itself holds
+            p, ū, _ = B.box_problem(law, n, 2; until = 1e-6)
+            c = MultisymplecticIntegrators.cache(
+                MultisymplecticIntegrators.GeometricIntegrator(p, B.GaussLegendreMRK(1, 2)))
+            q = MultisymplecticIntegrators.image_basis(p.K)[2, :]
+            held = [ū + q' * c.a_init[:, m, j] for m in 1:2, j in 1:n]
+            @test r.J[1] ≈ sum(abs2, held) * L / 4n
+            @test length(c.x) == B.box_method(law, n).unknowns
+        end
         # the free part of φ stays small and the factorization is stable at the large step
         r = B.box_run(24)(B.kdv_law(), 10; until = 2.0)
         @test r.converged
@@ -165,17 +196,44 @@ split_line(l) = split(strip(l, ['|', ' ', '\n']), " | ")
 
     @testset "The rows" begin
         transport, speed, burgers = LAWS
-        for law in LAWS, m in B.methods(law)
+        # the sizes 4 and 16 of the multisymplectic scheme
+        chosen(law) = law.h === B.kdv ? B.methods(law)[[1, 2, 4]] : B.methods(law)
+        for law in (LAWS..., SOLITONS), m in chosen(law)
 
             r = B.row(law, m, 8)
             @test r.converged
-            @test 0 < r.time < 1
+            # the translation of the leaf family is exact, so its time error is at round-off
+            exact = law.h === B.transport && m.name == "leaf"
+            @test (exact ? 0 ≤ r.time : 0 < r.time) && r.time < 1
             # the state of the run is a candidate of the best fit
             @test all(≥(1 - 1e-6), r.factors)
             @test length(r.factors) == 4
             @test r.times ≈ law.T .* (1:4) ./ 4
             @test length(split_line(B.table_line(r))) == 19
         end
+        # the best state of the multisymplectic scheme is the closest spline on its own grid
+        for n in (4, 16)
+            r = B.row(SOLITONS, B.box_method(SOLITONS, n), 8)
+            fit = B.closest(n, x -> SOLITONS.u(SOLITONS.T, x), SOLITONS.L)
+            @test last(r.bests) ≈ relative_error(fit, SOLITONS, SOLITONS.T)
+        end
+        # the slab starts from the interpolant, whose error for a wave is
+        # h⁴ ‖u⁗‖ √(|B₈|/8! + (B₄/4!)²) up to terms of higher order, with B₄ = B₈ = −1/30
+        distance = 0.4(2π / 32)^4 / √2 * √(1 / 30 / factorial(8) + (1 / 30 / 24)^2)
+        r = B.row(transport, B.slab_method(transport, 32), 4)
+        @test r.start ≈ distance / √1.08 rtol = 0.05
+        # a constant speed gives the foot in the first iteration and the second confirms it: with the
+        # value at the foot, three evaluations at each of the 8 points
+        r = B.semi_lagrangian_run(8)(transport, 5; until = 0.2)
+        @test (r.iterations, r.evaluations) == (2 * 5, 3 * 8 * 5)
+        # the evaluations of the leaf method are all calls of the density in `integrate`
+        h = B.Counted(B.burgers)
+        p = B.exact_law(h, burgers.u, 1.0, 0.2, 0.04; burgers.data)
+        method = MultisymplecticIntegrators.LeafMethod(
+            burgers.ansatz, burgers.θ₀; burgers.nodes)
+        h.calls[] = 0
+        MultisymplecticIntegrators.integrate(p, method)
+        @test B.leaf_run(burgers, 5; until = 0.2).evaluations == h.calls[] > 0
         # a step that is not a multiple of T/4 takes the steps next to it, for both steps of a table
         @test B.row(transport, B.slab_method(transport, 8), 18).times ≈ [4, 9, 14, 18] ./ 90
         # no value at round-off is printed
@@ -219,8 +277,16 @@ split_line(l) = split(strip(l, ['|', ' ', '\n']), " | ")
         @test [m.numbers for m in B.methods(B.burgers_law(4))] ==
               [4; [4, 8, 16, 32]; [5, 8, 16, 32]; [4, 8, 16, 32]]
         @test [m.numbers for m in B.methods(B.kdv_law())] == [6, 16, 32, 64, 128, 256, 512]
-        @test [m.unknowns for m in B.methods(B.transport_law())][[1, 2, 6, 10]] ==
-              [12, 18, 17, 9]
+        # the unknowns of a solve: two states of the parameters, two fields and one shift for the
+        # splines, one value for the semi-Lagrangian method, twelve in a cell for the
+        # multisymplectic scheme
+        unknowns(law) = [m.unknowns for m in B.methods(law)]
+        fixed, moving = [18, 36, 72, 144], [17, 35, 71, 143]
+        @test unknowns(B.transport_law()) == [12; fixed; moving; [9, 18, 36, 72]]
+        @test unknowns(B.speed_law()) == [12; fixed; [9, 18, 36, 72]]
+        @test unknowns(B.burgers_law(4)) ==
+              [8; [8, 16, 32, 64]; [9, 15, 31, 63]; [4, 8, 16, 32]]
+        @test unknowns(B.kdv_law()) == [8, 48, 96, 192, 384, 768, 1536]
         # both steps, for every method
         for law in (B.transport_law(), B.speed_law(), B.burgers_law(4), B.kdv_law())
             @test law.steps[1] == 4law.steps[2]
@@ -269,6 +335,11 @@ split_line(l) = split(strip(l, ['|', ' ', '\n']), " | ")
         leaf, chart, midpoint = B.chart_runs(; n = 1)
         @test leaf.J < 1e-12 && chart.J < 1e-9
         @test all(r -> r.distance < 1e-2, (leaf, chart, midpoint))
+        # the change of H is 0 at the start, and that of the one step is its other extreme
+        for r in (leaf, chart, midpoint)
+            @test (r.lowest, r.highest) == minmax(0.0, r.last)
+            @test r.last != 0
+        end
         # three different steps, which differ by their errors of the order 3 in h
         @test allunique(round(r.distance; sigdigits = 4) for r in (leaf, chart, midpoint))
         @test length(split_line(B.chart_line(chart))) == 7

@@ -206,14 +206,9 @@ function MultisymplecticIntegrators.derivatives(d::Doubled, u, v, w, p = nothing
     return (u = (u[2] * (a′ * w[1] + b′), v[1] + a * w[1] + b),
         v = (u[2], o), w = (a * u[2], o))
 end
-struct CountedDensity{D} <: Function
-    d::D
-    calls::Base.RefValue{Int}
-end
-(c::CountedDensity)(args...) = (c.calls[] += 1; c.d(args...))
-function MultisymplecticIntegrators.derivatives(c::CountedDensity, args...)
+function MultisymplecticIntegrators.derivatives(c::Counted, args...)
     c.calls[] += 1
-    return MultisymplecticIntegrators.derivatives(c.d, args...)
+    return MultisymplecticIntegrators.derivatives(c.f, args...)
 end
 
 speed(x) = LeafReferences.speed(x)
@@ -249,7 +244,7 @@ end
 function slab_run(ansatz)
     return function (law, n; until)
         d, params = doubled(law.h)
-        d = CountedDensity(d, Ref(0))
+        d = Counted(d)
         side = (; u = [0.0, 0.0], v = [0.0, 0.0], w = [0.0, 0.0])
         rest(x) = zeros(length(x), 2)
         p = LagrangianPDEProblem(d; D = 2,
@@ -349,15 +344,19 @@ function box_run(cells)
         solver = Newton(; linsolve = QRFactorization(), globalization = DogLeg())
         count[] = 0
         seconds = @elapsed r = integrate(p, GaussLegendreMRK(1, 2); solver)
-        values = [r.solution.z[k][(cells + 1):(2cells)] .+ ū for k in 0:length(r.traces)]
-        states = [interpolant(collect(v), law.L) for v in values]
+        # the values of u on the grid, at the start those of the state from which the scheme starts
+        # and not the data
+        kept₀ = kept_start(law, cells)
+        values = [[on_grid(kept₀)];
+                  [r.solution.z[k][(cells + 1):(2cells)] .+ ū for k in 1:length(r.traces)]]
+        states = [interpolant(v, law.L) for v in values]
         outcome = spline_outcome(
             law, states, sum(r.stats.iterations), count[], seconds, finished(r, n))
         # mass and J by the rule of the scheme, on the two values of u that it keeps in each cell;
         # `free` is the largest mean of φ, which has to stay small
         Q = MultisymplecticIntegrators.image_basis(p.K)[2, :]
         now(trace) = ū .+ vec(sum(Q .* reshape(trace.a, 2, :); dims = 1))
-        kept = [[kept_start(law, cells)]; now.(r.traces)]
+        kept = [[kept₀]; now.(r.traces)]
         return (; outcome..., mass = sum.(kept) .* (law.L / 2cells),
             J = sum.(abs2, kept) .* (law.L / 4cells),
             free = maximum(k -> abs(sum(r.solution.z[k][1:cells])) / cells,
@@ -371,6 +370,14 @@ function kept_start(law, cells)
     return [law.data(x) * (1 - c) * (1 - 2c) + 4law.data(x + h / 2) * c * (1 - c) +
             law.data(x + h) * c * (2c - 1)
             for c in first(TwoAtomChart.gauss(2)), x in grid(cells, law.L)][:]
+end
+# The values on the grid of a state that the scheme keeps, by its own rule: the cubic through the two
+# Gauss points on each side of a grid point, at the distances (1 ∓ 1/√3)/2 of a cell.
+function on_grid(kept)
+    right = reshape(kept, 2, :)
+    left = circshift(right, (0, 1))
+    near, far = (3 + 2√3) / 12, (3 - 2√3) / 12
+    return near .* (left[2, :] .+ right[1, :]) .+ far .* (left[1, :] .+ right[2, :])
 end
 
 # ---- the methods and their sizes ---------------------------------------------
@@ -560,7 +567,9 @@ const DATA = Dict(
     family, but the run has the solitons at other places, so the factor is the error over a very small
     number. The multisymplectic method is `GaussLegendreMRK(1, 2)`; its smallest size, four cells,
     stores 16 numbers against the 6 of the leaf family. It solves for a potential `φ` of `u` less its
-    mean, and a term `1e-10 φ²/2` in its Hamiltonian holds the mean of `φ` at zero.""")
+    mean, and a term `1e-10 φ²/2` in its Hamiltonian holds the mean of `φ` at zero. The `J` and the
+    `H` of this method jump in the first step and back in the second, whatever the step size, and at
+    coarse sizes the change of `J` is mostly this jump.""")
 
 function conditions(part, stamp)
     return """
@@ -579,7 +588,8 @@ function conditions(part, stamp)
       shift of the run. For the leaf family it is the smallest over fits from the state of the run and
       from other starts: a fixed one and $STARTS random ones around the state of the run for Burgers,
       four fixed distances of the atoms for two solitons. A closer state is not excluded. The state of
-      the multisymplectic method is read as the cubic spline through its values on the grid.
+      the multisymplectic method is read as the cubic spline through its values on the grid, at the
+      start those of the state from which the method starts, by its own rule.
     - **factor**: the error of the run over the best error at the same time. The largest is over the
       times `T/4`, `T/2`, `3T/4` and `T`, or the steps next to them.
     - **time error**: the relative difference at `T` from the run with the step `h/2`.
