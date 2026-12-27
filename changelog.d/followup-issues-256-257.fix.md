@@ -1,0 +1,2 @@
+- **Enforce validation in `LowVlasov2DProblem` and `LowVlasov3DProblem` inner constructors.** Reject `Float16`, non-positive or non-finite `timestep`, non-increasing or non-finite spans, and `Bool` or non-finite `B0` on positional and parametric calls as well as keyword calls.
+- **Keep 2-argument `Wave.periodic_solution_u/v/w` in the input floating-point type.** Split 2-argument methods from 3-argument methods so `Float32` calls convert `default_parameters()` to `Float32` instead of upcasting to `Float64`.

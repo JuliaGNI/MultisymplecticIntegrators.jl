@@ -1438,10 +1438,19 @@ end
                 @test_throws r"^ArgumentError: VectorWave\.multisymplectic_problem:" VectorWave.multisymplectic_problem(;
                     NamedTuple{(kw,)}((val,))..., xstep = 0.25)
             end
-            # Wave.periodic_solution_u/v/w preserve Float64 params on Float32 (t, x)
+            # Wave.periodic_solution_u/v/w keep Float32 for 2-arg calls and preserve
+            # Float64 params when explicit 3-arg Float64 params are passed
             p64 = (c = 0.7, A1 = 0.8, A2 = 0.3, B1 = 0.5, B2 = 0.2, l = 1.7)
+            p32_def = convert_parameters(Float32, Wave.default_parameters())
             for fn in (Wave.periodic_solution_u, Wave.periodic_solution_v,
                 Wave.periodic_solution_w)
+                v_f32 = @inferred fn(0.37f0, 0.23f0)
+                @test v_f32 isa Float32
+                @test v_f32 === fn(0.37f0, 0.23f0, p32_def)
+                v_f64_def = @inferred fn(0.37, 0.23)
+                @test v_f64_def isa Float64
+                @test isapprox(v_f32, v_f64_def; rtol = 8 * eps(Float32),
+                    atol = 8 * eps(Float32))
                 v_mix = fn(0.37f0, 0.23f0, p64)
                 v_64 = fn(Float64(0.37f0), Float64(0.23f0), p64)
                 @test v_mix isa Float64
