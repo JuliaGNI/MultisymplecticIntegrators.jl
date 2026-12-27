@@ -438,13 +438,13 @@ Base.setindex!(m::ZeroBasedKvHMat, x, i::Int, j::Int) = (m.data[i + 1, j + 1] = 
         assert_no_upcast(dE, T)
         @test dE == M.relative_deviation(result.total_energy)
         # The step conserves the norm and no energy: the energy balance of the semi-discrete flow
-        # in `x` and `v` has a defect, and `dE` follows it, not monotone in `Nv` or `Nx` (K142).
+        # in `x` and `v` has a defect, and `dE` follows it, not monotone in `Nv` or `Nx` (issue #211).
         # A record, not a bound: `maximum(dE)` is 9.03e-4 in Float64 and 8.97e-4 in Float32 at
         # `Nx = 8`, `Nv = 64`, `Lv = 3.6`, `Vc = 7`, `h = 0.05`, `t ≤ 6`.
         @test all(isfinite, dE)
         if Nv == 64
             # No estimate of the discretization error bounds these two, because the run does
-            # not converge monotonically in `Nv` or `Nx` (K142). Measured at these settings:
+            # not converge monotonically in `Nv` or `Nx` (issue #211). Measured at these settings:
             # 1.8e-3 to `t = 4.5` and 1.0e-2 to `t = 6`, in Float64 and in Float32.
             @test relerr(result.electric_energy, reference, 91) < 0.01
             @test relerr(result.electric_energy, reference) < 0.05

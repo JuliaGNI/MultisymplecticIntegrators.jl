@@ -190,7 +190,7 @@ end
         end
     end
 
-    @testset "the K62 control, $T" for T in (Float64, Float32)
+    @testset "Newmark above-CFL energy-drift control, $T" for T in (Float64, Float32)
         problem = Wave.problem(T = T, timespan = (zero(T), T(10)), timestep = T(0.5))
         model = wave_model(parameters(problem).c)
         # The midpoint rule conserves the quadratic energy, so its drift is the round-off of the
