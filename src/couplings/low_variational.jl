@@ -121,6 +121,8 @@ Base.@constprop :aggressive function LowVariationalCoupling(; scheme::Symbol = :
         return LowVariationalCoupling{Nothing, and_m}(
             scheme, nothing, mi, and_m, diag_ev)
     end
+    tol isa Bool &&
+        throw(ArgumentError("tol must be a finite positive real or nothing, not Bool"))
     tval = float(tol)
     (isfinite(tval) && tval > zero(tval)) ||
         throw(ArgumentError("tol must be finite and positive, got $tol"))

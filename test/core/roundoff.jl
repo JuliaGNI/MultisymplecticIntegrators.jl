@@ -372,7 +372,7 @@ end
 end
 
 @testset "fused residual and round-off bound, $T" for T in (Float64, Float32)
-    # Empty residual buffer returns (zero(T), zero(T)) with element type T
+    # Empty residual buffer returns (zero(T), zero(T)) / zero(T) with element type T
     empty_b = RE{T}[]
     empty_z = RE{T}[]
     empty_x = T[]
@@ -380,8 +380,11 @@ end
         (b, z) -> nothing, empty_b, empty_z, empty_x, 2)
     @test r_empty === zero(T)
     @test β_empty === zero(T)
+    @test (@inferred M.running_bound(
+        (b, z) -> nothing, empty_b, empty_z, empty_x, 2)) === zero(T)
+    @test M.running_bound((b, z) -> nothing, empty_b, empty_z, empty_x, Inf) === zero(T)
 
-    # Non-empty running_residual_and_bound agrees with 2-norm of values and p-norm of bounds
+    # Non-empty running_residual_and_bound and running_bound agree with 2-norm of values and p-norm of bounds
     x_vec = T[1.25, -0.75, 0.5]
     b_re = Vector{RE{T}}(undef, length(x_vec))
     z_re = Vector{RE{T}}(undef, length(x_vec))
@@ -389,8 +392,10 @@ end
         b[1] = z[1]^2 + z[2]; b[2] = z[2] * z[3] - one(z[1]); b[3] = sin(z[3]))
     for pnorm in (2, Inf)
         r_val, β_val = M.running_residual_and_bound(f_simple!, b_re, z_re, x_vec, pnorm)
+        β_only = M.running_bound(f_simple!, b_re, z_re, x_vec, pnorm)
         @test r_val isa T
         @test β_val isa T
+        @test β_only === β_val
         @test r_val ≈ norm([e.value for e in b_re], 2) rtol = 8 * eps(T)
         @test β_val ≈ eps(T) * norm([e.bound for e in b_re], pnorm) rtol = 8 * eps(T)
         @test abs(r_val - norm([e.bound for e in b_re], 2)) > T(1e-2) * r_val

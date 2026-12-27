@@ -70,7 +70,7 @@ subtracts the bottom trace of `N`. It samples that trace at the space nodes of t
 quadrature rule and subtracts the linear blend of the samples between two nodes, so `P[N]` vanishes
 on the bottom at those nodes, not between them. The bottom datum is stored at the same nodes. No
 momentum is carried. The call below does not converge on this page's problem: the slab's Jacobian is
-singular to round-off, as K77 of `KNOWN_ISSUES.md` records, so the call is shown and not run. The
+singular to round-off (issue #194), so the call is shown and not run. The
 lifting's tests record this arm's solves and do not assert that they converge.
 
 ```julia

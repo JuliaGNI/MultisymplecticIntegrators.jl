@@ -59,8 +59,8 @@ tried when the one before it fails:
 
 A step solves at `f_reltol = 0`, `f_abstol = 8 eps(T)` and the round-off bound of its residual,
 with a cap of 75 iterations per fallback method (up to 225 iterations across the three methods).
-The third rung's step at `BigFloat` throws (K104 in
-`KNOWN_ISSUES.md`); the network itself takes `Float32` or `Float64` alone.
+The third rung's step at `BigFloat` throws (issue #98); the network itself takes `Float32` or
+`Float64` alone.
 
 ## The guess and the first datum
 

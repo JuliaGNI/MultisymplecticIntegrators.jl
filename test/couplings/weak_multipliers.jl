@@ -439,7 +439,7 @@ end
                     xstep = one(T) / cells)
                 coupling = WeakInitialAndBoundaryConditions(multiplier_basis = basis)
                 # two iterations: the slab is linear, and the default stops it after one, whose
-                # Float32 iterate leaves the fine pair at order 1.819 (K108 in KNOWN_ISSUES.md)
+                # Float32 iterate leaves the fine pair at order 1.819 (issue #202)
                 int = GeometricIntegrator(problem,
                     SpaceTimeGalerkin(
                         wave_ansatz(T; ncells = (2, cells), x_boundary = Free()),

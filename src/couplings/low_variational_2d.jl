@@ -185,13 +185,18 @@ function _build_low2d_poisson(a::LowFlowMap2DAnsatz{T}) where {T <: AbstractFloa
     Mx, Kx, b1_x, lam_x, Ux = _periodic_1d_poisson_eigen(a.xquadrature)
     My, Ky, b1_y, lam_y, Uy = _periodic_1d_poisson_eigen(a.yquadrature)
     b1_2d = b1_x * transpose(b1_y)
-    lmax = max(maximum(lam_x), maximum(lam_y), one(T))
-    ltol = T(100) * eps(T) * lmax
+    # Each axis has one constant mode, its smallest eigenvalue, which is zero up to the rounding of
+    # that axis's own spectrum. The eigenvalues of an axis scale as 1/L², so the constant mode is
+    # set to zero per axis rather than cut by one threshold on the sum, which on a box with one
+    # long axis would also cut that axis's lowest physical modes.
+    for lam in (lam_x, lam_y)
+        lam[argmin(lam)] = zero(T)
+    end
     inv_lam = zeros(T, nx, ny)
     @inbounds for j in 1:ny, i in 1:nx
 
         s = lam_x[i] + lam_y[j]
-        if s > ltol
+        if s > zero(T)
             inv_lam[i, j] = inv(s)
         end
     end
@@ -344,8 +349,10 @@ function _low2d_eval_grad_cellsplit!(
         xa::T, xb::T, Lx::T, ya::T, yb::T, Ly::T) where {T <: AbstractFloat}
     dx = x1 - x0
     dy = y1 - y0
-    scale = max(Lx, Ly, abs(x0), abs(y0), one(T))
-    if abs(dx) ≤ T(16) * eps(T) * scale && abs(dy) ≤ T(16) * eps(T) * scale
+    # Each displacement is compared with the rounding of its own axis: a scale shared across
+    # axes would take a move across a knot on a short axis for a stationary path.
+    if abs(dx) ≤ T(16) * eps(T) * max(Lx, abs(x0), one(T)) &&
+       abs(dy) ≤ T(16) * eps(T) * max(Ly, abs(y0), one(T))
         return _low2d_eval_grad_point!(
             bx_vals, dbx_vals, by_vals, dby_vals, xbasis, ybasis, Phi,
             T(0.5) * (x0 + x1), T(0.5) * (y0 + y1))
