@@ -1,5 +1,4 @@
 using ForwardDiff
-using LinearAlgebra
 using MultisymplecticIntegrators
 using Random: Xoshiro
 using Test

@@ -86,8 +86,9 @@ end
 # ---- the laws ----------------------------------------------------------------
 
 # A law with the density `h` of its Hamiltonian, its exact solution `u(t, x)`, the period, the final
-# time, the numbers of steps, and the leaf family: its ansatz, its start, the number of its stored
-# numbers, the nodes, and the starts of a best fit beside the state of the run.
+# time, the numbers of steps, the initial data `data(x)` of every run, and the leaf family: its
+# ansatz, its start, the number of its stored numbers, the nodes, and the starts of a best fit beside
+# the state of the run.
 Base.@kwdef struct Law{H, U, A, D, S}
     name::String
     h::H
@@ -586,10 +587,12 @@ function conditions(part, stamp)
       their values at the start of the run. The leaf family has a fixed mass. For the others the
       integrals of the spline are taken by the Gauss rule with five points in a cell, but the mass and
       `J` of the multisymplectic method by its own rule, on the values that it stores.
-    - **iterations**: the sum over the steps. For the semi-Lagrangian method they are those of the
-      fixed-point iteration for the feet.
+    - **iterations**: the sum over the steps. For the semi-Lagrangian method a step counts the largest
+      number of fixed-point iterations for one foot.
     - **evaluations**: the calls of the density or of its gradient at a point, or of the interpolant.
-      A call with dual numbers is one call.
+      A call with dual numbers is one call. The checks that a method makes before its first step
+      count too. For the leaf family of Burgers they are most of the calls, because the search for a
+      shock reads the density at many points.
     - **seconds**: one run after a run of two steps, on one thread, with the checks that a method
       makes before its first step. They measure these implementations.
     - A run with a step that did not converge shows no errors.
