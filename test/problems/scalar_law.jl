@@ -1,5 +1,6 @@
 # The problem of a scalar Hamiltonian conservation law: its data and grid in three precisions, its
-# accessors, a solution made from it, and the refusals of its geometry, its data and its density.
+# accessors, a solution made from it, the error of a run against its exact solution, and the refusals
+# of its geometry, its data, its density and its exact solution.
 
 using ForwardDiff
 using GeometricBase
@@ -238,6 +239,193 @@ end
         @test ForwardDiff.derivative(x -> h(0.7, 0.2, x, (;)), 0.3) == 0
         h = hamiltonian(scalar_law(constant))
         @test ForwardDiff.derivative(u -> h(u, 0.2, 0.3, (;)), 0.7) == 0
+    end
+
+    @testset "The error against the exact solution, $T" for T in (Float32, Float64)
+        u(t, x) = 2 + sinpi(2(x - t))
+        function law(solutions; n = 8)
+            return ScalarLawProblem(
+                wave_density; ics_function = (x, p) -> (; u = u.(T(0), x)),
+                solutions, timespan = (T(0), T(1)), timestep = T(1) / 4, xspan = (
+                    T(0), T(1)),
+                xstep = T(1) / n, params = (; c = T(1)))
+        end
+        exact(f) = law((; u = f))
+        problem = exact((t, x, p) -> u.(t, x))
+        # a record of `steps` traces whose state at the time t is f(t, x)
+        function record(f; steps = 4)
+            solution = GeometricSolution(problem)
+            x = collect(xgrid(problem))
+            for n in 1:4
+                solution.u[n] .= f(solution.t[n], x)
+            end
+            return (; solution, traces = fill((;), steps))
+        end
+        same = record((t, x) -> u.(t, x))
+        # off by t/2 at the third point, above the solution and below it in turn
+        off(t, x) = u.(t, x) .+ (-1)^round(Int, 4t) .* (eachindex(x) .== 3) .* t ./ 2
+        @test solution_error(problem, record(off))≈T[1, 2, 3, 4] ./ 8 rtol=16eps(T)
+        @test length(solution_error(problem, record(off; steps = 2))) == 2
+        @test solution_error(problem, record(off; steps = 0)) == T[]
+        for steps in (0, 4)
+            @test solution_error(problem, record(off; steps)) isa Vector{T}
+        end
+        # a step without a trace is not read
+        broken = record((t, x) -> t < 0.6 ? off(t, x) : fill(T(NaN), 8); steps = 2)
+        @test solution_error(problem, broken)≈T[1, 2] ./ 8 rtol=16eps(T)
+        @test solution_error(law(nothing), same) === nothing
+        # a zero solution: the error is absolute
+        flat = exact((t, x, p) -> zero(x))
+        @test solution_error(flat, record((t, x) -> zero(x))) == zeros(T, 4)
+        @test solution_error(flat, record((t, x) -> fill(-t, 8))) == T[1, 2, 3, 4] ./ 4
+        # the exact solution gets the time, the points and the parameters of the problem
+        seen = []
+        solution_error(exact((t, x, p) -> (push!(seen, (t, copy(x), p)); u.(t, x))), same)
+        @test seen == [(T(n) / 4, collect(xgrid(problem)), (; c = T(1))) for n in 1:4]
+        @test all(s -> s[1] isa T && s[2] isa Vector{T}, seen)
+        # mutating the grid argument in one step does not corrupt later steps
+        mutating = exact((t, x, p) -> (x .= u.(t, x)))
+        @test solution_error(mutating, same) == zeros(T, 4)
+        for bad in (NaN, Inf, -Inf)
+            late = exact((t, x, p) -> t < 0.7 ? u.(t, x) : fill(T(bad), 8))
+            @test refuses(() -> solution_error(late, same), ArgumentError,
+                r"^solution_error: exact solution at step 3 contains non-finite")
+            @test refuses(() -> solution_error(problem, record((t, x) -> fill(T(bad), 8))),
+                ArgumentError, r"^solution_error: state at step 1 contains non-finite")
+        end
+        # both values are finite in T, and their difference is finite only for the smaller ones
+        lowest = exact((t, x, p) -> fill(-floatmax(T), length(x)))
+        @test refuses(
+            () -> solution_error(lowest, record((t, x) -> fill(floatmax(T), 8))), ArgumentError,
+            r"^solution_error: error against exact solution at step 1 overflows Float")
+        half = exact((t, x, p) -> fill(-floatmax(T) / 2, length(x)))
+        @test solution_error(half, record((t, x) -> fill(floatmax(T) / 2, 8))) ==
+              fill(floatmax(T), 4)
+        @test refuses(() -> solution_error(exact((t, x, p) -> ones(T, 9)), same),
+            DimensionMismatch, r"^solution_error: exact solution at step 1 has length 9, expected 8")
+        @test refuses(
+            () -> solution_error(exact((t, x, p) -> one(T)), same), ArgumentError,
+            r"^solution_error: exact solution at step 1 must be an AbstractVector")
+        # the time is finite, and the first trace has the index 1
+        lost = (; solution = (; t = fill(T(NaN), 4), same.solution.u), same.traces)
+        @test refuses(() -> solution_error(problem, lost), ArgumentError,
+            r"^solution_error: time at step 1 must be finite")
+        shifted = (; same.solution, traces = ZeroBasedVector(same.traces))
+        @test refuses(() -> solution_error(problem, shifted), ArgumentError,
+            r"^offset arrays are not supported")
+        # a run on another grid
+        fine = (; solution = GeometricSolution(law(nothing; n = 16)), traces = fill((;), 4))
+        @test refuses(() -> solution_error(problem, fine), DimensionMismatch,
+            r"^solution_error: state at step 1 has length 16, expected 8")
+    end
+
+    @testset "Mixed-precision states and exact solutions" begin
+        make(f) = ScalarLawProblem(
+            wave_density; ics_function = (x, p) -> (; u = fill(16777216.0f0, length(x))),
+            solutions = (; u = f), timespan = (0.0f0, 1.0f0), timestep = 1.0f0,
+            xspan = (0.0f0, 1.0f0), xstep = 0.25f0, params = (; c = 1.0f0))
+        function single_step(problem, val)
+            solution = GeometricSolution(problem)
+            solution.u[1] .= val
+            return (; solution, traces = [(;)])
+        end
+        custom_step(u) = (; solution = (; t = [1.0f0], u = [u]), traces = [(;)])
+        # Float32(16777217.0) == 16777216f0, so rounding before subtraction would give 0f0
+        p64 = make((t, x, p) -> fill(16777217.0, length(x)))
+        err64 = @inferred solution_error(p64, single_step(p64, 16777216.0f0))
+        @test err64 isa Vector{Float32}
+        @test err64 == Float32[1.0f0]
+        pint = make((t, x, p) -> fill(16777217, length(x)))
+        @test solution_error(pint, single_step(pint, 16777216.0f0)) == Float32[1.0f0]
+        psmall = make((t, x, p) -> fill(1.0 + 5e-8, length(x)))
+        @test solution_error(psmall, single_step(psmall, 1.0f0)) == Float32[5.0f-8]
+        # higher-precision value on either side preserves sub-Float32-ULP differences near 1
+        δ = 2.0^-30
+        pexact64 = make((t, x, p) -> fill(1.0 + δ, length(x)))
+        pexact32 = make((t, x, p) -> fill(1.0f0, length(x)))
+        pexact64_one = make((t, x, p) -> fill(1.0, length(x)))
+        err_exact_hi = @inferred solution_error(pexact64, custom_step(fill(1.0f0, 4)))
+        err_state_hi32 = @inferred solution_error(pexact32, custom_step(fill(1.0 + δ, 4)))
+        err_state_hi64 = @inferred solution_error(
+            pexact64_one, custom_step(fill(1.0 + δ, 4)))
+        @test err_exact_hi == Float32[Float32(δ)]
+        @test err_state_hi32 == Float32[Float32(δ)]
+        @test err_state_hi64 == Float32[Float32(δ)]
+        p16m32 = make((t, x, p) -> fill(16777216.0f0, length(x)))
+        @test solution_error(p16m32, custom_step(fill(16777217.0, 4))) == Float32[1.0f0]
+        @test solution_error(p16m32, custom_step(fill(16777217, 4))) == Float32[1.0f0]
+        # a vector with an abstract element type is compared entry by entry, on either side
+        big32 = 16777216.0f0
+        for (E, v) in ((Any, 16777217), (Real, 16777217), (Union{Int, Float32}, 16777217),
+            (Any, 16777217 // 1), (Any, 16777217.0))
+            mixed = E[v, big32, big32, big32]
+            pmixed = make((t, x, p) -> mixed)
+            @test solution_error(pmixed, single_step(pmixed, big32)) == Float32[1.0f0]
+            @test solution_error(p16m32, custom_step(mixed)) == Float32[1.0f0]
+            @test solution_error(pmixed, custom_step(mixed)) == Float32[0.0f0]
+        end
+        # two values of a narrower type than T are compared in T: Float16 holds no 2047.5
+        p16 = make((t, x, p) -> fill(Float16(0.5), length(x)))
+        @test solution_error(p16, custom_step(fill(Float16(2048), 4))) == Float32[2047.5f0]
+        # an error that overflows T is refused, regardless of which side is large
+        pover = make((t, x, p) -> fill(1e300, length(x)))
+        @test refuses(() -> solution_error(pover, single_step(pover, 1.0f0)),
+            ArgumentError,
+            r"^solution_error: error against exact solution at step 1 overflows Float32")
+        @test refuses(() -> solution_error(pexact32, custom_step(fill(1e300, 4))),
+            ArgumentError,
+            r"^solution_error: error against exact solution at step 1 overflows Float32")
+        @test solution_error(pover, custom_step(fill(1e300, 4))) == Float32[0.0f0]
+        # Dual, Bool, Complex and offset vectors from solutions.u are refused
+        pdual = make((t, x, p) -> fill(ForwardDiff.Dual(1.0, 1.0), length(x)))
+        @test refuses(() -> solution_error(pdual, single_step(pdual, 1.0f0)),
+            ArgumentError, r"^solution_error: exact solution at step 1 must not contain Dual")
+        panydual = make((t, x, p) -> Any[1.0, ForwardDiff.Dual(1.0, 1.0), 1.0, 1.0])
+        @test refuses(() -> solution_error(panydual, single_step(panydual, 1.0f0)),
+            ArgumentError, r"^solution_error: exact solution at step 1 must not contain Dual")
+        pbool = make((t, x, p) -> fill(true, length(x)))
+        @test refuses(() -> solution_error(pbool, single_step(pbool, 1.0f0)),
+            ArgumentError, r"^solution_error: Bool entries are not supported")
+        pcomplex = make((t, x, p) -> fill(1.0 + 0.0im, length(x)))
+        @test refuses(() -> solution_error(pcomplex, single_step(pcomplex, 1.0f0)),
+            ArgumentError, r"^solution_error: expected real numeric entries")
+        poffset = make((t, x, p) -> ZeroBasedVector(fill(1.0, length(x))))
+        @test refuses(() -> solution_error(poffset, single_step(poffset, 1.0f0)),
+            ArgumentError, r"^offset arrays are not supported")
+        # non-vector, Dual, Bool, Complex and offset custom state vectors are refused
+        @test refuses(() -> solution_error(pexact32, custom_step(1.0)),
+            ArgumentError, r"^solution_error: state at step 1 must be an AbstractVector")
+        @test refuses(
+            () -> solution_error(pexact32, custom_step(fill(ForwardDiff.Dual(1.0, 1.0), 4))),
+            ArgumentError, r"^solution_error: state at step 1 must not contain Dual")
+        @test refuses(
+            () -> solution_error(
+                pexact32, custom_step(Any[1.0, ForwardDiff.Dual(1.0, 1.0), 1.0, 1.0])),
+            ArgumentError, r"^solution_error: state at step 1 must not contain Dual")
+        @test refuses(() -> solution_error(pexact32, custom_step(fill(true, 4))),
+            ArgumentError, r"^solution_error: Bool entries are not supported")
+        @test refuses(() -> solution_error(pexact32, custom_step(fill(1.0 + 0.0im, 4))),
+            ArgumentError, r"^solution_error: expected real numeric entries")
+        @test refuses(
+            () -> solution_error(pexact32, custom_step(ZeroBasedVector(fill(1.0, 4)))),
+            ArgumentError, r"^offset arrays are not supported")
+    end
+
+    @testset "The keyword solutions" begin
+        with(solutions) = ScalarLawProblem(
+            wave_density; ics_function = wave_data, solutions,
+            timespan = (0.0, 1.0), timestep = 0.1, xspan = (0, 1), xstep = 0.1, params = (;
+                c = 2))
+        @test scalar_law().solutions === nothing
+        # the constructor keeps the value and does not call it
+        kept = (; u = (t, x, p) -> error("the constructor calls u"))
+        @test with(kept).solutions === kept
+        @test isconcretetype(fieldtype(typeof(with(kept)), :solutions))
+        # the last two have the entry u, which does not take (t, x, params)
+        for bad in (sin, (; v = sin), (sin,), 1, (; u = 1), (; u = sin))
+            @test refuses(() -> with(bad), ArgumentError,
+                r"^ScalarLawProblem: solutions must be nothing or a named tuple with the entry u")
+        end
     end
 
     @testset "The names" begin

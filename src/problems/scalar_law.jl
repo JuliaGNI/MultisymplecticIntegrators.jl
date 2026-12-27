@@ -12,7 +12,8 @@ struct ScalarLawEquation{P} <: GeometricEquation{NullInvariants, P, NullPeriodic
 periodicity(::ScalarLawEquation) = NullPeriodicity()
 
 """
-    ScalarLawProblem(hamiltonian; ics_function, timespan, timestep, xspan, xstep, params = (;))
+    ScalarLawProblem(hamiltonian; ics_function, solutions = nothing, timespan, timestep, xspan,
+        xstep, params = (;))
 
 A scalar Hamiltonian conservation law on a period in one space dimension,
 
@@ -32,6 +33,11 @@ tuple with the entry `u`, a vector of finite real numbers of the length of `x`. 
 periodic: it holds the left end of `xspan` and not the right end. The data and the density are
 taken to be periodic on `xspan`. This is not checked.
 
+`solutions` is `nothing` where the problem has no exact solution, and otherwise a named tuple whose
+entry `u(t, x, params)` returns the exact solution at the time `t` on the vector `x` of grid points,
+for [`solution_error`](@ref). The constructor does not call it, and it does not compare it with the
+initial data.
+
 The element type `T` of the problem is that of `timespan`: `Float32`, `Float64`, `BigFloat` or
 another concrete float type, and not `Float16`. `timespan`, `timestep`, `xspan`, `xstep` and the
 initial data are converted to `T`. `params` is kept as it is given, so a density that is to run in
@@ -47,19 +53,21 @@ problem = ScalarLawProblem((u, uₓ, x, p) -> p.c * u^2 / 2;
     timestep = 0.1, xspan = (0.0, 1.0), xstep = 1 / 100, params = (; c = 1.0))
 ```
 """
-struct ScalarLawProblem{T <: AbstractFloat, PT, HT, ICT} <:
+struct ScalarLawProblem{T <: AbstractFloat, PT, HT, ICT, ST} <:
        GeometricProblem{ScalarLawEquation{PT}, T, T}
     hamiltonian::HT
     params::PT
     ics_function::ICT
+    solutions::ST
     ics::Vector{T}
     timespan::NTuple{2, T}
     timestep::T
     xspan::NTuple{2, T}
     xstep::T
 
-    function ScalarLawProblem(hamiltonian; ics_function, timespan, timestep, xspan, xstep,
-            params = (;))
+    function ScalarLawProblem(
+            hamiltonian; ics_function, solutions = nothing, timespan, timestep,
+            xspan, xstep, params = (;))
         T = eltype(timespan)
         _, tspan, xsp, h, xh, grid = _validate_ms_geometry(
             T, "ScalarLawProblem", 1, :periodic, timespan, timestep, xspan, xstep)
@@ -73,8 +81,15 @@ struct ScalarLawProblem{T <: AbstractFloat, PT, HT, ICT} <:
         isfinite(density) || throw(ArgumentError(
             "ScalarLawProblem: the density of the Hamiltonian must return a finite real number, " *
             "got $density"))
-        return new{T, typeof(params), typeof(hamiltonian), typeof(ics_function)}(
-            hamiltonian, params, ics_function, ics, tspan, h, xsp, xh)
+        solutions === nothing ||
+            (solutions isa NamedTuple && haskey(solutions, :u) &&
+             applicable(solutions.u, first(tspan), collect(grid), params)) ||
+            throw(ArgumentError("ScalarLawProblem: solutions must be nothing or a named tuple " *
+                                "with the entry u, a function u(t, x, params), " *
+                                "got $(typeof(solutions))"))
+        return new{
+            T, typeof(params), typeof(hamiltonian), typeof(ics_function), typeof(solutions)}(
+            hamiltonian, params, ics_function, solutions, ics, tspan, h, xsp, xh)
     end
 end
 
@@ -142,4 +157,46 @@ function Base.show(io::IO, problem::ScalarLawProblem{T}) where {T}
     print(io, "ScalarLawProblem{$T} on ")
     print(io, "timespan = $(problem.timespan), timestep = $(problem.timestep), ")
     print(io, "xspan = $(problem.xspan), xstep = $(problem.xstep)")
+end
+
+# |a − b| in the widest of `T` and the float types of `a` and `b`.
+function _wide_distance(::Type{T}, a, b) where {T <: AbstractFloat}
+    D = promote_type(T, float(typeof(a)), float(typeof(b)))
+    return abs(convert(D, a) - convert(D, b))
+end
+
+"""
+    solution_error(problem::ScalarLawProblem{T}, result) -> Union{Vector{T}, Nothing}
+
+The error of every stored step of a run against the exact solution of `problem`, as the largest
+absolute deviation over the output grid, and `nothing` where the problem has none.
+
+`result` is what [`integrate`](@ref) returns, or a record with the entries `solution` and `traces`.
+There is one value per trace, the first after the first step: a run that ended early gives the
+errors of the steps that it stored, and a run without a trace an empty vector. Each value includes
+the distance of the solution from the family of the method.
+
+It throws a `DimensionMismatch` where the state or the exact solution has another length than the
+grid of `problem`, and an `ArgumentError` where one of them is not a vector of finite real numbers.
+At each point the difference is taken in the widest of `T` and the float types of the two values, and
+only the error is rounded to `T`. An error that is not finite in `T` is an `ArgumentError`, also
+where both values are finite.
+"""
+function solution_error(problem::ScalarLawProblem{T}, result) where {T}
+    problem.solutions === nothing && return nothing
+    name = "solution_error"
+    x = collect(xgrid(problem))
+    Base.require_one_based_indexing(result.traces)
+    errors = Vector{T}(undef, length(result.traces))
+    for n in eachindex(errors)
+        t = _check_ms_diag_time(T, name, result.solution.t[n], n)
+        u = result.solution.u[n]
+        _check_ms_diag_entries(Real, name, "state at step $n", u, length(x))
+        exact = problem.solutions.u(t, copy(x), problem.params)
+        _check_ms_diag_entries(Real, name, "exact solution at step $n", exact, length(x))
+        errors[n] = maximum(((a, b),) -> _wide_distance(T, a, b), zip(u, exact))
+        isfinite(errors[n]) || throw(ArgumentError(
+            "$name: error against exact solution at step $n overflows $T"))
+    end
+    return errors
 end

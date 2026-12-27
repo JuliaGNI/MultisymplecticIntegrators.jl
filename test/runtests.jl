@@ -88,7 +88,12 @@ const TESTS = [
         "Manufactured solutions" => "verification/manufactured.jl",
         "Multisymplectic residual" => "verification/multisymplectic_residual.jl",
         "Spatial ELM ansatz: verification" => "verification/spatial_elm.jl",
-        "Long-time energy" => "verification/long_time_energy.jl"
+        "Long-time energy" => "verification/long_time_energy.jl",
+        "Leaf method: transport" => "verification/leaf_transport.jl",
+        "Leaf method: Burgers" => "verification/leaf_burgers.jl",
+        "Leaf method: Korteweg–de Vries" => "verification/leaf_kdv.jl",
+        "Leaf method: structure" => "verification/leaf_structure.jl",
+        "Leaf method: long time" => "verification/leaf_long_time.jl"
     ]
 ]
 
