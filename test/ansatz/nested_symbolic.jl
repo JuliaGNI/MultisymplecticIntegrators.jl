@@ -689,6 +689,30 @@ end
     end
 end
 
+@testset "The fit of an all-linear chain" begin
+    @testset "T = $T" for T in (Float64, Float32)
+        # PeriodicVectorWave rotating wave lies exactly in the Linear(4, 2) periodic basis.
+        pvw = PeriodicVectorWave.problem(
+            T = T, timespan = (zero(T), T(0.2)), timestep = T(0.1))
+        a = pvw.params.a
+        expected = T[a, 0, 0, a, 0, 0, 0, 0]
+        θa = fit_parameters(periodic_ansatz(), pvw, ones(T, 8))
+        θb = fit_parameters(periodic_ansatz(), pvw, T[-2, 3, -1, 4, 5, -6, 7, -8])
+        assert_no_upcast(θa, T)
+        assert_no_upcast(θb, T)
+        @test isapprox(θa, expected; atol = 64 * eps(T))
+        @test isapprox(θb, expected; atol = 64 * eps(T))
+
+        # Single-component Linear(6, 1) periodic chain on Wave.problem also fits without throwing.
+        wp = Wave.problem(T = T, timespan = (zero(T), T(0.2)), timestep = T(0.1))
+        ans_w = NestedSymbolicAnsatz(NestedSymbolicChain(Linear(6, 1));
+            x_boundary = Periodic(), modes = (1, 2, 3), ncells = 24, nq = 4)
+        θw = fit_parameters(ans_w, wp, ones(T, 6))
+        assert_no_upcast(θw, T)
+        @test length(θw) == 6 && all(isfinite, θw)
+    end
+end
+
 @testset "The status of a step, T = $T" for T in (Float64, Float32)
     options = GeometricSolvers.Options(T; f_abstol = 64 * eps(T), x_abstol = zero(T),
         x_reltol = 4 * eps(T))
@@ -803,6 +827,33 @@ end
         bubble = 4 * (x - 0.5) * (2.0 - x) / 1.5^2
         @test only(MSI.nested_field(kink, unflatten(klayout, [0.7, 0.2]), x, span)) ≈
               bubble * 4atan(exp(0.7ξ + 0.2)) atol = 16eps()
+    end
+    @testset "Dirichlet on a span whose squared length overflows, T = $T, derivatives = $deriv" for (
+            T, b) in ((Float64, 1.0e160), (Float32, 1.0f20)),
+        deriv in (:forwarddiff, :symbolic)
+
+        @test isinf(b^2)
+        lin_ansatz = NestedSymbolicAnsatz(NestedSymbolicChain(Linear(1, 1));
+            x_boundary = Dirichlet(), ncells = 4, derivatives = deriv)
+        x_pt = b / T(3)
+        inp, slp, bub, b_slp = MSI.nested_embedding(lin_ansatz, x_pt, (zero(T), b))
+        @test isfinite(bub) && isapprox(bub, T(8) / T(9); rtol = 8 * eps(T))
+        @test isfinite(b_slp) && isapprox(b_slp, T(4) / (T(3) * b); rtol = 8 * eps(T))
+        @test isapprox(only(inp), -one(T) / T(3); rtol = 8 * eps(T))
+        @test isapprox(only(slp), T(2) / b; rtol = 8 * eps(T))
+
+        wp = Wave.problem(T = T, params = merge(Wave.default_parameters(), (l = b,)),
+            timespan = (zero(T), T(0.1)), timestep = T(0.05), xspan = (zero(T), b),
+            xstep = b / T(100))
+        θ = T[T(0.5)]
+        θ̇ = T[T(0.25)]
+        method = MethodOfLines(lin_ansatz, θ)
+        u_buf, v_buf, w_buf = zeros(T, 1), zeros(T, 1), zeros(T, 1)
+        MSI.field_state!(u_buf, v_buf, w_buf, method, wp, T[x_pt], θ, θ̇)
+        @test isfinite(u_buf[1]) && isapprox(u_buf[1], -T(4) / T(27); rtol = 16 * eps(T))
+        @test isfinite(v_buf[1]) && isapprox(v_buf[1], -T(2) / T(27); rtol = 16 * eps(T))
+        @test isfinite(w_buf[1]) &&
+              isapprox(w_buf[1], T(2) / (T(3) * b); rtol = 16 * eps(T))
     end
 end
 

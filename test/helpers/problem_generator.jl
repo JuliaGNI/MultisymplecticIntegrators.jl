@@ -46,9 +46,9 @@ function generated_density(params)
     return LagrangianDensity(L, u, v, w; params = params)
 end
 
-# A draw in `[lo, hi]`, at element type `T`.
+# A draw in `[lo, hi]`, at element type `T`, rounded from one untyped `rand(rng)` stream.
 function uniform(rng::AbstractRNG, ::Type{T}, lo, hi) where {T}
-    T(lo) + (T(hi) - T(lo)) * rand(rng, T)
+    T(lo) + (T(hi) - T(lo)) * T(rand(rng))
 end
 
 # A draw in `[lo, hi]` with a random sign.

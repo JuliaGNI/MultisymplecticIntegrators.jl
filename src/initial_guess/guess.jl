@@ -191,8 +191,17 @@ slab, of which `sol` fixes the physical time.
 function evaluate!(sample::AbstractArray{ST, 3}, ::InitialCondition,
         c::SpaceTimeGalerkinCache, ansatz::TensorBSplineAnsatz,
         problem::LagrangianPDEProblem, sol) where {ST}
+    Base.require_one_based_indexing(sample)
+    D = components(problem)
+    t = _sample_time_tabulation(c.ansatz, sample)
+    x = c.ansatz.tabulation.space
+    qt, qx = nquadrature(t), nquadrature(x)
+    size(sample, 2) == qx || throw(DimensionMismatch(
+        "sample has $(size(sample, 2)) space columns, expected $qx"))
+    size(sample, 3) == D || throw(DimensionMismatch(
+        "sample has $(size(sample, 3)) components, expected $D"))
     initial = initial_condition_sample(ST, problem, ansatz)
-    for d in axes(sample, 3), r in axes(sample, 2), q in axes(sample, 1)
+    for d in 1:D, r in 1:qx, q in 1:qt
         sample[q, r, d] = initial[r, d]
     end
     return nothing

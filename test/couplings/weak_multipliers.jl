@@ -89,9 +89,9 @@ and the quartic coupling `β`.
 """
 function vector_density_problem(::Type{T}; β = 0.5, timespan = (zero(T), T(0.25)),
         timestep = T(0.05), xstep = T(0.05)) where {T}
-    params = VectorWave.default_parameters()
-    template = VectorWave.problem(T = T, params = params, timespan = timespan,
+    template = VectorWave.problem(T = T, timespan = timespan,
         timestep = timestep, xstep = xstep)
+    params = parameters(template)
     return LagrangianPDEProblem(VectorWave.vector_density(; params = params, β = β);
         D = 2,
         ics_function = template.ics_function,

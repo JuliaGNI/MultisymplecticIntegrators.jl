@@ -256,12 +256,12 @@ end
 
     @testset "R2 single density_derivatives! and zero-allocation VectorWave residual!" begin
         @test length(methods(M.density_derivatives!)) == 1
-        params = VectorWave.default_parameters()
-        vw_nl_density = VectorWave.vector_density(; params = params, β = 0.5)
         for T in (Float64, Float32)
             template = VectorWave.problem(
-                T = T, params = params, timespan = (zero(T), T(0.05)),
+                T = T, timespan = (zero(T), T(0.05)),
                 timestep = T(0.05), xstep = T(0.25))
+            params = parameters(template)
+            vw_nl_density = VectorWave.vector_density(; params = params, β = T(0.5))
             prob = LagrangianPDEProblem(vw_nl_density;
                 D = 2, ics_function = template.ics_function,
                 bcs_function = template.bcs_function,
@@ -786,6 +786,18 @@ end
                 degree = 2, ncells = (2, 4), xspan = (zero(T), one(T))))
             @test_throws r"^ArgumentError: nq is too large" M.AxisTabulation(
                 tb2, typemax(Int) ÷ sizeof(T))
+        end
+
+        @testset "Bool span bounds are refused" begin
+            for bad_span in ((true, 2), (0, true), (false, true), (false, 1.0))
+                @test_throws r"^ArgumentError: span must not contain Bool bounds" M._coordinate_type(
+                    bad_span)
+                @test_throws r"^ArgumentError: span must not contain Bool bounds" TensorBSplineAnsatz(
+                    degree = 2, ncells = (1, 4), xspan = bad_span)
+                @test_throws r"^ArgumentError: span must not contain Bool bounds" LowFlowMapAnsatz(;
+                    degree = 3, ncells = 8, xspan = (0.0, 1.0), vspan = bad_span,
+                    nparticles = (8, 8))
+            end
         end
     end
 end

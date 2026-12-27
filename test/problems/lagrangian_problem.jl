@@ -256,6 +256,32 @@ include("../helpers/testsetup.jl")
             bcs_function = bcs, timespan = (0.0, Inf), timestep = 0.1, xspan = (0.0, 1.0),
             xstep = 0.25)
 
+        # TransportDensity requires D = 2
+        icsD(D) = (x, p) -> (u = zeros(length(x), D), v = zeros(length(x), D),
+            w = zeros(length(x), D))
+        @test_throws r"^ArgumentError: TransportDensity requires D = 2, got 1$" LagrangianPDEProblem(
+            LinearTransport.density(); D = 1, ics_function = icsD(1), bcs_function = bcs,
+            timespan = (0.0, 1.0), timestep = 0.1, xspan = (-0.5, 0.0), xstep = 0.25)
+        @test_throws r"^ArgumentError: TransportDensity requires D = 2, got 3$" LagrangianPDEProblem(
+            LinearTransport.density(); D = 3, ics_function = icsD(3), bcs_function = bcs,
+            timespan = (0.0, 1.0), timestep = 0.1, xspan = (-0.5, 0.0), xstep = 0.25)
+        @test components(LagrangianPDEProblem(
+            LinearTransport.density(); D = 2, ics_function = icsD(2), bcs_function = bcs,
+            timespan = (0.0, 1.0), timestep = 0.1, xspan = (-0.5, 0.0), xstep = 0.25)) == 2
+
+        # A space-dependent :x parameter placeholder must be an AbstractFloat
+        for bad_x in (0, true, 1 // 2)
+            @test_throws r"^ArgumentError: params\.x must be an AbstractFloat placeholder" LagrangianPDEProblem(
+                LinearLayer.density(); ics_function = ics1, bcs_function = bcs,
+                timespan = (0.0, 1.0), timestep = 0.1, xspan = (0.0, 1.0), xstep = 0.25,
+                params = merge(LinearLayer.default_parameters(), (x = bad_x,)))
+        end
+        @test LagrangianPDEProblem(
+            LinearLayer.density(); ics_function = ics1, bcs_function = bcs,
+            timespan = (0.0, 1.0), timestep = 0.1, xspan = (0.0, 1.0), xstep = 0.25,
+            params = merge(LinearLayer.default_parameters(), (x = 0.0,))) isa
+              LagrangianPDEProblem{Float64}
+
         # A zero or a negative step is refused by its own guard, and a step so small that the span
         # holds more points than an `Int` counts is refused before the grid is built.
         @test_throws r"^ArgumentError: xstep must be positive" Wave.problem(xstep = 0.0)

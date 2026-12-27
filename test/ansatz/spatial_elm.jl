@@ -338,9 +338,11 @@ end
     end
 
     @testset "element types and the span" begin
-        for xs in ((0, 1), (false, true), (0 // 1, 1 // 1), (0.0, 1.0))
+        for xs in ((0, 1), (0 // 1, 1 // 1), (0.0, 1.0))
             @test elm_span(xs) isa SpatialELMAnsatz{Float64}
         end
+        @test_throws r"^ArgumentError: span must not contain Bool bounds" elm_span((
+            false, true))
         @test elm_span((0.0f0, 1.0f0)) isa SpatialELMAnsatz{Float32}
         @test_throws r"^ArgumentError: SpatialELMAnsatz takes Float32 or Float64, got BigFloat$" elm_span((
             big(0.0), big(1.0)))

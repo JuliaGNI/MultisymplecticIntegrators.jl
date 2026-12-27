@@ -176,6 +176,13 @@ end
             T = T, params = fractional)
         @test_throws r"^ArgumentError: PeriodicVectorWave needs an integer wave number k" PeriodicVectorWave.prototype_problem(
             T = T, params = fractional)
+        for bad_k in (true, false)
+            bool_k = merge(PeriodicVectorWave.default_parameters(), (k = bad_k,))
+            @test_throws r"^ArgumentError: PeriodicVectorWave needs an integer wave number k" PeriodicVectorWave.problem(
+                T = T, params = bool_k)
+            @test_throws r"^ArgumentError: PeriodicVectorWave needs an integer wave number k" PeriodicVectorWave.prototype_problem(
+                T = T, params = bool_k)
+        end
 
         # `k = 0` and `a = 0` are allowed: a uniform rotation, and the zero solution.
         uniform = PeriodicVectorWave.problem(
