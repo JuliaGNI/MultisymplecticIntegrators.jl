@@ -1449,8 +1449,19 @@ end
                 @test v_f32 === fn(0.37f0, 0.23f0, p32_def)
                 v_f64_def = @inferred fn(0.37, 0.23)
                 @test v_f64_def isa Float64
-                @test isapprox(v_f32, v_f64_def; rtol = 8 * eps(Float32),
+                v_f64_at_f32 = @inferred fn(Float64(0.37f0), Float64(0.23f0))
+                @test v_f64_at_f32 isa Float64
+                @test isapprox(v_f32, v_f64_at_f32; rtol = 8 * eps(Float32),
                     atol = 8 * eps(Float32))
+                v_int = @inferred fn(0, 1)
+                @test v_int isa Float64
+                @test v_int === fn(0.0, 1.0)
+                v_f32_f64 = @inferred fn(0.37f0, 0.23)
+                @test v_f32_f64 isa Float64
+                @test v_f32_f64 === fn(Float64(0.37f0), 0.23)
+                v_f64_f32 = @inferred fn(0.37, 0.23f0)
+                @test v_f64_f32 isa Float64
+                @test v_f64_f32 === fn(0.37, Float64(0.23f0))
                 v_mix = fn(0.37f0, 0.23f0, p64)
                 v_64 = fn(Float64(0.37f0), Float64(0.23f0), p64)
                 @test v_mix isa Float64
