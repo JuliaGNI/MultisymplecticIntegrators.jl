@@ -256,12 +256,12 @@ end
 
     @testset "R2 single density_derivatives! and zero-allocation VectorWave residual!" begin
         @test length(methods(M.density_derivatives!)) == 1
-        params = VectorWave.default_parameters()
-        vw_nl_density = VectorWave.vector_density(; params = params, β = 0.5)
         for T in (Float64, Float32)
             template = VectorWave.problem(
-                T = T, params = params, timespan = (zero(T), T(0.05)),
+                T = T, timespan = (zero(T), T(0.05)),
                 timestep = T(0.05), xstep = T(0.25))
+            params = parameters(template)
+            vw_nl_density = VectorWave.vector_density(; params = params, β = T(0.5))
             prob = LagrangianPDEProblem(vw_nl_density;
                 D = 2, ics_function = template.ics_function,
                 bcs_function = template.bcs_function,
