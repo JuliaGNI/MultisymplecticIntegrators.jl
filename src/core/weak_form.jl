@@ -19,7 +19,20 @@ struct AxisTabulation{T}
     weight::Vector{T}
 end
 
+function _check_axis_cell_widths(bps::AbstractVector{T}) where {T <: AbstractFloat}
+    min_w = floatmin(T)
+    for cell in 1:(length(bps) - 1)
+        Δ = bps[cell + 1] - bps[cell]
+        (isfinite(Δ) && Δ ≥ min_w) || throw(ArgumentError(
+            "AxisTabulation: cell $cell has width $Δ < floatmin($T) = $min_w"))
+    end
+    return nothing
+end
+
+_check_axis_cell_widths(::AbstractVector) = nothing
+
 function AxisTabulation(axis::SplineQuadrature{T}) where {T}
+    _check_axis_cell_widths(breakpoints(basis(axis)))
     Φ0 = basis_values(axis, 0)
     Φ1 = basis_values(axis, 1)
     node = quadrature_nodes(axis)
@@ -46,6 +59,7 @@ function _composite_gauss_nodes_weights(basis::BSplineBasis{T}, nq::Integer) whe
     !(nq isa Bool) && nq ≥ 1 ||
         throw(ArgumentError("nq must be an integer ≥ 1, got $nq"))
     bps = breakpoints(basis)
+    _check_axis_cell_widths(bps)
     nc = length(bps) - 1
     max_nq = (typemax(Int) ÷ max(sizeof(T), 1)) ÷ max(nc, 1)
     nq ≤ max_nq ||

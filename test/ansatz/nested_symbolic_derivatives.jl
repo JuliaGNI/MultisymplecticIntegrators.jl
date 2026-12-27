@@ -1103,7 +1103,7 @@ end
             @test min_allocated(collect, T[1, 2, 3]) > 0
 
             # Residual allocations on the 2-parameter kink stay below the upstream chain/kernel
-            # ceiling (K147 in KNOWN_ISSUES.md) in both Float64 and Float32 and both :forwarddiff
+            # ceiling (issue #218) in both Float64 and Float32 and both :forwarddiff
             # and :symbolic.
             @testset "kink residual!, deriv = $deriv" for deriv in (:forwarddiff, :symbolic)
                 function kink_residual_bytes(ncells)

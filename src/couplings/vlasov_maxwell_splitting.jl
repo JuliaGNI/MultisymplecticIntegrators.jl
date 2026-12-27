@@ -250,6 +250,8 @@ function _vm_setup(problem::VlasovMaxwell1D2VProblem{T},
         s.py0[q] = vy[q] + As[1] * sin_x[q]
     end
     _vm_solve_gauss!(s)
+    (_vm_isfinite(s) && all(isfinite, s.w) && all(isfinite, s.py0)) ||
+        throw(ArgumentError("the loaded initial state is not finite"))
     return s
 end
 
@@ -439,7 +441,7 @@ function _vm_diagnostics(s::_VMState{T}) where {T}
         g = max(g, abs(km * Exs[m] - rhoc), abs(-km * Exc[m] - rhos))
         sx += Exc[m]^2 + Exs[m]^2
         sy += Eyc[m]^2 + Eys[m]^2
-        sbz += (m * k)^2 * (Ac[m]^2 + As[m]^2)
+        sbz += (km * Ac[m])^2 + (km * As[m])^2
     end
     EEx = L / 4 * sx
     EEy = L / 2 * s.Ey0^2 + L / 4 * sy
@@ -482,9 +484,10 @@ per diagnostic time, and the final particles:
 When `diagnostics_every == 0`, no diagnostic pass runs and all eight history vectors are empty
 `Vector{T}()` while `positions`, `velocities` and `weights` match `diagnostics_every == 1`.
 A `diagnostics_every` that is a `Bool`, negative or greater than `typemax(Int)` throws an
-`ArgumentError`, a highest wave number `nmodes * k` that is not finite throws an `ArgumentError`,
-and so does a step after which the state is not finite; that error names the step. A finite state
-whose energy overflows gives `Inf` or `NaN` in the histories and throws no error.
+`ArgumentError`, a highest wave number `nmodes * k` that is not finite or a loaded initial state
+that is not finite throws an `ArgumentError`, and so does a step after which the state is not
+finite; that error names the step. A finite state whose energy overflows gives `Inf` or `NaN` in
+the histories and throws no error.
 """
 function integrate(problem::VlasovMaxwell1D2VProblem{T},
         method::VlasovMaxwellSplitting; diagnostics_every::Integer = 1) where {T}

@@ -408,7 +408,7 @@ end
     @test β ≈ MSI.running_bound(F, b, z, x, Inf) rtol = 8 * eps(T)
     @test !isapprox(MSI.running_bound(F, b, z, x, 2), β; rtol = 8 * eps(T))
     # `RunningError` has no method for `mod2pi`, so a chain that calls it runs at a tolerance
-    # that the caller names, which turns the bound off (K151)
+    # that the caller names, which turns the bound off (issue #220)
     wrapped = NestedSymbolicAnsatz(
         NestedSymbolicChain(Affine(1, 1),
             DictionaryLayer(1, (mod2pi,)));

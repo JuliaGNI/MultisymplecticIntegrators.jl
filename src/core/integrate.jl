@@ -99,7 +99,7 @@ as well as to the rule above:
   valid up to that step only;
 - a step whose status is `MAXITERS`, `STALLED` or `LINESEARCH_FAILED` is copied under `:warn`, with
   GeometricIntegratorsBase's warning at the failures 1, 2, 4, 8, … of the run beside the warning of
-  the rule above where the rule rejects the step (K97 in `KNOWN_ISSUES.md`); under `:error` it
+  the rule above where the rule rejects the step (issue #200); under `:error` it
   ends the run with GeometricIntegratorsBase's `ErrorException`, `Nonlinear solver failed at
   timestep n=…`, before it is copied and before the rule above is applied, so the package's
   `ErrorException` is thrown only for a step that the run accepts and the rule rejects;
@@ -140,7 +140,7 @@ value than its default is solved and judged by the tolerances alone, with `β = 
 that the caller does not name keeps its default value (see [`roundoff_bounded`](@ref)). A
 `ParameterStepMethod` solves at `min_iterations = 1`, `f_abstol = 8 eps(T)`,
 `f_reltol = 0`, `x_reltol = 4 eps(T)` and the max norm, with its round-off bound in that norm. At
-`BigFloat` a step of the truncated SVD throws a `MethodError` (K104 in `KNOWN_ISSUES.md`).
+`BigFloat` a step of the truncated SVD throws a `MethodError` (issue #98).
 
 The keyword `solver` takes another GeometricSolvers method. A `GeometricSolvers.Newton` that a
 caller names gets the same cut where its linear solve is an `SVDFactorization` with no cut of its

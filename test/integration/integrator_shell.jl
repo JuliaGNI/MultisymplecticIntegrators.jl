@@ -164,7 +164,7 @@ end
         options = (min_iterations = 0, max_iterations = 0, f_abstol = 8 * eps(T),
             f_reltol = 100 * eps(T))
         # GeometricIntegratorsBase's warning of a step that ends at its cap comes before the
-        # integrator's, at the failures 1, 2, 4, … of the run (K97 in `KNOWN_ISSUES.md`)
+        # integrator's, at the failures 1, 2, 4, … of the run (issue #200)
         warned = @test_logs (
             :warn, r"^GeometricSolvers returned MAXITERS at timestep n=1 .*\(failure 1 of this run\)") (
             :warn, r"^The nonlinear solve did not converge at timestep n=1: ") (

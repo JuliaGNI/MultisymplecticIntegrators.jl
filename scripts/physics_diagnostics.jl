@@ -808,7 +808,7 @@ end
 
 Audit both raw `legendre_nondegeneracy(M)` and symmetrically diagonally equilibrated
 `legendre_nondegeneracy(D⁻¹ M D⁻¹)` (`D_ii = √|M_ii|`) to provide quantitative data for
-`KNOWN_ISSUES.md` K131.
+issue #213.
 """
 function equilibrated_mass_audit(M::AbstractMatrix{<:Real})
     Mf = Matrix{Float64}(M)
@@ -828,7 +828,7 @@ Compute `d`-dimensional physics and manifold-conditioning diagnostics for a
 
 - Spatial momentum conservation `max_dP` across all `d` axes (zero `N^d` grid).
 - Physical PDE energy oscillation/drift vs. modified (inertia-included) energy.
-- Raw and diagonally equilibrated pullback mass-matrix conditioning (`K131`).
+- Raw and diagonally equilibrated pullback mass-matrix conditioning (issue #213).
 - For `d == 2`, exchange symmetry defect `max_exchange_defect` on a `24 × 24` evaluation
   grid.
 """

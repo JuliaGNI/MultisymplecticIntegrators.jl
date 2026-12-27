@@ -139,15 +139,33 @@ function _orthonormal_complement(::Type{T}, B::Matrix{T}) where {T <: AbstractFl
     return image_basis(P; rtol = inv(T(2)))
 end
 
-function _validated_mrk_sol_time(sol, ::Type{T}) where {T <: AbstractFloat}
-    tv = first(sol.t)
-    tv isa Bool && throw(ArgumentError("update!: sol.t must not be Bool"))
-    tv isa Dual && throw(ArgumentError("update!: sol.t must not be Dual"))
+function _validated_mrk_sol_time(
+        sol, ::Type{T}, caller::String = "update!") where {T <: AbstractFloat}
+    hasproperty(sol, :t) ||
+        throw(ArgumentError("$caller: sol must carry sol.t"))
+    t = sol.t
+    tv = if t isa Number
+        t
+    elseif t isa AbstractArray
+        Base.require_one_based_indexing(t)
+        length(t) == 1 || throw(ArgumentError(
+            "$caller: sol.t must be a scalar or 1-based length-1 container, got length $(length(t))"))
+        first(t)
+    elseif t isa Tuple || t isa Ref
+        length(t) == 1 || throw(ArgumentError(
+            "$caller: sol.t must be a scalar or 1-based length-1 container, got length $(length(t))"))
+        first(t)
+    else
+        throw(ArgumentError(
+            "$caller: sol.t must be a real scalar or 1-based length-1 container, got $(typeof(t))"))
+    end
+    tv isa Bool && throw(ArgumentError("$caller: sol.t must not be Bool"))
+    tv isa Dual && throw(ArgumentError("$caller: sol.t must not be Dual"))
     tv isa Real || throw(ArgumentError(
-        "update!: sol.t must be a real scalar, got $(typeof(tv))"))
+        "$caller: sol.t must be a real scalar, got $(typeof(tv))"))
     t_new = convert(T, tv)
     isfinite(t_new) || throw(ArgumentError(
-        "update!: sol.t must be finite in $T, got $tv"))
+        "$caller: sol.t must be finite in $T, got $tv"))
     return t_new
 end
 
@@ -168,7 +186,7 @@ symmetric `2r`-point stage reconstruction, dynamical `im(K)` components (`u`, `p
 order `2s` in time and order `2r` in space for `r ∈ {1, 2}` and for all `r` when `L = 0` (direct
 stage-node initialization); for `L ≠ 0` at `r ≥ 3`, internal Gauss stage order `r` and continuous
 degree-`r` Lobatto–Lagrange initialization limit `xgrid(problem)` reconstruction to `O(Δx^{r+1})`
-for odd `r` (`4` for `r = 3`) and `O(Δx^{r+2})` for even `r` (see `KNOWN_ISSUES.md`). Algebraic
+for odd `r` (`4` for `r = 3`) and `O(Δx^{r+2})` for even `r` (see issue #238). Algebraic
 `im(K)^⊥` components (`π`) reconstructed via `s`-stage time extrapolation at `t^{n+1}` are
 limited by stage-order extrapolation `O(Δt^s)` and degree-`r` initialization `O(Δx^r)`. At
 `s = r = 1`, cell `j` is centered at `xgrid(problem)[j]` and the scheme matches
@@ -562,7 +580,8 @@ function _gauss_mrk_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
         throw(ArgumentError(
             "residual!: forced MultisymplecticPDEProblem requires a solution state carrying sol.t"))
     end
-    t0 = problem.forcing === nothing ? zero(T) : first(sol.t) - dt_T
+    t0 = problem.forcing === nothing ? zero(T) :
+         _validated_mrk_sol_time(sol, T, "residual!") - dt_T
 
     # Pass 0: validate and evaluate forcing at every quadrature node before any write to `b`.
     if problem.forcing !== nothing
@@ -855,7 +874,7 @@ Lobatto IIIB has stage order `r - 2` (`C(r - 2)`), exciting an `O(Δx^{2r-2})` o
 gradient averaging yields exact cellwise discrete multisymplectic 2-form conservation when `S(z)`
 is separable between `V_L` and `V_L^⊥` (`W_Lᵀ ∇²S V_L = 0`), while `V_L`/`V_L^⊥`-coupled
 Hamiltonians preserve global conservation (`∑_j r_j = 0`) with nonzero cell-local flux exchange
-(see `KNOWN_ISSUES.md`). Caller-supplied `K_plus` and `L_plus` are validated and copied on
+(see issue #239). Caller-supplied `K_plus` and `L_plus` are validated and copied on
 construction.
 
 Throws `ArgumentError` or `DimensionMismatch` on invalid stage counts (`Bool`, non-integer, outside
@@ -1380,7 +1399,8 @@ function _lobatto_mrk_residual!(b::AbstractVector{ST}, x::AbstractVector{ST},
         throw(ArgumentError(
             "residual!: forced MultisymplecticPDEProblem requires a solution state carrying sol.t"))
     end
-    t0 = problem.forcing === nothing ? zero(T) : first(sol.t) - dt_T
+    t0 = problem.forcing === nothing ? zero(T) :
+         _validated_mrk_sol_time(sol, T, "residual!") - dt_T
 
     fill!(grad_w_acc, zero(ST))
 

@@ -1463,20 +1463,21 @@ function build_cases()
                 method_sym = :bspline, tag = :wave1, boundary = :dirichlet, k_init = 1)
         end)
 
-    add!("wave-k62-gauss2-w1", "Wave Dir Large-CFL · Gauss-2 B-Spline (K62)", :wave,
+    add!("wave-large-cfl-gauss3-w1", "Wave Dir Large-CFL · B-Spline (n = (3, 3))", :wave,
         :bspline, :wave1,
         () -> begin
-            # c = 0.5, Δx = 1/16, h = 0.25 => CFL = c h / Δx = 2.0 > 1. KNOWN_ISSUES.md K62
-            # measures a one-step spectral radius ρ ≈ 1.13 at CFL = 2 for degree 2 (ρ ≈ 3
-            # for degree 1), so this degree-2 run is unstable; its 20 steps amplify the
-            # round-off in the high modes by about 1.13^20 ≈ 12, which stays far below the
-            # discretisation error.
+            # c = 0.5, Δx = 1/16, h = 0.25 => CFL = c h / Δx = 2.0 > 1. With explicit
+            # full-rank time quadrature n = (3, 3) (rather than the unconditionally stable
+            # default n_t = p = 2), the one-step spectral radius at CFL = 2 for degree 2 is
+            # ρ ≈ 1.13 (ρ ≈ 3 for degree 1), so this degree-2 run is unstable; its 20 steps
+            # amplify round-off in the high modes by about 1.13^20 ≈ 12, which stays far
+            # below the discretisation error.
             p = Wave.problem(timespan = (0.0, 5.0), timestep = 0.25, xstep = 0.05)
             a = TensorBSplineAnsatz(degree = (2, 2), ncells = (1, 16), xspan = (0.0, 1.0),
                 x_boundary = Dirichlet(), n = (3, 3))
             _run_wave_case(p, SpaceTimeGalerkin(a, CoefficientRestriction());
-                stem = "wave-k62-gauss2-w1",
-                label = "Wave Dir Large-CFL · Gauss-2 B-Spline (K62)",
+                stem = "wave-large-cfl-gauss3-w1",
+                label = "Wave Dir Large-CFL · B-Spline (n = (3, 3))",
                 method_sym = :bspline, tag = :wave1, boundary = :dirichlet, k_init = 1)
         end)
 

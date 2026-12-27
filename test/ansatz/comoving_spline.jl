@@ -691,7 +691,7 @@ end
             end
         end
 
-        # Direct BigFloat kernel call (default SVD throws MethodError at BigFloat per K104)
+        # Direct BigFloat kernel call (default SVD throws MethodError at BigFloat; issue #98)
         L_f = 2.0 * Float64(π)
         a_f = CoMovingSplineAnsatz(degree = (2, 3), ncells = (1, 6), xspan = (0.0, L_f))
         p_f = PeriodicVectorWave.problem(T = Float64, timespan = (0.0, 0.5),
