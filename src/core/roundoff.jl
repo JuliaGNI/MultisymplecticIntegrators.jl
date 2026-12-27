@@ -223,12 +223,14 @@ The round-off bound of a residual at the iterate `x` of element type `T`, as
 componentwise bound of [`RunningError`](@ref) from one call `residual!(b, z)` at `z = x`, in the
 vectors `b` and `z` of element type `RunningError{T}`. `p` is the norm of the residual test that
 the bound enters, `2` or `Inf`: the limiting residual is componentwise, `u m` at the returned
-iterate and `u m` from the last correction, so in the max norm it is `eps(T) ‖m‖∞`.
+iterate and `u m` from the last correction, so in the max norm it is `eps(T) ‖m‖∞`. An empty
+residual vector returns `zero(T)`.
 """
 function running_bound(residual!::F, b::AbstractVector{RunningError{T}},
         z::AbstractVector{RunningError{T}}, x::AbstractVector{T}, p::Real = 2) where {F, T}
     z .= RunningError{T}.(x)
     residual!(b, z)
+    isempty(b) && return zero(T)
     return eps(T) * norm((e.bound for e in b), p)
 end
 

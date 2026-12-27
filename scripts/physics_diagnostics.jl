@@ -808,7 +808,7 @@ end
 
 Audit both raw `legendre_nondegeneracy(M)` and symmetrically diagonally equilibrated
 `legendre_nondegeneracy(D⁻¹ M D⁻¹)` (`D_ii = √|M_ii|`) to provide quantitative data for
-`KNOWN_ISSUES.md` K131.
+issue #213.
 """
 function equilibrated_mass_audit(M::AbstractMatrix{<:Real})
     Mf = Matrix{Float64}(M)

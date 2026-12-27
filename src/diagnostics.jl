@@ -897,7 +897,7 @@ linearised step Jacobian in native precision `T`. In the 8-argument form, both b
 tangents are supplied explicitly. Tangents are globally power-of-two rescaled before propagation
 and bilinear evaluation so uniform extreme opposing scales stay finite (intra-vector dynamic
 ranges exceeding the representable range of `T` can still underflow smaller entries; see
-`KNOWN_ISSUES.md`).
+issue #237).
 
 Throws `ArgumentError` if `problem` is not periodic, if `K` is zero, if an [`EulerBoxScheme`](@ref)
 splitting is invalid, if fewer than two traces are given, or if any input has non-1-based indexing,

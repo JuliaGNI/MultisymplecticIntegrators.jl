@@ -1,6 +1,6 @@
 using ForwardDiff
-using GeometricBase: AlgebraicVariable, State, interface_violations, parameters, timespan,
-                     timestep
+using GeometricBase: AlgebraicVariable, State, TimeVariable, interface_violations,
+                     parameters, timespan, timestep
 using GeometricIntegratorsBase: GeometricIntegrator, cache, current, history,
                                 initial_guess!, integrate_step!, nlsolution, reset!,
                                 residual!, solutionstep, solver, update!
@@ -812,10 +812,23 @@ end
                 (-T(Inf), r"^ArgumentError: update!: sol\.t must be finite in "),
                 (overflow_t, r"^ArgumentError: update!: sol\.t must be finite in "),
                 (true, r"^ArgumentError: update!: sol\.t must not be Bool"),
+                ([true], r"^ArgumentError: update!: sol\.t must not be Bool"),
                 (ForwardDiff.Dual(T(1) / 10, one(T)),
                     r"^ArgumentError: update!: sol\.t must not be Dual"),
                 (complex(T(1) / 10, one(T)),
-                    r"^ArgumentError: update!: sol\.t must be a real scalar")
+                    r"^ArgumentError: update!: sol\.t must be a real scalar"),
+                (T[],
+                    r"^ArgumentError: update!: sol\.t must be a scalar or 1-based length-1 container, got length 0"),
+                (T[T(1) / 10, T(2) / 10],
+                    r"^ArgumentError: update!: sol\.t must be a scalar or 1-based length-1 container, got length 2"),
+                (_MRKZeroBasedVector(T[T(1) / 10]),
+                    r"^ArgumentError: offset arrays are not supported"),
+                ((),
+                    r"^ArgumentError: update!: sol\.t must be a scalar or 1-based length-1 container, got length 0"),
+                ((T(1) / 10, T(2) / 10),
+                    r"^ArgumentError: update!: sol\.t must be a scalar or 1-based length-1 container, got length 2"),
+                ("0.1",
+                    r"^ArgumentError: update!: sol\.t must be a real scalar or 1-based length-1 container")
             )
             for m in (GaussLegendreMRK(2, 2), LobattoIIIAIIIBMRK(2, 2))
                 int_t = GeometricIntegrator(prob_t, m)
@@ -846,6 +859,60 @@ end
                 @test c_t.a == a_before && c_t.z == z_before &&
                       sol_state_bad.z == sz_state_before && c_t.t == t_before &&
                       c_t.steps == steps_before
+                # Missing sol.t property is refused atomically
+                sol_no_t = (z = copy(sz_state),)
+                @test_throws r"^ArgumentError: update!: sol must carry sol\.t" update!(
+                    sol_no_t, parameters(prob_t), x_t, int_t)
+                @test c_t.a == a_before && c_t.z == z_before &&
+                      sol_no_t.z == sz_state_before && c_t.t == t_before &&
+                      c_t.steps == steps_before
+            end
+            # Valid scalar and 1-based length-1 containers return T
+            t_exp = T(3) / 10
+            for t_ok in (t_exp, T[t_exp], (t_exp,), Ref(t_exp), TimeVariable(t_exp))
+                @test MultisymplecticIntegrators._validated_mrk_sol_time(
+                    (t = t_ok,), T) === t_exp
+            end
+
+            # Atomic forced residual! sol.t validation before any write to b
+            prob_ft = _mrk_forced_wave(T; timespan = (zero(T), T(2) / 10),
+                timestep = T(1) / 10, xspan = (zero(T), one(T)), xstep = one(T) / 4)
+            bad_res_times = (
+                (T(NaN), r"^ArgumentError: residual!: sol\.t must be finite in "),
+                (T(Inf), r"^ArgumentError: residual!: sol\.t must be finite in "),
+                (true, r"^ArgumentError: residual!: sol\.t must not be Bool"),
+                (ForwardDiff.Dual(T(1) / 10, one(T)),
+                    r"^ArgumentError: residual!: sol\.t must not be Dual"),
+                (complex(T(1) / 10, one(T)),
+                    r"^ArgumentError: residual!: sol\.t must be a real scalar"),
+                (T[],
+                    r"^ArgumentError: residual!: sol\.t must be a scalar or 1-based length-1 container, got length 0"),
+                (T[T(1) / 10, T(2) / 10],
+                    r"^ArgumentError: residual!: sol\.t must be a scalar or 1-based length-1 container, got length 2"),
+                (_MRKZeroBasedVector(T[T(1) / 10]),
+                    r"^ArgumentError: offset arrays are not supported")
+            )
+            for m in (GaussLegendreMRK(1, 1), GaussLegendreMRK(2, 2),
+                LobattoIIIAIIIBMRK(2, 2))
+                int_ft = GeometricIntegrator(prob_ft, m)
+                x_ft = copy(nlsolution(cache(int_ft)))
+                b_ft = fill(T(15) / 2, length(x_ft))
+                for (tv, pat) in bad_res_times
+                    @test_throws pat residual!(
+                        b_ft, x_ft, (t = tv,), parameters(prob_ft), int_ft)
+                    @test all(==(T(15) / 2), b_ft)
+                end
+                @test_throws r"^ArgumentError: residual!: sol must carry sol\.t" residual!(
+                    b_ft, x_ft, (;), parameters(prob_ft), int_ft)
+                @test all(==(T(15) / 2), b_ft)
+                # Valid 1-based length-1 containers match scalar sol.t bit-for-bit
+                b_ref = similar(x_ft)
+                residual!(b_ref, x_ft, (t = T(2) / 10,), parameters(prob_ft), int_ft)
+                for t_ok in (T[T(2) / 10], (T(2) / 10,), TimeVariable(T(2) / 10))
+                    b_chk = similar(x_ft)
+                    residual!(b_chk, x_ft, (t = t_ok,), parameters(prob_ft), int_ft)
+                    @test b_chk == b_ref
+                end
             end
         end
     end

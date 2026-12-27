@@ -822,6 +822,42 @@ end
             end
         end
 
+        @testset "ComplexF64 _solve_box_tangent! direct sparse LU" begin
+            nx, D = 5, 1
+            nunk = 3 * D * (nx - 1)
+            rng = Xoshiro(617)
+            I_c = Int[]
+            J_c = Int[]
+            V_c = ComplexF64[]
+            for i in 1:nunk
+                push!(I_c, i)
+                push!(J_c, i)
+                push!(V_c, ComplexF64(4.0 + 0.1 * i, 1.5 - 0.05 * i))
+                if i > 1
+                    push!(I_c, i)
+                    push!(J_c, i - 1)
+                    push!(V_c, ComplexF64(0.3, -0.25))
+                end
+                if i < nunk
+                    push!(I_c, i)
+                    push!(J_c, i + 1)
+                    push!(V_c, ComplexF64(-0.4, 0.35))
+                end
+            end
+            A_c = M.sparse(I_c, J_c, V_c, nunk, nunk)
+            B_orig = complex.(2.0 .* rand(rng, nunk, 2) .- 1.0,
+                2.0 .* rand(rng, nunk, 2) .- 1.0)
+            B_c = copy(B_orig)
+            X_ref = Matrix(A_c) \ B_orig
+            X_c = @inferred M._solve_box_tangent!(A_c, B_c, nx, D)
+            @test X_c === B_c
+            @test X_c isa Matrix{ComplexF64}
+            @test isapprox(X_c, X_ref; rtol = 8 * eps(Float64))
+            B_empty = Matrix{ComplexF64}(undef, nunk, 0)
+            X_empty = @inferred M._solve_box_tangent!(A_c, B_empty, nx, D)
+            @test X_empty === B_empty && size(X_empty) == (nunk, 0)
+        end
+
         @testset "O(n) sparsity scaling and sub-quadratic box_tangent_steps allocation at nx = 160" begin
             nnzs = Int[]
             for nx in (40, 160)
