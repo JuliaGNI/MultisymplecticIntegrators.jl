@@ -42,14 +42,19 @@ end
     h = SHOCK / 80
     p, m = warp_problem(72h, h), warp_method()
     r = run_law(p, m)
-    for k in (20, 40, 56, 64, 72)
+    factors = map((20, 40, 56, 64, 72)) do k
         θ = r.traces[k].θ
-        best, _ = projection(Warp(), R.steepened, 1, k * h, θ)
+        # the fit has local minima: from θ alone it misses the closest state at the last three times
+        best, _ = projection(Warp(), R.steepened, 1, k * h, θ, START)
         # the distance from the family is far above round-off
         @test best > 1e-2
-        # 1.25 only guards against a regression: it is chosen above the measured 1.02 to 1.12
-        @test 1 ≤ distance(Warp(), θ, R.steepened, k * h, 1) / best < 1.25
+        distance(Warp(), θ, R.steepened, k * h, 1) / best
     end
+    # 1.5 only guards against a regression: it is chosen above the measured 1.02 to 1.39
+    @test all(f -> 1 ≤ f < 1.5, factors)
+    # the factors of the closest states, to their two decimals: from θ alone the largest is 1.12
+    @test all(abs.(factors .- (1.02, 1.06, 1.36, 1.39, 1.36)) .< 0.02)
+    @test all(>(1.25), factors[3:5])
     d = drifts(p, m, r)
     @test d.momentum < 1e-12
     @test d.energy < 1e-4
