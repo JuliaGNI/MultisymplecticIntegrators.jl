@@ -28,8 +28,9 @@ method = SpaceTimeGalerkin(cells, FaceMultipliers(3, 3))
 (all(stats.converged), size(traces[end].time_multipliers), size(traces[end].space_multipliers))
 ```
 
-The trace of a step holds the coefficients of the multipliers behind `u`, `v` and `w`. The first row
-of `time_multipliers` is the mean of the momentum over each cell, at the top of the slab:
+The trace of a step holds the coefficients of the multipliers and of the cells behind `u`, `v` and
+`w`. The first row of `time_multipliers` is the mean of the momentum over each cell, at the top of
+the slab:
 
 ```@example cells
 traces[end].time_multipliers[1, :]
@@ -55,9 +56,35 @@ which are 0.4375 and 0.2. The other values are the largest ratios of a scan with
 `scripts/cell_references.jl` scans the ratios up to 0.5 in steps of 0.0125, with an implementation
 of the scheme that does not load the package. The scans do not suffice for a nonlinear `V`.
 
-There is no warning above these ratios. A solve can converge at every step while the solution grows,
-so `stats.converged` does not show the growth. Another cell, or another `σ` or `w`, needs a scan of
-its own.
+An integrator of the cells scans its own step ratio when it is built, for any cell, `σ` and `w`. The
+scan solves one slab of the linear wave equation for 720 phases of a wave from cell to cell, and
+takes the largest factor by which a slab multiplies such a wave. The integrator gives one warning
+when this factor is above `1 + 1e-5`, or when a slab has no finite solution. The cell of the last row
+also gives a warning above its limit 0.175, a margin below 0.2, up to which the scan finds no growth.
+The run goes on after a warning. A solve can converge at every step while the solution grows, so
+`stats.converged` does not show the growth.
+
+The scan has limits of its own. It holds for V = 0. It covers every phase, so it can warn of a wave
+that a run on few cells does not hold. A band of phases narrower than a quarter of a degree can lie
+between two phases of the scan. A scan without growth does not bound the growth of a run. Its work
+does not depend on the number of cells. The warnings are log records of the level `Warn`, so a logger
+of the caller, such as `Logging.NullLogger()`, takes them.
+
+## The local law
+
+The multipliers are shared by the two cells of a face, so each slab satisfies the local
+multisymplectic conservation law of each cell. [`multisymplectic_residual`](@ref) gives its residual
+for two tangents along the traces of a run. Any two sets of values with the entries of a trace start
+the tangents, and the function carries them through the linearised slabs. The result has a row per
+cell and a column per slab:
+
+```@example cells
+start(n) = map(-, traces[n + 1], traces[n])
+size(multisymplectic_residual(problem, method, traces, start(1), start(2)))
+```
+
+The law is a property of the structure of the scheme. It holds for a slab whose solve converged, and
+it bounds neither the error nor the growth of a run.
 
 ## The problem
 

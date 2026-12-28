@@ -65,7 +65,7 @@ nothing gets a [`NoCouplingData`](@ref); [`CoefficientRestriction`](@ref) keeps 
 [`RestrictionData`](@ref), its bottom row and its momentum load; the weak couplings keep a
 [`MultiplierData`](@ref), their multipliers and the tables of their trace basis; and
 [`FaceMultipliers`](@ref) keeps a [`FaceMultiplierData`](@ref), the multipliers of the faces of the
-cells and the moments that the next slab starts from.
+cells, the coefficients of the cells and the moments that the next slab starts from.
 
 Before a block exists, the core asks the coupling itself:
 
@@ -73,6 +73,9 @@ Before a block exists, the core asks the coupling itself:
 - [`coupling_unknowns`](@ref): the number of the coupling's own unknowns;
 - [`check_coupling`](@ref): the refusal of an ansatz that the coupling cannot support;
 - [`coupling_internal`](@ref): the coupling's entries of the solution step's internal state.
+
+Once the cache of the problem's element type is built, the core calls [`check_growth`](@ref), the
+coupling's warning of a step ratio at which waves grow; the default gives none.
 
 Within a step, every function of the coupling dispatches on its block:
 
@@ -85,9 +88,9 @@ Within a step, every function of the coupling dispatches on its block:
 - [`coupling_guess!`](@ref): the guess of the coupling's own unknowns;
 - [`coupling_update!`](@ref): what the coupling reads out of the solved slab and hands on;
 - [`coupling_trace`](@ref): the coupling's entries of the trace of a step, behind `u`, `v` and `w`;
-  the default adds none, and [`FaceMultipliers`](@ref) adds its two arrays of multipliers. The slabs
-  of a [`CoMovingSplineAnsatz`](@ref) and of a [`WarpedSplineAnsatz`](@ref), whose traces have
-  entries of their own, do not call it;
+  the default adds none, and [`FaceMultipliers`](@ref) adds its two arrays of multipliers and the
+  coefficients of the cells. The slabs of a [`CoMovingSplineAnsatz`](@ref) and of a
+  [`WarpedSplineAnsatz`](@ref), whose traces have entries of their own, do not call it;
 - [`copy_coupling_data!`](@ref): the datum, from the cache of the problem's element type into the
   cache the solver works in.
 
