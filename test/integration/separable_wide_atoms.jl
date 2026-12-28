@@ -8,6 +8,9 @@ using Test
 include(joinpath(@__DIR__, "..", "..", "scripts", "separable_wide_atoms.jl"))
 
 @testset "Separable wide atoms" begin
+    # the testset of the oracles in one and two dimensions, with its bounds and negative controls
+    selfcheck_spectral_oracles()
+
     @testset "The oracle in any dimension: $T, d = $d" for T in (Float32, Float64), d in 1:4
         # A standing wave on unequal sides with unequal grids: each axis has its own part of the
         # frequency.
