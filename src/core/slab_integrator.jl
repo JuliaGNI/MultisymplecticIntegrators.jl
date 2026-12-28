@@ -447,6 +447,14 @@ Reject a coupling that the ansatz cannot support, when the integrator is built.
 check_coupling(::LagrangianPDEProblem, ::SlabCoupling, ::SpaceTimeAnsatz) = nothing
 
 """
+    check_growth(problem, coupling, ansatz)
+
+Warn of a step ratio at which waves grow from step to step. The build of an integrator calls it
+once, after the refusals of the problem and the method. The default does nothing.
+"""
+check_growth(::LagrangianPDEProblem, ::SlabCoupling, ::SpaceTimeAnsatz) = nothing
+
+"""
     slab_bottom!(cache, data, problem, ansatz, sol)
 
 Fix the coupling's datum of the slab, in its block `data`.
@@ -551,7 +559,7 @@ function Cache{ST}(problem::LagrangianPDEProblem,
     nlin = method.linear_solver ? nfree : 0
     nscratch = ST === datatype(problem) ? nfree : 0
     LS = linear_solver_type(a, problem, ST)
-    return SpaceTimeGalerkinCache{ST, typeof(slab),
+    c = SpaceTimeGalerkinCache{ST, typeof(slab),
         coupling_data_type(coupling(method), a, problem, ST), LS}(
         zeros(ST, nfree),
         zeros(ST, qt, qx, D),
@@ -578,6 +586,10 @@ function Cache{ST}(problem::LagrangianPDEProblem,
         nothing,
         slab,
         coupling_data(coupling(method), a, problem, ST))
+    # an integrator builds the cache of the problem's element type once, and those of the other
+    # element types when they are first used
+    ST === datatype(problem) && check_growth(problem, coupling(method), a)
+    return c
 end
 
 @inline function CacheType(ST, problem::LagrangianPDEProblem, method::SpaceTimeGalerkin)

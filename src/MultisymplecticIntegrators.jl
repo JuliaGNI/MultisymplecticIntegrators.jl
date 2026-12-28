@@ -5,8 +5,8 @@ using GeometricEquations
 using GeometricIntegratorsBase
 using GeometricSolutions
 using LinearAlgebra: Diagonal, I, Symmetric, UpperTriangular, axpy!,
-                     bunchkaufman, cholesky, dot, eigen, eigvals, ldiv!, lu,
-                     mul!, norm, opnorm, qr, schur, svd!, svdvals, svdvals!
+                     bunchkaufman, cholesky, dot, eigen, eigvals, eigvals!, issuccess,
+                     ldiv!, lu, lu!, mul!, norm, opnorm, qr, schur, svd!, svdvals, svdvals!
 using LinearAlgebra.LAPACK: gbtrf!, gbtrs!
 using SimpleSplines
 import ForwardDiff

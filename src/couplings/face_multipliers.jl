@@ -74,19 +74,112 @@ end
 function coupling_data(c::FaceMultipliers, a::CellAnsatz{T}, problem::LagrangianPDEProblem,
         ::Type{ST}) where {T, ST}
     basis = CellBasis(a, problem)
-    W = typeof(basis.ratio)
-    x, w = gauss_legendre(length(a.nodes), W)
-    z, one_ = 2 .* x .- 1, one(W)
-    table(n, i) = [legendre_values(n - 1, s)[i][j] for j in 1:n, s in z]
-    face(n, points) = Matrix{T}(table(n, 1) * (w .* first(cell_values(basis, points))))
+    z = 2 .* first(gauss_legendre(length(a.nodes), typeof(basis.ratio))) .- 1
+    table(n, i) = T[legendre_values(n - 1, s)[i][j] for j in 1:n, s in z]
     h, Δ = timestep(problem), cell_width(a)
     per_cell(n) = zeros(ST, n, a.ncells)
-    return FaceMultiplierData{ST, T}(c,
-        face(c.m, [(one_, ξ) for ξ in z]), face(c.m, [(-one_, ξ) for ξ in z]),
-        face(c.s, [(τ, one_) for τ in z]), face(c.s, [(τ, -one_) for τ in z]),
-        (Matrix{T}(table(c.m, 1)), Matrix{T}(table(c.m, 2))), a.weights,
+    return FaceMultiplierData{ST, T}(c, map(Matrix{T}, face_moments(c, basis))...,
+        (table(c.m, 1), table(c.m, 2)), a.weights,
         per_cell(c.m), per_cell(c.m), per_cell(c.m), per_cell(c.s),
         basis.λ / h, basis.λ * Δ / h / h)
+end
+
+# The Legendre moments of the functions of a cell on its top, bottom, right and left face, divided
+# by the length of the face and indexed `[moment, function]`, in the type of the basis.
+function face_moments(c::FaceMultipliers, b::CellBasis{T, W}) where {T, W}
+    x, w = gauss_legendre(length(b.ansatz.nodes), W)
+    z, one_ = 2 .* x .- 1, one(W)
+    function face(n, points)
+        P = [legendre_values(n - 1, s)[1][j] for j in 1:n, s in z]
+        return P * (w .* (first(raw_cell_basis(b.ansatz, b.ratio, points)) * b.transform))
+    end
+    return face(c.m, [(one_, ξ) for ξ in z]), face(c.m, [(-one_, ξ) for ξ in z]),
+    face(c.s, [(τ, one_) for τ in z]), face(c.s, [(τ, -one_) for τ in z])
+end
+
+# The phases per cell of the growth scan, in (0, π], and the growth per step that counts as growth.
+# The threshold lies above the round-off of the scan, which is below 1e-7.
+const GROWTH_PHASES = 720
+const GROWTH_THRESHOLD = 1.0e-5
+
+"""
+    growth_factor(coupling::FaceMultipliers, basis::CellBasis)
+
+The largest factor by which one step of the cells multiplies a wave of the linear equation
+`u_tt = c² u_xx`, over $(GROWTH_PHASES) equal phases per cell in `(0, π]`, or `NaN` where a slab
+has no finite solution at one of these phases. It depends on the step ratio `c h/Δx` of `basis`, on
+the functions of the cells and their Gauss nodes and on `coupling`, and not on the number of cells.
+
+One slab maps the moments and the multiplier of the bottom face of a cell to those of its top face.
+For a wave with the phase `θ`, the cell after a cell carries `exp(iθ)` times its values, so the map
+is a `2m × 2m` matrix. The factor is the largest absolute value of its eigenvalues. The scan runs
+in `Float64` for every element type.
+"""
+function growth_factor(c::FaceMultipliers, b::CellBasis{T, W}) where {T, W}
+    x, w = gauss_legendre(length(b.ansatz.nodes), W)
+    points = [(2t - 1, 2s - 1) for s in x for t in x]
+    root = [sqrt(ws * wt) for ws in w for wt in w]
+    _, τ_slope, ξ_slope = map(
+        M -> 2 .* root .* (M * b.transform), raw_cell_basis(b.ansatz, b.ratio, points))
+    K = Matrix{Float64}(transpose(τ_slope) * τ_slope .-
+                        b.ratio^2 .* (transpose(ξ_slope) * ξ_slope))
+    top, bottom, right, left = map(Matrix{Float64}, face_moments(c, b))
+    n, m, s = size(K, 1), c.m, c.s
+    cell, time, space = 1:n, n .+ (1:m), (n + m) .+ (1:s)
+    slab = zeros(ComplexF64, n + m + s, n + m + s)
+    datum = zeros(ComplexF64, n + m + s, 2m)
+    growth = 0.0
+    for k in 1:GROWTH_PHASES
+        z = cispi(k / GROWTH_PHASES)
+        fill!(slab, 0)
+        slab[cell, cell] .= K
+        slab[cell, time] .= .-transpose(top)
+        slab[cell, space] .= transpose(left) ./ z .- transpose(right)
+        slab[time, cell] .= bottom
+        slab[space, cell] .= right .- z .* left
+        fill!(datum, 0)
+        datum[time, 1:m] .= I(m)
+        datum[cell, m .+ (1:m)] .= .-transpose(bottom)
+        factor = lu!(slab; check = false)
+        issuccess(factor) || return NaN
+        ldiv!(factor, datum)
+        step = [top * datum[cell, :]; datum[time, :]]
+        all(isfinite, step) || return NaN
+        growth = max(growth, maximum(abs, eigvals!(step)))
+    end
+    return growth
+end
+
+# The limit of the step ratio of the cells of degree 4 with `FaceMultipliers(3, 3)` and the pair of
+# `tanh` with `|w| = 2`: a margin below 0.2, up to which the scan finds no growth.
+const TANH_PAIR_RATIO = 0.175
+
+function is_limited_cell(a::CellAnsatz, c::FaceMultipliers)
+    f = a.features
+    return f isa CharacteristicPair && f.σ === tanh && abs(f.w) == 2 && a.degree == 4 &&
+           c.m == 3 && c.s == 3
+end
+
+function check_growth(problem::LagrangianPDEProblem{T}, c::FaceMultipliers,
+        a::CellAnsatz) where {T}
+    basis = CellBasis(a, problem)
+    r, growth = Float64(basis.ratio), growth_factor(c, basis)
+    ratio = "the step ratio c h/Δx = $(round(r; sigdigits = 5))"
+    if isnan(growth)
+        @warn "The growth scan of the CellAnsatz did not finish at $ratio, so nothing is known " *
+              "about the growth of the linear wave equation there."
+    elseif growth > 1 + GROWTH_THRESHOLD
+        @warn "The CellAnsatz lets waves grow at $ratio: one step multiplies a wave of the " *
+              "linear wave equation by up to $(round(growth; sigdigits = 3)). Every step can " *
+              "converge while the field grows. A smaller time step or wider cells lower the ratio."
+    elseif is_limited_cell(a, c) && r > TANH_PAIR_RATIO * (1 + 8 * eps(T))
+        # a computed ratio can exceed the limit by a few roundings
+        @warn "The CellAnsatz runs at $ratio, above the limit $TANH_PAIR_RATIO of these cells. " *
+              "The scan of the linear wave equation finds no growth at this ratio, but the limit " *
+              "keeps a margin below ratios with growth. A smaller time step or wider cells lower " *
+              "the ratio."
+    end
+    return nothing
 end
 
 free_rows(::FaceMultipliers, a::CellAnsatz) = cell_functions(a)
