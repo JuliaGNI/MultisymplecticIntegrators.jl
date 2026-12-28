@@ -193,3 +193,46 @@ function closed_form_errors(cell, T, ncells; λ = 1.5, c = 0.5, β = 3.0, xspan 
         momentum = relative_difference(trace.time_multipliers, momentum),
         flux = largest_difference(trace.space_multipliers, flux) / (λ * c^2 * slope))
 end
+
+"""
+    tangent_runs(name, T, ncells; ϵ, steps, λ, c, β)
+
+The problem and the method of the cell `name`, the traces of a converged run, and two tangents along
+it: halved differences of the converged runs that start `±ϵ` along two directions, each with three
+waves on the interval and an offset, so that both tangents vary inside every cell.
+"""
+function tangent_runs(name, T, ncells; ϵ = 1e-4, steps = 4, λ = 1.5, c = 0.5, β = 3)
+    h = T(cell_ratio(name)) / ncells / T(c)
+    u(x, a) = T(0.5) + sum(k -> cospi(2k * x + a * k), 1:3)
+    v(x, a) = 2 * T(π) * T(c) * sum(k -> k * cospi(2k * x + a * k^2), 1:3)
+    w(x, a) = -2 * T(π) * sum(k -> k * sinpi(2k * x + a * k), 1:3)
+    one_, two = T.((0.3, 0.7)), T.((1.1, 0.2))
+    method = cell_method(CELLS[name], T, ncells)
+    function problem(a, b)
+        return cell_problem(
+            T, x -> T(0.7) + 2sinpi(2x) + a * u(x, one_[1]) + b * u(x, two[1]),
+            x -> cospi(2x) + a * v(x, one_[2]) + b * v(x, two[2]),
+            x -> 4 * T(π) * cospi(2x) + a * w(x, one_[1]) + b * w(x, two[1]);
+            h, tspan = (0, steps * h), λ, c, β)
+    end
+    run(a, b) = converged_run(problem(T(a), T(b)), method).traces
+    difference(right, left) = [map((x, y) -> (x .- y) ./ 2, r, l)
+                               for (r, l) in zip(right, left)]
+    return problem(zero(T), zero(T)), method, run(0, 0), difference(run(ϵ, 0), run(-ϵ, 0)),
+    difference(run(0, ϵ), run(0, -ϵ))
+end
+
+"""
+    time_form(δ1, δ2)
+
+The mean of `δ₁u δ₂p - δ₂u δ₁p` over the top face of each cell, by the Gauss rule, from the values
+of `u` at the nodes and the Legendre coefficients of the multiplier.
+"""
+function time_form(δ1, δ2)
+    m, N = size(δ1.time_multipliers)
+    x, w = gauss_legendre(length(δ1.u) ÷ N, eltype(δ1.u))
+    P = (z -> one(z), identity, z -> (3z^2 - 1) / 2, z -> (5z^3 - 3z) / 2)
+    p(δ) = [sum(P[j](2y - 1) * δ.time_multipliers[j, k] for j in 1:m) for y in x, k in 1:N]
+    u(δ) = reshape(δ.u, :, N)
+    return vec(sum(w .* (u(δ1) .* p(δ2) .- u(δ2) .* p(δ1)); dims = 1))
+end

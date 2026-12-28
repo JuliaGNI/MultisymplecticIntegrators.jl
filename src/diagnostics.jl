@@ -847,6 +847,233 @@ function multisymplectic_residual(problem::LagrangianPDEProblem{T}, ::BoxScheme,
     return out
 end
 
+"""
+    multisymplectic_residual(problem, method, state0, state1, δz1_0, δz2_0) -> Vector
+    multisymplectic_residual(problem, method, state0, state1, δz1_0, δz1_1, δz2_0, δz2_1) -> Vector
+    multisymplectic_residual(problem, method, traces, δz1_0, δz2_0) -> Matrix
+
+The residual of the local multisymplectic conservation law of each cell of a slab, for a `method`
+of a [`CellAnsatz`](@ref) with [`FaceMultipliers`](@ref):
+
+```math
+r_k = \\frac{\\omega_k^{top} - \\omega_k^{bottom}}{h} + \\frac{\\kappa_k - \\kappa_{k-1}}{\\Delta x}.
+```
+
+`ω` is the mean of `δ₁u δ₂p - δ₂u δ₁p` over the top or the bottom face of cell `k`, with the time
+multiplier `p` of that face, and `κ_k` is the mean of `δ₁u δ₂σ - δ₂u δ₁σ` over the space face at the
+right end of cell `k`, with its space multiplier `σ`. `δ₁` and `δ₂` are two tangents. Each face has
+one value of its form, which the two cells of the face share, so the residuals of a slab, summed
+over the cells, give the change of the total of `ω` divided by `h`.
+
+A state is a trace of a run of `method`, and a tangent has the same entries: `coefficients`,
+`time_multipliers` and `space_multipliers` are read, and any other entry is ignored. The difference
+of the traces of two runs at one step is such a tangent.
+
+The form over `traces` carries the two tangents from the first trace through the linearised slab of
+every later one, and returns a matrix with a row per cell and a column per slab. The form with two
+tangents does so for the one slab from `state0` to `state1`. The form with four tangents takes them
+as given, at the bottom (`_0`) and at the top (`_1`) of one slab; it checks `state0` and `state1` and
+does not use their values.
+
+The linearised slab satisfies the law at every state, also at one that solves no step. So the forms
+that carry the tangents check the linearisation of the cells, and not that a step converged. The
+differences of converged runs satisfy the law up to the tolerance of their solves and the size of
+the difference. The law is a property of the structure of the scheme. It gives no bound on the
+error or on the growth of a run.
+
+The residual is absolute: it has the unit of `λ u²/h²`, and is to be compared with the size of the
+two forms. The first trace of a run is the top of its first slab, so the first slab of a run is not
+among the slabs of its traces.
+
+Throws an `ArgumentError` for a problem or a method that the integrator refuses, for fewer than two
+traces, and for a state or tangent with a missing entry, an entry that is no matrix, an element type
+other than the problem's or a value that is not finite, and a `DimensionMismatch` for an entry of
+the wrong size. A singular linearised slab gives the `SingularException` of its factorisation.
+"""
+function multisymplectic_residual(problem::LagrangianPDEProblem,
+        method::SpaceTimeGalerkin{<:CellAnsatz, FaceMultipliers},
+        state0, state1, δz1_0, δz2_0)
+    return vec(_cell_residual(
+        problem, method, ("state0" => state0, "state1" => state1), δz1_0, δz2_0))
+end
+
+function multisymplectic_residual(problem::LagrangianPDEProblem{T},
+        method::SpaceTimeGalerkin{<:CellAnsatz, FaceMultipliers},
+        state0, state1, δz1_0, δz1_1, δz2_0, δz2_1) where {T}
+    check_method(problem, method)
+    a = ansatz(method)
+    d = coupling_data(coupling(method), a, problem, T)
+    _cell_state(d, state0, "state0")
+    _cell_state(d, state1, "state1")
+    (δ1_0, δ1_1), e1 = _cell_tangents(
+        d, _cell_state(d, δz1_0, "δz1_0"), _cell_state(d, δz1_1, "δz1_1"))
+    (δ2_0, δ2_1), e2 = _cell_tangents(
+        d, _cell_state(d, δz2_0, "δz2_0"), _cell_state(d, δz2_1, "δz2_1"))
+    return _cell_law!(
+        zeros(T, ncells(a)), d, timestep(problem), δ1_0, δ1_1, δ2_0, δ2_1, e1, e2)
+end
+
+function multisymplectic_residual(problem::LagrangianPDEProblem,
+        method::SpaceTimeGalerkin{<:CellAnsatz, FaceMultipliers},
+        traces::AbstractVector, δz1_0, δz2_0)
+    Base.require_one_based_indexing(traces)
+    length(traces) ≥ 2 || throw(ArgumentError(
+        "multisymplectic_residual: needs at least 2 traces, got $(length(traces))"))
+    return _cell_residual(problem, method,
+        ["traces[$i]" => trace for (i, trace) in enumerate(traces)], δz1_0, δz2_0)
+end
+
+# The law of the slabs between the states, each given with its name, for two tangents at the first.
+function _cell_residual(
+        problem::LagrangianPDEProblem{T}, method, states, δz1_0, δz2_0) where {T}
+    check_method(problem, method)
+    a = ansatz(method)
+    slab = ansatz_data(a, problem, T)
+    d = coupling_data(coupling(method), a, problem, T)
+    xs = [_cell_state(d, state, label) for (label, state) in states]
+    (δ1,), e1 = _cell_tangents(d, _cell_state(d, δz1_0, "δz1_0"))
+    (δ2,), e2 = _cell_tangents(d, _cell_state(d, δz2_0, "δz2_0"))
+    out = zeros(T, ncells(a), length(xs) - 1)
+    for i in axes(out, 2)
+        top1, top2 = _cell_tangent_step(problem, a, slab, d, xs[i + 1], δ1, δ2)
+        _cell_law!(view(out, :, i), d, timestep(problem), δ1, top1, δ2, top2, e1, e2)
+        (δ1,), e1 = _cell_scaled(T, e1, top1)
+        (δ2,), e2 = _cell_scaled(T, e2, top2)
+    end
+    return out
+end
+
+# The entries of a trace or of a tangent that the law reads, checked and in the layout of the
+# solver's vector of a slab, with the multipliers in their own unit.
+function _cell_state(d::FaceMultiplierData{T}, state, label) where {T}
+    fail(text) = throw(ArgumentError("multisymplectic_residual: $label $text"))
+    entries = (coefficients = d.coefficients, time_multipliers = d.time_multipliers,
+        space_multipliers = d.space_multipliers)
+    for (name, like) in pairs(entries)
+        hasfield(typeof(state), name) || fail("must carry the entry $name")
+        x = getfield(state, name)
+        x isa AbstractMatrix ||
+            fail("must carry a matrix $name, got a $(nameof(typeof(x)))")
+        Base.require_one_based_indexing(x)
+        eltype(x) === T || fail("has the element type $(eltype(x)) in $name, expected $T")
+        size(x) == size(like) || throw(DimensionMismatch(
+            "multisymplectic_residual: $label has the size $(size(x)) in $name, expected " *
+            "$(size(like))"))
+        all(isfinite, x) || fail("contains a value of $name that is not finite")
+    end
+    return T[vec(state.coefficients); vec(state.time_multipliers);
+             vec(state.space_multipliers)]
+end
+
+# The vectors `xs`, which carry the factor `2^e`, multiplied by one more power of two that gives them
+# the size 1, and the exponent of their factor then. Vectors of zeros stay as they are.
+function _cell_scaled(::Type{T}, e, xs...) where {T}
+    shift, _ = _ms_pow2_shift(T, xs...)
+    return map(x -> ldexp.(x, shift), xs), e + shift
+end
+
+# The states `xs` of one tangent in the unit of the solver's vector and of the size 1, with the
+# exponent of their factor. They are scaled before the division by the units too, so that no quotient
+# overflows.
+function _cell_tangents(d::FaceMultiplierData{T}, xs::Vector{T}...) where {T}
+    scaled, e = _cell_scaled(T, 0, xs...)
+    for x in scaled
+        _, p, σ = _cell_blocks(d, x)
+        p ./= d.time_unit
+        σ ./= d.space_unit
+    end
+    return _cell_scaled(T, e, scaled...)
+end
+
+# The coefficients, the time and the space multipliers in a vector of the solver's layout.
+function _cell_blocks(d::FaceMultiplierData, x)
+    (n, N), m, s = size(d.coefficients), d.coupling.m, d.coupling.s
+    return reshape(view(x, 1:(n * N)), n, N),
+    reshape(view(x, (n * N) .+ (1:(m * N))), m, N),
+    reshape(view(x, ((n + m) * N) .+ (1:(s * N))), s, N)
+end
+
+# The law of the cells of one slab. The tangents carry the factors `2^e1` and `2^e2`. In the units of
+# the solver's vector both forms have the unit `λ/h`, because `space_unit/Δx = time_unit/h`.
+function _cell_law!(out, d::FaceMultiplierData, h, δ1_0, δ1_1, δ2_0, δ2_1, e1, e2)
+    C1, p1, σ1 = _cell_blocks(d, δ1_1)
+    C2, p2, σ2 = _cell_blocks(d, δ2_1)
+    B1, b1, _ = _cell_blocks(d, δ1_0)
+    B2, b2, _ = _cell_blocks(d, δ2_0)
+    form(face, u1, μ1, u2, μ2) = vec(sum((face * u1) .* μ2 .- (face * u2) .* μ1; dims = 1))
+    ω_top, ω_bottom = form(d.top, C1, p1, C2, p2), form(d.top, B1, b1, B2, b2)
+    κ = form(d.right, C1, σ1, C2, σ2)
+    for k in eachindex(out)
+        change = ω_top[k] - ω_bottom[k] + κ[k] - κ[mod1(k - 1, length(κ))]
+        out[k] = _ms_unscale_pair(d.time_unit / h * change, e1, e2)
+    end
+    return out
+end
+
+# The tangents at the top of a slab that start from `δ1` and `δ2` at the top of the slab before. The
+# slab is linearised at the coefficients of `x`, a vector of the solver's layout.
+function _cell_tangent_step(problem, a::CellAnsatz, slab::CellSlab{T},
+        d::FaceMultiplierData{T}, x, δ1, δ2) where {T}
+    rhs = zeros(T, length(x), 2)
+    for (column, δ) in zip(eachcol(rhs), (δ1, δ2))
+        C, p, _ = _cell_blocks(d, δ)
+        flux, moments, _ = _cell_blocks(d, column)
+        mul!(flux, transpose(d.bottom), p, -one(T), zero(T))
+        mul!(moments, d.top, C, -one(T), zero(T))
+    end
+    _solve_ms_tangent!(_cell_jacobian(problem, a, slab, d, x), rhs)
+    return rhs[:, 1], rhs[:, 2]
+end
+
+# The Jacobian of the residual of a slab at the coefficients of `x`, a vector of the solver's layout.
+function _cell_jacobian(problem::LagrangianPDEProblem, a::CellAnsatz, slab::CellSlab{T},
+        d::FaceMultiplierData{T}, x) where {T}
+    λ, c² = check_cell_density(problem, a)
+    h, C = timestep(problem), first(_cell_blocks(d, x))
+    (n, N), m, s = size(C), d.coupling.m, d.coupling.s
+    φ, φ_t, φ_x = map(M -> reshape(M, :, n), (
+        slab.value, slab.time_slope, slab.space_slope))
+    weight = vec(slab.weight) ./ slab.scale
+    wave = transpose(φ_t) * (λ / h .* weight .* φ_t) .-
+           transpose(φ_x) * (λ * c² * h .* weight .* φ_x)
+    # ∂²L/∂u² at the nodes `(q, r)` of one cell
+    bend, H = similar(slab.weight), zeros(T, 1, 1)
+    nx = size(bend, 2)
+    rows, cols, values = Int[], Int[], T[]
+    function block!(row, col, M)
+        for (j, l) in enumerate(col), (i, k) in enumerate(row)
+
+            push!(rows, k)
+            push!(cols, l)
+            push!(values, M[i, j])
+        end
+    end
+    still = (zero(T),)
+    for k in 1:N
+        u = reshape(φ * view(C, :, k), size(bend))
+        for r in 1:nx
+            p = point_parameters(parameters(problem), slab.space_nodes[(k - 1) * nx + r])
+            for q in axes(bend, 1)
+                box_potential_hessian!(
+                    H, problem.density, (u[q, r],), still, still, p, Val(1))
+                bend[q, r] = H[1, 1]
+            end
+        end
+        cell = ((k - 1) * n) .+ (1:n)
+        top = (n * N + (k - 1) * m) .+ (1:m)
+        right = ((n + m) * N + (k - 1) * s) .+ (1:s)
+        left = ((n + m) * N + (mod1(k - 1, N) - 1) * s) .+ (1:s)
+        block!(cell, cell, wave .+ transpose(φ) * (h .* weight .* vec(bend) .* φ))
+        block!(cell, top, -transpose(d.top))
+        block!(cell, right, -transpose(d.right))
+        block!(cell, left, transpose(d.left))
+        block!(top, cell, -d.bottom)
+        block!(right, cell, d.right)
+        block!(left, cell, -d.left)
+    end
+    return sparse(rows, cols, values, length(x), length(x))
+end
+
 function _extract_ms_state(state, label::AbstractString, ::Type{T},
         ntotal::Integer) where {T <: AbstractFloat}
     arr = if state isa NamedTuple

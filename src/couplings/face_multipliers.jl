@@ -20,9 +20,10 @@ The two cells of a face see the same multiplier. In each slab the coupling impos
 `m` Legendre moments of the field on the bottom face of a cell equal those of the slab before, and
 that the first `s` moments on a space face agree from both sides.
 
-The trace of a step holds the coefficients of the last slab behind `u`, `v` and `w`:
-`time_multipliers`, the `m × ncells` matrix of the `p[j, k]` on the top faces, and
-`space_multipliers`, the `s × ncells` matrix of the `σ[j, k]`.
+The trace of a step holds three matrices of the last slab behind `u`, `v` and `w`:
+`time_multipliers`, the `m × ncells` matrix of the `p[j, k]` on the top faces,
+`space_multipliers`, the `s × ncells` matrix of the `σ[j, k]`, and `coefficients`, whose column `k`
+holds the coefficients of the functions of cell `k`. [`multisymplectic_residual`](@ref) reads them.
 
 `m` and `s` are integers of at least 1. The integrator refuses a pair outside `m ≤ degree`,
 `s ≤ degree` and `m + s ≤ 2 degree - 1`, a rule that is sufficient for a regular slab and not
@@ -46,9 +47,10 @@ faces, divided by the length of the face. `legendre` holds the Legendre polynomi
 derivatives at the Gauss nodes, whose weights are `weights`.
 
 `moments` and `momentum` are the datum of the slab: the moments of the incoming field on the bottom
-face, and the multiplier there. `time_multipliers` and `space_multipliers` are the multipliers of
-the last slab. The solver's unknowns are the multipliers divided by `time_unit = λ/h` and
-`space_unit = λ Δx/h²`, so that they have the unit of the field.
+face, and the multiplier there. `time_multipliers`, `space_multipliers` and `coefficients` are the
+multipliers and the coefficients of the cells in the last slab. The solver's unknowns are the
+coefficients and the multipliers divided by `time_unit = λ/h` and `space_unit = λ Δx/h²`, so that
+they have the unit of the field.
 """
 struct FaceMultiplierData{ST, T} <: CouplingData
     coupling::FaceMultipliers
@@ -62,6 +64,7 @@ struct FaceMultiplierData{ST, T} <: CouplingData
     momentum::Matrix{ST}
     time_multipliers::Matrix{ST}
     space_multipliers::Matrix{ST}
+    coefficients::Matrix{ST}
     time_unit::T
     space_unit::T
 end
@@ -81,7 +84,7 @@ function coupling_data(c::FaceMultipliers, a::CellAnsatz{T}, problem::Lagrangian
     return FaceMultiplierData{ST, T}(c, map(Matrix{T}, face_moments(c, basis))...,
         (table(c.m, 1), table(c.m, 2)), a.weights,
         per_cell(c.m), per_cell(c.m), per_cell(c.m), per_cell(c.s),
-        basis.λ / h, basis.λ * Δ / h / h)
+        per_cell(cell_functions(a)), basis.λ / h, basis.λ * Δ / h / h)
 end
 
 # The Legendre moments of the functions of a cell on its top, bottom, right and left face, divided
@@ -190,7 +193,8 @@ function coupling_unknowns(c::FaceMultipliers, a::CellAnsatz, ::LagrangianPDEPro
 end
 
 function coupling_trace(d::FaceMultiplierData)
-    return (time_multipliers = d.time_multipliers, space_multipliers = d.space_multipliers)
+    return (time_multipliers = d.time_multipliers, space_multipliers = d.space_multipliers,
+        coefficients = d.coefficients)
 end
 
 function check_coupling(::LagrangianPDEProblem, c::FaceMultipliers, a::CellAnsatz)
@@ -355,6 +359,7 @@ function coupling_update!(d::FaceMultiplierData, x, c, a::CellAnsatz, problem)
     time, space = multiplier_ranges(d, c)
     vec(d.time_multipliers) .= d.time_unit .* view(x, time)
     vec(d.space_multipliers) .= d.space_unit .* view(x, space)
+    d.coefficients .= c.ansatz.coeffs
     # the datum of the next slab
     d.momentum .= d.time_multipliers
     mul!(d.moments, d.top, c.ansatz.coeffs)

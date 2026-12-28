@@ -18,13 +18,16 @@ build(problem, method) = GeometricIntegrator(problem, method)
     problem = sine_problem(; h = 0.02, tend = 0.2, β = 4)
     traces = integrate(problem, cell_method(CELLS.P4f, Float64, 6)).traces
     @test isconcretetype(eltype(traces))
-    @test keys(traces[1]) == (:u, :v, :w, :time_multipliers, :space_multipliers)
+    @test keys(traces[1]) ==
+          (:u, :v, :w, :time_multipliers, :space_multipliers, :coefficients)
     @test length(traces[1].u) == length(traces[1].v) == length(traces[1].w) == 20 * 6
     @test size(traces[1].time_multipliers) == size(traces[1].space_multipliers) == (3, 6)
+    @test size(traces[1].coefficients) == (17, 6)
     # each trace is a copy
     @test length(traces) == 10
     @test allunique(trace.time_multipliers for trace in traces)
     @test allunique(trace.space_multipliers for trace in traces)
+    @test allunique(trace.coefficients for trace in traces)
     # the shapes are m × ncells and s × ncells
     trace = only(integrate(sine_problem(; h = 0.02, tend = 0.02),
         cell_method(CELLS.P5s, Float64, 6)).traces)
