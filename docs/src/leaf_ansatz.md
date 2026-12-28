@@ -150,11 +150,12 @@ right `J` and `H` are therefore no evidence for a right collision.
 
 ## Beside methods with splines
 
-The tables of this section have the errors in time of [`LeafMethod`](@ref) beside those of methods
-with splines. Each table gives the *best* error at the final time, which is the distance of the exact
-solution from the states that a method can hold, and the error of the *run*. Their ratio is the
-*factor* that the evolution adds. `scripts/leaf_baselines.jl` writes the tables, with the conditions
-below each one. The methods beside the leaf method are
+The first four tables of this section have the errors in time of [`LeafMethod`](@ref) beside those of
+methods with splines. Each of them gives the *best* error at the final time, which is the smallest
+error that was found among the states that the method can hold, and the error of the *run*. Their
+ratio is the *factor* that the evolution adds. The last table has the step in the chart for two
+atoms. `scripts/leaf_baselines.jl` writes the tables, with the conditions below each one. The methods
+beside the leaf method are
 
 - the *slab*, a [`SpaceTimeGalerkin`](@ref) method with periodic cubic B-splines in space and degree
   1 in time;
@@ -197,8 +198,10 @@ things changed after that run, each because its first form was wrong:
 4. A time error at round-off is shown as `< 1e-12` and not as a number.
 
 The tables come from one later run of the whole study. For the multisymplectic method, the error at
-the start and the changes of the mass, `J` and `H` refer there to the state from which the method
-starts. In the first run they referred to the data on the grid.
+the start and the change of `H` refer there to the state from which the method starts. In the first
+run these two referred to the data on the grid. The changes of the mass and of `J` refer to the state
+from which the method starts in both runs. After the later run, the sentences on `J` and `H` below
+the table for Korteweg–de Vries were corrected; no number changed.
 
 ### Transport
 

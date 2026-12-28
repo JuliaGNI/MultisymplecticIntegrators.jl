@@ -23,9 +23,10 @@ family, but the run has the solitons at other places, so the factor is the error
 number. The multisymplectic method is `GaussLegendreMRK(1, 2)`; its smallest size, four cells,
 stores 16 numbers against the 6 of the leaf family. It solves for a potential `φ` of `u` less its
 mean, and a term `1e-10 φ²/2` in its Hamiltonian holds the mean of `φ` at zero. The `J` of
-this method jumps in the first step and back in the second, whatever the step size, and at coarse
-sizes its change is mostly this jump. Its `H` has such a jump on top of a drift that can be as
-large.
+this method jumps in the first step, whatever the step size, and back in the second, apart from
+a drift. With 4 cells its largest change is this jump. With 16 cells it is the drift, which is
+largest at the end. With 32 cells the two are of about the same size. The `H` has such a jump
+too, and with 4 and 16 cells a drift that is larger than the jump.
 
 An error is the `L²` error of `u` over the norm of the exact solution, on 1024 points.
 
