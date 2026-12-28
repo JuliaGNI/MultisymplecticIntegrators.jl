@@ -103,11 +103,35 @@ struct LowVlasov2DProblem{T <: AbstractFloat, F0, PT}
     xspan::NTuple{2, NTuple{2, T}}
     vspan::NTuple{2, NTuple{2, T}}
     B0::T
+
+    function LowVlasov2DProblem{T, F0, PT}(initial_distribution, params,
+            timespan, timestep, xspan, vspan, B0) where {T <: AbstractFloat, F0, PT}
+        T === Float16 && throw(ArgumentError("Float16 problems are not supported"))
+        tspan = _interval(T, timespan, :timespan)
+        xsp = _interval_2d(T, xspan, :xspan)
+        vsp = _interval_2d(T, vspan, :vspan)
+        h = convert(T, timestep)
+        (isfinite(h) && h > zero(T)) ||
+            throw(ArgumentError("timestep must be finite and positive, got $h"))
+        !(B0 isa Bool) ||
+            throw(ArgumentError("external magnetic field B0 must not be a Bool, got $B0"))
+        B0_T = convert(T, B0)
+        isfinite(B0_T) ||
+            throw(ArgumentError("external magnetic field B0 must be finite in $T, got $B0"))
+        return new{T, F0, PT}(initial_distribution, params, tspan, h, xsp, vsp, B0_T)
+    end
 end
 
 function _interval_2d(::Type{T}, spans, name::Symbol) where {T <: AbstractFloat}
     length(spans) == 2 || throw(ArgumentError("$name must hold 2 intervals, got $spans"))
     return (_interval(T, spans[1], name), _interval(T, spans[2], name))
+end
+
+function LowVlasov2DProblem(initial_distribution::F0, params::PT,
+        timespan::NTuple{2, T}, timestep::T, xspan::NTuple{2, NTuple{2, T}},
+        vspan::NTuple{2, NTuple{2, T}}, B0::T) where {T <: AbstractFloat, F0, PT}
+    return LowVlasov2DProblem{T, F0, PT}(
+        initial_distribution, params, timespan, timestep, xspan, vspan, B0)
 end
 
 function LowVlasov2DProblem(;
@@ -120,20 +144,8 @@ function LowVlasov2DProblem(;
         B0::Real = 0)
     T = eltype(timespan)
     T <: AbstractFloat || throw(ArgumentError("the element type must be a float, got $T"))
-    T === Float16 && throw(ArgumentError("Float16 problems are not supported"))
-    tspan = _interval(T, timespan, :timespan)
-    xsp = _interval_2d(T, xspan, :xspan)
-    vsp = _interval_2d(T, vspan, :vspan)
-    h = convert(T, timestep)
-    (isfinite(h) && h > zero(T)) ||
-        throw(ArgumentError("timestep must be finite and positive, got $h"))
-    !(B0 isa Bool) ||
-        throw(ArgumentError("external magnetic field B0 must not be a Bool, got $B0"))
-    B0_T = convert(T, B0)
-    isfinite(B0_T) ||
-        throw(ArgumentError("external magnetic field B0 must be finite in $T, got $B0"))
     return LowVlasov2DProblem{T, typeof(initial_distribution), typeof(params)}(
-        initial_distribution, params, tspan, h, xsp, vsp, B0_T)
+        initial_distribution, params, timespan, timestep, xspan, vspan, B0)
 end
 
 datatype(::LowVlasov2DProblem{T}) where {T} = T
@@ -163,6 +175,18 @@ struct LowVlasov3DProblem{T <: AbstractFloat, F0, PT}
     timestep::T
     xspan::NTuple{3, NTuple{2, T}}
     vspan::NTuple{3, NTuple{2, T}}
+
+    function LowVlasov3DProblem{T, F0, PT}(initial_distribution, params,
+            timespan, timestep, xspan, vspan) where {T <: AbstractFloat, F0, PT}
+        T === Float16 && throw(ArgumentError("Float16 problems are not supported"))
+        tspan = _interval(T, timespan, :timespan)
+        xsp = _interval_3d(T, xspan, :xspan)
+        vsp = _interval_3d(T, vspan, :vspan)
+        h = convert(T, timestep)
+        (isfinite(h) && h > zero(T)) ||
+            throw(ArgumentError("timestep must be finite and positive, got $h"))
+        return new{T, F0, PT}(initial_distribution, params, tspan, h, xsp, vsp)
+    end
 end
 
 function _interval_3d(::Type{T}, spans, name::Symbol) where {T <: AbstractFloat}
@@ -170,6 +194,13 @@ function _interval_3d(::Type{T}, spans, name::Symbol) where {T <: AbstractFloat}
     return (_interval(T, spans[1], name),
         _interval(T, spans[2], name),
         _interval(T, spans[3], name))
+end
+
+function LowVlasov3DProblem(initial_distribution::F0, params::PT,
+        timespan::NTuple{2, T}, timestep::T, xspan::NTuple{3, NTuple{2, T}},
+        vspan::NTuple{3, NTuple{2, T}}) where {T <: AbstractFloat, F0, PT}
+    return LowVlasov3DProblem{T, F0, PT}(
+        initial_distribution, params, timespan, timestep, xspan, vspan)
 end
 
 function LowVlasov3DProblem(;
@@ -181,15 +212,8 @@ function LowVlasov3DProblem(;
         params = NamedTuple())
     T = eltype(timespan)
     T <: AbstractFloat || throw(ArgumentError("the element type must be a float, got $T"))
-    T === Float16 && throw(ArgumentError("Float16 problems are not supported"))
-    tspan = _interval(T, timespan, :timespan)
-    xsp = _interval_3d(T, xspan, :xspan)
-    vsp = _interval_3d(T, vspan, :vspan)
-    h = convert(T, timestep)
-    (isfinite(h) && h > zero(T)) ||
-        throw(ArgumentError("timestep must be finite and positive, got $h"))
     return LowVlasov3DProblem{T, typeof(initial_distribution), typeof(params)}(
-        initial_distribution, params, tspan, h, xsp, vsp)
+        initial_distribution, params, timespan, timestep, xspan, vspan)
 end
 
 datatype(::LowVlasov3DProblem{T}) where {T} = T
