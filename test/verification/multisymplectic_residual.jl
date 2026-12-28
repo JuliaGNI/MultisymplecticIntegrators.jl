@@ -426,6 +426,103 @@ end
     @test heavy(1e30) ≈ 1.0f30 .* heavy(1) rtol = 1e-4
 end
 
+@testset "The range of the problem in the law of the cells" begin
+    M = MultisymplecticIntegrators
+    # A problem on `N` cells of the width `Δ` and a tangent of it. The coefficients have the size `u`
+    # and the multipliers the size `μ`, or the size of their units times `u`.
+    function setting(T, N; λ, c, h, Δ, β = 0)
+        xspan = (0, N * Δ)
+        problem = cell_problem(T, one, zero, zero; h, tspan = (0, h), λ, c, β, xspan)
+        method = cell_method(CELLS.P4, T, N; xspan)
+        slab, d = cell_blocks(problem, method)
+        units = M._cell_units(problem, ansatz(method))
+        return (; T, problem, method, slab, d, units, λ = big(T(λ)),
+            h = big(timestep(problem)), Δ = big(M.cell_width(ansatz(method))))
+    end
+    solver_order(δ) = reduce(vcat, map(vec, values(δ)))
+    function tangent(s, k, u; μ = nothing)
+        table(like, j, scale) = s.T[scale * sin(k * i + j) for i in LinearIndices(like)]
+        time, space = μ === nothing ? (u * s.λ / s.h, u * s.λ * s.Δ / s.h^2) : (μ, μ)
+        return (coefficients = table(s.d.coefficients, 1, u),
+            time_multipliers = table(s.d.time_multipliers, 2, time),
+            space_multipliers = table(s.d.space_multipliers, 3, space))
+    end
+    # The two parts of the law in `BigFloat`, from the tangents as they are given.
+    function form(s, face, multipliers, δ1, δ2)
+        q(δ) = big.(face) * big.(δ.coefficients)
+        μ(δ) = big.(getfield(δ, multipliers))
+        return vec(sum(q(δ1) .* μ(δ2) .- q(δ2) .* μ(δ1); dims = 1))
+    end
+    ω(s, δ1, δ2) = form(s, s.d.top, :time_multipliers, δ1, δ2)
+    function reference(s, a0, a1, b0, b1)
+        κ = form(s, s.d.right, :space_multipliers, a1, b1)
+        return (ω(s, a1, b1) .- ω(s, a0, b0)) ./ s.h .+ (κ .- circshift(κ, 1)) ./ s.Δ
+    end
+    law(s, states...) = multisymplectic_residual(s.problem, s.method, states...)
+    # `λ/h²` or `λ/h` is above the largest number of the type or below its smallest normal one
+    heavy = setting(Float32, 3; λ = 1, c = 1.0f18, h = 0.1 / 3 / 1.0e18, Δ = 1 / 3)
+    dense = setting(Float32, 3; λ = 1.0f36, c = 1, h = 0.1 / 3, Δ = 1 / 3)
+    short = setting(Float64, 2; λ = 1, c = 1, h = 1e-160, Δ = 1e-20)
+    light = setting(Float64, 2; λ = 1e-310, c = 1, h = 0.1, Δ = 0.5)
+    fast = setting(Float64, 2; λ = 1, c = 5e153, h = 1e-155, Δ = 0.5)
+    @testset "$name" for (name, s, u, μ) in (
+        ("Float32, a large speed", heavy, 1.0e-10, nothing),
+        ("Float32, a large λ", dense, 1.0e-5, nothing),
+        ("Float64, a short step on narrow cells", short, 1e-100, nothing),
+        ("Float64, a short step", fast, 1e-100, nothing),
+        ("Float64, a small λ", light, 1.0, nothing),
+        ("Float64, a small λ and multipliers of the size 1", light, 1.0, 1.0),
+        ("Float64, a small λ and multipliers only", light, 0.0, 1.0))
+        a0, a1 = tangent(s, 1.1, u; μ), tangent(s, 2.3, u; μ)
+        # the second tangent has coefficients too, because two of multipliers only have no form
+        b0, b1 = map(k -> tangent(s, k, iszero(u) ? 1.0 : u; μ), (1.9, 3.1))
+        state, zero_ = tangent(s, 0.7, 1.0; μ = 0.0), map(zero, a0)
+        want = reference(s, a0, a1, b0, b1)
+        @test 0 < maximum(abs, want) < floatmax(s.T)
+        got = law(s, state, state, a0, a1, b0, b1)
+        @test eltype(got) === s.T
+        @test maximum(abs, got .- want) ≤ 8 * eps(s.T) * maximum(abs, want)
+        for (a, b) in ((zero_, zero_), (zero_, b0), (a0, zero_))
+            @test all(iszero, law(s, state, state, a, a, b, b))
+            @test all(iszero, law(s, state, state, a, b))
+            @test all(iszero, law(s, [state, state, state], a, b))
+        end
+        # The forms that carry the tangents leave the round-off of the solve, whose size is that of
+        # the products of the tangents at the top of the slab.
+        r = law(s, [state, state], a0, b0)
+        @test all(isfinite, r)
+        @test law(s, state, state, a0, b0) == vec(r)
+        y, z = (M._cell_tangent(s.d, s.units, solver_order(δ)) for δ in (a0, b0))
+        tops = M._cell_tangent_step(
+            s.problem, ansatz(s.method), s.slab, s.d, solver_order(state), y, z)
+        @test maximum(abs, r) ≤
+              1000 * eps(s.T) * s.units.law * prod(top -> maximum(abs, top), tops)
+        # the solve does not read the space multipliers at the bottom, whatever their size
+        σ = fill(floatmax(s.T), size(a0.space_multipliers))
+        far = merge(a0, (; space_multipliers = σ))
+        @test law(s, state, state, far, b0) == vec(r)
+    end
+    # The matrix of a slab has no unit: it is that of the problem with `λ = h = Δx = 1`, whose speed
+    # is the step ratio.
+    bent = setting(Float64, 2; λ = 1e-310, c = 0.25, h = 1, Δ = 2, β = 3)
+    for (s, β) in ((heavy, 0), (dense, 0), (short, 0), (fast, 0), (light, 0), (bent, 3))
+        p = parameters(s.problem)
+        one_ = setting(s.T, length(s.d.coefficients) ÷ 15;
+            λ = 1, c = big(p.c) * s.h / s.Δ, h = 1, Δ = 1, β)
+        x = solver_order(tangent(s, 0.7, 1.0; μ = 0.0))
+        J, K = (M._cell_jacobian(q.problem, ansatz(q.method), q.slab, q.d, x)
+        for q in (s, one_))
+        @test maximum(abs, J .- K) ≤ 1000 * eps(s.T) * maximum(abs, K)
+    end
+    # Each slab starts from the tangents at the top of the one before: at a step ratio at which waves
+    # grow, the round-off that the law leaves grows with the tangents.
+    s = setting(Float64, 4; λ = 1, c = 1, h = 0.5, Δ = 1)
+    a, b, state = tangent(s, 1.1, 1.0), tangent(s, 1.9, 1.0), tangent(s, 0.7, 1.0)
+    r = law(s, fill(state, 11), a, b)
+    @test all(isfinite, r)
+    @test maximum(abs, r[:, end]) > 1e6 * maximum(abs, r[:, 1])
+end
+
 @testset "The linearised slab of the cells" begin
     M = MultisymplecticIntegrators
     # V = β (1 + x/2) (1 − cos u)

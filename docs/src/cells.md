@@ -64,11 +64,11 @@ also gives a warning above its limit 0.175, a margin below 0.2, up to which the 
 The run goes on after a warning. A solve can converge at every step while the solution grows, so
 `stats.converged` does not show the growth.
 
-The scan has limits of its own. It holds for V = 0. It covers every phase, so it can warn of a wave
-that a run on few cells does not hold. A band of phases narrower than a quarter of a degree can lie
-between two phases of the scan. A scan without growth does not bound the growth of a run. Its work
-does not depend on the number of cells. The warnings are log records of the level `Warn`, so a logger
-of the caller, such as `Logging.NullLogger()`, takes them.
+The scan has limits of its own. It holds for V = 0. Its 720 phases cover the whole range, so it can
+warn of a wave that a run on few cells does not hold. A band of phases narrower than a quarter of a
+degree can lie between two phases of the scan. A scan without growth does not bound the growth of a
+run. Its work does not depend on the number of cells. The warnings are log records of the level
+`Warn`, so a logger of the caller, such as `Logging.NullLogger()`, takes them.
 
 ## The local law
 
