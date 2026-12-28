@@ -83,8 +83,10 @@ start(n) = map(-, traces[n + 1], traces[n])
 size(multisymplectic_residual(problem, method, traces, start(1), start(2)))
 ```
 
-The law is a property of the structure of the scheme. It holds for a slab whose solve converged, and
-it bounds neither the error nor the growth of a run.
+The law is a property of the structure of the scheme, and it bounds neither the error nor the growth
+of a run. A linearised slab satisfies it at every state, so a residual at round-off here does not
+show that a solve converged. The differences of converged runs, given as the tangents at both ends
+of a slab, satisfy it up to the tolerance of the solves and the size of the difference.
 
 ## The problem
 
