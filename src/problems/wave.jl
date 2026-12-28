@@ -198,7 +198,12 @@ function problem(; T::Type = Float64, D::Integer = 1, params = default_parameter
         params = params)
 end
 
-function periodic_solution_u(t, x, params = default_parameters())
+function periodic_solution_u(t, x)
+    T = float(promote_type(typeof(t), typeof(x)))
+    return periodic_solution_u(t, x, convert_parameters(T, default_parameters()))
+end
+
+function periodic_solution_u(t, x, params)
     T = _solution_type(t, x, params)
     p = convert_parameters(T, params)
     ω₁ = 2 * T(π) * p.c / p.l
@@ -207,7 +212,12 @@ function periodic_solution_u(t, x, params = default_parameters())
            sin(4 * T(π) * x / p.l)
 end
 
-function periodic_solution_v(t, x, params = default_parameters())
+function periodic_solution_v(t, x)
+    T = float(promote_type(typeof(t), typeof(x)))
+    return periodic_solution_v(t, x, convert_parameters(T, default_parameters()))
+end
+
+function periodic_solution_v(t, x, params)
     T = _solution_type(t, x, params)
     p = convert_parameters(T, params)
     ω₁ = 2 * T(π) * p.c / p.l
@@ -217,7 +227,12 @@ function periodic_solution_v(t, x, params = default_parameters())
            sin(4 * T(π) * x / p.l)
 end
 
-function periodic_solution_w(t, x, params = default_parameters())
+function periodic_solution_w(t, x)
+    T = float(promote_type(typeof(t), typeof(x)))
+    return periodic_solution_w(t, x, convert_parameters(T, default_parameters()))
+end
+
+function periodic_solution_w(t, x, params)
     T = _solution_type(t, x, params)
     p = convert_parameters(T, params)
     ω₁ = 2 * T(π) * p.c / p.l

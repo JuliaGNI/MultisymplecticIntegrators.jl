@@ -77,6 +77,51 @@ include("../helpers/nonlinear_vp_reference.jl")
             initial_distribution = f0_ok, timespan = (0.0, 1.0), timestep = 0.0,
             xspan = ((0.0, 1.0), (0.0, 1.0), (0.0, 1.0)),
             vspan = ((-1.0, 1.0), (-1.0, 1.0), (-1.0, 1.0)))
+        # Positional and parametric constructors enforce the same guards as the keyword form
+        x3_ok = ((0.0, 1.0), (0.0, 1.0), (0.0, 1.0))
+        v3_ok = ((-1.0, 1.0), (-1.0, 1.0), (-1.0, 1.0))
+        x3_f32 = ((0.0f0, 1.0f0), (0.0f0, 1.0f0), (0.0f0, 1.0f0))
+        v3_f32 = ((-1.0f0, 1.0f0), (-1.0f0, 1.0f0), (-1.0f0, 1.0f0))
+        prob_pos = LowVlasov3DProblem(f0_ok, NamedTuple(), (0.0, 1.0), 0.1, x3_ok, v3_ok)
+        @test prob_pos isa LowVlasov3DProblem{Float64}
+        @test_throws r"^ArgumentError: Float16 problems are not supported$" LowVlasov3DProblem(
+            f0_ok, NamedTuple(), (Float16(0), Float16(1)), Float16(0.1),
+            ((Float16(0), Float16(1)), (Float16(0), Float16(1)),
+                (Float16(0), Float16(1))),
+            ((Float16(-1), Float16(1)), (Float16(-1), Float16(1)),
+                (Float16(-1), Float16(1))))
+        @test_throws r"^ArgumentError: timespan must increase" LowVlasov3DProblem(
+            f0_ok, NamedTuple(), (1.0, 0.0), 0.1, x3_ok, v3_ok)
+        @test_throws r"^ArgumentError: timespan must be finite" LowVlasov3DProblem(
+            f0_ok, NamedTuple(), (0.0, Inf), 0.1, x3_ok, v3_ok)
+        @test_throws r"^ArgumentError: timespan must be finite" LowVlasov3DProblem{
+            Float32, typeof(f0_ok), NamedTuple{(), Tuple{}}}(
+            f0_ok, NamedTuple(), (0.0f0, 1.0e40), 0.1f0, x3_f32, v3_f32)
+        @test_throws r"^ArgumentError: xspan must increase" LowVlasov3DProblem(
+            f0_ok, NamedTuple(), (0.0, 1.0), 0.1,
+            ((0.0, 1.0), (1.0, 0.0), (0.0, 1.0)), v3_ok)
+        @test_throws r"^ArgumentError: xspan must be finite" LowVlasov3DProblem(
+            f0_ok, NamedTuple(), (0.0, 1.0), 0.1,
+            ((0.0, 1.0), (0.0, Inf), (0.0, 1.0)), v3_ok)
+        @test_throws r"^ArgumentError: vspan must increase" LowVlasov3DProblem(
+            f0_ok, NamedTuple(), (0.0, 1.0), 0.1, x3_ok,
+            ((-1.0, 1.0), (-1.0, 1.0), (0.0, 0.0)))
+        @test_throws r"^ArgumentError: vspan must be finite" LowVlasov3DProblem(
+            f0_ok, NamedTuple(), (0.0, 1.0), 0.1, x3_ok,
+            ((-1.0, 1.0), (-1.0, 1.0), (-Inf, 1.0)))
+        @test_throws r"^ArgumentError: timestep must be finite and positive" LowVlasov3DProblem(
+            f0_ok, NamedTuple(), (0.0, 1.0), -0.1, x3_ok, v3_ok)
+        @test_throws r"^ArgumentError: timestep must be finite and positive" LowVlasov3DProblem(
+            f0_ok, NamedTuple(), (0.0, 1.0), Inf, x3_ok, v3_ok)
+        @test_throws r"^ArgumentError: timestep must be finite and positive" LowVlasov3DProblem{
+            Float64, typeof(f0_ok), NamedTuple{(), Tuple{}}}(
+            f0_ok, NamedTuple(), (0.0, 1.0), NaN, x3_ok, v3_ok)
+        @test_throws r"^ArgumentError: timestep must be finite and positive" LowVlasov3DProblem{
+            Float32, typeof(f0_ok), NamedTuple{(), Tuple{}}}(
+            f0_ok, NamedTuple(), (0.0f0, 1.0f0), 1.0e40, x3_f32, v3_f32)
+        prob_conv = LowVlasov3DProblem{Float64, typeof(f0_ok), Float64}(
+            f0_ok, 1, (0.0, 1.0), 0.1, x3_ok, v3_ok)
+        @test prob_conv.params === 1.0
 
         @test_throws r"^ArgumentError: k must be a scalar or 3-tuple" NonlinearVlasovPoisson.landau_damping_3d(;
             k = (0.5, 0.5))
