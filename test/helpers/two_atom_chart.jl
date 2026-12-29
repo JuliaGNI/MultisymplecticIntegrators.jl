@@ -61,8 +61,10 @@ function chart_error(ϑ, J, ω, θ, rule)
     return minimum(norm(D' * k * D - ω) / norm(ω) for k in (K, -K, M, -M))
 end
 
+# The rate in the chart is differentiated at the plain state, so the iteration converges linearly:
+# where the atoms meet, a step of 0.1 takes 23 iterations.
 function newton(f, u)
-    for _ in 1:20
+    for _ in 1:60
         d = FD.jacobian(f, u) \ f(u)
         u -= d
         norm(d) < 1e-12 * (1 + norm(u)) && return u

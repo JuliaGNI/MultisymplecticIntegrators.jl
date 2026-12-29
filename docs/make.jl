@@ -13,7 +13,9 @@ makedocs(;
         prettyurls = get(ENV, "CI", "false") == "true",
         canonical = "https://JuliaGNI.github.io/MultisymplecticIntegrators.jl",
         edit_link = "main",
-        assets = String[]
+        assets = String[],
+        # its five tables take the page above the limit of 200 KiB, which holds for every other page
+        size_threshold_ignore = ["leaf_ansatz.md"]
     ),
     pages = [
         "Home" => "index.md",

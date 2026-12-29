@@ -148,6 +148,121 @@ of both solitons also has their energy. In the runs below the ratio, at 0.375 an
 have the right sign. In those above it, at 0.55 and 0.625, the slow atom moves the wrong way. The
 right `J` and `H` are therefore no evidence for a right collision.
 
+## Beside methods with splines
+
+The first four tables of this section have the errors in time of [`LeafMethod`](@ref) beside those of
+methods with splines. Each of them gives the *best* error at the final time, which is the smallest
+error that was found among the states that the method can hold, and the error of the *run*. Their
+ratio is the *factor* that the evolution adds. The last table has the step in the chart for two
+atoms. `scripts/leaf_baselines.jl` writes the tables, with the conditions below each one. The methods
+beside the leaf method are
+
+- the *slab*, a [`SpaceTimeGalerkin`](@ref) method with periodic cubic B-splines in space and degree
+  1 in time;
+- the *co-moving* spline, the same method with a [`CoMovingSplineAnsatz`](@ref), whose splines move
+  by one shift in each step;
+- a *semi-Lagrangian* method with periodic cubic interpolation, which is a helper of the script and
+  not a method of the package;
+- for Korteweg–de Vries, the *multisymplectic* method [`GaussLegendreMRK`](@ref) with one stage in
+  time and two in space.
+
+The sizes are chosen by the *stored numbers*, those that a method carries from one step to the next.
+For the first three laws each of the other methods starts at the number of the leaf family, or at the
+fewest above it that the method admits, and has three larger sizes. For Korteweg–de Vries the
+comparison starts at 16 stored numbers beside the 6 of the leaf family: the multisymplectic method
+stores four numbers in a cell, and its state is read as a periodic cubic spline, which needs four
+cells. Every method runs with the same two time steps, and none has a step chosen for it.
+
+The tables hold for these data, times and sizes. The leaf families were chosen for these data: three
+Gaussian atoms for the pulse, a cosine along a warped coordinate for the wave, and one `sech²` atom
+for each soliton. The splines were not chosen for them. A factor compares a run with the best state
+of its own method, so a large factor can belong to a small error.
+
+The column of the evaluations counts all calls, those of the checks before the first step included.
+For the leaf family of Burgers these checks make most of the calls. The seconds include the same
+checks. All parts ran on an NVIDIA DGX Spark with 10 Cortex-X925 and 10 Cortex-A725 cores (aarch64),
+each on one thread and up to two at a time, at a load of 2 to 5.
+
+These are not the first results of the study. The equations, data, final times, steps, sizes and
+methods were fixed before a first run with a prototype of the script and are the same here. Four
+things changed after that run, each because its first form was wrong:
+
+1. The best state of the leaf family for Burgers is searched from 24 random starts too. The fixed
+   start alone missed the closest state for `N = 8`, and the factor of the leaf method at the final
+   time rose from 1.38 to 1.55.
+2. The multisymplectic method solves its steps with a QR factorisation, and a small term in its
+   Hamiltonian holds the mean of its potential. With an LU factorisation and a regularised matrix,
+   every size failed between `t = 10` and `t = 12` with the step 0.05.
+3. The iteration of the step in the chart may take 60 iterations in place of 20, with the same
+   tolerance. With 20 it stopped at `t = 13`.
+4. A time error at round-off is shown as `< 1e-12` and not as a number.
+
+The tables come from one later run of the whole study. For the multisymplectic method, the error at
+the start and the change of `H` refer there to the state from which the method starts. In the first
+run these two referred to the data on the grid. The changes of the mass and of `J` refer to the state
+from which the method starts in both runs. After the later run, the sentences on `J` and `H` below
+the table for Korteweg–de Vries were corrected; no number changed.
+
+### Transport
+
+The leaf family moves with the pulse, and so does the co-moving spline. The slab and the
+semi-Lagrangian method have fixed cells. The best error of the slab falls with the number of cells,
+and the time error does not, so its factor grows. The semi-Lagrangian method is exact in time here
+and interpolates once in each step, so its error at the final time is larger with the smaller step.
+
+```@eval
+using Markdown, MultisymplecticIntegrators
+Markdown.parse(read(pkgdir(MultisymplecticIntegrators, "docs/src/assets/leaf_transport.md"), String))
+```
+
+### A speed that depends on x
+
+The solution changes its shape and `J`, which is no invariant of this law. The leaf family no longer
+holds the solution as closely as at the start: its best error is 1.8e-3 at the start and 3.6e-3 at the
+final time.
+
+```@eval
+using Markdown, MultisymplecticIntegrators
+Markdown.parse(read(pkgdir(MultisymplecticIntegrators, "docs/src/assets/leaf_speed.md"), String))
+```
+
+### Burgers before the shock
+
+The leaf family has 4, 6 or 8 parameters here, and each is a family of its own in the table. The wave
+steepens, so the best error of every method grows by the final time. At that time the factors of all
+runs are between 1.06 and 2.36. Larger ones occur earlier, where the best errors are smaller.
+
+```@eval
+using Markdown, MultisymplecticIntegrators
+Markdown.parse(read(pkgdir(MultisymplecticIntegrators, "docs/src/assets/leaf_burgers.md"), String))
+```
+
+### Two solitons
+
+The final time is after the collision. The leaf family then holds the exact solution to 5.3e-9, but
+the run of the leaf method has the solitons at other places, as the section above describes, and its
+error is 1.1 with both steps. The run of the multisymplectic method with 8 cells has steps that do
+not converge, with both steps, so its rows show no errors. With 128 cells its error at the final time
+is 0.13 with the step 0.05 and 1.1 with the step 0.2.
+
+```@eval
+using Markdown, MultisymplecticIntegrators
+Markdown.parse(read(pkgdir(MultisymplecticIntegrators, "docs/src/assets/leaf_kdv.md"), String))
+```
+
+### The step in the chart for two atoms
+
+The step of `LeafMethod` is not symplectic. For two atoms the reduced equation has explicit Darboux
+coordinates, and the midpoint rule in them is symplectic. The table has both steps through a
+collision, beside the midpoint rule for the parameters, all with the step 0.1. In this run `H` stays
+within −2.9e-3 and +6.8e-3 of its start in the chart, and within −4.6e-4 and +1.5e-4 for the step of
+`LeafMethod`. Both keep `J` to 1.5e-10.
+
+```@eval
+using Markdown, MultisymplecticIntegrators
+Markdown.parse(read(pkgdir(MultisymplecticIntegrators, "docs/src/assets/leaf_chart.md"), String))
+```
+
 ## Reference
 
 ```@autodocs
