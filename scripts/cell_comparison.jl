@@ -63,7 +63,7 @@ const LAW_STEP = 1e-5                          # the size of the differences of 
 
 # ---- the problems --------------------------------------------------------------------------------
 
-# K(k) and the function z ↦ (sn, cn, dn)(z, k) by the arithmetic-geometric mean.
+# K(k) and the function z ↦ (sn, cn)(z, k) by the arithmetic-geometric mean.
 function elliptic(k)
     a, g, c = [1.0], sqrt((1 - k) * (1 + k)), [k]
     while abs(last(c)) > eps()
@@ -78,8 +78,7 @@ function elliptic(k)
         for j in n:-1:1
             φ = (φ + asin(c[j + 1] / a[j + 1] * sin(φ))) / 2
         end
-        s, q = sincos(φ)
-        return s, q, sqrt(1 - (k * s)^2)
+        return sincos(φ)
     end
     return π / (2 * a[end]), functions
 end
@@ -132,6 +131,10 @@ function cell_unknowns(name)
     return (degree + 1) * (degree + 2) ÷ 2 + (features === nothing ? 0 : 2) + m + s
 end
 
+# The numbers of a cell that go from one slab to the next: `u` and the momentum on its top face, `m`
+# of each.
+cell_stored(name) = 2 * CELLS[name][2]
+
 # The number of steps to T, which has to be whole, so that the step ratio is exact.
 function steps_of(ratio, N)
     n = PERIODS * N / ratio
@@ -140,7 +143,8 @@ function steps_of(ratio, N)
     return Int(n)
 end
 
-# The two directions of the tangents, as `(u, v, w)` at `x`: an offset and three waves on the interval.
+# The two directions of the tangents, as `(u, v, w)` at `x`: an offset and three waves on the
+# interval.
 function direction(s::Travelling, d, x)
     a, b = ((0.3, 0.7), (1.1, 0.2))[d]
     q = 2π / s.L
@@ -235,7 +239,7 @@ function study_run(@nospecialize(s::Travelling), name, ratio, N; options...)
     unknowns = cell_unknowns(name)
     return (; name, ratio, N, steps = ntime(problem), m...,
         status = outcome(whole, m.largest),
-        stored = 2 * CELLS[name][2] * N, unknowns = unknowns * N,
+        stored = cell_stored(name) * N, unknowns = unknowns * N,
         density = unknowns * N^2 / Float64(ratio), iterations = sum(run.stats.iterations), seconds)
 end
 
@@ -296,7 +300,7 @@ end
 # its cells, for halved differences of the runs that start ±LAW_STEP along the two directions; and
 # the control in each of these slabs, the largest over the cells where a cell sees the flux on its
 # left face with the factor 1.1. Both are relative to the largest form on the time faces at the
-# bottom of the slab.
+# bottom of the slab. The tangents are returned too, one for each trace.
 function law_run(s::Travelling, name; N = LAW_CELLS)
     ratio = STUDY[name].own
     method = cell_method(CELLS[name], Float64, N; xspan = (0.0, s.L))
@@ -321,7 +325,7 @@ function law_run(s::Travelling, name; N = LAW_CELLS)
         push!(controls,
             maximum(k -> abs(residual(n, raised(mod1(k - 1, N)))[k]), 1:N) / size)
     end
-    return (; name, ratio, N, defects, controls)
+    return (; name, ratio, N, defects, controls, tangents = (δ1, δ2))
 end
 
 # ---- the files -----------------------------------------------------------------------------------
@@ -408,8 +412,10 @@ const CONDITIONS = """
 Both ends of the interval are the same point, `c = 1`, `T = 1.05 L`, and the solution travels with
 the speed `c/2`. `r = c h/Δx` is exact: `0.075` for every cell in the rows `common`, and in the rows
 `own` the largest ratio of each cell under *The step ratio* of this page. The start of the first
-slab is the data at `t = 0`, and every later slab starts from the slab before it. All solves stop at
-the round-off bound of the package, `f_abstol = 8 eps` and `f_reltol = 0` with the bound added.
+slab is the data at `t = 0`, and every later slab starts from the slab before it. The element type
+is `Float64`. The cells have their default quadrature: `degree + 8` Gauss nodes per direction, and
+`degree + 16` with a pair. All solves stop at the round-off bound of the package, `f_abstol = 8 eps`
+and `f_reltol = 0` with the bound added.
 
 - *stored*: the numbers that go from one slab to the next, `2m` in a cell. *unknowns*: those of the
   solve of a slab. *density*: the unknowns in a square of the sides `L` and `L/c`, in thousands.
@@ -424,6 +430,7 @@ the round-off bound of the package, `f_abstol = 8 eps` and `f_reltol = 0` with t
   energy, so there is no column for one.
 - *jumps*: the root mean square of the jump of `u` on the faces between slabs, the data at `t = 0`
   included, and on those between cells, relative to the solution.
+- *iterations*: those of the solves, summed over all steps of the run.
 - *seconds*: one run on one thread, after a run that compiles it.
 - *status*: `not converged` where a step misses the tolerance or the run ends early, `lost` where
   the error of a slab is above ten times the solution. Both show no error.
@@ -447,11 +454,12 @@ const PROBLEM_TEXT = (
 const LAW_TEXT = """
 The *defect* is the largest residual of the local law over all cells and all slabs but the first,
 times `h`, relative to the largest form on the time faces at the bottom of the slab. The first slab
-is left out because no trace holds its bottom. The two problems are those of the tables above, with
-`c = 1` and `T = 1.05 L`. The two tangents are halved differences of converged runs that start
-`±1e-5` along two directions with three waves on the interval. In the *control* a cell sees the flux
-on its left face with the factor 1.1; it is the smallest over the slabs of the largest over the
-cells. The size of the control depends on the tangents and on the number of cells.
+is left out because no trace holds its bottom. The two problems, the element type, the quadrature of
+the cells and the stop of the solves are those of the tables above, with `c = 1` and `T = 1.05 L`.
+The two tangents are halved differences of converged runs that start `±1e-5` along two directions
+with three waves on the interval. In the *control* a cell sees the flux on its left face with the
+factor 1.1; it is the smallest over the slabs of the largest over the cells. The size of the control
+depends on the tangents and on the number of cells.
 """
 
 const PARTS = ("wave", "kinks", "law")
@@ -468,7 +476,7 @@ function part_text(part)
 end
 
 function stamp()
-    # `<hash>-dirty` where a tracked file differs from the commit, empty in an export with no history
+    # `<hash>-dirty` where a tracked file differs from the commit, empty where there is no history
     describe = Cmd(`git describe --always --dirty --exclude='*'`; dir = dirname(@__DIR__))
     commit = readchomp(ignorestatus(describe))
     return "Run on commit `$(isempty(commit) ? "unknown" : commit)` with Julia $VERSION on " *
@@ -485,14 +493,15 @@ function arguments(args)
     return out, parts
 end
 
-function main(args)
+# Writes the file of each part, with the text that `text` gives for it, and returns the paths.
+function main(args; text = part_text)
     out, parts = arguments(args)
     BLAS.set_num_threads(1)
     mark = stamp()
     return map(parts) do part
-        text = part_text(part) * "\n" * mark
+        content = text(part) * "\n" * mark
         path = joinpath(mkpath(out), "cells_$part.md")
-        write(path, text)
+        write(path, content)
         path
     end
 end

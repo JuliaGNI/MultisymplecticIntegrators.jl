@@ -58,7 +58,15 @@ end
         @test map(cell -> Float64(cell.own), values(STUDY)) ==
               (0.35, 0.2625, 0.175, 0.175, 0.1125, 0.175)
         @test COMMON == 3 // 40
+        @test map(cell -> cell.common_sizes, values(STUDY)) ==
+              ((8, 12, 17, 25), (7, 10, 14, 20), (6, 9, 13, 18), (6, 9, 13, 18),
+            (7, 10, 14, 19), (7, 10, 14, 19))
+        @test map(cell -> cell.own_sizes, values(STUDY)) ==
+              ((16, 24, 36, 54), (12, 18, 26, 38), (9, 13, 18, 26), (9, 13, 18, 26),
+            (6, 9, 12, 18, 24), (10, 14, 20, 28))
+        @test FLOOR == 1e-10
         @test cell_unknowns.(keys(CELLS)) == (14, 21, 27, 28, 23, 23)
+        @test cell_stored.(keys(CELLS)) == (4, 6, 6, 8, 6, 6)
         densities(name, ratio, sizes) = extrema(N -> cell_unknowns(name) * N^2 / ratio, sizes)
         for (name, cell) in pairs(STUDY)
             @test all(N -> steps_of(COMMON, N) > 0, cell.common_sizes)
@@ -102,11 +110,12 @@ end
         saw = hcat(((k - 0.5) / N .* one_ .+ slope ./ 2N for k in 1:N)...)
         @test measures(s, problem, method, [trace(saw, 1.0) for _ in 1:steps]).space_jump ≈
               sqrt(1 / N / size) rtol = 1e-6
-        # a field that is 0 but for the last slab, which is 100: that slab alone is lost
-        burst = [trace((n == steps ? 100.0 : 0.0) .* repeat(one_, 1, N), 1.0)
-                 for n in 1:steps]
-        @test measures(s, problem, method, burst).largest > 10
-        @test measures(s, problem, method, burst).last > 10
+        # a field that is 0 but for the last slab, which is 30: the error of that slab is above ten
+        # times the solution, and that of the whole run is not
+        burst = measures(s, problem, method,
+            [trace((n == steps ? 30.0 : 0.0) .* repeat(one_, 1, N), 1.0) for n in 1:steps])
+        @test burst.largest > 10 && burst.last > 10
+        @test burst.error < 10
         # the energies 1/2, 2/2 and 3/2 of a run with fewer than ten slabs
         short = [trace(zeros(length(one_), N), sqrt(n)) for n in 1:3]
         @test measures(s, problem, method, short).drift ≈ 1 / exact_energy(s)
@@ -130,6 +139,9 @@ end
         bent(q) = [fake(1, 1.0, 1.0), fake(2, 1.0, 2.0^-4), fake(4, 1.0, 2.0^(-4 - q))]
         @test fitted_order(bent(4.4)) ≈ 4.2
         @test isnan(fitted_order(bent(4.6)))
+        # on both sides of the bound 0.5
+        @test fitted_order(bent(4.49)) ≈ 4.245
+        @test isnan(fitted_order(bent(4.51)))
     end
 
     @testset "The comparison" begin
@@ -220,10 +232,26 @@ end
     end
 
     @testset "The law of the cells with the pair" begin
-        r = law_run(kinks(), :P4f; N = 4)
+        s, N = kinks(), 4
+        r = law_run(s, :P4f; N)
         @test length(r.defects) == length(r.controls) == 23
         @test maximum(r.defects) < 1e-7
         @test minimum(r.controls) > 1e-3
+        # The control without the residual: a tenth of the largest form `δ₁u δ₂σ - δ₂u δ₁σ` on a
+        # face between cells over Δx, relative to the largest form on the time faces over h. The
+        # residual has a defect of about 1e-8 beside a control above 1e-3.
+        problem = study_problem(s, 7 // 40, N)
+        basis = CellBasis(ansatz(cell_method(CELLS.P4f, Float64, N; xspan = (0.0, s.L))), problem)
+        y, w = gauss_legendre(16, Float64)
+        z = 2 .* y .- 1
+        right = first(cell_values(basis, [(τ, 1.0) for τ in z]))
+        u(δ) = right * δ.coefficients
+        σ(δ) = [one.(z) z (3 .* z .^ 2 .- 1) ./ 2] * δ.space_multipliers
+        flux(a, b) = maximum(abs, sum(w .* (u(a) .* σ(b) .- u(b) .* σ(a)); dims = 1))
+        δ1, δ2 = r.tangents
+        @test r.controls≈[0.1 * flux(δ1[n + 1], δ2[n + 1]) / (s.L / N) /
+                          (maximum(abs, time_form(δ1[n], δ2[n])) / timestep(problem))
+                          for n in 1:23] rtol=1e-5
     end
 
     @testset "The arguments" begin
@@ -238,6 +266,15 @@ end
             @test_throws message main(["--out", out])
             @test_throws message main(["--out", out, "heat"])
             @test !ispath(out)
+            # the files of two parts, with a text in place of the study
+            threads = BLAS.get_num_threads()
+            paths = main(["--out", out, "law", "wave"]; text = part -> "the part $part\n")
+            @test BLAS.get_num_threads() == 1
+            BLAS.set_num_threads(threads)
+            @test paths == joinpath.(out, ["cells_law.md", "cells_wave.md"])
+            for (path, part) in zip(paths, ("law", "wave"))
+                @test startswith(read(path, String), "the part $part\n\nRun on commit `")
+            end
         end
         @test arguments(["--out", "a", "law", "wave"]) == ("a", ["law", "wave"])
         assets = joinpath(pkgdir(MultisymplecticIntegrators), "docs", "src", "assets")
