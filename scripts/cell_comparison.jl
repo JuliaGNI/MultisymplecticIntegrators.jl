@@ -292,10 +292,11 @@ end
 
 # ---- the law -------------------------------------------------------------------------------------
 
-# The defect of the law in each slab, the largest over its cells, for halved differences of the runs
-# that start ±LAW_STEP along the two directions; and the control in each slab, the largest over the
-# cells where a cell sees the flux on its left face with the factor 1.1. Both are relative to the
-# largest form on the time faces at the bottom of the slab.
+# The defect of the law in each slab after the first, whose bottom is in no trace: the largest over
+# its cells, for halved differences of the runs that start ±LAW_STEP along the two directions; and
+# the control in each of these slabs, the largest over the cells where a cell sees the flux on its
+# left face with the factor 1.1. Both are relative to the largest form on the time faces at the
+# bottom of the slab.
 function law_run(s::Travelling, name; N = LAW_CELLS)
     ratio = STUDY[name].own
     method = cell_method(CELLS[name], Float64, N; xspan = (0.0, s.L))
@@ -405,17 +406,18 @@ end
 
 const CONDITIONS = """
 Both ends of the interval are the same point, `c = 1`, `T = 1.05 L`, and the solution travels with
-the speed `c/2`. `r = c h/Δx` is exact: `0.075` for every cell in the rows `common`, the largest
-ratio of the table above for each cell in the rows `own`. The start of the first slab is the data at
-`t = 0`, and every later slab starts from the slab before it. All solves stop at the round-off bound
-of the package, `f_abstol = 8 eps` and `f_reltol = 0` with the bound added.
+the speed `c/2`. `r = c h/Δx` is exact: `0.075` for every cell in the rows `common`, and in the rows
+`own` the largest ratio of each cell under *The step ratio* of this page. The start of the first
+slab is the data at `t = 0`, and every later slab starts from the slab before it. All solves stop at
+the round-off bound of the package, `f_abstol = 8 eps` and `f_reltol = 0` with the bound added.
 
 - *stored*: the numbers that go from one slab to the next, `2m` in a cell. *unknowns*: those of the
   solve of a slab. *density*: the unknowns in a square of the sides `L` and `L/c`, in thousands.
 - *error*: the `L²` norm of the error over the whole of space and time, relative to the solution, by
   16 Gauss nodes per direction in each cell. *error at T*: the same at the top of the last slab.
 - *order*: the slope of the error over the cells, fitted to the three finest sizes. It is left out
-  where the orders between neighbours differ by more than 0.5.
+  where one of them shows no error or an error below 1e-10, and where the orders between neighbours
+  differ by more than 0.5.
 - *energy*: the largest deviation of the physical energy from its value at the top of the first
   slab, relative to that value. *energy drift*: the change of its mean from the first to the last
   tenth of the slabs, relative to the energy of the solution. The scheme has no known modified
@@ -428,10 +430,11 @@ of the package, `f_abstol = 8 eps` and `f_reltol = 0` with the bound added.
 
 The second table divides the error of the cells with the pair `tanh` by that of another cell at the
 same density of unknowns. The other error is interpolated between two sizes, linearly in the
-logarithms. The *difference* is `smaller` where the three ratios at the largest densities are at most
-0.8, `larger` where they are at least 1.25, and `not decided` where one of them is missing. *Stated
-before* is what the study expected before the runs. The ratios hold for this problem and these
-sizes.
+logarithms. A ratio is missing where a run that it needs shows no error or an error below 1e-10. The
+*difference* is `smaller` where the three ratios at the largest densities are at most 0.8, `larger`
+where they are at least 1.25, `not decided` where one of them is missing, and `no clear difference`
+in every other case. *Stated before* is what the study expected before the runs. The ratios hold for
+this problem and these sizes.
 """
 
 const PROBLEM_TEXT = (
@@ -442,9 +445,10 @@ const PROBLEM_TEXT = (
             "`L = 4K(k)/κ = 15.573`. Its energy is 18.445.")
 
 const LAW_TEXT = """
-The *defect* is the largest residual of the local law over all slabs and cells, times `h`, relative
-to the largest form on the time faces at the bottom of the slab, for the two problems of the tables
-above, `c = 1` and `T = 1.05 L`. The two tangents are halved differences of converged runs that start
+The *defect* is the largest residual of the local law over all cells and all slabs but the first,
+times `h`, relative to the largest form on the time faces at the bottom of the slab. The first slab
+is left out because no trace holds its bottom. The two problems are those of the tables above, with
+`c = 1` and `T = 1.05 L`. The two tangents are halved differences of converged runs that start
 `±1e-5` along two directions with three waves on the interval. In the *control* a cell sees the flux
 on its left face with the factor 1.1; it is the smallest over the slabs of the largest over the
 cells. The size of the control depends on the tangents and on the number of cells.
