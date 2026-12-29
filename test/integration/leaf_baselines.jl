@@ -1,4 +1,5 @@
 using ForwardDiff
+using GeometricIntegratorsBase: GeometricIntegrator, cache
 using MultisymplecticIntegrators
 using Random: Xoshiro
 using Test
@@ -139,8 +140,7 @@ split_line(l) = split(strip(l, ['|', ' ', '\n']), " | ")
                   relative_error(r.states[3], law, 0.0) rtol = 1e-4
             # J is that of the values of u that the scheme itself holds
             p, ū, _ = B.box_problem(law, n, 2; until = 1e-6)
-            c = MultisymplecticIntegrators.cache(
-                MultisymplecticIntegrators.GeometricIntegrator(p, B.GaussLegendreMRK(1, 2)))
+            c = cache(GeometricIntegrator(p, B.GaussLegendreMRK(1, 2)))
             q = MultisymplecticIntegrators.image_basis(p.K)[2, :]
             held = [ū + q' * c.a_init[:, m, j] for m in 1:2, j in 1:n]
             @test r.J[1] ≈ sum(abs2, held) * L / 4n
@@ -361,13 +361,15 @@ split_line(l) = split(strip(l, ['|', ' ', '\n']), " | ")
                 @test isempty(readdir())
             end
         end
-        # the committed tables have the header and the rows of the script
+        # structural checks on the committed tables (header and row count; the full study is not
+        # re-run here)
         for (part, n) in ("transport" => 26, "speed" => 18, "burgers" => 78, "kdv" => 14)
             lines = readlines(joinpath(assets, "leaf_$part.md"))
             @test count(startswith("| "), lines) == n + 1
-            @test endswith(lines[1], last(split(B.HEADER, '\n')[1], 60))
+            @test endswith(lines[1], split(B.HEADER, '\n')[1])
         end
         lines = readlines(joinpath(assets, "leaf_chart.md"))
         @test count(startswith("| "), lines) == 4
+        @test lines[1] == split(B.CHART_HEADER, '\n')[1]
     end
 end
