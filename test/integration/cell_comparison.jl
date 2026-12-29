@@ -224,8 +224,8 @@ end
             @test [q.N for q in found] == sizes
             @test all(q -> q.ratio == ratio && q.status == "complete" && q.error < 1, found)
         end
-        # every run of a study in its order, with a record in place of the solve: the coarsest and the
-        # finest common size before the timed runs of a cell, and once only where they are one size
+        # every run of a study in its order, with a record in place of the solve: each common size
+        # once before the timed runs of a cell
         calls = []
         function record(_, name, ratio, N)
             push!(calls, (name, ratio, N))
@@ -233,12 +233,12 @@ end
         end
         two = (; P3 = STUDY.P3, P4f = few.P4f)
         runs = study_runs(kinks(); study = two, run = record)
-        @test calls == [[(:P3, COMMON, N) for N in (8, 25, 8, 12, 17, 25)];
+        @test calls == [[(:P3, COMMON, N) for N in (8, 12, 17, 25, 8, 12, 17, 25)];
                [(:P3, 7 // 20, N) for N in (16, 24, 36, 54)];
                [(:P4f, COMMON, N) for N in (4, 4)]; [(:P4f, 7 // 40, N) for N in (4, 6)]]
         # the rows are the later runs
-        @test [q.call for q in runs["common", :P3]] == 3:6
-        @test [q.call for q in runs["common", :P4f]] == [12]
+        @test [q.call for q in runs["common", :P3]] == 5:8
+        @test [q.call for q in runs["common", :P4f]] == [14]
         for status in ("not converged", "lost")
             row = run_line("own", merge(r, (; status, error = 1.0)), 4.0)
             @test count(" – |", row) == 7 && endswith(row, "| $status |\n")

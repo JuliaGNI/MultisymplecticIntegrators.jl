@@ -375,14 +375,13 @@ function law_line(problem, r)
         string(length(r.defects)), small(maximum(r.defects)), number(minimum(r.controls))])
 end
 
-# The runs of one problem, by the kind of the ratio and the cell, from coarse to fine, each by `run`.
+# The runs of one problem, each by `run`, by the kind of the ratio and the cell, coarse to fine.
 function study_runs(s::Travelling; study = STUDY, run = study_run)
     runs = Dict{Tuple{String, Symbol}, Vector{NamedTuple}}()
     for (name, cell) in pairs(study)
-        # These runs compile methods of this cell before the timed ones. One size is not enough: the
-        # number of cells changes the number of colours of the sparse Jacobian, thus the chunk size
-        # of its dual numbers, and each chunk size compiles a solve of its own.
-        for N in unique((first(cell.common_sizes), last(cell.common_sizes)))
+        # compiles the solves of the timed runs: the number of cells sets the colours of the sparse
+        # Jacobian, thus the chunk size of its dual numbers, and each chunk size has its own solve
+        for N in cell.common_sizes
             run(s, name, COMMON, N)
         end
         for (kind, ratio, sizes) in (
