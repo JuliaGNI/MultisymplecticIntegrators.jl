@@ -48,9 +48,12 @@ grows with `w` and with the steepness of `σ`, and `n = degree + 1` can lose the
 
 The step ratio `r = c h/Δx`, with `c` the characteristic speed and `h` the time step, must stay
 below a limit that depends on the cell. For degree 4 with `FaceMultipliers(3, 3)` and
-`CharacteristicPair(tanh, 2)` it is 0.175. There is no warning above the limit: every step can
-converge while the field grows. The page *The space-time cells* of the manual gives the limits of
-other cells.
+`CharacteristicPair(tanh, 2)` it is 0.175, a margin below 0.2, up to which a scan finds no growth.
+The integrator scans its own step ratio with V = 0 when it is built. It warns where one of 720
+phases of a wave grows by a factor above `1 + 1e-5` per step and, for this cell, above 0.175. A
+growth between two phases, or by a smaller factor, gives no warning. The run goes on after a
+warning: every step can converge while the field grows. The page *The space-time cells* of the
+manual gives the limits of other cells.
 
 The coefficients of a cell belong to a basis that is orthonormal in the sum of the `L²` products of
 the field and of its derivatives with respect to the two coordinates of the cell.

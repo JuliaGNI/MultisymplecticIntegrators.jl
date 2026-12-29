@@ -1,11 +1,13 @@
 using ForwardDiff
 using GeometricBase: parameters, timespan, timestep
+using GeometricIntegratorsBase: GeometricIntegrator, cache, nlsolution, residual!
 using LinearAlgebra: cond
 using MultisymplecticIntegrators
 using Symbolics
 using Test
 
 include("../helpers/testsetup.jl")
+include("../helpers/cell_problems.jl")
 
 # Smooth non-collinear initial tangent pair `(δz1, δz2)` vanishing at both spatial endpoints.
 function smooth_tangents(problem::LagrangianPDEProblem{T}) where {T}
@@ -287,4 +289,356 @@ end
         @test_throws r"^ArgumentError: multisymplectic_residual needs at least 2 traces, got 1$" multisymplectic_residual(
             p, BoxScheme(), [s0], δ1, δ2)
     end
+end
+
+# The blocks of the ansatz and of the coupling in the slab cache, whose tables the tests read.
+function cell_blocks(problem, method)
+    a, T = ansatz(method), typeof(timestep(problem))
+    M = MultisymplecticIntegrators
+    return M.ansatz_data(a, problem, T), M.coupling_data(M.coupling(method), a, problem, T)
+end
+
+# The solver's vector of a slab from a trace or a tangent, and back.
+function solver_vector(d, δ)
+    return [vec(δ.coefficients); vec(δ.time_multipliers) ./ d.time_unit;
+            vec(δ.space_multipliers) ./ d.space_unit]
+end
+
+function cell_tangent(d, x)
+    C, p, σ = MultisymplecticIntegrators._cell_blocks(d, x)
+    return (coefficients = Matrix(C), time_multipliers = p .* d.time_unit,
+        space_multipliers = σ .* d.space_unit)
+end
+
+@testset "The law of the cells" begin
+    M = MultisymplecticIntegrators
+    # The largest residual of a slab, relative to the form on the time faces at its bottom.
+    function defect(problem, r, δ1, δ2)
+        return maximum(abs, r) * timestep(problem) / maximum(abs, time_form(δ1, δ2))
+    end
+    # The slab of the second trace with the flux on the left face of a cell multiplied by `factor`,
+    # while the cell on the other side of the face keeps it: the tangents that start from `δ1` and
+    # `δ2` satisfy the linearised slab with that change.
+    function one_sided(problem, method, traces, δ1, δ2, factor)
+        slab, d = cell_blocks(problem, method)
+        x = solver_vector(d, traces[2])
+        J = Matrix(M._cell_jacobian(problem, ansatz(method), slab, d, x))
+        K = copy(J)
+        (n, N), m, s = size(d.coefficients), d.coupling.m, d.coupling.s
+        for k in 1:N
+            left = ((n + m) * N + (mod1(k - 1, N) - 1) * s) .+ (1:s)
+            K[((k - 1) * n) .+ (1:n), left] .+= (factor - 1) .* transpose(d.left)
+        end
+        starts = solver_vector(d, δ1), solver_vector(d, δ2)
+        tops = map(M._cell_tangent_step(
+            problem, ansatz(method), slab, d, x, starts...)) do top
+            cell_tangent(d, K \ (J * top))
+        end
+        return multisymplectic_residual(
+            problem, method, traces[1], traces[2], δ1, tops[1], δ2, tops[2])
+    end
+    @testset "$name, $N cells" for (name, N) in (
+        (:P3, 3), (:P4, 3), (:P5, 3), (:P5s, 3), (:P4z, 3), (:P4f, 3), (:P4f, 1), (:P4f, 2),
+        (:P4f, 6))
+        problem, method, traces, δ1, δ2 = tangent_runs(name, Float64, N)
+        exact = multisymplectic_residual(problem, method, traces, δ1[1], δ2[1])
+        @test size(exact) == (N, 3)
+        @test defect(problem, exact, δ1[1], δ2[1]) < 1e-12
+        for i in 1:3
+            r = multisymplectic_residual(problem, method, traces[i], traces[i + 1],
+                δ1[i], δ1[i + 1], δ2[i], δ2[i + 1])
+            @test defect(problem, r, δ1[i], δ2[i]) < 1e-7
+        end
+        N == 3 || continue
+        law(factor) = defect(problem,
+            one_sided(problem, method, traces, δ1[1], δ2[1], factor), δ1[1], δ2[1])
+        @test law(1) < 1e-12
+        @test law(1.1) > 1e-2
+    end
+    @testset "Float32" begin
+        problem, method, traces, δ1, δ2 = tangent_runs(:P4f, Float32, 3; ϵ = 1e-2)
+        exact = multisymplectic_residual(problem, method, traces, δ1[1], δ2[1])
+        @test eltype(exact) === Float32
+        @test defect(problem, exact, δ1[1], δ2[1]) < 1.0f-4
+    end
+end
+
+@testset "The values of the law of the cells" begin
+    problem, method, traces, δ1, δ2 = tangent_runs(:P4f, Float64, 3)
+    # Over the period the forms on the space faces cancel. Tangents of two slabs that do not follow
+    # each other leave the change of the form on the time faces.
+    r = multisymplectic_residual(problem, method, traces[1], traces[2],
+        δ1[1], δ1[4], δ2[1], δ2[3])
+    change = sum(time_form(δ1[4], δ2[3])) - sum(time_form(δ1[1], δ2[1]))
+    @test abs(change) > 1e-3 * maximum(abs, time_form(δ1[1], δ2[1]))
+    @test sum(r) ≈ change / timestep(problem) rtol = 1e-10
+    # the two tangents change places
+    @test multisymplectic_residual(problem, method, traces[1], traces[2],
+        δ2[1], δ2[3], δ1[1], δ1[4]) ≈ -r rtol = 1e-12
+    # the form with two tangents is that of the traces
+    exact = multisymplectic_residual(problem, method, traces, δ1[1], δ2[1])
+    @test multisymplectic_residual(problem, method, traces[1], traces[2], δ1[1], δ2[1]) ==
+          exact[:, 1]
+    # tangents of any size, and a tangent that is zero
+    scaled(δ, k) = map(x -> ldexp.(x, k), δ)
+    for (j, k) in ((600, -600), (-600, 600), (-400, -200), (300, 300))
+        @test multisymplectic_residual(
+            problem, method, traces[1], traces[2], scaled(δ1[1], j),
+            scaled(δ1[4], j), scaled(δ2[1], k), scaled(δ2[3], k)) == ldexp.(r, j + k)
+        @test multisymplectic_residual(
+            problem, method, traces, scaled(δ1[1], j), scaled(δ2[1], k)) ==
+              ldexp.(exact, j + k)
+    end
+    zero_ = map(zero, δ1[1])
+    @test all(iszero, multisymplectic_residual(problem, method, traces, zero_, δ2[1]))
+    @test all(iszero, multisymplectic_residual(problem, method, traces, δ1[1], zero_))
+    @test all(iszero,
+        multisymplectic_residual(
+            problem, method, traces[1], traces[2], zero_, zero_, δ2[1], δ2[3]))
+    @test all(iszero,
+        multisymplectic_residual(
+            problem, method, traces[1], traces[2], δ1[1], δ1[4], zero_, zero_))
+end
+
+@testset "The range of the numbers in the law of the cells" begin
+    # The law of one slab with the coefficients `C` and the time multipliers `p` of the two tangents,
+    # each at the bottom and at the top, all of them constant.
+    function law(T, λ; p, C)
+        problem = sine_problem(T; h = 0.1, tend = 0.1, λ)
+        method = cell_method(CELLS.P4, T, 2)
+        _, d = cell_blocks(problem, method)
+        tangent(C, p) = (coefficients = fill(T(C), size(d.coefficients)),
+            time_multipliers = fill(T(p), size(d.time_multipliers)),
+            space_multipliers = zero(d.space_multipliers))
+        state = tangent(0, 0)
+        return multisymplectic_residual(problem, method, state, state,
+            tangent(C[1], p[1]), tangent(C[2], p[2]), tangent(C[3], p[3]),
+            tangent(C[4], p[4]))
+    end
+    # λ/h = 0.01, so the multipliers of the first tangent in the solver's unit exceed `floatmax`
+    large(k) = law(Float64, 1e-3; p = (ldexp(0.5, k), ldexp(1.0, k), 0, 0),
+        C = (0, 0, ldexp(0.7, -k), ldexp(1.1, -k)))
+    @test all(!iszero, large(0))
+    @test large(1023) ≈ large(0) rtol = 1e-14
+    # the multipliers have the size λ, and the square of 1/λ is below the smallest `Float32`
+    heavy(λ) = law(Float32, λ; p = λ .* (0.5, 1.0, 0.3, 0.9), C = (0.2, 0.6, 0.7, 1.1))
+    @test all(!iszero, heavy(1))
+    @test heavy(1e30) ≈ 1.0f30 .* heavy(1) rtol = 1e-4
+end
+
+@testset "The range of the problem in the law of the cells" begin
+    M = MultisymplecticIntegrators
+    # A problem on `N` cells of the width `Δ` and a tangent of it. The coefficients have the size `u`
+    # and the multipliers the size `μ`, or the size of their units times `u`.
+    function setting(T, N; λ, c, h, Δ, β = 0)
+        xspan = (0, N * Δ)
+        problem = cell_problem(T, one, zero, zero; h, tspan = (0, h), λ, c, β, xspan)
+        method = cell_method(CELLS.P4, T, N; xspan)
+        slab, d = cell_blocks(problem, method)
+        units = M._cell_units(problem, ansatz(method))
+        return (; T, problem, method, slab, d, units, λ = big(T(λ)),
+            h = big(timestep(problem)), Δ = big(M.cell_width(ansatz(method))))
+    end
+    solver_order(δ) = reduce(vcat, map(vec, values(δ)))
+    function tangent(s, k, u; μ = nothing)
+        table(like, j, scale) = s.T[scale * sin(k * i + j) for i in LinearIndices(like)]
+        time, space = μ === nothing ? (u * s.λ / s.h, u * s.λ * s.Δ / s.h^2) : (μ, μ)
+        return (coefficients = table(s.d.coefficients, 1, u),
+            time_multipliers = table(s.d.time_multipliers, 2, time),
+            space_multipliers = table(s.d.space_multipliers, 3, space))
+    end
+    # The two parts of the law in `BigFloat`, from the tangents as they are given.
+    function form(s, face, multipliers, δ1, δ2)
+        q(δ) = big.(face) * big.(δ.coefficients)
+        μ(δ) = big.(getfield(δ, multipliers))
+        return vec(sum(q(δ1) .* μ(δ2) .- q(δ2) .* μ(δ1); dims = 1))
+    end
+    ω(s, δ1, δ2) = form(s, s.d.top, :time_multipliers, δ1, δ2)
+    function reference(s, a0, a1, b0, b1)
+        κ = form(s, s.d.right, :space_multipliers, a1, b1)
+        return (ω(s, a1, b1) .- ω(s, a0, b0)) ./ s.h .+ (κ .- circshift(κ, 1)) ./ s.Δ
+    end
+    law(s, states...) = multisymplectic_residual(s.problem, s.method, states...)
+    # `λ/h²` or `λ/h` is above the largest number of the type or below its smallest normal one
+    heavy = setting(Float32, 3; λ = 1, c = 1.0f18, h = 0.1 / 3 / 1.0e18, Δ = 1 / 3)
+    dense = setting(Float32, 3; λ = 1.0f36, c = 1, h = 0.1 / 3, Δ = 1 / 3)
+    short = setting(Float64, 2; λ = 1, c = 1, h = 1e-160, Δ = 1e-20)
+    light = setting(Float64, 2; λ = 1e-310, c = 1, h = 0.1, Δ = 0.5)
+    fast = setting(Float64, 2; λ = 1, c = 5e153, h = 1e-155, Δ = 0.5)
+    @testset "$name" for (name, s, u, μ) in (
+        ("Float32, a large speed", heavy, 1.0e-10, nothing),
+        ("Float32, a large λ", dense, 1.0e-5, nothing),
+        ("Float64, a short step on narrow cells", short, 1e-100, nothing),
+        ("Float64, a short step", fast, 1e-100, nothing),
+        ("Float64, a small λ", light, 1.0, nothing),
+        ("Float64, a small λ and multipliers of the size 1", light, 1.0, 1.0),
+        ("Float64, a small λ and multipliers only", light, 0.0, 1.0))
+        a0, a1 = tangent(s, 1.1, u; μ), tangent(s, 2.3, u; μ)
+        # the second tangent has coefficients too, because two of multipliers only have no form
+        b0, b1 = map(k -> tangent(s, k, iszero(u) ? 1.0 : u; μ), (1.9, 3.1))
+        state, zero_ = tangent(s, 0.7, 1.0; μ = 0.0), map(zero, a0)
+        want = reference(s, a0, a1, b0, b1)
+        @test 0 < maximum(abs, want) < floatmax(s.T)
+        got = law(s, state, state, a0, a1, b0, b1)
+        @test eltype(got) === s.T
+        @test maximum(abs, got .- want) ≤ 8 * eps(s.T) * maximum(abs, want)
+        for (a, b) in ((zero_, zero_), (zero_, b0), (a0, zero_))
+            @test all(iszero, law(s, state, state, a, a, b, b))
+            @test all(iszero, law(s, state, state, a, b))
+            @test all(iszero, law(s, [state, state, state], a, b))
+        end
+        # The forms that carry the tangents leave the round-off of the solve, whose size is that of
+        # the products of the tangents at the top of the slab.
+        r = law(s, [state, state], a0, b0)
+        @test all(isfinite, r)
+        @test law(s, state, state, a0, b0) == vec(r)
+        y, z = (M._cell_tangent(s.d, s.units, solver_order(δ)) for δ in (a0, b0))
+        tops = M._cell_tangent_step(
+            s.problem, ansatz(s.method), s.slab, s.d, solver_order(state), y, z)
+        @test maximum(abs, r) ≤
+              1000 * eps(s.T) * s.units.law * prod(top -> maximum(abs, top), tops)
+        # the solve does not read the space multipliers at the bottom, whatever their size
+        σ = fill(floatmax(s.T), size(a0.space_multipliers))
+        far = merge(a0, (; space_multipliers = σ))
+        @test law(s, state, state, far, b0) == vec(r)
+    end
+    # The matrix of a slab has no unit: it is that of the problem with `λ = h = Δx = 1`, whose speed
+    # is the step ratio.
+    bent = setting(Float64, 2; λ = 1e-310, c = 0.25, h = 1, Δ = 2, β = 3)
+    for (s, β) in ((heavy, 0), (dense, 0), (short, 0), (fast, 0), (light, 0), (bent, 3))
+        p = parameters(s.problem)
+        one_ = setting(s.T, length(s.d.coefficients) ÷ 15;
+            λ = 1, c = big(p.c) * s.h / s.Δ, h = 1, Δ = 1, β)
+        x = solver_order(tangent(s, 0.7, 1.0; μ = 0.0))
+        J, K = (M._cell_jacobian(q.problem, ansatz(q.method), q.slab, q.d, x)
+        for q in (s, one_))
+        @test maximum(abs, J .- K) ≤ 1000 * eps(s.T) * maximum(abs, K)
+    end
+    # The curvature of V is subnormal, with `h²/λ` above the range of the type and a product of -1.
+    @testset "$T, the smallest λ" for T in (Float32, Float64)
+        s = setting(T, 2; λ = nextfloat(zero(T)), c = 1, h = 1, Δ = 2, β = 1)
+        J, K, flat = (M._cell_jacobian(q.problem, ansatz(q.method), q.slab, q.d,
+                          zeros(T, sum(length, values(tangent(q, 0.7, 1.0)))))
+        for q in (s, setting(T, 2; λ = 1, c = 0.5, h = 1, Δ = 1, β = 1),
+            setting(T, 2; λ = 1, c = 0.5, h = 1, Δ = 1)))
+        @test maximum(abs, J .- K) ≤ 1000 * eps(T) * maximum(abs, K)
+        # the bound is below what the curvature adds to the matrix
+        @test maximum(abs, flat .- K) > 10000 * eps(T) * maximum(abs, K)
+    end
+    # Each slab starts from the tangents at the top of the one before: at a step ratio at which waves
+    # grow, the round-off that the law leaves grows with the tangents.
+    s = setting(Float64, 4; λ = 1, c = 1, h = 0.5, Δ = 1)
+    a, b, state = tangent(s, 1.1, 1.0), tangent(s, 1.9, 1.0), tangent(s, 0.7, 1.0)
+    r = law(s, fill(state, 11), a, b)
+    @test all(isfinite, r)
+    @test maximum(abs, r[:, end]) > 1e6 * maximum(abs, r[:, 1])
+end
+
+@testset "The linearised slab of the cells" begin
+    M = MultisymplecticIntegrators
+    # V = β (1 + x/2) (1 − cos u)
+    varying = LagrangianDensity(
+        (u, v, w, x, λ, c, β) -> λ * (v^2 / 2 - c^2 * w^2 / 2 -
+                                  β * (1 + x / 2) * (1 - cos(u))),
+        (u, v, w, x, λ, c, β) -> -λ * β * (1 + x / 2) * sin(u),
+        (u, v, w, x, λ, c, β) -> λ * v, (u, v, w, x, λ, c, β) -> -λ * c^2 * w,
+        (:x, :λ, :c, :β), (x = 0.0, λ = 1.5, c = 0.5, β = 30.0))
+    @testset "$name, $N cells" for name in (:P5s, :P4f), N in (1, 2, 3)
+
+        method = cell_method(CELLS[name], Float64, N)
+        problem = sine_problem(; h = 0.3 / N, tend = 0.3 / N, density = varying,
+            params = varying.params)
+        int = GeometricIntegrator(problem, method)
+        x = sin.(eachindex(nlsolution(cache(int))))
+        J = M.jacobian_of(
+            (b, z) -> residual!(b, z, nothing, parameters(problem), int), x, length(x))
+        slab, d = cell_blocks(problem, method)
+        @test largest_difference(M._cell_jacobian(problem, ansatz(method), slab, d, x), J) <
+              1e-12 * maximum(abs, J)
+    end
+    # A slab is linearised at the later of its two states: the curvature of this V is read there and
+    # throws for the values of the other state.
+    walled = LagrangianDensity(
+        CELL_DENSITY.L, (u, v, w, λ, c, β) -> abs(u) > 50 ? error("a far state is read") :
+                                              -λ * β * sin(u),
+        (u, v, w, λ, c, β) -> λ * v, (u, v, w, λ, c, β) -> -λ * c^2 * w, (:λ, :c, :β),
+        (λ = 1.5, c = 0.5, β = 3.0))
+    problem = sine_problem(; h = 0.1, tend = 0.1, density = walled, params = walled.params)
+    method = cell_method(CELLS.P4, Float64, 2)
+    filled(C) = (coefficients = fill(C, 15, 2), time_multipliers = fill(0.4, 3, 2),
+        space_multipliers = zeros(3, 2))
+    near, far = filled(0.1), filled(1e3)
+    law(states...) = multisymplectic_residual(problem, method, states..., near, filled(0.3))
+    @test maximum(abs, law(far, near)) < 1e-10
+    @test_throws "a far state is read" law(near, far)
+    @test size(law([far, near, near])) == (2, 2)
+    @test_throws "a far state is read" law([near, near, far])
+    # the tangent that the slab carries is the difference of the runs
+    problem, method, traces, δ1, δ2 = tangent_runs(:P4f, Float64, 3)
+    slab, d = cell_blocks(problem, method)
+    x(δ) = solver_vector(d, δ)
+    tops = M._cell_tangent_step(
+        problem, ansatz(method), slab, d, x(traces[2]), x(δ1[1]), x(δ2[1]))
+    @test relative_difference(tops[1], x(δ1[2])) < 1e-6
+    @test relative_difference(tops[2], x(δ2[2])) < 1e-6
+end
+
+# An array whose indices start at 0.
+struct FromZero{T, N} <: AbstractArray{T, N}
+    parent::Array{T, N}
+end
+
+Base.size(a::FromZero) = size(a.parent)
+Base.axes(a::FromZero) = map(n -> Base.IdentityUnitRange(0:(n - 1)), size(a.parent))
+Base.getindex(a::FromZero{T, N}, i::Vararg{Int, N}) where {T, N} = a.parent[(i .+ 1)...]
+
+@testset "What the law of the cells refuses" begin
+    problem, method, traces, δ1, δ2 = tangent_runs(:P4f, Float64, 2; steps = 2)
+    law(states...) = multisymplectic_residual(problem, method, states...)
+    a, b = δ1[1], δ2[1]
+    @test_throws r"^ArgumentError: .* at least 2 traces, got 1$" law(traces[1:1], a, b)
+    @test_throws r"^ArgumentError: .* at least 2 traces, got 0$" law(traces[1:0], a, b)
+    @test_throws r"^ArgumentError: offset arrays" law(FromZero(traces), a, b)
+    @test_throws r"^ArgumentError: offset arrays" law(
+        traces, merge(a, (; coefficients = FromZero(a.coefficients))), b)
+    @test_throws r"^ArgumentError: .* δz1_0 must carry the entry coefficients$" law(
+        traces, Base.structdiff(a, (; coefficients = 0)), b)
+    @test_throws r"^ArgumentError: .* δz2_0 must carry a matrix time_multipliers" law(
+        traces, a, merge(b, (; time_multipliers = vec(b.time_multipliers))))
+    for T in (Float32, Int, Bool, Real, BigFloat, ComplexF64)
+        C = convert(Matrix{T}, zero(a.coefficients))
+        @test_throws r"^ArgumentError: .* the element type .*, expected Float64$" law(
+            traces, merge(a, (; coefficients = C)), b)
+    end
+    # each argument of each form is checked, and the error names it
+    s0, s1 = traces
+    for value in (NaN, Inf)
+        σ = copy(s0.space_multipliers)
+        σ[1] = value
+        bad(state) = merge(state, (; space_multipliers = σ))
+        fails(name) = Regex("^ArgumentError: .* $name contains a value of " *
+                            "space_multipliers that is not finite\$")
+        @test_throws fails("traces\\[1\\]") law([bad(s0), s1], a, b)
+        @test_throws fails("traces\\[2\\]") law([s0, bad(s1)], a, b)
+        @test_throws fails("δz1_0") law(traces, bad(a), b)
+        @test_throws fails("δz2_0") law(traces, a, bad(b))
+        @test_throws fails("state0") law(bad(s0), s1, a, b)
+        @test_throws fails("state1") law(s0, bad(s1), a, b)
+        @test_throws fails("state0") law(bad(s0), s1, a, a, b, b)
+        @test_throws fails("state1") law(s0, bad(s1), a, a, b, b)
+        @test_throws fails("δz1_0") law(s0, s1, bad(a), a, b, b)
+        @test_throws fails("δz1_1") law(s0, s1, a, bad(a), b, b)
+        @test_throws fails("δz2_0") law(s0, s1, a, a, bad(b), b)
+        @test_throws fails("δz2_1") law(s0, s1, a, a, b, bad(b))
+    end
+    @test_throws r"^DimensionMismatch: .* δz1_0 has the size \(17, 1\) in coefficients" law(
+        traces, merge(a, (; coefficients = a.coefficients[:, 1:1])), b)
+    refused = cell_method((4, 4, 4, nothing), Float64, 2)
+    for states in ((traces, a, b), (s0, s1, a, b), (s0, s1, a, a, b, b))
+        @test_throws r"^ArgumentError: FaceMultipliers\(4, 4\)" multisymplectic_residual(
+            problem, refused, states...)
+    end
+    # an entry that the law does not read may be missing
+    @test law(traces, (; a.coefficients, a.time_multipliers, a.space_multipliers), b) ==
+          law(traces, a, b)
 end

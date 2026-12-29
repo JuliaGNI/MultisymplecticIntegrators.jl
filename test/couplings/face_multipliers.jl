@@ -18,13 +18,16 @@ build(problem, method) = GeometricIntegrator(problem, method)
     problem = sine_problem(; h = 0.02, tend = 0.2, β = 4)
     traces = integrate(problem, cell_method(CELLS.P4f, Float64, 6)).traces
     @test isconcretetype(eltype(traces))
-    @test keys(traces[1]) == (:u, :v, :w, :time_multipliers, :space_multipliers)
+    @test keys(traces[1]) ==
+          (:u, :v, :w, :time_multipliers, :space_multipliers, :coefficients)
     @test length(traces[1].u) == length(traces[1].v) == length(traces[1].w) == 20 * 6
     @test size(traces[1].time_multipliers) == size(traces[1].space_multipliers) == (3, 6)
+    @test size(traces[1].coefficients) == (17, 6)
     # each trace is a copy
     @test length(traces) == 10
     @test allunique(trace.time_multipliers for trace in traces)
     @test allunique(trace.space_multipliers for trace in traces)
+    @test allunique(trace.coefficients for trace in traces)
     # the shapes are m × ncells and s × ncells
     trace = only(integrate(sine_problem(; h = 0.02, tend = 0.02),
         cell_method(CELLS.P5s, Float64, 6)).traces)
@@ -260,4 +263,92 @@ end
         energy(t) = sum(w .* 3 .* (t.v .^ 2 ./ 2 .+ t.w .^ 2 ./ 2 .+ 4 .* (1 .- cos.(t.u))))
         @test abs(E[end] - abs(energy(traces[end]) / energy(traces[1]) - 1)) < 64 * eps(T)
     end
+end
+
+# The integrator of the cell `name` at the step ratio `r`, and the texts of its log records.
+function built(name, r, T = Float64; c = 1, λ = 1, ncells = 4)
+    h = T(r) / ncells / T(c)
+    problem = cell_problem(T, x -> sinpi(2x), x -> 0, x -> 2 * T(π) * cospi(2x);
+        h, tspan = (0, 3h), c, λ)
+    logger = TestLogger()
+    int = with_logger(() -> build(problem, cell_method(CELLS[name], T, ncells)), logger)
+    return int, [string(log.message) for log in logger.logs]
+end
+
+warnings(arguments...; keywords...) = last(built(arguments...; keywords...))
+
+@testset "The growth of a wave" begin
+    function growth(name, r, T = Float64; c = 1, λ = 1)
+        int, _ = built(name, r, T; c, λ)
+        return M.growth_factor(FaceMultipliers(CELLS[name][2:3]...),
+            M.CellBasis(M.ansatz(method(int)), M.problem(int)))
+    end
+    # A ratio without growth of each cell, and the factor at a ratio with growth, from the functions
+    # `tables` and `spectral_radius` of `scripts/cell_references.jl` at 720 phases, with 20 Gauss
+    # nodes per direction for the cell of `tanh`.
+    for (name, below, above, factor) in (
+        (:P3, 0.4375, 0.5, 1.0531319972), (:P4, 0.2625, 0.3, 443.50446064),
+        (:P5, 0.175, 0.19, 241.81943675), (:P5s, 0.175, 0.19, 372.01496631),
+        (:P4z, 0.1125, 0.15, 99.139480221), (:P4f, 0.2, 0.2125, 1.9073985023))
+        @test abs(growth(name, below) - 1) < 1e-6
+        @test growth(name, above) ≈ factor rtol = 1e-6
+    end
+    # The factor depends on the ratio alone. In `Float32` the ratio itself is rounded, and the factor
+    # is steep in the ratio.
+    g = growth(:P4f, 0.225)
+    for T in (Float64, Float32), c in (1e-8, 1, 1e8)
+
+        @test growth(:P4f, 0.225, T; c, λ = 4) ≈ g rtol = (T === Float64 ? 1e-6 : 0.05)
+    end
+    # the square of the ratio overflows
+    @test isnan(growth(:P4, 1e160))
+end
+
+@testset "The warnings of the step ratio" begin
+    grows = r"lets waves grow at the step ratio c h/Δx = "
+    limit = r"above the limit 0\.175 of these cells"
+    for T in (Float64, Float32)
+        @test isempty(warnings(:P4f, 0.175, T))
+        @test occursin(limit, only(warnings(:P4f, 0.19, T)))
+        @test occursin(grows, only(warnings(:P4f, 0.225, T)))
+    end
+    # the ratio holds the speed: h/Δx is 0.425 and 0.35 here
+    @test occursin(r"c h/Δx = 0\.2125: ", only(warnings(:P4f, 0.2125; c = 0.5, λ = 4)))
+    @test isempty(warnings(:P4f, 0.175; c = 0.5, λ = 4))
+    # a ratio of 0.175 that is rounded up
+    for T in (Float64, Float32), (N, c) in ((3, 3), (4, 3), (4, 0.3), (7, 3), (14, 3))
+
+        @test isempty(warnings(:P4f, 0.175, T; c, ncells = N))
+    end
+    # a ratio above the limit by more than its rounding, and a growth of 5e-4 per step
+    for T in (Float64, Float32)
+        @test occursin(limit, only(warnings(:P4f, T(0.175) * (1 + 64 * eps(T)), T)))
+    end
+    @test occursin(grows, only(warnings(:P3, 2.23)))
+    # the limit belongs to one cell
+    @test isempty(warnings(:P3, 0.19)) && isempty(warnings(:P4, 0.19))
+    @test occursin(grows, only(warnings(:P5, 0.19)))
+    limited(cell) = M.is_limited_cell(
+        CellAnsatz(; degree = cell[1], ncells = 4,
+            xspan = (0.0, 1.0), features = cell[4]),
+        FaceMultipliers(cell[2], cell[3]))
+    @test limited(CELLS.P4f) && limited((4, 3, 3, CharacteristicPair(tanh, -2.0)))
+    for cell in ((3, 3, 3, TANH_PAIR), (4, 2, 3, TANH_PAIR), (4, 3, 2, TANH_PAIR),
+        (4, 3, 3, CharacteristicPair(sin, 2)), (4, 3, 3, CharacteristicPair(tanh, 1)),
+        CELLS.P4, CELLS.P4z)
+        @test !limited(cell)
+    end
+    # a scan that does not finish
+    @test occursin("did not finish", only(warnings(:P4, 1e160)))
+    # one warning for an integrator, and none from its runs or from a refused method
+    int, texts = built(:P4f, 0.19)
+    @test length(texts) == 1
+    logger = TestLogger()
+    with_logger(() -> (integrate(int); integrate(int)), logger)
+    @test !any(log -> occursin("step ratio", string(log.message)), logger.logs)
+    logger = TestLogger()
+    problem = sine_problem(; h = 0.1, tend = 0.1)
+    @test_throws ArgumentError with_logger(
+        () -> build(problem, cell_method((4, 4, 4, nothing), Float64, 4)), logger)
+    @test isempty(logger.logs)
 end

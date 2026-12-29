@@ -52,10 +52,10 @@ Integrate `problem` with `method` and return the named tuple `(; solution, trace
 step: the top trace `(u, v, w)` of that step at the nodes of the space quadrature (or `(; z)` on a
 [`MultisymplecticPDEProblem`](@ref)), as the method's [`top_trace`](@ref) gives it, or `nothing`
 where the method keeps none. The trace of a [`CellAnsatz`](@ref) holds the multipliers of its
-[`FaceMultipliers`](@ref) behind `u`, `v` and `w`. The trace of a [`LeafMethod`](@ref), which
-integrates a [`ScalarLawProblem`](@ref), is `(; θ, energy, momentum, form)`. The trace is needed at
-the quadrature nodes rather than the interior ones because the energy diagnostics integrate it
-there, at the accuracy of the Gauss rule.
+[`FaceMultipliers`](@ref) and the coefficients of the cells behind `u`, `v` and `w`. The trace of a
+[`LeafMethod`](@ref), which integrates a [`ScalarLawProblem`](@ref), is
+`(; θ, energy, momentum, form)`. The trace is needed at the quadrature nodes rather than the
+interior ones because the energy diagnostics integrate it there, at the accuracy of the Gauss rule.
 
 `stats` is the named tuple `(; iterations, residuals, initial_residuals, bounds, converged)` of
 the nonlinear solves, with one entry per stored trace, as the method's [`solve_stats`](@ref)
