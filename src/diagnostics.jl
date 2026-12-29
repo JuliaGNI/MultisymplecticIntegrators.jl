@@ -882,9 +882,13 @@ law up to the tolerance of their solves and the size of the difference. The law 
 structure of the scheme. It gives no bound on the error or on the growth of a run.
 
 The residual is absolute: it has the unit of `λ u²/h²`, and is to be compared with the size of the
-two forms. The forms are evaluated in `BigFloat`, so tangents and units of any size give a finite
-residual where the element type of the problem can hold it. The first trace of a run is the top of
-its first slab, so the first slab of a run is not among the slabs of its traces.
+two forms. The forms are evaluated in `BigFloat`, so four given tangents of any size, in any units,
+give a finite residual where the element type of the problem can hold it. Where the tangents are
+carried, the slab is solved in that element type, and the round-off of the solve, about `eps λ/h²`
+times the sizes of the two tangents at the top with their multipliers in the units `λ/h` and
+`λ Δx/h²`, can leave the range and give `±Inf`, also where the exact residual is 0. The first trace
+of a run is the top of its first slab, so the first slab of a run is not among the slabs of its
+traces.
 
 Throws an `ArgumentError` for a problem or a method that the integrator refuses, for fewer than two
 traces, and for a state or tangent with a missing entry, an entry that is no matrix, an element type
