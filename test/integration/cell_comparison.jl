@@ -224,6 +224,21 @@ end
             @test [q.N for q in found] == sizes
             @test all(q -> q.ratio == ratio && q.status == "complete" && q.error < 1, found)
         end
+        # every run of a study in its order, with a record in place of the solve: the coarsest and the
+        # finest common size before the timed runs of a cell, and once only where they are one size
+        calls = []
+        function record(_, name, ratio, N)
+            push!(calls, (name, ratio, N))
+            return (; name, ratio, N, call = length(calls))
+        end
+        two = (; P3 = STUDY.P3, P4f = few.P4f)
+        runs = study_runs(kinks(); study = two, run = record)
+        @test calls == [[(:P3, COMMON, N) for N in (8, 25, 8, 12, 17, 25)];
+               [(:P3, 7 // 20, N) for N in (16, 24, 36, 54)];
+               [(:P4f, COMMON, N) for N in (4, 4)]; [(:P4f, 7 // 40, N) for N in (4, 6)]]
+        # the rows are the later runs
+        @test [q.call for q in runs["common", :P3]] == 3:6
+        @test [q.call for q in runs["common", :P4f]] == [12]
         for status in ("not converged", "lost")
             row = run_line("own", merge(r, (; status, error = 1.0)), 4.0)
             @test count(" – |", row) == 7 && endswith(row, "| $status |\n")
@@ -252,6 +267,14 @@ end
         @test r.controls≈[0.1 * flux(δ1[n + 1], δ2[n + 1]) / (s.L / N) /
                           (maximum(abs, time_form(δ1[n], δ2[n])) / timestep(problem))
                           for n in 1:23] rtol=1e-5
+        # the defect with the normalisation of the text below the table: the largest residual times
+        # h, relative to the largest form on the time faces at the bottom of the slab. The residual
+        # does not use the values of its two states, so the tangents stand in for them.
+        method = cell_method(CELLS.P4f, Float64, N; xspan = (0.0, s.L))
+        residual(n) = multisymplectic_residual(problem, method, δ1[n], δ1[n + 1],
+            δ1[n], δ1[n + 1], δ2[n], δ2[n + 1])
+        @test r.defects≈[maximum(abs, residual(n)) * timestep(problem) /
+                         maximum(abs, time_form(δ1[n], δ2[n])) for n in 1:23] rtol=1e-10
     end
 
     @testset "The arguments" begin
@@ -268,6 +291,8 @@ end
             @test !ispath(out)
             # the files of two parts, with a text in place of the study
             threads = BLAS.get_num_threads()
+            # not 1, so that the next test sees whether `main` sets the threads
+            BLAS.set_num_threads(2)
             paths = main(["--out", out, "law", "wave"]; text = part -> "the part $part\n")
             @test BLAS.get_num_threads() == 1
             BLAS.set_num_threads(threads)
