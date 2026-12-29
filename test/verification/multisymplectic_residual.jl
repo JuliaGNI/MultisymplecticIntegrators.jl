@@ -514,6 +514,17 @@ end
         for q in (s, one_))
         @test maximum(abs, J .- K) ≤ 1000 * eps(s.T) * maximum(abs, K)
     end
+    # The curvature of V is subnormal, with `h²/λ` above the range of the type and a product of -1.
+    @testset "$T, the smallest λ" for T in (Float32, Float64)
+        s = setting(T, 2; λ = nextfloat(zero(T)), c = 1, h = 1, Δ = 2, β = 1)
+        J, K, flat = (M._cell_jacobian(q.problem, ansatz(q.method), q.slab, q.d,
+                          zeros(T, sum(length, values(tangent(q, 0.7, 1.0)))))
+        for q in (s, setting(T, 2; λ = 1, c = 0.5, h = 1, Δ = 1, β = 1),
+            setting(T, 2; λ = 1, c = 0.5, h = 1, Δ = 1)))
+        @test maximum(abs, J .- K) ≤ 1000 * eps(T) * maximum(abs, K)
+        # the bound is below what the curvature adds to the matrix
+        @test maximum(abs, flat .- K) > 10000 * eps(T) * maximum(abs, K)
+    end
     # Each slab starts from the tangents at the top of the one before: at a step ratio at which waves
     # grow, the round-off that the law leaves grows with the tangents.
     s = setting(Float64, 4; λ = 1, c = 1, h = 0.5, Δ = 1)

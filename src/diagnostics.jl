@@ -1039,10 +1039,10 @@ function _cell_jacobian(problem::LagrangianPDEProblem, a::CellAnsatz, slab::Cell
     weight = vec(a.weights .* transpose(a.weights))
     φ_c = T(sqrt(big(c²)) * h / slab.width) .* (slab.width .* φ_x)
     wave = transpose(φ_t) * (weight .* φ_t) .- transpose(φ_c) * (weight .* φ_c)
-    # `h²/λ ∂²L/∂u²` at the nodes `(q, r)` of one cell. The factor `h²/λ` keeps its exponent until the
-    # product, which can be in the range of the element type where the factor is not.
-    mantissa, power = frexp(h^2 / λ)
-    bend_unit = T(mantissa)
+    # `h²/λ ∂²L/∂u²` at the nodes `(q, r)` of one cell. The factor `h²/λ` and the product are
+    # `BigFloat`s, because the product can be in the range of the element type where the factor is not
+    # and the Hessian is subnormal.
+    bend_unit = h^2 / λ
     bend, H = similar(slab.weight), zeros(T, 1, 1)
     nx = size(bend, 2)
     rows, cols, values = Int[], Int[], T[]
@@ -1062,7 +1062,7 @@ function _cell_jacobian(problem::LagrangianPDEProblem, a::CellAnsatz, slab::Cell
             for q in axes(bend, 1)
                 box_potential_hessian!(
                     H, problem.density, (u[q, r],), still, still, p, Val(1))
-                bend[q, r] = ldexp(bend_unit * H[1, 1], power)
+                bend[q, r] = T(bend_unit * H[1, 1])
             end
         end
         cell = ((k - 1) * n) .+ (1:n)
