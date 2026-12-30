@@ -120,23 +120,10 @@ end
 function FixedBoundaryNetwork(; xspan, nfeatures = 8, features = :silu,
         x_boundary = Dirichlet(), St = 2, activation = :silu, mu_anchor = 1e-4, ncells = 32,
         n = 4, seed = 1234, rtol = nothing, D = 1)
-    length(xspan) == 2 || throw(ArgumentError("xspan must hold two values, got $xspan"))
-    T = _coordinate_type(xspan)
-    (T === Float32 || T === Float64) || throw(ArgumentError(
-        "xspan must be of Float32 or Float64, got $T in $xspan"))
-    xsp = (convert(T, xspan[1]), convert(T, xspan[2]))
-    (isfinite(xsp[1]) && isfinite(xsp[2])) ||
-        throw(ArgumentError("xspan must be finite, got $xsp"))
-    xsp[1] < xsp[2] || throw(ArgumentError("xspan must increase, got $xsp"))
-    isfinite(xsp[2] - xsp[1]) || throw(ArgumentError("xspan width overflows, got $xsp"))
-    nf = _count_keyword(nfeatures, :nfeatures)
+    T, xsp = _validate_elm_xspan(
+        xspan, (S, xs) -> "xspan must be of Float32 or Float64, got $S in $xs")
     units = _count_keyword(St, :St)
     components = _count_keyword(D, :D)
-    nc = _count_keyword(ncells, :ncells)
-    nn = _count_keyword(n, :n)
-    sd = _integer_keyword(seed, :seed)
-    any(isequal(features), ELM_FEATURES) || throw(ArgumentError(
-        "features must be one of $(ELM_FEATURES), got $(repr(features))"))
     any(isequal(activation), FIXED_BOUNDARY_ACTIVATIONS) || throw(ArgumentError(
         "activation must be one of $(FIXED_BOUNDARY_ACTIVATIONS), got $(repr(activation))"))
     x_boundary isa Union{Dirichlet, Periodic} || throw(ArgumentError(
@@ -146,21 +133,16 @@ function FixedBoundaryNetwork(; xspan, nfeatures = 8, features = :silu,
     μ = convert(T, mu_anchor)
     (isfinite(μ) && μ > zero(T)) ||
         throw(ArgumentError("mu_anchor must be finite and > 0 in $T, got $mu_anchor"))
-    cut = rtol === nothing ? max(T(1e-10), 1000 * eps(T)) : _check_rtol(T, rtol)
-    raw = ELMFeatures{T}(features, nf, _feature_draws(T, nf, sd)..., xsp)
-    nodes, weights = _composite_gauss(xsp, nc, nn)
-    Φ, Φx, transform, _ = _orthonormal_basis(raw, x_boundary, 1, nodes, sqrt.(weights), cut)
-    size(Φ, 2) ≥ 1 || throw(ArgumentError(
-        "FixedBoundaryNetwork has no basis function on xspan = $xsp: the weighted features " *
-        "have rank 0 in $T"))
+    b = _build_elm_spatial_basis(T, xsp, features, nfeatures, x_boundary, ncells, n, seed,
+        rtol, "FixedBoundaryNetwork")
     tnode, tweight = _gauss_rule(T, max(6, 2 * units + 2))
     η0 = T[1.2 + 0.7 * (k - 1) for k in 1:units]
     τc0 = T[0.22 + 0.56 * (k - 1) / units for k in 1:units]
     σ = _activation(activation, T)
-    return FixedBoundaryNetwork{T, typeof(x_boundary), typeof(σ), typeof(raw)}(raw,
+    return FixedBoundaryNetwork{T, typeof(x_boundary), typeof(σ), typeof(b.raw)}(b.raw,
         x_boundary, units,
-        components, activation, σ, μ, nc, nn, sd, cut, nodes, weights, Φ, Φx, transform,
-        tnode, tweight, η0, τc0)
+        components, activation, σ, μ, b.nc, b.nn, b.sd, b.cut, b.nodes, b.qweights, b.Φ,
+        b.Φx, b.transform, tnode, tweight, η0, τc0)
 end
 
 """The number of basis functions of the orthonormal spatial basis, its rank."""
