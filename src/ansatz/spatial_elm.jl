@@ -126,10 +126,10 @@ function _validate_elm_xspan(xspan, type_error)
         throw(ArgumentError("xspan must be finite, got $xsp"))
     xsp[1] < xsp[2] || throw(ArgumentError("xspan must increase, got $xsp"))
     isfinite(xsp[2] - xsp[1]) || throw(ArgumentError("xspan width overflows, got $xsp"))
-    return T, xsp
+    return xsp
 end
 
-function _build_elm_spatial_basis(::Type{T}, xsp::NTuple{2, T}, features, nfeatures,
+function _build_elm_spatial_basis(xsp::NTuple{2, T}, features, nfeatures,
         x_boundary, ncells, n, seed, rtol, owner::AbstractString) where {T}
     nf = _count_keyword(nfeatures, :nfeatures)
     nc = _count_keyword(ncells, :ncells)
@@ -159,14 +159,15 @@ end
 
 function SpatialELMAnsatz(; xspan, nfeatures, features, x_boundary = Dirichlet(),
         time_scheme = :midpoint, ncells = 32, n = 4, seed = 1234, rtol = nothing)
-    T, xsp = _validate_elm_xspan(
+    xsp = _validate_elm_xspan(
         xspan, (S, _) -> "SpatialELMAnsatz takes Float32 or Float64, got $S")
+    T = eltype(xsp)
     any(isequal(time_scheme), ELM_TIME_SCHEMES) || throw(ArgumentError(
         "time_scheme must be one of $(ELM_TIME_SCHEMES), got $(repr(time_scheme))"))
     x_boundary isa Union{Dirichlet, Periodic, Free, InflowOutflow} || throw(ArgumentError(
         "x_boundary must be Dirichlet(), Periodic(), Free() or InflowOutflow(), " *
         "got $(repr(x_boundary))"))
-    b = _build_elm_spatial_basis(T, xsp, features, nfeatures, x_boundary, ncells, n, seed,
+    b = _build_elm_spatial_basis(xsp, features, nfeatures, x_boundary, ncells, n, seed,
         rtol, "SpatialELMAnsatz")
     return SpatialELMAnsatz{T, typeof(x_boundary)}(
         b.raw, x_boundary, time_scheme, b.nc, b.nn, b.sd, b.cut, b.nodes, b.qweights,

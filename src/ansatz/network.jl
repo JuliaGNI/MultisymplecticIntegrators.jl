@@ -120,8 +120,9 @@ end
 function FixedBoundaryNetwork(; xspan, nfeatures = 8, features = :silu,
         x_boundary = Dirichlet(), St = 2, activation = :silu, mu_anchor = 1e-4, ncells = 32,
         n = 4, seed = 1234, rtol = nothing, D = 1)
-    T, xsp = _validate_elm_xspan(
+    xsp = _validate_elm_xspan(
         xspan, (S, xs) -> "xspan must be of Float32 or Float64, got $S in $xs")
+    T = eltype(xsp)
     units = _count_keyword(St, :St)
     components = _count_keyword(D, :D)
     any(isequal(activation), FIXED_BOUNDARY_ACTIVATIONS) || throw(ArgumentError(
@@ -133,7 +134,7 @@ function FixedBoundaryNetwork(; xspan, nfeatures = 8, features = :silu,
     μ = convert(T, mu_anchor)
     (isfinite(μ) && μ > zero(T)) ||
         throw(ArgumentError("mu_anchor must be finite and > 0 in $T, got $mu_anchor"))
-    b = _build_elm_spatial_basis(T, xsp, features, nfeatures, x_boundary, ncells, n, seed,
+    b = _build_elm_spatial_basis(xsp, features, nfeatures, x_boundary, ncells, n, seed,
         rtol, "FixedBoundaryNetwork")
     tnode, tweight = _gauss_rule(T, max(6, 2 * units + 2))
     η0 = T[1.2 + 0.7 * (k - 1) for k in 1:units]
