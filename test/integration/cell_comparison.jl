@@ -294,11 +294,15 @@ end
             @test !ispath(out)
             # the files of two parts, with a text in place of the study
             threads = BLAS.get_num_threads()
-            # not 1, so that the next test sees whether `main` sets the threads
-            BLAS.set_num_threads(2)
-            paths = main(["--out", out, "law", "wave"]; text = part -> "the part $part\n")
-            @test BLAS.get_num_threads() == 1
-            BLAS.set_num_threads(threads)
+            paths = try
+                # not 1, so that the next test sees whether `main` sets the threads
+                BLAS.set_num_threads(2)
+                p = main(["--out", out, "law", "wave"]; text = part -> "the part $part\n")
+                @test BLAS.get_num_threads() == 1
+                p
+            finally
+                BLAS.set_num_threads(threads)
+            end
             @test paths == joinpath.(out, ["cells_law.md", "cells_wave.md"])
             for (path, part) in zip(paths, ("law", "wave"))
                 @test startswith(read(path, String), "the part $part\n\nRun on commit `")
