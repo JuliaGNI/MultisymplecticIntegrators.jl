@@ -112,9 +112,10 @@ known by then. The runs give, for the cells with `CharacteristicPair(tanh, 2)`:
 *Not confirmed* means that the runs show no clear difference at these sizes. It does not mean that
 the opposite holds.
 
-The results hold for these two problems, these sizes and a time of about one period, so the energy
-columns are no result for long times. The runs do not cover colliding kinks or data that are not
-smooth. An equal density of unknowns is not an equal cost, and no comparison here reads the seconds.
+The results hold for these two problems, these sizes and a time of about `L/c`, with `L` the length
+of the interval. This is about half the period in time of both solutions, so the energy columns are
+no result for long times. The runs do not cover colliding kinks or data that are not smooth. An
+equal density of unknowns is not an equal cost, and no comparison here reads the seconds.
 
 ### A wave with a source
 

@@ -333,7 +333,7 @@ end
         s, text = PROBLEMS[Symbol(part)](), manual_table(part)
         rows = table_rows(text, RUN_HEADER)
         @test length(rows) == 49
-        # the coarsest size of one cell at both ratios again; the times are not compared
+        # the coarsest size of one cell at both ratios again, but not its drift, iterations and time
         name = part == "wave" ? :P4 : :P4f
         for (kind, ratio, sizes) in (("common", COMMON, STUDY[name].common_sizes),
             ("own", STUDY[name].own, STUDY[name].own_sizes))
