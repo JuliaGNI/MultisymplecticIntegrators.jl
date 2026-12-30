@@ -642,3 +642,53 @@ Base.getindex(a::FromZero{T, N}, i::Vararg{Int, N}) where {T, N} = a.parent[(i .
     @test law(traces, (; a.coefficients, a.time_multipliers, a.space_multipliers), b) ==
           law(traces, a, b)
 end
+
+@testset "Periodic LinearTransport multisymplectic residual" begin
+    for T in (Float64, Float32)
+        u_s, ψ_s = Symbolics.variable(:u), Symbolics.variable(:ψ)
+        c_vel = T(1.3)
+        L_dom = T(2π)
+        H_lt = MultisymplecticHamiltonian(0 * u_s, [u_s, ψ_s])
+        K_lt = T[0 -1; 1 0]
+        L_lt = T[0 -c_vel; c_vel 0]
+        prob = MultisymplecticPDEProblem(K_lt, L_lt, H_lt;
+            ics_function = (x, p) -> hcat(sin.(x), T(0.6) .* cos.(x)),
+            bc = :periodic,
+            timespan = (zero(T), T(0.2)),
+            timestep = T(0.05),
+            xspan = (zero(T), L_dom),
+            xstep = L_dom / 12)
+        x = collect(xgrid(prob))
+        δ1 = vec(hcat(cos.(x), T(0.3) .* sin.(2 .* x)))
+        δ2 = vec(hcat(sin.(2 .* x), T(-0.4) .* cos.(x)))
+        tol = T === Float64 ? T(1e-12) : T(1e-4)
+
+        res_box = integrate(prob, EulerBoxScheme())
+        @test all(res_box.stats.converged)
+        assert_no_upcast(res_box.traces[end].z, T)
+        R_box = multisymplectic_residual(prob, EulerBoxScheme(), res_box.traces, δ1, δ2)
+        @test eltype(R_box) === T
+        @test size(R_box) == (length(x), length(res_box.traces) - 1)
+        @test maximum(abs, R_box) < tol
+        # Negative control: perturbing δz1_1 off the linearised tangent plane breaks the 2-form law.
+        r_bad_box = multisymplectic_residual(prob, EulerBoxScheme(),
+            res_box.traces[1], res_box.traces[2],
+            δ1, δ1 .+ T(0.2), δ2, δ2)
+        @test eltype(r_bad_box) === T
+        @test maximum(abs, r_bad_box) > T(1e-2)
+
+        res_rk = integrate(prob, GaussLegendreMRK(1))
+        @test all(res_rk.stats.converged)
+        assert_no_upcast(res_rk.traces[end].z, T)
+        R_rk = multisymplectic_residual(
+            prob, GaussLegendreMRK(1), res_rk.traces, (; z = δ1), (; z = δ2))
+        @test eltype(R_rk) === T
+        @test size(R_rk) == (length(x), length(res_rk.traces) - 1)
+        @test maximum(abs, R_rk) < tol
+        r_bad_rk = multisymplectic_residual(prob, GaussLegendreMRK(1),
+            res_rk.traces[1], res_rk.traces[2],
+            (; z = δ1), (; z = δ1 .+ T(0.2)), (; z = δ2), (; z = δ2))
+        @test eltype(r_bad_rk) === T
+        @test maximum(abs, r_bad_rk) > T(1e-2)
+    end
+end
