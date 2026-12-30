@@ -670,7 +670,7 @@ end
         @test eltype(R_box) === T
         @test size(R_box) == (length(x), length(res_box.traces) - 1)
         @test maximum(abs, R_box) < tol
-        # Negative control: perturbing δz1_1 off the linearised tangent plane breaks the 2-form law.
+        # Negative control: unpropagated end-step variations (and a perturbation of δz1_1) off the linearised tangent plane break the 2-form law.
         r_bad_box = multisymplectic_residual(prob, EulerBoxScheme(),
             res_box.traces[1], res_box.traces[2],
             δ1, δ1 .+ T(0.2), δ2, δ2)

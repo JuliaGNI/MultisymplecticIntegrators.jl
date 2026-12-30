@@ -787,12 +787,14 @@ end
                 return vec(copy(c.ansatz.top)), vec(copy(c.coupling.flux))
             end
             @test symplecticity_defect(step, q0, p0; eps_fd = 1e-4).defect < 1e-9
+            @test !isempty(c.converged) && all(c.converged)
             # Non-symplectic negative control: scaling the handed-on momentum breaks symplecticity.
             bad_step = (q, p) -> begin
                 q1, p1 = step(q, p)
                 return q1, 1.001 .* p1
             end
             @test symplecticity_defect(bad_step, q0, p0; eps_fd = 1e-4).defect > 1e-4
+            @test all(c.converged)
         end
 
         # 2. CoMovingSplineAnsatz (graded Periodic SineGordon with non-unit c = 1.3)
@@ -823,11 +825,13 @@ end
             vcat(vec(copy(c_cm.coupling.flux_c)), c_cm.coupling.flux_s[1])
         end
         @test symplecticity_defect(step_cm, q0_cm, p0_cm; eps_fd = 1e-4).defect < 1e-9
+        @test !isempty(c_cm.converged) && all(c_cm.converged)
         bad_cm = (q, p) -> begin
             q1, p1 = step_cm(q, p)
             return q1, 1.001 .* p1
         end
         @test symplecticity_defect(bad_cm, q0_cm, p0_cm; eps_fd = 1e-4).defect > 1e-4
+        @test all(c_cm.converged)
     end
 
     @testset "Periodic LinearTransport h-convergence, S-convergence, and Krylov solve" begin
@@ -846,7 +850,7 @@ end
             w_ex(t, x, p) = (T(df_pulse(Float64(x - p.c * t))), zero(T))
             sols = (u = field_exact(u_ex, 2), v = field_exact(v_ex, 2),
                 w = field_exact(w_ex, 2))
-            return LagrangianPDEProblem(LinearTransport.density();
+            return LagrangianPDEProblem(LinearTransport.density(params = (c = c_T,));
                 D = 2,
                 ics_function = (x, p) -> field_initial_data(sols, x, p, 2, zero(T)),
                 bcs_function = (t, p) -> field_side_data(sols, t, p, 2, (zero(T), L_T)),
@@ -934,10 +938,15 @@ end
             a_k = TensorBSplineAnsatz(degree = (1, 2), ncells = (1, 12),
                 xspan = (zero(T), T(2π)), x_boundary = Periodic())
             m_k = SpaceTimeGalerkin(a_k, CoefficientRestriction())
+            tol_k = T === Float64 ? T(1e-12) : T(1e-4)
+            r_def = integrate(p_k, m_k)
+            @test all(r_def.stats.converged)
             r_k = integrate(p_k, m_k; solver = GS.Newton(; linsolve = GS.GMRES()))
             @test all(r_k.stats.converged)
             assert_no_upcast(r_k.solution.u[end], T)
-            @test maximum(r_k.stats.residuals) < (T === Float64 ? T(1e-12) : T(1e-4))
+            @test maximum(r_k.stats.residuals) < tol_k
+            @test maximum(abs, r_k.solution.u[end] .- r_k.solution.u[0]) > T(0.1)
+            @test maximum(abs, r_k.solution.u[end] .- r_def.solution.u[end]) < tol_k
             @test_throws r"^ArgumentError: a Newton with MINRESQLP solves the symmetric system of a StationarityProblem" integrate(
                 p_k, m_k; solver = GS.Newton(; linsolve = GS.MINRESQLP()))
         end
