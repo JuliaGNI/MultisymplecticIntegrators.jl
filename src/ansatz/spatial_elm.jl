@@ -117,28 +117,26 @@ struct SpatialELMAnsatz{T, BC <: BoundaryCondition} <: SpaceTimeAnsatz
     singular_values2::Vector{T}
 end
 
-function SpatialELMAnsatz(; xspan, nfeatures, features, x_boundary = Dirichlet(),
-        time_scheme = :midpoint, ncells = 32, n = 4, seed = 1234, rtol = nothing)
+function _validate_elm_xspan(xspan, type_error)
     length(xspan) == 2 || throw(ArgumentError("xspan must hold two values, got $xspan"))
     T = _coordinate_type(xspan)
-    (T === Float32 || T === Float64) ||
-        throw(ArgumentError("SpatialELMAnsatz takes Float32 or Float64, got $T"))
+    (T === Float32 || T === Float64) || throw(ArgumentError(type_error(T, xspan)))
     xsp = (convert(T, xspan[1]), convert(T, xspan[2]))
     (isfinite(xsp[1]) && isfinite(xsp[2])) ||
         throw(ArgumentError("xspan must be finite, got $xsp"))
     xsp[1] < xsp[2] || throw(ArgumentError("xspan must increase, got $xsp"))
     isfinite(xsp[2] - xsp[1]) || throw(ArgumentError("xspan width overflows, got $xsp"))
+    return xsp
+end
+
+function _build_elm_spatial_basis(xsp::NTuple{2, T}, features, nfeatures,
+        x_boundary, ncells, n, seed, rtol, owner::AbstractString) where {T}
     nf = _count_keyword(nfeatures, :nfeatures)
     nc = _count_keyword(ncells, :ncells)
     nn = _count_keyword(n, :n)
     sd = _integer_keyword(seed, :seed)
     any(isequal(features), ELM_FEATURES) || throw(ArgumentError(
         "features must be one of $(ELM_FEATURES), got $(repr(features))"))
-    any(isequal(time_scheme), ELM_TIME_SCHEMES) || throw(ArgumentError(
-        "time_scheme must be one of $(ELM_TIME_SCHEMES), got $(repr(time_scheme))"))
-    x_boundary isa Union{Dirichlet, Periodic, Free, InflowOutflow} || throw(ArgumentError(
-        "x_boundary must be Dirichlet(), Periodic(), Free() or InflowOutflow(), " *
-        "got $(repr(x_boundary))"))
     cut = rtol === nothing ? max(T(1e-10), 1000 * eps(T)) : _check_rtol(T, rtol)
     raw = ELMFeatures{T}(features, nf, _feature_draws(T, nf, sd)..., xsp)
     nodes, qweights = _composite_gauss(xsp, nc, nn)
@@ -153,11 +151,27 @@ function SpatialELMAnsatz(; xspan, nfeatures, features, x_boundary = Dirichlet()
         Φ2, Φx2, transform2, σ2 = Φ, Φx, transform, σ
     end
     size(Φ, 2) ≥ 1 || throw(ArgumentError(
-        "SpatialELMAnsatz has no basis function on xspan = $xsp: the weighted features " *
+        "$owner has no basis function on xspan = $xsp: the weighted features " *
         "have rank 0 in $T"))
+    return (; nc, nn, sd, cut, raw, nodes, qweights, Φ, Φx, transform, σ,
+        Φ2, Φx2, transform2, σ2)
+end
+
+function SpatialELMAnsatz(; xspan, nfeatures, features, x_boundary = Dirichlet(),
+        time_scheme = :midpoint, ncells = 32, n = 4, seed = 1234, rtol = nothing)
+    xsp = _validate_elm_xspan(
+        xspan, (S, _) -> "SpatialELMAnsatz takes Float32 or Float64, got $S")
+    T = eltype(xsp)
+    any(isequal(time_scheme), ELM_TIME_SCHEMES) || throw(ArgumentError(
+        "time_scheme must be one of $(ELM_TIME_SCHEMES), got $(repr(time_scheme))"))
+    x_boundary isa Union{Dirichlet, Periodic, Free, InflowOutflow} || throw(ArgumentError(
+        "x_boundary must be Dirichlet(), Periodic(), Free() or InflowOutflow(), " *
+        "got $(repr(x_boundary))"))
+    b = _build_elm_spatial_basis(xsp, features, nfeatures, x_boundary, ncells, n, seed,
+        rtol, "SpatialELMAnsatz")
     return SpatialELMAnsatz{T, typeof(x_boundary)}(
-        raw, x_boundary, time_scheme, nc, nn, sd,
-        cut, nodes, qweights, Φ, Φx, transform, σ, Φ2, Φx2, transform2, σ2)
+        b.raw, x_boundary, time_scheme, b.nc, b.nn, b.sd, b.cut, b.nodes, b.qweights,
+        b.Φ, b.Φx, b.transform, b.σ, b.Φ2, b.Φx2, b.transform2, b.σ2)
 end
 
 # The `n`-point Gauss–Legendre rule on `[0, 1]`, computed in `Float64` and rounded to `T`.

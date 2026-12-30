@@ -279,6 +279,20 @@ end
     @test linsolve(int).rtol === nothing
 end
 
+@testset "a caller's linear solve on the fixed-boundary network, $T" for T in (Float32, Float64)
+    # the fixed-boundary network takes no newton_cut on a caller's Newton
+    linsolve(int::GeometricIntegrator) = solver(int).method.linsolve
+    method = families(T).fixed
+    int = GeometricIntegrator(wave(T), method;
+        solver = GS.Newton(; linsolve = GS.SVDFactorization()))
+    @test linsolve(int) isa GS.SVDFactorization
+    @test linsolve(int).rtol === nothing
+    int = GeometricIntegrator(wave(T), method;
+        solver = GS.Newton(), linear_solver_method = GS.SVDFactorization())
+    @test linsolve(int) isa GS.SVDFactorization
+    @test linsolve(int).rtol === nothing
+end
+
 @testset "linear_solver_method on the box scheme, $T" for T in (Float32, Float64)
     # the key replaces the linear solve of the default and of a caller's Newton; the box takes no cut
     linsolve(int::GeometricIntegrator) = solver(int).method.linsolve
