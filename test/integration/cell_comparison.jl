@@ -16,8 +16,11 @@ function table_rows(text, header)
             for l in Iterators.takewhile(startswith("|"), lines[3:end])]
 end
 
+# The text of a table of the manual. `readlines` drops the line ends, so a checkout with CRLF gives
+# the same text as one with LF.
 function manual_table(part)
-    read(joinpath(@__DIR__, "..", "..", "docs", "src", "assets", "cells_$part.md"), String)
+    path = joinpath(@__DIR__, "..", "..", "docs", "src", "assets", "cells_$part.md")
+    return join(readlines(path), '\n')
 end
 
 @testset "Cell comparison" begin

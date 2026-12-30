@@ -132,9 +132,10 @@ Markdown.parse(read(pkgdir(MultisymplecticIntegrators, "docs/src/assets/cells_ki
 
 ### The local law in these runs
 
-For each cell and both problems the differences of converged runs satisfy the local law with a defect
-below 1e-7. In the control, where a cell sees another flux on its left face than its neighbour, the
-defect is above 1e-3 in every slab.
+In every slab but the first, the differences of converged runs satisfy the local law with a defect
+below 1e-7, for each cell and both problems. In the control, where a cell sees another flux on its
+left face than its neighbour, the largest defect over the cells is above 1e-3 in each of these
+slabs.
 
 ```@eval
 using Markdown, MultisymplecticIntegrators
