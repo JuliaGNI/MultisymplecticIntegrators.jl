@@ -1,8 +1,9 @@
 using ForwardDiff: ForwardDiff
 using GeometricBase: parameters, timestep
-using GeometricIntegratorsBase: GeometricIntegrator, cache, current, nlsolution,
+using GeometricIntegratorsBase: GeometricIntegrator, cache, current, integrate!, nlsolution,
                                 residual!, reset!, solutionstep
 using GeometricSolutions: GeometricSolution, timesteps
+import GeometricSolvers as GS
 using JET
 using LinearAlgebra: norm
 using MultisymplecticIntegrators
@@ -751,5 +752,203 @@ end
               8 * eps(BigFloat) * max(one(BigFloat), maximum(abs, rc_bf))
         @test maximum(abs, s_bf.residual_s .- rs_bf) ≤
               8 * eps(BigFloat) * max(one(BigFloat), maximum(abs, rs_bf))
+    end
+
+    @testset "Canonical slab symplecticity_defect on TensorBSplineAnsatz and CoMovingSplineAnsatz" begin
+        M = MultisymplecticIntegrators
+        # 1. TensorBSplineAnsatz (Dirichlet Wave with non-unit c = 1.3, and Periodic SineGordon)
+        p_wave = Wave.problem(T = Float64,
+            params = merge(Wave.default_parameters(), (c = 1.3,)),
+            timespan = (0.0, 0.2), timestep = 0.05, xstep = 0.1)
+        a_dir = TensorBSplineAnsatz(degree = (1, 2), ncells = (1, 6),
+            xspan = (0.0, 1.0), x_boundary = Dirichlet())
+        p_sgp = SineGordon.periodic_problem(T = Float64, params = (c = 1.3,),
+            timespan = (0.0, 0.2), timestep = 0.05, xspan = (0.0, 2π), xstep = 2π / 16)
+        a_per = TensorBSplineAnsatz(degree = (1, 2), ncells = (1, 6),
+            xspan = (0.0, 2π), x_boundary = Periodic())
+
+        for (prob, a) in ((p_wave, a_dir), (p_sgp, a_per))
+            int = GeometricIntegrator(prob, SpaceTimeGalerkin(a, CoefficientRestriction());
+                f_abstol = 1e-13, f_reltol = 0.0)
+            c = cache(int)
+            sol = GeometricSolution(prob)
+            st = solutionstep(int, sol[0])
+            reset!(st, timesteps(sol)[1])
+            M.slab_bottom!(c, c.coupling, prob, a, st)
+            q0 = vec(copy(c.coupling.bottom))
+            p0 = vec(copy(c.coupling.flux))
+            nx, D = size(c.coupling.bottom)
+            step = function (q, p)
+                c.steps = 1
+                c.ansatz.top .= reshape(q, nx, D)
+                c.coupling.flux .= reshape(p, nx, D)
+                reset!(st, timesteps(sol)[1])
+                integrate!(st, int)
+                return vec(copy(c.ansatz.top)), vec(copy(c.coupling.flux))
+            end
+            @test symplecticity_defect(step, q0, p0; eps_fd = 1e-4).defect < 1e-9
+            @test !isempty(c.converged) && all(c.converged)
+            # Non-symplectic negative control: scaling the handed-on momentum breaks symplecticity.
+            bad_step = (q, p) -> begin
+                q1, p1 = step(q, p)
+                return q1, 1.001 .* p1
+            end
+            @test symplecticity_defect(bad_step, q0, p0; eps_fd = 1e-4).defect > 1e-4
+            @test all(c.converged)
+        end
+
+        # 2. CoMovingSplineAnsatz (graded Periodic SineGordon with non-unit c = 1.3)
+        gmesh = graded_periodic_mesh(Float64, 6, Float64(π); beta = 0.5)
+        a_cm = CoMovingSplineAnsatz(degree = (1, 2), ncells = 1, xmesh = gmesh)
+        int_cm = GeometricIntegrator(
+            p_sgp, SpaceTimeGalerkin(a_cm, CoefficientRestriction());
+            f_abstol = 1e-13, f_reltol = 0.0)
+        c_cm = cache(int_cm)
+        sol_cm = GeometricSolution(p_sgp)
+        st_cm = solutionstep(int_cm, sol_cm[0])
+        reset!(st_cm, timesteps(sol_cm)[1])
+        M.slab_bottom!(c_cm, c_cm.coupling, p_sgp, a_cm, st_cm)
+        q0_cm = vcat(vec(copy(c_cm.coupling.bottom_c)), copy(c_cm.coupling.bottom_s))
+        p0_cm = vcat(vec(copy(c_cm.coupling.flux_c)), copy(c_cm.coupling.flux_s))
+        nx_cm, D_cm = size(c_cm.coupling.bottom_c)
+        nc_cm = nx_cm * D_cm
+        step_cm = function (q, p)
+            c_cm.steps = 1
+            c_cm.ansatz.top_c .= reshape(view(q, 1:nc_cm), nx_cm, D_cm)
+            c_cm.ansatz.top_s[1] = q[nc_cm + 1]
+            c_cm.ansatz.top_s[2] = q[nc_cm + 1]
+            c_cm.coupling.flux_c .= reshape(view(p, 1:nc_cm), nx_cm, D_cm)
+            c_cm.coupling.flux_s[1] = p[nc_cm + 1]
+            reset!(st_cm, timesteps(sol_cm)[1])
+            integrate!(st_cm, int_cm)
+            return vcat(vec(copy(c_cm.ansatz.top_c)), c_cm.ansatz.top_s[1]),
+            vcat(vec(copy(c_cm.coupling.flux_c)), c_cm.coupling.flux_s[1])
+        end
+        @test symplecticity_defect(step_cm, q0_cm, p0_cm; eps_fd = 1e-4).defect < 1e-9
+        @test !isempty(c_cm.converged) && all(c_cm.converged)
+        bad_cm = (q, p) -> begin
+            q1, p1 = step_cm(q, p)
+            return q1, 1.001 .* p1
+        end
+        @test symplecticity_defect(bad_cm, q0_cm, p0_cm; eps_fd = 1e-4).defect > 1e-4
+        @test all(c_cm.converged)
+    end
+
+    @testset "Periodic LinearTransport h-convergence, S-convergence, and Krylov solve" begin
+        L = Float64(2π)
+        c_vel = 1.3
+        f_pulse(x) = exp(-22 * (1 - cos(x - π))) +
+                     0.6 * exp(-35 * (1 - cos(x - (π + 0.35))))
+        df_pulse(x) = -22 * sin(x - π) * exp(-22 * (1 - cos(x - π))) -
+                      0.6 * 35 * sin(x - (π + 0.35)) *
+                      exp(-35 * (1 - cos(x - (π + 0.35))))
+        function lt_prob(::Type{T}, h; tend = T(0.8), nx_out = 128) where {T}
+            L_T = T(2π)
+            c_T = T(1.3)
+            u_ex(t, x, p) = (T(f_pulse(Float64(x - p.c * t))), zero(T))
+            v_ex(t, x, p) = (T(-Float64(p.c) * df_pulse(Float64(x - p.c * t))), zero(T))
+            w_ex(t, x, p) = (T(df_pulse(Float64(x - p.c * t))), zero(T))
+            sols = (u = field_exact(u_ex, 2), v = field_exact(v_ex, 2),
+                w = field_exact(w_ex, 2))
+            return LagrangianPDEProblem(LinearTransport.density(params = (c = c_T,));
+                D = 2,
+                ics_function = (x, p) -> field_initial_data(sols, x, p, 2, zero(T)),
+                bcs_function = (t, p) -> field_side_data(sols, t, p, 2, (zero(T), L_T)),
+                solutions = sols,
+                timespan = (zero(T), tend),
+                timestep = h,
+                xspan = (zero(T), L_T),
+                xstep = L_T / nx_out,
+                params = (c = c_T,))
+        end
+        function pulse_l2_error(prob, res)
+            tend = prob.timespan[2]
+            grid = collect(xgrid(prob))
+            n = length(grid) - 1
+            exact = [f_pulse(grid[i] - c_vel * tend) for i in 1:n]
+            return norm(res.solution.u[end][1:n] .- exact) * sqrt(L / n)
+        end
+
+        # 4-level asymptotic order-2 h-convergence on periodic LinearTransport
+        a_lt_h = TensorBSplineAnsatz(degree = (1, 3), ncells = (1, 16),
+            xspan = (0.0, L), x_boundary = Periodic())
+        m_lt_h = SpaceTimeGalerkin(a_lt_h, CoefficientRestriction())
+        r_lt_ref = integrate(lt_prob(Float64, 0.005; tend = 0.8), m_lt_h)
+        @test all(r_lt_ref.stats.converged)
+        u_lt_ref = r_lt_ref.solution.u[end]
+        h_errs = Float64[]
+        for h in (0.16, 0.08, 0.04, 0.02)
+            r_h = integrate(lt_prob(Float64, h; tend = 0.8), m_lt_h)
+            @test all(r_h.stats.converged)
+            push!(h_errs, maximum(abs, r_h.solution.u[end] .- u_lt_ref))
+        end
+        for k in 1:3
+            @test 1.85 < log2(h_errs[k] / h_errs[k + 1]) < 2.15
+        end
+
+        # 4-level S-convergence on periodic LinearTransport with CoMovingSplineAnsatz
+        Ns_lt = (8, 12, 18, 28)
+        s_errs_lt = Float64[]
+        for Nb in Ns_lt
+            gm = graded_periodic_mesh(Float64, Nb, Float64(π); beta = 0.72)
+            a_s = CoMovingSplineAnsatz(degree = (1, 3), ncells = 1, xmesh = gm)
+            p_s = lt_prob(Float64, 0.1; tend = 0.8, nx_out = 256)
+            r_s = integrate(p_s, SpaceTimeGalerkin(a_s, CoefficientRestriction()))
+            @test all(r_s.stats.converged)
+            push!(s_errs_lt, pulse_l2_error(p_s, r_s))
+        end
+        @test issorted(s_errs_lt; rev = true)
+        @test log(s_errs_lt[3] / s_errs_lt[4]) / log(Ns_lt[4] / Ns_lt[3]) > 3.0
+
+        # 4-level S-convergence on periodic SineGordon with CoMovingSplineAnsatz
+        f_sg(x) = 0.8 * exp(-8 * (1 - cos(x - π)))
+        df_sg(x) = -6.4 * sin(x - π) * exp(-8 * (1 - cos(x - π)))
+        u_sg(t, x, p) = f_sg(x)
+        v_sg(t, x, p) = -0.4 * df_sg(x)
+        w_sg(t, x, p) = df_sg(x)
+        sols_sg = (
+            u = field_exact(u_sg, 1), v = field_exact(v_sg, 1), w = field_exact(w_sg, 1))
+        p_sg_s = LagrangianPDEProblem(SineGordon.density(params = (c = 1.3,));
+            ics_function = (x, p) -> field_initial_data(sols_sg, x, p, 1, 0.0),
+            bcs_function = (t, p) -> field_side_data(sols_sg, t, p, 1, (0.0, L)),
+            timespan = (0.0, 0.4), timestep = 0.02,
+            xspan = (0.0, L), xstep = L / 128, params = (c = 1.3,))
+        a_sg_ref = CoMovingSplineAnsatz(degree = (1, 3), ncells = 1,
+            xmesh = graded_periodic_mesh(Float64, 48, Float64(π); beta = 0.5))
+        r_sg_ref = integrate(p_sg_s, SpaceTimeGalerkin(a_sg_ref, CoefficientRestriction());
+            f_abstol = 1e-12, f_reltol = 0.0)
+        @test all(r_sg_ref.stats.converged)
+        u_sg_ref = r_sg_ref.solution.u[end]
+        Ns_sg = (6, 10, 16, 26)
+        s_errs_sg = Float64[]
+        for Nb in Ns_sg
+            a_s = CoMovingSplineAnsatz(degree = (1, 3), ncells = 1,
+                xmesh = graded_periodic_mesh(Float64, Nb, Float64(π); beta = 0.5))
+            r_s = integrate(p_sg_s, SpaceTimeGalerkin(a_s, CoefficientRestriction());
+                f_abstol = 1e-12, f_reltol = 0.0)
+            @test all(r_s.stats.converged)
+            push!(s_errs_sg, maximum(abs, r_s.solution.u[end] .- u_sg_ref))
+        end
+        @test issorted(s_errs_sg; rev = true)
+        @test log(s_errs_sg[3] / s_errs_sg[4]) / log(Ns_sg[4] / Ns_sg[3]) > 3.0
+
+        # Matrix-free Krylov (GMRES) solve on degenerate periodic LinearTransport slab in Float64 & Float32
+        for T in (Float64, Float32)
+            p_k = lt_prob(T, T(0.1); tend = T(0.2), nx_out = 64)
+            a_k = TensorBSplineAnsatz(degree = (1, 2), ncells = (1, 12),
+                xspan = (zero(T), T(2π)), x_boundary = Periodic())
+            m_k = SpaceTimeGalerkin(a_k, CoefficientRestriction())
+            tol_k = T === Float64 ? T(1e-12) : T(1e-4)
+            r_def = integrate(p_k, m_k)
+            @test all(r_def.stats.converged)
+            r_k = integrate(p_k, m_k; solver = GS.Newton(; linsolve = GS.GMRES()))
+            @test all(r_k.stats.converged)
+            assert_no_upcast(r_k.solution.u[end], T)
+            @test maximum(r_k.stats.residuals) < tol_k
+            @test maximum(abs, r_k.solution.u[end] .- r_k.solution.u[0]) > T(0.1)
+            @test maximum(abs, r_k.solution.u[end] .- r_def.solution.u[end]) < tol_k
+            @test_throws r"^ArgumentError: a Newton with MINRESQLP solves the symmetric system of a StationarityProblem" integrate(
+                p_k, m_k; solver = GS.Newton(; linsolve = GS.MINRESQLP()))
+        end
     end
 end
