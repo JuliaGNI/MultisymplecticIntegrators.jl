@@ -88,6 +88,61 @@ of a run. A linearised slab satisfies it at every state, so a residual at round-
 show that a solve converged. The differences of converged runs, given as the tangents at both ends
 of a slab, satisfy it up to the tolerance of the solves and the size of the difference.
 
+## Error, order, energy and jumps
+
+The tables give the runs of the six cells under *The step ratio* on two problems with a known
+solution, at the step ratio 0.075 for every cell and at the largest ratio of each cell. A second
+table for each problem divides the error of the cells with `CharacteristicPair(tanh, 2)` by that of
+another cell at the same density of unknowns. `scripts/cell_comparison.jl` writes the tables and the
+conditions below them.
+
+For four of these comparisons the study states a difference that it expects. The expectations, the
+limits 0.8 and 1.25 and the sizes were fixed before the study; the errors of some single runs were
+known by then. The runs give, for the cells with `CharacteristicPair(tanh, 2)`:
+
+- *A smaller error than degree 5 with `(3, 3)`, each cell at its largest ratio*: confirmed on both
+  problems.
+- *A smaller error than degree 5 with `(3, 3)`, both at the ratio 0.075*: not confirmed on either
+  problem.
+- *A larger error than degree 4 with `(3, 3)` and no features, each cell at its largest ratio*:
+  confirmed for the wave with a source, not confirmed for the kink and the antikink.
+- *A larger error than degree 5 with `(4, 3)`, each cell at its largest ratio*: confirmed for the
+  wave with a source, not confirmed for the kink and the antikink.
+
+*Not confirmed* means that the runs show no clear difference at these sizes. It does not mean that
+the opposite holds.
+
+The results hold for these two problems, these sizes and a time of about `L/c`, with `L` the length
+of the interval. This is about half the period in time of both solutions, so the energy columns are
+no result for long times. The runs do not cover colliding kinks or data that are not smooth. An
+equal density of unknowns is not an equal cost, and no comparison here reads the seconds.
+
+### A wave with a source
+
+```@eval
+using Markdown, MultisymplecticIntegrators
+Markdown.parse(read(pkgdir(MultisymplecticIntegrators, "docs/src/assets/cells_wave.md"), String))
+```
+
+### A kink and an antikink
+
+```@eval
+using Markdown, MultisymplecticIntegrators
+Markdown.parse(read(pkgdir(MultisymplecticIntegrators, "docs/src/assets/cells_kinks.md"), String))
+```
+
+### The local law in these runs
+
+In every slab but the first, the differences of converged runs satisfy the local law with a defect
+below 1e-7, for each cell and both problems. In the control, where a cell sees another flux on its
+left face than its neighbour, the largest defect over the cells is above 1e-3 in each of these
+slabs.
+
+```@eval
+using Markdown, MultisymplecticIntegrators
+Markdown.parse(read(pkgdir(MultisymplecticIntegrators, "docs/src/assets/cells_law.md"), String))
+```
+
 ## The problem
 
 - The density is `λ(½v² - ½c²w² - V(u))` with one component and constant `λ > 0` and `c² > 0`. `V`
