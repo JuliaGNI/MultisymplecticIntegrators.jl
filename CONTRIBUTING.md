@@ -39,8 +39,11 @@ file that also has unstaged changes, because the stages read files on disk. It r
   `sgconfig.yml` lies in a parent directory strictly above the checkout (or at the absolute file
   path in `RESEARCH_HARNESS_AST_GREP_CONFIG` outside the checkout; configurations inside the
   checkout are refused; 60 s limit): **blocks** on `error`-severity hits on lines added by the
-  commit, and is **advisory** on existing lines and on `warning` or `hint` hits. Skipped when
-  `ast-grep` or a trusted configuration is absent.
+  commit, and is **advisory** on existing lines and on `warning` or `hint` hits. Reading hits
+  requires `JSON` from `RESEARCH_HARNESS_JULIA` or Julia's load path. The stage skips without
+  blocking whenever the scan gives no usable verdict (missing `ast-grep`, missing or refused
+  configuration, launch failure, timeout, exit status other than 0 or 1, zero applied rules,
+  unparseable output, or unavailable `JSON`).
 - **Package load** (stage 3), when a `.jl` file is staged or deleted (600 s limit): **blocks** when
   `using MultisymplecticIntegrators` fails in a fresh Julia process (such as on a syntax error or broken `include`).
 
